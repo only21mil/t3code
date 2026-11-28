@@ -56,20 +56,21 @@ function resolvePackagedR3AppFlavor(): "r3" | undefined {
   }
 }
 
+function resolveEarlyLinuxProcessEnv(): NodeJS.ProcessEnv {
+  return process.env.T3CODE_APP_FLAVOR === undefined && resolvePackagedR3AppFlavor() === "r3"
+    ? { ...process.env, T3CODE_APP_FLAVOR: "r3" }
+    : process.env;
+}
+
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
-): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions => {
-  const env =
-    process.env.T3CODE_APP_FLAVOR === undefined && resolvePackagedR3AppFlavor() === "r3"
-      ? { ...process.env, T3CODE_APP_FLAVOR: "r3" }
-      : process.env;
-  return DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
-    env,
+): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
+  DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
+    env: resolveEarlyLinuxProcessEnv(),
     homeDirectory,
     joinPath: NodePath.posix.join,
     readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
   });
-};
 
 export class DesktopPreReadyElectronOptions extends Context.Service<
   DesktopPreReadyElectronOptions,
@@ -102,7 +103,7 @@ export const make = Effect.gen(function* () {
 
     if (linux !== null) {
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
-        env: process.env,
+        env: resolveEarlyLinuxProcessEnv(),
         homeDirectory,
         joinPath: NodePath.posix.join,
         commandLine: Electron.app.commandLine,
