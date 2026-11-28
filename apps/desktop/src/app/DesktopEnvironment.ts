@@ -23,6 +23,7 @@ import {
   resolveDesktopStateDir,
   type DesktopAppFlavor,
 } from "./DesktopStatePaths.ts";
+import { resolvePackagedDesktopFlavorEnvironment } from "../r3/envIsolation.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
@@ -205,13 +206,20 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const isDevelopment = Option.isSome(devServerUrl);
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
-  let embeddedAppFlavor: DesktopAppFlavor | undefined;
-  if (Option.isNone(configuredAppFlavor) && input.isPackaged) {
-    embeddedAppFlavor = desktopAppFlavorFromPackageJsonPath(path.join(appRoot, "package.json"));
-  }
-  const appFlavor = Option.isSome(configuredAppFlavor)
-    ? normalizeDesktopAppFlavor(configuredAppFlavor.value)
-    : (embeddedAppFlavor ?? "standard");
+  const embeddedAppFlavor = input.isPackaged
+    ? desktopAppFlavorFromPackageJsonPath(path.join(appRoot, "package.json"))
+    : undefined;
+  const {
+    appFlavor,
+    t3Home: effectiveT3Home,
+    configuredBackendPort,
+  } = resolvePackagedDesktopFlavorEnvironment({
+    isPackaged: input.isPackaged,
+    embeddedAppFlavor,
+    configuredAppFlavor,
+    t3Home: config.t3Home,
+    configuredBackendPort: config.configuredBackendPort,
+  });
   const flavorIdentity = resolveDesktopAppFlavorIdentity(appFlavor);
   const appDataDirectory =
     input.platform === "win32"
@@ -224,7 +232,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home: effectiveT3Home,
     appFlavor,
   });
   const serverRoot =
@@ -241,7 +249,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     baseDir,
     isDevelopment,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home: effectiveT3Home,
   });
   const linuxApplicationsDir = path.join(
     Option.getOrElse(config.xdgDataHome, () => path.join(homeDirectory, ".local", "share")),
@@ -290,7 +298,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : path.join(input.appPath, "dev-app-update.yml"),
     devServerUrl,
     devRemoteT3ServerEntryPath: config.devRemoteT3ServerEntryPath,
-    configuredBackendPort: config.configuredBackendPort,
+    configuredBackendPort,
     commitHashOverride: config.commitHashOverride,
     otlpTracesUrl: config.otlpTracesUrl,
     otlpMetricsUrl: config.otlpMetricsUrl,

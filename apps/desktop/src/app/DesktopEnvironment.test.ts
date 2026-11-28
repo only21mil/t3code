@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -94,5 +95,105 @@ describe("DesktopEnvironment", () => {
       assert.equal(environment.stateDir, path.join(home, ".r3-code", "userdata"));
       assert.isFalse(yield* fs.exists(environment.stateDir));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    {
+      label: "unset T3CODE_APP_FLAVOR with ~/.t3-nightly and port 3774",
+      env: { T3CODE_HOME: "/home/alice/.t3-nightly", T3CODE_PORT: "3774" },
+    },
+    {
+      label: "unset T3CODE_APP_FLAVOR with ~/.t3 and port 3773",
+      env: { T3CODE_HOME: "/home/alice/.t3", T3CODE_PORT: "3773" },
+    },
+    {
+      label: "whitespace T3CODE_APP_FLAVOR with ~/.t3-nightly and port 3774",
+      env: {
+        T3CODE_APP_FLAVOR: "   ",
+        T3CODE_HOME: "/home/alice/.t3-nightly",
+        T3CODE_PORT: "3774",
+      },
+    },
+    {
+      label: "standard T3CODE_APP_FLAVOR with ~/.t3-nightly and port 3774",
+      env: {
+        T3CODE_APP_FLAVOR: "standard",
+        T3CODE_HOME: "/home/alice/.t3-nightly",
+        T3CODE_PORT: "3774",
+      },
+    },
+  ])("packaged R3 ignores inherited T3CODE_HOME and T3CODE_PORT ($label)", ({ env }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const appRoot = yield* fs.makeTempDirectoryScoped({ prefix: "r3-packaged-env-" });
+      yield* fs.writeFileString(
+        path.join(appRoot, "package.json"),
+        JSON.stringify({ t3codeAppFlavor: "r3" }),
+      );
+
+      const environment = yield* makeEnvironment(
+        {
+          homeDirectory: "/home/alice",
+          platform: "linux",
+          isPackaged: true,
+          appPath: appRoot,
+        },
+        env,
+      );
+
+      assert.equal(environment.appFlavor, "r3");
+      assert.equal(environment.baseDir, "/home/alice/.r3-code");
+      assert.equal(environment.stateDir, "/home/alice/.r3-code/userdata");
+      assert.isTrue(Option.isNone(environment.configuredBackendPort));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["r3", "bots"])(
+    "packaged R3 honours explicit T3CODE_HOME and T3CODE_PORT when T3CODE_APP_FLAVOR=%s",
+    (flavor) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const appRoot = yield* fs.makeTempDirectoryScoped({ prefix: "r3-packaged-explicit-" });
+        yield* fs.writeFileString(
+          path.join(appRoot, "package.json"),
+          JSON.stringify({ t3codeAppFlavor: "r3" }),
+        );
+
+        const custom = yield* makeEnvironment(
+          {
+            homeDirectory: "/home/alice",
+            platform: "linux",
+            isPackaged: true,
+            appPath: appRoot,
+          },
+          {
+            T3CODE_APP_FLAVOR: flavor,
+            T3CODE_HOME: "/tmp/custom-r3",
+            T3CODE_PORT: "3888",
+          },
+        );
+        assert.equal(custom.appFlavor, "r3");
+        assert.equal(custom.baseDir, "/tmp/custom-r3");
+        assert.equal(custom.stateDir, "/tmp/custom-r3/userdata");
+        assert.deepEqual(custom.configuredBackendPort, Option.some(3888));
+
+        const official = yield* makeEnvironment(
+          {
+            homeDirectory: "/home/alice",
+            platform: "linux",
+            isPackaged: true,
+            appPath: appRoot,
+          },
+          {
+            T3CODE_APP_FLAVOR: flavor,
+            T3CODE_HOME: "/home/alice/.t3",
+            T3CODE_PORT: "3888",
+          },
+        );
+        assert.equal(official.baseDir, "/home/alice/.r3-code");
+        assert.deepEqual(official.configuredBackendPort, Option.some(3888));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

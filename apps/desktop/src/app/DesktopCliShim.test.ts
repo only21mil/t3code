@@ -4,9 +4,20 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { type CliShimTarget, renderCliShim } from "./DesktopCliShim.ts";
+import {
+  type CliShimTarget,
+  install as installCliShim,
+  MARKER,
+  renderCliShim,
+} from "./DesktopCliShim.ts";
+import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const directories: Array<string> = [];
 afterEach(() => {
@@ -218,5 +229,115 @@ describe("renderCliShim", () => {
     );
     expect(bare).toEqual([]);
     expect(lines).toContain('set "T3CODE_CLI_PATH=C:\\Users\\José\\.t3\\bin\\t3.cmd"');
+  });
+
+  effectIt.effect(
+    "isolates an installed R3 shim from official T3 env vars and upgrades legacy shims",
+    () =>
+      Effect.gen(function* () {
+        const root = tempRoot();
+        const home = NodePath.join(root, "home");
+        const r3Home = NodePath.join(home, ".r3-code");
+        const fakeAppImagePath = NodePath.join(root, "R3-Code.AppImage");
+        const image = NodePath.join(root, "image");
+        const r3Reporter =
+          '#!/bin/sh\necho "flavor=$T3CODE_APP_FLAVOR home=$T3CODE_HOME port=$T3CODE_PORT"\nexit 0\n';
+        writeExecutable(NodePath.join(image, NodePath.basename(process.execPath)), r3Reporter);
+        writeExecutable(
+          fakeAppImagePath,
+          [
+            "#!/bin/sh",
+            `if [ "$1" = --appimage-extract ]; then cp -R '${image}' squashfs-root; exit 0; fi`,
+            "exit 1",
+            "",
+          ].join("\n"),
+        );
+
+        // Simulate a legacy R3 shim written with the upstream T3 marker before this fix.
+        const shimPath = NodePath.join(r3Home, "bin", "t3");
+        writeExecutable(shimPath, `#!/bin/sh\n# ${MARKER}\nexit 99\n`);
+
+        const path = yield* Path.Path;
+        const installed = yield* installCliShim.pipe(
+          Effect.provideService(
+            DesktopEnvironment.DesktopEnvironment,
+            DesktopEnvironment.DesktopEnvironment.of({
+              path,
+              platform: "linux",
+              isPackaged: true,
+              appFlavor: "r3",
+              homeDirectory: home,
+              baseDir: r3Home,
+              serverRoot: "/opt/R3 Code/resources/app.asar",
+              appImagePath: Option.some(fakeAppImagePath),
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+          ),
+        );
+
+        expect(installed).toEqual(Option.some(shimPath));
+        const script = NodeFS.readFileSync(shimPath, "utf8");
+        expect(script).not.toContain(MARKER);
+
+        // Inherited official T3 Nightly / T3 / standard env vars are ignored and T3CODE_APP_FLAVOR=r3 is exported.
+        for (const inherited of [
+          { HOME: home, T3CODE_HOME: NodePath.join(home, ".t3-nightly"), T3CODE_PORT: "3774" },
+          { HOME: home, T3CODE_HOME: NodePath.join(home, ".t3"), T3CODE_PORT: "3773" },
+          {
+            HOME: home,
+            T3CODE_APP_FLAVOR: "standard",
+            T3CODE_HOME: NodePath.join(home, ".t3-nightly"),
+            T3CODE_PORT: "3774",
+          },
+        ]) {
+          const result = run(shimPath, [], { ...inherited, APPIMAGE_EXTRACT_AND_RUN: "1" });
+          expect(result.status).toBe(0);
+          expect(result.stdout.trim()).toBe(`flavor=r3 home=${r3Home} port=`);
+        }
+
+        // Explicit R3 overrides are honoured, except official ~/.t3 which is still refused.
+        const explicit = run(shimPath, [], {
+          HOME: home,
+          T3CODE_APP_FLAVOR: " r3 ",
+          T3CODE_HOME: "/tmp/custom-r3",
+          T3CODE_PORT: "3900",
+          APPIMAGE_EXTRACT_AND_RUN: "1",
+        });
+        expect(explicit.status).toBe(0);
+        expect(explicit.stdout.trim()).toBe("flavor=r3 home=/tmp/custom-r3 port=3900");
+
+        const officialHomeWithR3Flavor = run(shimPath, [], {
+          HOME: home,
+          T3CODE_APP_FLAVOR: "r3",
+          T3CODE_HOME: `${NodePath.join(home, ".t3")}/`,
+          T3CODE_PORT: "3900",
+          APPIMAGE_EXTRACT_AND_RUN: "1",
+        });
+        expect(officialHomeWithR3Flavor.status).toBe(0);
+        expect(officialHomeWithR3Flavor.stdout.trim()).toBe(`flavor=r3 home=${r3Home} port=3900`);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it("writes an isolated Windows R3 launcher without parenthesized if blocks", () => {
+    const script = renderCliShim({
+      target: {
+        kind: "windows",
+        executable: "C:\\Program Files (x86)\\R3 Code\\R3 Code.exe",
+        entry: "C:\\Program Files (x86)\\R3 Code\\resources\\server.asar\\bin.mjs",
+      },
+      shimPath: "C:\\Users\\José\\.r3-code\\bin\\t3.cmd",
+      t3Home: "C:\\Users\\José\\.r3-code",
+      appFlavor: "r3",
+      officialT3Home: "C:\\Users\\José\\.t3",
+    });
+    const lines = script.split("\r\n");
+    expect(script).not.toContain(MARKER);
+    expect(lines).toContain("chcp 65001 >nul");
+    expect(lines).toContain('if /i "%T3CODE_APP_FLAVOR%"=="r3" goto r3_env');
+    expect(lines).toContain('set "T3CODE_HOME=C:\\Users\\José\\.r3-code"');
+    expect(lines).toContain('set "T3CODE_PORT="');
+    expect(lines).toContain(
+      'if /i "%T3CODE_HOME%"=="C:\\Users\\José\\.t3" set "T3CODE_HOME=C:\\Users\\José\\.r3-code"',
+    );
+    expect(lines).toContain('set "T3CODE_APP_FLAVOR=r3"');
   });
 });

@@ -302,4 +302,60 @@ describe("DesktopPreReadyPlatform", () => {
         assert.equal(setDesktopNameMock.mock.calls.length, 0);
       }),
   );
+
+  it.effect(
+    "packaged R3 ignores inherited T3CODE_HOME during early Linux startup unless T3CODE_APP_FLAVOR=r3",
+    () => {
+      vi.stubEnv("VITE_DEV_SERVER_URL", "");
+      vi.stubEnv("T3CODE_HOME", "/home/alice/.t3-nightly");
+      vi.stubEnv("T3CODE_PORT", "3774");
+      vi.stubEnv("T3CODE_APP_FLAVOR", "");
+      const readPaths: Array<string> = [];
+      readFileSyncMock.mockImplementation((path: string) => {
+        readPaths.push(path);
+        if (path === "/tmp/.mount_T3/resources/app.asar/package.json") {
+          return JSON.stringify({ t3codeAppFlavor: "r3" });
+        }
+        if (path === "/home/alice/.r3-code/userdata/desktop-settings.json") {
+          return JSON.stringify({ linuxPasswordStore: "kwallet6" });
+        }
+        if (path === "/home/alice/.t3-nightly/userdata/desktop-settings.json") {
+          return JSON.stringify({ linuxPasswordStore: "basic" });
+        }
+        throw new Error("ENOENT");
+      });
+
+      return Effect.sync(() => {
+        const inherited =
+          DesktopPreReadyPlatform.resolveEarlyLinuxElectronOptionsFromProcess("/home/alice");
+        assert.equal(inherited.appFlavor, "r3");
+        assert.equal(inherited.passwordStore, "kwallet6");
+        assert.isFalse(readPaths.some((p) => p.includes(".t3-nightly")));
+
+        vi.stubEnv("T3CODE_APP_FLAVOR", "standard");
+        readPaths.length = 0;
+        const standardEnv =
+          DesktopPreReadyPlatform.resolveEarlyLinuxElectronOptionsFromProcess("/home/alice");
+        assert.equal(standardEnv.appFlavor, "r3");
+        assert.equal(standardEnv.passwordStore, "kwallet6");
+        assert.isFalse(readPaths.some((p) => p.includes(".t3-nightly")));
+
+        vi.stubEnv("T3CODE_APP_FLAVOR", "r3");
+        vi.stubEnv("T3CODE_HOME", "/tmp/explicit-r3");
+        readFileSyncMock.mockImplementation((path: string) => {
+          if (path === "/tmp/.mount_T3/resources/app.asar/package.json") {
+            return JSON.stringify({ t3codeAppFlavor: "r3" });
+          }
+          if (path === "/tmp/explicit-r3/userdata/desktop-settings.json") {
+            return JSON.stringify({ linuxPasswordStore: "gnome-libsecret" });
+          }
+          throw new Error("ENOENT");
+        });
+        const explicit =
+          DesktopPreReadyPlatform.resolveEarlyLinuxElectronOptionsFromProcess("/home/alice");
+        assert.equal(explicit.appFlavor, "r3");
+        assert.equal(explicit.passwordStore, "gnome-libsecret");
+      }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
+    },
+  );
 });

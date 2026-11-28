@@ -16,6 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
+import { resolveEarlyPackagedR3Env } from "../r3/envIsolation.ts";
 import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
@@ -59,10 +60,7 @@ function resolvePackagedR3AppFlavor(): "r3" | undefined {
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
 ): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions => {
-  const env =
-    process.env.T3CODE_APP_FLAVOR === undefined && resolvePackagedR3AppFlavor() === "r3"
-      ? { ...process.env, T3CODE_APP_FLAVOR: "r3" }
-      : process.env;
+  const env = resolveEarlyPackagedR3Env(process.env, resolvePackagedR3AppFlavor());
   return DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
     env,
     homeDirectory,

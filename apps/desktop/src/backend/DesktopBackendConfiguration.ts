@@ -582,6 +582,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_APP_FLAVOR: environment.appFlavor,
+        ...(environment.appFlavor === "r3" ? { T3CODE_HOME: environment.baseDir } : {}),
         T3CODE_R3_RELEASE_FEED: input.r3ReleaseFeed ? "1" : undefined,
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,

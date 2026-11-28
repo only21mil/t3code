@@ -6,6 +6,12 @@ import * as Random from "effect/Random";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import type { DesktopAppFlavor } from "./DesktopStatePaths.ts";
+import {
+  cliShimMarker,
+  isManagedCliShimContent,
+  renderR3CliShimEnvLines,
+} from "../r3/envIsolation.ts";
 
 // AppImage mounts change each run; the launcher must mount the image itself.
 const { logInfo, logWarning } = makeComponentLogger("desktop-cli-shim");
@@ -31,16 +37,33 @@ export const renderCliShim = (input: {
   readonly target: CliShimTarget;
   readonly shimPath: string;
   readonly t3Home: string;
+  readonly appFlavor?: DesktopAppFlavor;
+  readonly officialT3Home?: string;
 }) => {
   const { target } = input;
+  const marker = cliShimMarker(input.appFlavor, MARKER);
   if (target.kind === "windows") {
-    const utf8 = [target.executable, target.entry, input.shimPath, input.t3Home].some((value) =>
-      [...value].some((character) => character.codePointAt(0)! > 0x7f),
-    );
+    const utf8 = [
+      target.executable,
+      target.entry,
+      input.shimPath,
+      input.t3Home,
+      ...(input.officialT3Home === undefined ? [] : [input.officialT3Home]),
+    ].some((value) => [...value].some((character) => character.codePointAt(0)! > 0x7f));
     const restore = utf8 ? ["chcp %t3_codepage% >nul"] : [];
+    const envLines =
+      input.appFlavor === "r3"
+        ? renderR3CliShimEnvLines({
+            platform: "windows",
+            t3Home: input.t3Home,
+            officialT3Home: input.officialT3Home,
+            shellWord,
+            cmdText,
+          })
+        : [`if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`];
     return [
       "@echo off",
-      `rem ${MARKER}`,
+      `rem ${marker}`,
       // Delayed expansion would rewrite `!name!` in paths and arguments.
       "setlocal EnableExtensions DisableDelayedExpansion",
       // Ctrl-C skips codepage restoration, so switch to UTF-8 only for non-ASCII install paths.
@@ -51,7 +74,7 @@ export const renderCliShim = (input: {
           ]
         : []),
       `set "T3CODE_CLI_PATH=${cmdText(input.shimPath)}"`,
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
+      ...envLines,
       'set "ELECTRON_RUN_AS_NODE=1"',
       // Electron's Windows executable starts without stdin; this tells the CLI to reopen the console.
       'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
@@ -68,12 +91,21 @@ export const renderCliShim = (input: {
       "",
     ].join("\r\n");
   }
+  const envLines =
+    input.appFlavor === "r3"
+      ? renderR3CliShimEnvLines({
+          platform: "posix",
+          t3Home: input.t3Home,
+          officialT3Home: input.officialT3Home,
+          shellWord,
+          cmdText,
+        })
+      : [`home=${shellWord(input.t3Home)}`, 'export T3CODE_HOME="${T3CODE_HOME:-$home}"'];
   const header = [
     "#!/bin/sh",
-    `# ${MARKER}`,
+    `# ${marker}`,
     `export T3CODE_CLI_PATH=${shellWord(input.shimPath)}`,
-    `home=${shellWord(input.t3Home)}`,
-    'export T3CODE_HOME="${T3CODE_HOME:-$home}"',
+    ...envLines,
     "export ELECTRON_RUN_AS_NODE=1",
     `app=${shellWord(target.kind === "appimage" ? target.appImage : target.executable)}`,
     'if [ ! -x "$app" ]; then',
@@ -165,11 +197,22 @@ export const install = Effect.gen(function* () {
         }),
         onNone: () => ({ kind: "direct" as const, executable: process.execPath, entry }),
       });
-  const content = renderCliShim({ target, shimPath, t3Home: environment.baseDir });
+  const content = renderCliShim({
+    target,
+    shimPath,
+    t3Home: environment.baseDir,
+    appFlavor: environment.appFlavor,
+    ...(environment.appFlavor === "r3"
+      ? { officialT3Home: path.join(environment.homeDirectory, ".t3") } // r3-compat: allow
+      : {}),
+  });
 
   return yield* Effect.gen(function* () {
     const existing = yield* fs.readFileString(shimPath).pipe(Effect.option);
-    if (Option.isSome(existing) && !existing.value.includes(MARKER)) {
+    if (
+      Option.isSome(existing) &&
+      !isManagedCliShimContent(existing.value, environment.appFlavor, MARKER)
+    ) {
       yield* logWarning("leaving a t3 launcher the app did not write", { shimPath });
       return Option.none<string>();
     }

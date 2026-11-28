@@ -15,12 +15,19 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const environmentFor = (
   path: Path.Path,
-  input: { home: string; baseDir: string; platform?: NodeJS.Platform; isPackaged?: boolean },
+  input: {
+    home: string;
+    baseDir: string;
+    platform?: NodeJS.Platform;
+    isPackaged?: boolean;
+    appFlavor?: "standard" | "r3";
+  },
 ) =>
   DesktopEnvironment.DesktopEnvironment.of({
     path,
     platform: input.platform ?? "linux",
     isPackaged: input.isPackaged ?? true,
+    appFlavor: input.appFlavor ?? "standard",
     homeDirectory: input.home,
     baseDir: input.baseDir,
     stateDir: path.join(input.baseDir, "userdata"),
@@ -35,6 +42,7 @@ const commandIn = (
     baseDir?: string;
     platform?: NodeJS.Platform;
     isPackaged?: boolean;
+    appFlavor?: "standard" | "r3";
     env?: NodeJS.ProcessEnv;
   },
   spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"],
@@ -42,7 +50,8 @@ const commandIn = (
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
-    const baseDir = input.baseDir ?? path.join(input.home, ".t3");
+    const baseDir =
+      input.baseDir ?? path.join(input.home, input.appFlavor === "r3" ? ".r3-code" : ".t3");
     yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
     const make = DesktopCliCommand.make.pipe(
       Effect.provideService(
@@ -441,6 +450,95 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       yield* (yield* commandIn({ home: besideHome, platform: "win32" }, beside.spawner))
         .installOnFirstLaunch;
       expect(beside.registry).toMatchObject({ path: "C:\\Tools", writes: 0 });
+    }),
+  );
+
+  it.effect("keeps official T3's ~/.local/bin/t3 untouched across R3 install and uninstall", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const localBin = path.join(home, ".local", "bin");
+      const officialLink = path.join(localBin, "t3");
+      const officialLauncher = path.join(home, ".t3", "bin", "t3");
+      const env: NodeJS.ProcessEnv = { PATH: localBin, SHELL: "/bin/zsh" };
+
+      const official = yield* commandIn({ home, appFlavor: "standard", env });
+      expect((yield* official.install).installedPath).toBe(officialLink);
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+
+      const r3 = yield* commandIn({ home, appFlavor: "r3", env });
+      // On PATH, R3 sees official T3 as a foreign shadow and refuses to overwrite or remove it.
+      expect(yield* r3.state).toMatchObject({
+        installedPath: null,
+        onPath: false,
+        shadowedBy: officialLink,
+      });
+      yield* r3.installOnFirstLaunch;
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+      expect(yield* fs.exists(path.join(home, "bin", "t3"))).toBe(false);
+
+      const installOnPathErr = yield* Effect.flip(r3.install);
+      expect(installOnPathErr.message).toContain(officialLink);
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+
+      yield* r3.uninstall;
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+
+      // Even when ~/.local/bin is off PATH, R3 install/uninstall never replaces or deletes official T3's symlink.
+      env.PATH = "";
+      const offPathInstalled = yield* r3.install;
+      expect(offPathInstalled.installedPath).toBe(path.join(home, "bin", "t3"));
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+      yield* r3.uninstall;
+      expect(yield* fs.exists(path.join(home, "bin", "t3"))).toBe(false);
+      expect(yield* fs.readLink(officialLink)).toBe(officialLauncher);
+    }),
+  );
+
+  it.effect("manages R3's own t3 symlink cleanly without official T3 claiming or deleting it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const localBin = path.join(home, ".local", "bin");
+      const link = path.join(localBin, "t3");
+      const r3Launcher = path.join(home, ".r3-code", "bin", "t3");
+      const env: NodeJS.ProcessEnv = { PATH: localBin, SHELL: "/bin/zsh" };
+
+      const r3 = yield* commandIn({ home, appFlavor: "r3", env });
+      const installed = yield* r3.install;
+      expect(installed).toMatchObject({
+        supported: true,
+        installedPath: link,
+        onPath: true,
+        launcherPath: r3Launcher,
+      });
+      expect(installed.shadowedBy).toBeUndefined();
+      expect(yield* fs.readLink(link)).toBe(r3Launcher);
+
+      // Official T3 must not clobber or delete R3's symlink either.
+      const official = yield* commandIn({ home, appFlavor: "standard", env });
+      expect(yield* official.state).toMatchObject({
+        installedPath: null,
+        onPath: false,
+        shadowedBy: link,
+      });
+      yield* official.uninstall;
+      expect(yield* fs.readLink(link)).toBe(r3Launcher);
+
+      // R3 removes its own symlink cleanly.
+      expect((yield* r3.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
+
+      // A legacy R3 symlink (pointing to ~/.r3-code/bin/t3 with the old T3 marker) is still owned by R3.
+      yield* fs.writeFileString(r3Launcher, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`, {
+        mode: 0o755,
+      });
+      yield* fs.symlink(r3Launcher, link);
+      expect((yield* r3.state).installedPath).toBe(link);
+      expect((yield* r3.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
     }),
   );
 });
