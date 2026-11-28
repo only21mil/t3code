@@ -358,4 +358,76 @@ describe("DesktopPreReadyPlatform", () => {
       }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
     },
   );
+
+  it.effect.each([
+    { label: "unset env", env: { T3CODE_HOME: "", T3CODE_APP_FLAVOR: "" } },
+    {
+      label: "inherited ~/.t3-nightly",
+      env: { T3CODE_HOME: "/home/alice/.t3-nightly", T3CODE_APP_FLAVOR: "" },
+    },
+    {
+      label: "inherited standard flavor with ~/.t3-nightly",
+      env: { T3CODE_HOME: "/home/alice/.t3-nightly", T3CODE_APP_FLAVOR: "standard" },
+    },
+  ])(
+    "packaged R3 make isolates Linux device-scale reads and writes under ~/.r3-code ($label)",
+    ({ env }) => {
+      vi.stubEnv("VITE_DEV_SERVER_URL", "");
+      vi.stubEnv("T3CODE_HOME", env.T3CODE_HOME);
+      vi.stubEnv("T3CODE_APP_FLAVOR", env.T3CODE_APP_FLAVOR);
+      const packageJsonPath = "/tmp/.mount_T3/resources/app.asar/package.json";
+      const r3ScalePath = "/home/alice/.r3-code/userdata/linux-device-scale-factor";
+      const readPaths: Array<string> = [];
+      const written = new Map<string, string>();
+      const commandLine = new Map<string, string>([["force-device-scale-factor", "1.5"]]);
+      readFileSyncMock.mockImplementation((path: string) => {
+        readPaths.push(path);
+        if (path === packageJsonPath) {
+          return JSON.stringify({ t3codeAppFlavor: "r3" });
+        }
+        const saved = written.get(path);
+        if (saved !== undefined) return saved;
+        throw new Error("ENOENT");
+      });
+      writeFileSyncMock.mockImplementation((path: string, contents: string | Buffer) => {
+        written.set(path, String(contents));
+      });
+      hasSwitchMock.mockImplementation((name: string) => commandLine.has(name));
+      getSwitchValueMock.mockImplementation((name: string) => commandLine.get(name) ?? "");
+      appendSwitchMock.mockImplementation((name: string, value: string) => {
+        commandLine.set(name, value);
+      });
+
+      return Effect.gen(function* () {
+        const result = yield* DesktopPreReadyPlatform.make;
+        assert.equal(result.linux?.appFlavor, "r3");
+        assert.equal(written.get(r3ScalePath), "1.5");
+        assert.equal(
+          readPaths.filter((path) => path === packageJsonPath).length,
+          1,
+          "package.json should be read once per pre-ready make",
+        );
+        assert.isFalse(
+          readPaths.some((path) => path.includes("/.t3/") || path.includes("/.t3-nightly/")),
+        );
+        assert.isFalse(
+          [...written.keys()].some(
+            (path) => path.includes("/.t3/") || path.includes("/.t3-nightly/"),
+          ),
+        );
+
+        commandLine.clear();
+        readPaths.length = 0;
+        yield* DesktopPreReadyPlatform.make;
+        assert.equal(commandLine.get("force-device-scale-factor"), "1.5");
+        assert.isFalse(
+          readPaths.some((path) => path.includes("/.t3/") || path.includes("/.t3-nightly/")),
+        );
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.HomeDirectory, "/home/alice"),
+        Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())),
+      );
+    },
+  );
 });

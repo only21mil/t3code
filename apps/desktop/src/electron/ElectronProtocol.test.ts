@@ -5,15 +5,35 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { beforeEach, vi } from "vite-plus/test";
 
-const { handleMock, netFetchMock, unhandleMock } = vi.hoisted(() => ({
+const {
+  getAppPathMock,
+  handleMock,
+  isPackagedRef,
+  netFetchMock,
+  registerSchemesMock,
+  unhandleMock,
+} = vi.hoisted(() => ({
+  getAppPathMock: vi.fn(() => "/opt/T3 Code/resources/app.asar"),
   handleMock: vi.fn(),
+  isPackagedRef: { value: false },
   netFetchMock: vi.fn(),
+  registerSchemesMock: vi.fn(),
   unhandleMock: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
+  app: {
+    get isPackaged() {
+      return isPackagedRef.value;
+    },
+    getAppPath: getAppPathMock,
+  },
   net: { fetch: netFetchMock },
-  protocol: { handle: handleMock, unhandle: unhandleMock },
+  protocol: {
+    handle: handleMock,
+    registerSchemesAsPrivileged: registerSchemesMock,
+    unhandle: unhandleMock,
+  },
 }));
 
 import * as ElectronProtocol from "./ElectronProtocol.ts";
@@ -22,8 +42,11 @@ const layerProtocol = ElectronProtocol.layer.pipe(Layer.provide(NodeServices.lay
 
 describe("ElectronProtocol", () => {
   beforeEach(() => {
+    getAppPathMock.mockReset().mockReturnValue("/opt/T3 Code/resources/app.asar");
     handleMock.mockReset();
+    isPackagedRef.value = false;
     netFetchMock.mockReset();
+    registerSchemesMock.mockReset();
     unhandleMock.mockReset();
   });
 
@@ -185,5 +208,34 @@ describe("ElectronProtocol", () => {
       assert.equal(response.status, 404);
       assert.equal(netFetchMock.mock.calls.length, 0);
     }).pipe(Effect.provide(layerProtocol)),
+  );
+
+  it.effect(
+    "registers the r3code privileged scheme for packaged R3 even when T3CODE_APP_FLAVOR=standard is inherited",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const appRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "r3-protocol-" });
+        yield* fileSystem.writeFileString(
+          `${appRoot}/package.json`,
+          JSON.stringify({ t3codeAppFlavor: "r3" }),
+        );
+        isPackagedRef.value = true;
+        getAppPathMock.mockReturnValue(appRoot);
+        vi.stubEnv("T3CODE_APP_FLAVOR", "standard");
+
+        yield* Layer.build(ElectronProtocol.layerSchemePrivileges);
+        const registered = registerSchemesMock.mock.calls.at(-1)?.[0] as ReadonlyArray<{
+          readonly scheme: string;
+        }>;
+        assert.deepEqual(
+          registered.map((entry) => entry.scheme),
+          ["r3code"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+        Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())),
+      ),
   );
 });

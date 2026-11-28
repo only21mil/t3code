@@ -104,6 +104,12 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
+  const r3DefaultLauncher = path.join(
+    environment.homeDirectory,
+    ".r3-code",
+    "bin",
+    windows ? "t3.cmd" : "t3",
+  );
   const isOurLink = Effect.fn("DesktopCliCommand.isOurLink")(
     function* (link: string) {
       const target = yield* fs.readLink(link);
@@ -111,10 +117,13 @@ export const make = Effect.gen(function* () {
       const info = yield* fs.stat(link);
       if (info.type !== "File" || Number(info.size) > 16_384) return false;
       const content = yield* fs.readFileString(link);
+      const resolvedTarget = path.resolve(path.dirname(link), target);
       return isOwnedCliLinkContent({
         appFlavor: environment.appFlavor,
         content,
-        leadsHere: target === launcher,
+        leadsHere: resolvedTarget === launcher,
+        resolvedTarget,
+        r3DefaultLauncher,
         standardMarker: DesktopCliShim.MARKER,
       });
     },

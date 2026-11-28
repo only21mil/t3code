@@ -531,11 +531,21 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect((yield* r3.uninstall).installedPath).toBeNull();
       expect(yield* fs.exists(link)).toBe(false);
 
-      // A legacy R3 symlink (pointing to ~/.r3-code/bin/t3 with the old T3 marker) is still owned by R3.
+      // A legacy R3 symlink (pointing to ~/.r3-code/bin/t3 with the old T3 marker) is owned by R3
+      // and must not be claimed, replaced, or removed by official/standard T3.
       yield* fs.writeFileString(r3Launcher, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`, {
         mode: 0o755,
       });
       yield* fs.symlink(r3Launcher, link);
+      expect(yield* official.state).toMatchObject({
+        installedPath: null,
+        onPath: false,
+        shadowedBy: link,
+      });
+      expect((yield* Effect.flip(official.install)).message).toContain(link);
+      yield* official.uninstall;
+      expect(yield* fs.readLink(link)).toBe(r3Launcher);
+
       expect((yield* r3.state).installedPath).toBe(link);
       expect((yield* r3.uninstall).installedPath).toBeNull();
       expect(yield* fs.exists(link)).toBe(false);

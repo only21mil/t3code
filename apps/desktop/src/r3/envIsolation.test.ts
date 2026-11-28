@@ -8,6 +8,7 @@ import {
   isOwnedCliLinkContent,
   R3_CLI_SHIM_MARKER,
   resolveEarlyPackagedR3Env,
+  resolveEffectivePackagedAppFlavor,
   resolvePackagedDesktopFlavorEnvironment,
 } from "./envIsolation.ts";
 
@@ -20,6 +21,41 @@ describe("envIsolation", () => {
     assert.isFalse(isExplicitR3AppFlavor(""));
     assert.isFalse(isExplicitR3AppFlavor("   "));
     assert.isFalse(isExplicitR3AppFlavor("standard"));
+  });
+
+  it("keeps packaged R3 flavor authoritative over inherited T3CODE_APP_FLAVOR=standard", () => {
+    assert.equal(
+      resolveEffectivePackagedAppFlavor({
+        isPackaged: true,
+        embeddedAppFlavor: "r3",
+        configuredAppFlavor: "standard",
+      }),
+      "r3",
+    );
+    assert.equal(
+      resolveEffectivePackagedAppFlavor({
+        isPackaged: true,
+        embeddedAppFlavor: "r3",
+        configuredAppFlavor: "",
+      }),
+      "r3",
+    );
+    assert.equal(
+      resolveEffectivePackagedAppFlavor({
+        isPackaged: false,
+        embeddedAppFlavor: undefined,
+        configuredAppFlavor: "r3",
+      }),
+      "r3",
+    );
+    assert.equal(
+      resolveEffectivePackagedAppFlavor({
+        isPackaged: true,
+        embeddedAppFlavor: undefined,
+        configuredAppFlavor: undefined,
+      }),
+      "standard",
+    );
   });
 
   it("isolates packaged R3 home and port unless T3CODE_APP_FLAVOR explicitly selects R3", () => {
@@ -96,8 +132,12 @@ describe("envIsolation", () => {
     assert.strictEqual(resolveEarlyPackagedR3Env(baseEnv, undefined), baseEnv);
   });
 
-  it("separates R3 and official T3 CLI shim ownership while allowing legacy R3 upgrade", () => {
+  it("separates R3 and official T3 CLI shim ownership while protecting legacy R3 links", () => {
     const standardMarker = "Written by T3 Code: runs the desktop app's bundled t3 CLI.";
+    const r3DefaultLauncher = "/home/alice/.r3-code/bin/t3";
+    const officialLauncher = "/home/alice/.t3/bin/t3";
+    const oldStandardLauncher = "/home/alice/old-t3/bin/t3";
+
     assert.equal(cliShimMarker("r3", standardMarker), R3_CLI_SHIM_MARKER);
     assert.equal(cliShimMarker("standard", standardMarker), standardMarker);
     assert.equal(cliShimMarker(undefined, standardMarker), standardMarker);
@@ -107,35 +147,68 @@ describe("envIsolation", () => {
     assert.isFalse(isManagedCliShimContent("# custom user script", "r3", standardMarker));
     assert.isFalse(isManagedCliShimContent(`# ${R3_CLI_SHIM_MARKER}`, "standard", standardMarker));
 
+    // R3 never owns official T3's symlink.
     assert.isFalse(
       isOwnedCliLinkContent({
         appFlavor: "r3",
         content: `# ${standardMarker}`,
         leadsHere: false,
+        resolvedTarget: officialLauncher,
+        r3DefaultLauncher,
         standardMarker,
       }),
     );
+    // R3 owns its own legacy symlink pointing to ~/.r3-code/bin/t3.
     assert.isTrue(
       isOwnedCliLinkContent({
         appFlavor: "r3",
         content: `# ${standardMarker}`,
         leadsHere: true,
+        resolvedTarget: r3DefaultLauncher,
+        r3DefaultLauncher,
         standardMarker,
       }),
     );
+    // R3 owns any link carrying the R3 marker.
     assert.isTrue(
       isOwnedCliLinkContent({
         appFlavor: "r3",
         content: `# ${R3_CLI_SHIM_MARKER}`,
         leadsHere: false,
+        resolvedTarget: "/home/alice/old-r3/bin/t3",
+        r3DefaultLauncher,
+        standardMarker,
+      }),
+    );
+    // Standard T3 never claims a new R3 link or a legacy R3 link pointing to ~/.r3-code/bin/t3.
+    assert.isFalse(
+      isOwnedCliLinkContent({
+        appFlavor: "standard",
+        content: `# ${R3_CLI_SHIM_MARKER}`,
+        leadsHere: false,
+        resolvedTarget: r3DefaultLauncher,
+        r3DefaultLauncher,
         standardMarker,
       }),
     );
     assert.isFalse(
       isOwnedCliLinkContent({
         appFlavor: "standard",
-        content: `# ${R3_CLI_SHIM_MARKER}`,
+        content: `# ${standardMarker}`,
         leadsHere: false,
+        resolvedTarget: r3DefaultLauncher,
+        r3DefaultLauncher,
+        standardMarker,
+      }),
+    );
+    // Standard T3 still recognizes a previous standard T3 home's symlink.
+    assert.isTrue(
+      isOwnedCliLinkContent({
+        appFlavor: "standard",
+        content: `# ${standardMarker}`,
+        leadsHere: false,
+        resolvedTarget: oldStandardLauncher,
+        r3DefaultLauncher,
         standardMarker,
       }),
     );

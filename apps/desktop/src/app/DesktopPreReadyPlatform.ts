@@ -16,7 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
-import { resolveEarlyPackagedR3Env } from "../r3/envIsolation.ts";
+import { isExplicitR3AppFlavor, resolveEarlyPackagedR3Env } from "../r3/envIsolation.ts";
 import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
@@ -45,29 +45,32 @@ function resolvePackagedR3AppFlavor(): "r3" | undefined {
     const packageJson: unknown = JSON.parse(
       NodeFS.readFileSync(NodePath.posix.join(Electron.app.getAppPath(), "package.json"), "utf8"),
     );
-    return (typeof packageJson === "object" &&
-      packageJson !== null &&
-      "t3codeAppFlavor" in packageJson &&
-      (packageJson as { readonly t3codeAppFlavor?: unknown }).t3codeAppFlavor === "r3") ||
-      (packageJson as { readonly t3codeAppFlavor?: unknown }).t3codeAppFlavor === "bots"
-      ? "r3"
-      : undefined;
+    if (
+      typeof packageJson !== "object" ||
+      packageJson === null ||
+      !("t3codeAppFlavor" in packageJson)
+    ) {
+      return undefined;
+    }
+    const flavor = (packageJson as { readonly t3codeAppFlavor?: unknown }).t3codeAppFlavor;
+    return typeof flavor === "string" && isExplicitR3AppFlavor(flavor) ? "r3" : undefined;
   } catch {
     return undefined;
   }
 }
 
+const resolveEarlyLinuxProcessEnv = (): NodeJS.ProcessEnv =>
+  resolveEarlyPackagedR3Env(process.env, resolvePackagedR3AppFlavor());
+
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
-): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions => {
-  const env = resolveEarlyPackagedR3Env(process.env, resolvePackagedR3AppFlavor());
-  return DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
-    env,
+): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
+  DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
+    env: resolveEarlyLinuxProcessEnv(),
     homeDirectory,
     joinPath: NodePath.posix.join,
     readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
   });
-};
 
 export class DesktopPreReadyElectronOptions extends Context.Service<
   DesktopPreReadyElectronOptions,
@@ -95,12 +98,20 @@ export const make = Effect.gen(function* () {
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
         : null;
+    const earlyLinuxEnv = platform === "linux" ? resolveEarlyLinuxProcessEnv() : null;
     const linux =
-      platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
+      earlyLinuxEnv === null
+        ? null
+        : DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
+            env: earlyLinuxEnv,
+            homeDirectory,
+            joinPath: NodePath.posix.join,
+            readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
+          });
 
-    if (linux !== null) {
+    if (linux !== null && earlyLinuxEnv !== null) {
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
-        env: process.env,
+        env: earlyLinuxEnv,
         homeDirectory,
         joinPath: NodePath.posix.join,
         commandLine: Electron.app.commandLine,

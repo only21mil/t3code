@@ -15,6 +15,8 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import { isExplicitR3AppFlavor, resolveEffectivePackagedAppFlavor } from "../r3/envIsolation.ts";
+
 export const DESKTOP_HOST = "app";
 const DESKTOP_PRODUCTION_SCHEME = "t3code";
 const DESKTOP_DEVELOPMENT_SCHEME = "t3code-dev";
@@ -111,21 +113,28 @@ function withContentSecurityPolicy(response: Response, policy: string): Response
 }
 
 function resolveDesktopProtocolFlavor(): "standard" | "r3" {
-  const configured = process.env.T3CODE_APP_FLAVOR?.trim().toLowerCase();
-  if (configured) return configured === "r3" || configured === "bots" ? "r3" : "standard";
-  if (!Electron.app.isPackaged) return "standard";
-  try {
-    const packageJson: unknown = JSON.parse(
-      NodeFS.readFileSync(`${Electron.app.getAppPath()}/package.json`, "utf8"),
-    );
-    const flavor =
-      typeof packageJson === "object" && packageJson !== null && "t3codeAppFlavor" in packageJson
-        ? packageJson.t3codeAppFlavor
-        : undefined;
-    return flavor === "r3" || flavor === "bots" ? "r3" : "standard";
-  } catch {
-    return "standard";
+  let embeddedAppFlavor: "standard" | "r3" | undefined;
+  if (Electron.app.isPackaged) {
+    try {
+      const packageJson: unknown = JSON.parse(
+        NodeFS.readFileSync(`${Electron.app.getAppPath()}/package.json`, "utf8"),
+      );
+      const flavor =
+        typeof packageJson === "object" && packageJson !== null && "t3codeAppFlavor" in packageJson
+          ? packageJson.t3codeAppFlavor
+          : undefined;
+      if (typeof flavor === "string") {
+        embeddedAppFlavor = isExplicitR3AppFlavor(flavor) ? "r3" : "standard";
+      }
+    } catch {
+      embeddedAppFlavor = undefined;
+    }
   }
+  return resolveEffectivePackagedAppFlavor({
+    isPackaged: Electron.app.isPackaged,
+    embeddedAppFlavor,
+    configuredAppFlavor: process.env.T3CODE_APP_FLAVOR,
+  });
 }
 
 // Must run synchronously before Electron emits ready.

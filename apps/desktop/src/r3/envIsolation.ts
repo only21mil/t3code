@@ -8,6 +8,21 @@ export function isExplicitR3AppFlavor(value: string | null | undefined): boolean
   return value !== null && value !== undefined && normalizeDesktopAppFlavor(value) === "r3";
 }
 
+export function resolveEffectivePackagedAppFlavor(input: {
+  readonly isPackaged: boolean;
+  readonly embeddedAppFlavor: DesktopAppFlavor | undefined;
+  readonly configuredAppFlavor: string | null | undefined;
+}): DesktopAppFlavor {
+  if (input.isPackaged && input.embeddedAppFlavor === "r3") {
+    return "r3";
+  }
+  const trimmed = input.configuredAppFlavor?.trim();
+  if (trimmed && trimmed.length > 0) {
+    return normalizeDesktopAppFlavor(trimmed);
+  }
+  return input.embeddedAppFlavor ?? "standard";
+}
+
 /**
  * A packaged R3 build always keeps its baked R3 identity and ignores inherited T3CODE_HOME /
  * T3CODE_PORT unless the caller explicitly sets T3CODE_APP_FLAVOR=r3 (or bots).
@@ -34,11 +49,12 @@ export function resolvePackagedDesktopFlavorEnvironment(input: {
     };
   }
 
-  const appFlavor = Option.isSome(input.configuredAppFlavor)
-    ? normalizeDesktopAppFlavor(input.configuredAppFlavor.value)
-    : (input.embeddedAppFlavor ?? "standard");
   return {
-    appFlavor,
+    appFlavor: resolveEffectivePackagedAppFlavor({
+      isPackaged: input.isPackaged,
+      embeddedAppFlavor: input.embeddedAppFlavor,
+      configuredAppFlavor: Option.getOrUndefined(input.configuredAppFlavor),
+    }),
     t3Home: input.t3Home,
     configuredBackendPort: input.configuredBackendPort,
   };
@@ -84,12 +100,15 @@ export function isManagedCliShimContent(
 
 /**
  * R3 owns symlinks to R3 shims (plus pre-existing symlinks pointing specifically to this R3
- * launcher before its shim is rewritten), never symlinks to official T3 Code's launcher.
+ * launcher before its shim is rewritten), never symlinks to official T3 Code's launcher. Standard
+ * T3 never claims a legacy R3 symlink pointing to `~/.r3-code/bin/t3`.
  */
 export function isOwnedCliLinkContent(input: {
   readonly appFlavor: DesktopAppFlavor | undefined;
   readonly content: string;
   readonly leadsHere: boolean;
+  readonly resolvedTarget: string;
+  readonly r3DefaultLauncher: string;
   readonly standardMarker: string;
 }): boolean {
   if (input.appFlavor === "r3") {
@@ -98,7 +117,9 @@ export function isOwnedCliLinkContent(input: {
       (input.leadsHere && input.content.includes(input.standardMarker))
     );
   }
-  return input.content.includes(input.standardMarker);
+  return (
+    input.content.includes(input.standardMarker) && input.resolvedTarget !== input.r3DefaultLauncher
+  );
 }
 
 const stripTrailingSeparators = (value: string): string => {
@@ -106,13 +127,23 @@ const stripTrailingSeparators = (value: string): string => {
   return stripped.length > 0 ? stripped : value;
 };
 
-export function renderR3CliShimEnvLines(input: {
-  readonly platform: "posix" | "windows";
-  readonly t3Home: string;
-  readonly officialT3Home?: string | undefined;
-  readonly shellWord: (value: string) => string;
-  readonly cmdText: (value: string) => string;
-}): ReadonlyArray<string> {
+export type RenderR3CliShimEnvLinesInput =
+  | {
+      readonly platform: "posix";
+      readonly t3Home: string;
+      readonly officialT3Home?: string | undefined;
+      readonly shellWord: (value: string) => string;
+    }
+  | {
+      readonly platform: "windows";
+      readonly t3Home: string;
+      readonly officialT3Home?: string | undefined;
+      readonly cmdText: (value: string) => string;
+    };
+
+export function renderR3CliShimEnvLines(
+  input: RenderR3CliShimEnvLinesInput,
+): ReadonlyArray<string> {
   const official =
     input.officialT3Home === undefined
       ? undefined
@@ -121,23 +152,85 @@ export function renderR3CliShimEnvLines(input: {
 
   if (input.platform === "windows") {
     const homeText = input.cmdText(input.t3Home);
-    const officialChecks =
-      normalizedOfficial === undefined
-        ? []
-        : [
-            `if /i "%T3CODE_HOME%"=="${input.cmdText(normalizedOfficial)}" set "T3CODE_HOME=${homeText}"`,
-            `if /i "%T3CODE_HOME%"=="${input.cmdText(normalizedOfficial)}\\" set "T3CODE_HOME=${homeText}"`,
-          ];
+    const officialWin = normalizedOfficial?.replaceAll("/", "\\");
+    // Compare via delayed expansion so `"` or `&` in caller env vars cannot break cmd parsing,
+    // then `endlocal` restores DisableDelayedExpansion before paths or `%*` are expanded.
     return [
-      'if /i "%T3CODE_APP_FLAVOR%"=="r3" goto r3_env',
-      'if /i "%T3CODE_APP_FLAVOR%"=="bots" goto r3_env',
+      ...(officialWin === undefined ? [] : [`set "r3_official=${input.cmdText(officialWin)}"`]),
+      "setlocal EnableDelayedExpansion",
+      'set "r3_flavor=!T3CODE_APP_FLAVOR!"',
+      ":r3_fl_l",
+      "if not defined r3_flavor goto r3_fl_done",
+      'if "!r3_flavor:~0,1!"==" " goto r3_fl_l_step',
+      'if "!r3_flavor:~0,1!"=="\t" goto r3_fl_l_step',
+      "goto r3_fl_r",
+      ":r3_fl_l_step",
+      'set "r3_flavor=!r3_flavor:~1!"',
+      "goto r3_fl_l",
+      ":r3_fl_r",
+      'if "!r3_flavor:~-1!"==" " goto r3_fl_r_step',
+      'if "!r3_flavor:~-1!"=="\t" goto r3_fl_r_step',
+      "goto r3_fl_done",
+      ":r3_fl_r_step",
+      'set "r3_flavor=!r3_flavor:~0,-1!"',
+      "if defined r3_flavor goto r3_fl_r",
+      ":r3_fl_done",
+      'if /i "!r3_flavor!"=="r3" goto r3_check_home',
+      'if /i "!r3_flavor!"=="bots" goto r3_check_home',
+      "endlocal",
       `set "T3CODE_HOME=${homeText}"`,
       'set "T3CODE_PORT="',
       "goto r3_env_done",
-      ":r3_env",
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${homeText}"`,
-      ...officialChecks,
+      ":r3_check_home",
+      'set "r3_home=!T3CODE_HOME!"',
+      ":r3_hm_l",
+      "if not defined r3_home goto r3_use_default_home",
+      'if "!r3_home:~0,1!"==" " goto r3_hm_l_step',
+      'if "!r3_home:~0,1!"=="\t" goto r3_hm_l_step',
+      "goto r3_hm_r",
+      ":r3_hm_l_step",
+      'set "r3_home=!r3_home:~1!"',
+      "goto r3_hm_l",
+      ":r3_hm_r",
+      'if "!r3_home:~-1!"==" " goto r3_hm_r_step',
+      'if "!r3_home:~-1!"=="\t" goto r3_hm_r_step',
+      "goto r3_hm_norm",
+      ":r3_hm_r_step",
+      'set "r3_home=!r3_home:~0,-1!"',
+      "if defined r3_home goto r3_hm_r",
+      "goto r3_use_default_home",
+      ":r3_hm_norm",
+      'set "r3_home=!r3_home:/=\\!"',
+      ":r3_hm_slash",
+      'if "!r3_home:~-1!"=="\\" if not "!r3_home!"=="\\" if not "!r3_home:~1!"==":\\" goto r3_hm_slash_step',
+      "goto r3_hm_cmp",
+      ":r3_hm_slash_step",
+      'set "r3_home=!r3_home:~0,-1!"',
+      "if defined r3_home goto r3_hm_slash",
+      ":r3_hm_cmp",
+      'if /i "!r3_home!"=="~\\.t3" goto r3_use_default_home',
+      ...(officialWin === undefined
+        ? []
+        : ['if /i "!r3_home!"=="!r3_official!" goto r3_use_default_home']),
+      'set "r3_up=!USERPROFILE!"',
+      "if not defined r3_up goto r3_keep_home",
+      'set "r3_up=!r3_up:/=\\!"',
+      ":r3_up_slash",
+      'if "!r3_up:~-1!"=="\\" if not "!r3_up!"=="\\" if not "!r3_up:~1!"==":\\" goto r3_up_slash_step',
+      "goto r3_up_cmp",
+      ":r3_up_slash_step",
+      'set "r3_up=!r3_up:~0,-1!"',
+      "if defined r3_up goto r3_up_slash",
+      ":r3_up_cmp",
+      'if /i "!r3_home!"=="!r3_up!\\.t3" goto r3_use_default_home',
+      ":r3_keep_home",
+      "endlocal",
+      "goto r3_env_done",
+      ":r3_use_default_home",
+      "endlocal",
+      `set "T3CODE_HOME=${homeText}"`,
       ":r3_env_done",
+      ...(officialWin === undefined ? [] : ['set "r3_official="']),
       'set "T3CODE_APP_FLAVOR=r3"',
     ];
   }
@@ -160,7 +253,7 @@ export function renderR3CliShimEnvLines(input: {
     '    while [ "${r3_home%/}" != "$r3_home" ] && [ "$r3_home" != "/" ]; do r3_home="${r3_home%/}"; done',
     '    r3_user_home="${HOME:-}"',
     '    while [ "${r3_user_home%/}" != "$r3_user_home" ] && [ "$r3_user_home" != "/" ]; do r3_user_home="${r3_user_home%/}"; done',
-    `    if [ -z "$r3_home" ]${officialGuard} || { [ -n "$r3_user_home" ] && [ "$r3_home" = "\${r3_user_home%/}/.t3" ]; }; then`, // r3-compat: allow
+    `    if [ -z "$r3_home" ] || [ "$r3_home" = "~/.t3" ]${officialGuard} || { [ -n "$r3_user_home" ] && [ "$r3_home" = "\${r3_user_home%/}/.t3" ]; }; then`, // r3-compat: allow
     '      export T3CODE_HOME="$home"',
     "    else",
     '      export T3CODE_HOME="$r3_home"',

@@ -57,7 +57,6 @@ export const renderCliShim = (input: {
             platform: "windows",
             t3Home: input.t3Home,
             officialT3Home: input.officialT3Home,
-            shellWord,
             cmdText,
           })
         : [`if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`];
@@ -98,7 +97,6 @@ export const renderCliShim = (input: {
           t3Home: input.t3Home,
           officialT3Home: input.officialT3Home,
           shellWord,
-          cmdText,
         })
       : [`home=${shellWord(input.t3Home)}`, 'export T3CODE_HOME="${T3CODE_HOME:-$home}"'];
   const header = [
@@ -203,7 +201,7 @@ export const install = Effect.gen(function* () {
     t3Home: environment.baseDir,
     appFlavor: environment.appFlavor,
     ...(environment.appFlavor === "r3"
-      ? { officialT3Home: path.join(environment.homeDirectory, ".t3") } // r3-compat: allow
+      ? { officialT3Home: path.join(environment.homeDirectory, ".t3") }
       : {}),
   });
 

@@ -305,39 +305,48 @@ describe("renderCliShim", () => {
         expect(explicit.status).toBe(0);
         expect(explicit.stdout.trim()).toBe("flavor=r3 home=/tmp/custom-r3 port=3900");
 
-        const officialHomeWithR3Flavor = run(shimPath, [], {
-          HOME: home,
-          T3CODE_APP_FLAVOR: "r3",
-          T3CODE_HOME: `${NodePath.join(home, ".t3")}/`,
-          T3CODE_PORT: "3900",
-          APPIMAGE_EXTRACT_AND_RUN: "1",
-        });
-        expect(officialHomeWithR3Flavor.status).toBe(0);
-        expect(officialHomeWithR3Flavor.stdout.trim()).toBe(`flavor=r3 home=${r3Home} port=3900`);
+        for (const officialT3Home of [`${NodePath.join(home, ".t3")}/`, "~/.t3", "~/.t3/"]) {
+          const officialHomeWithR3Flavor = run(shimPath, [], {
+            HOME: home,
+            T3CODE_APP_FLAVOR: "r3",
+            T3CODE_HOME: officialT3Home,
+            T3CODE_PORT: "3900",
+            APPIMAGE_EXTRACT_AND_RUN: "1",
+          });
+          expect(officialHomeWithR3Flavor.status).toBe(0);
+          expect(officialHomeWithR3Flavor.stdout.trim()).toBe(`flavor=r3 home=${r3Home} port=3900`);
+        }
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it("writes an isolated Windows R3 launcher without parenthesized if blocks", () => {
+  it("writes an isolated Windows R3 launcher without unsafe %VAR% comparisons or parenthesized blocks", () => {
     const script = renderCliShim({
       target: {
         kind: "windows",
-        executable: "C:\\Program Files (x86)\\R3 Code\\R3 Code.exe",
+        executable: "C:\\Program Files (x86)\\R3 Code\\!CHANNEL!\\R3 Code.exe",
         entry: "C:\\Program Files (x86)\\R3 Code\\resources\\server.asar\\bin.mjs",
       },
       shimPath: "C:\\Users\\José\\.r3-code\\bin\\t3.cmd",
       t3Home: "C:\\Users\\José\\.r3-code",
       appFlavor: "r3",
-      officialT3Home: "C:\\Users\\José\\.t3",
+      officialT3Home: "C:/Users/José/.t3/",
     });
     const lines = script.split("\r\n");
     expect(script).not.toContain(MARKER);
+    expect(script).not.toContain("%T3CODE_APP_FLAVOR%");
+    expect(script).not.toContain("%T3CODE_HOME%");
     expect(lines).toContain("chcp 65001 >nul");
-    expect(lines).toContain('if /i "%T3CODE_APP_FLAVOR%"=="r3" goto r3_env');
+    expect(lines).toContain('set "r3_official=C:\\Users\\José\\.t3"');
+    expect(lines).toContain("setlocal EnableDelayedExpansion");
+    expect(lines).toContain('if /i "!r3_flavor!"=="r3" goto r3_check_home');
+    expect(lines).toContain('set "r3_home=!r3_home:/=\\!"');
+    expect(lines).toContain('if /i "!r3_home!"=="~\\.t3" goto r3_use_default_home');
+    expect(lines).toContain('if /i "!r3_home!"=="!r3_official!" goto r3_use_default_home');
+    expect(lines).toContain('if /i "!r3_home!"=="!r3_up!\\.t3" goto r3_use_default_home');
     expect(lines).toContain('set "T3CODE_HOME=C:\\Users\\José\\.r3-code"');
     expect(lines).toContain('set "T3CODE_PORT="');
-    expect(lines).toContain(
-      'if /i "%T3CODE_HOME%"=="C:\\Users\\José\\.t3" set "T3CODE_HOME=C:\\Users\\José\\.r3-code"',
-    );
+    expect(lines).toContain('set "r3_official="');
     expect(lines).toContain('set "T3CODE_APP_FLAVOR=r3"');
+    expect(lines.indexOf("endlocal")).toBeLessThan(lines.indexOf('set "T3CODE_APP_FLAVOR=r3"'));
   });
 });
