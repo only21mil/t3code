@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { Archive, ArrowRightLeft, MoreHorizontal, Pencil, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -126,6 +127,10 @@ import {
   runBotPlaybookNow,
   unwrapBotCommandResult,
 } from "./BotWorkspaceView.logic";
+
+const EMPTY_MODEL_SELECTION_ATOM = Atom.make<ModelSelection | null>(null).pipe(
+  Atom.withLabel("web-bot-workspace:empty-default-model"),
+);
 
 function queryData<A>(result: { data: unknown }, fallback: A): A {
   return (result.data as A | undefined) ?? fallback;
@@ -230,7 +235,6 @@ function BotWorkspace({
   const environmentId = usePrimaryEnvironmentId();
   const threadShells = useQuietThreadShells();
   const projects = useProjects();
-  const botsDefaultModelSelection = useAtomValue(botsDefaultModelSelectionAtom);
   const browserProfiles = useClientSettings((settings) =>
     resolveBrowserProfiles(settings.browserProfiles),
   );
@@ -280,15 +284,30 @@ function BotWorkspace({
   const previewState = useThreadPreviewState(mainThreadRef);
 
   const inboxQuery = useEnvironmentQuery(botInboxAtom(bot.id));
-  const memoryQuery = useEnvironmentQuery(botMemoryAtom(bot.id));
-  const playbooksQuery = useEnvironmentQuery(botPlaybooksAtom(bot.id));
-  const handoffsQuery = useEnvironmentQuery(botHandoffsAtom(bot.id));
-  const managedThreadsQuery = useEnvironmentQuery(botManagedThreadsAtom(bot.id));
-  const connectedAppsQuery = useEnvironmentQuery(botConnectedAppsCatalogAtom);
+  const threadsTabActive = manageOpen && manageTab === "threads";
+  // Playbooks tab reads memoryFiles for fileSha256ByPath; Browser tab reads playbooks for playbookSlugs.
+  const memoryNeeded = manageOpen && (manageTab === "memory" || manageTab === "playbooks");
+  const playbooksNeeded = manageOpen && (manageTab === "playbooks" || manageTab === "browser");
+  const schedulesNeeded = manageOpen && manageTab === "schedules";
+  const connectedAppsNeeded = (manageOpen && manageTab === "ecosystem") || editorOpen;
+  const botsDefaultModelSelection = useAtomValue(
+    manageOpen && (manageTab === "playbooks" || manageTab === "schedules")
+      ? botsDefaultModelSelectionAtom
+      : EMPTY_MODEL_SELECTION_ATOM,
+  );
+  const memoryQuery = useEnvironmentQuery(memoryNeeded ? botMemoryAtom(bot.id) : null);
+  const playbooksQuery = useEnvironmentQuery(playbooksNeeded ? botPlaybooksAtom(bot.id) : null);
+  const handoffsQuery = useEnvironmentQuery(threadsTabActive ? botHandoffsAtom(bot.id) : null);
+  const managedThreadsQuery = useEnvironmentQuery(
+    threadsTabActive ? botManagedThreadsAtom(bot.id) : null,
+  );
+  const connectedAppsQuery = useEnvironmentQuery(
+    connectedAppsNeeded ? botConnectedAppsCatalogAtom : null,
+  );
   const scheduledTasksQuery = useEnvironmentQuery(
-    environmentId === null
-      ? null
-      : serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+    schedulesNeeded && environmentId !== null
+      ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
+      : null,
   );
   const manageQueries = [
     inboxQuery,
@@ -756,7 +775,7 @@ function BotWorkspace({
             loading={{
               threads: firstLoad(managedThreadsQuery) || firstLoad(handoffsQuery),
               memory: firstLoad(memoryQuery),
-              playbooks: firstLoad(playbooksQuery),
+              playbooks: firstLoad(playbooksQuery) || firstLoad(memoryQuery),
               schedules: firstLoad(scheduledTasksQuery),
               ecosystem: firstLoad(connectedAppsQuery),
             }}
