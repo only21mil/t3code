@@ -270,7 +270,12 @@ import {
   type ThreadHistoryGapSeam,
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
-import { type ThreadWorkGroupScrollPosition } from "./thread-feed-scroll-position";
+import {
+  isFeedRowAboveViewport,
+  resolveLatestReplyStartRowId,
+  type LatestReplyJumpTarget,
+  type ThreadWorkGroupScrollPosition,
+} from "./thread-feed-scroll-position";
 import {
   collapsedWorkLogHeight,
   ThreadDisclosureChevron,
@@ -437,6 +442,7 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  readonly onLatestReplyJumpChange?: (target: LatestReplyJumpTarget | null) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -3202,7 +3208,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const locale = useLocale();
   const m = useMessages();
   const formatMessageTime = useMessageTimeFormatter();
-  const { listRef, onIsAtEndChange, onHeaderMaterialVisibilityChange } = props;
+  const { listRef, onIsAtEndChange, onLatestReplyJumpChange, onHeaderMaterialVisibilityChange } =
+    props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
   const deviceType = useDeviceType();
@@ -3222,6 +3229,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const { themeAppearance } = useAppearancePreferences();
   const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const headerMaterialVisibleRef = useRef(false);
+  const lastLatestReplyJumpRef = useRef<LatestReplyJumpTarget | null>(null);
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const { appearance } = useAppearancePreferences();
   const workRowSizing = deriveThreadWorkLogSizing({
@@ -3885,43 +3893,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const reportMetrics = (ready: boolean) => {
-    const state = listRef.current?.getState();
-    if (!state) return;
-    if (
-      settling &&
-      ready &&
-      (state.distanceFromEnd <= 2 || !state.isFollowingEnd || props.jumpToMessageId)
-    ) {
-      setLandedListKey(feedThreadKey);
-    }
-    // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
-    // user leaving the end; only a scroll away stops end following.
-    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
-  };
-  const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
-  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    reportHeaderMaterialVisibility(
-      event.nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
-    );
-    handleMetricsChange();
-  };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
-  useLayoutEffect(() => {
-    const state = listRef.current?.getState();
-    if (!state) return;
-    handleMetricsChange();
-    const stops = [
-      state.listen("isAtEnd", handleMetricsChange),
-      state.listen("isFollowingEnd", handleMetricsChange),
-      state.listen("totalSize", handleMetricsChange),
-      state.listen("footerSize", handleMetricsChange),
-      state.listen("headerSize", handleMetricsChange),
-    ];
-    return () => {
-      for (const stop of stops) stop();
-    };
-  }, [listRef, handleMetricsChange]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the landing fallback timer when the feed unmounts
   useEffect(
     () => () => {
@@ -3987,6 +3958,75 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
+  const latestReplyStartRowId = resolveLatestReplyStartRowId(groupedFeed);
+  const reportMetrics = (ready: boolean) => {
+    const list = listRef.current;
+    const state = list?.getState();
+    if (!list || !state) return;
+    if (
+      settling &&
+      ready &&
+      (state.distanceFromEnd <= 2 || !state.isFollowingEnd || props.jumpToMessageId)
+    ) {
+      setLandedListKey(feedThreadKey);
+    }
+    // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
+    // user leaving the end; only a scroll away stops end following.
+    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
+
+    const anchor =
+      !settling && latestReplyStartRowId !== null
+        ? list.anchorVisibleContent({ key: latestReplyStartRowId, hold: false })
+        : undefined;
+    const anchorOffset = anchor ? anchor.offset : undefined;
+    const nextJump: LatestReplyJumpTarget | null =
+      latestReplyStartRowId !== null &&
+      isFeedRowAboveViewport({ anchorOffset, topInset: anchorTopInset })
+        ? {
+            rowId: latestReplyStartRowId,
+            viewOffset: usesNativeAutomaticInsets ? 12 : topContentInset + 12,
+          }
+        : null;
+    const prevJump = lastLatestReplyJumpRef.current;
+    const sameJump =
+      prevJump === null
+        ? nextJump === null
+        : nextJump !== null &&
+          prevJump.rowId === nextJump.rowId &&
+          prevJump.viewOffset === nextJump.viewOffset;
+    if (!sameJump) {
+      lastLatestReplyJumpRef.current = nextJump;
+      onLatestReplyJumpChange?.(nextJump);
+    }
+  };
+  const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    reportHeaderMaterialVisibility(
+      event.nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
+    );
+    handleMetricsChange();
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's scroll and latest-reply position state to report it to the parent
+  useLayoutEffect(() => {
+    const state = listRef.current?.getState();
+    if (!state) return;
+    handleMetricsChange();
+    const stops = [
+      state.listen("isAtEnd", handleMetricsChange),
+      state.listen("isFollowingEnd", handleMetricsChange),
+      state.listen("totalSize", handleMetricsChange),
+      state.listen("footerSize", handleMetricsChange),
+      state.listen("headerSize", handleMetricsChange),
+      state.listen("readyToRender", handleMetricsChange),
+      state.listen("lastPositionUpdate", handleMetricsChange),
+      ...(latestReplyStartRowId
+        ? [state.listenToPosition(latestReplyStartRowId, handleMetricsChange)]
+        : []),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [listRef, handleMetricsChange, latestReplyStartRowId]);
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
     row.type === "guest-pending" || row.type === "pending-fold"
       ? undefined
@@ -4165,6 +4205,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const handleItemSizeChanged = () => {
+    handleMetricsChange();
     if (disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
     }

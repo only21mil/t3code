@@ -230,7 +230,10 @@ import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
-import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
+import {
+  resolveThreadFeedSubmissionAnchor,
+  type LatestReplyJumpTarget,
+} from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
@@ -580,6 +583,7 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  const [latestReplyJump, setLatestReplyJump] = useState<LatestReplyJumpTarget | null>(null);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1501,7 +1505,22 @@ function ThreadDetailBody(
     });
   };
 
+  const handleJumpToLatestReply = () => {
+    if (latestReplyJump === null) return;
+    void Haptics.selectionAsync();
+    void listRef.current
+      ?.scrollToKey({
+        key: latestReplyJump.rowId,
+        viewPosition: 0,
+        viewOffset: latestReplyJump.viewOffset,
+        animated: !reduceMotion,
+      })
+      .catch(() => {});
+  };
+
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
+  const showJumpToLatestReplyButton =
+    !props.draftMode && contentPresentationKind === "ready" && latestReplyJump !== null;
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
 
@@ -1633,6 +1652,7 @@ function ThreadDetailBody(
                   usesAutomaticContentInsets={props.usesAutomaticContentInsets}
                   onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                   onIsAtEndChange={setIsAtEnd}
+                  onLatestReplyJumpChange={setLatestReplyJump}
                   skills={selectedProviderSkills}
                   onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                   onUseArtifactTemplate={handleUseArtifactTemplate}
@@ -1737,6 +1757,8 @@ function ThreadDetailBody(
                     }
                     showScrollToEnd={showScrollToEndButton}
                     onScrollToEnd={handleScrollToEnd}
+                    showJumpToLatestReply={showJumpToLatestReplyButton}
+                    onJumpToLatestReply={handleJumpToLatestReply}
                     agents={agentsSegment}
                     onOpenAgents={() => {
                       Keyboard.dismiss();

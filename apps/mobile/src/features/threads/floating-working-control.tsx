@@ -67,6 +67,8 @@ export function FloatingWorkingControl(props: {
   readonly browserPreview: { readonly count: number; readonly onPress: () => void } | null;
   readonly showScrollToEnd: boolean;
   readonly onScrollToEnd: () => void;
+  readonly showJumpToLatestReply?: boolean;
+  readonly onJumpToLatestReply?: () => void;
   readonly agents: SubagentPillSegment | null;
   readonly onOpenAgents: () => void;
   readonly queuedCount: number;
@@ -95,8 +97,17 @@ export function FloatingWorkingControl(props: {
   const [previewWidth, setPreviewWidth] = useState(0);
   const agents = props.agents;
   const hasAgents = agents !== null;
-  // Only reserve the scroll button's slot while it is visible.
-  const reservedWidth = props.showScrollToEnd ? CONTROL_HEIGHT + 32 : 16;
+  const showJumpToLatestReply = Boolean(props.showJumpToLatestReply && props.onJumpToLatestReply);
+  const visibleScrollButtonCount =
+    (props.showScrollToEnd ? 1 : 0) + (showJumpToLatestReply ? 1 : 0);
+  const hasScrollButtons = visibleScrollButtonCount > 0;
+  // Only reserve the scroll button slot(s) while visible.
+  const reservedWidth =
+    visibleScrollButtonCount === 2
+      ? CONTROL_HEIGHT * 2 + 44
+      : visibleScrollButtonCount === 1
+        ? CONTROL_HEIGHT + 32
+        : 16;
   const availableLabelWidth = Math.max(
     0,
     Math.min(overlayWidth, windowWidth) -
@@ -110,12 +121,12 @@ export function FloatingWorkingControl(props: {
     0,
     availableLabelWidth - (extensionStatus === null ? 0 : extensionWidth),
   );
-  const separationProgress = useSharedValue(props.showScrollToEnd ? 1 : 0);
+  const separationProgress = useSharedValue(hasScrollButtons ? 1 : 0);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated separation value when scroll-to-end visibility changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated separation value when scroll button visibility changes
   useEffect(() => {
-    separationProgress.set(withTiming(props.showScrollToEnd ? 1 : 0, CONTROL_TIMING));
-  }, [props.showScrollToEnd, separationProgress]);
+    separationProgress.set(withTiming(hasScrollButtons ? 1 : 0, CONTROL_TIMING));
+  }, [hasScrollButtons, separationProgress]);
 
   const lift = props.lift;
   const liftStyle = useAnimatedStyle(() => ({
@@ -156,9 +167,9 @@ export function FloatingWorkingControl(props: {
     width: capsuleWidth.value ?? 0,
   }));
 
-  // Pressing "Scroll to end" hides it, so it must act on release, not press-in: React Native's
+  // Pressing a scroll jump button hides it, so it must act on release, not press-in: React Native's
   // responder stays on a view removed mid-touch, and the next tap (often Send) is lost.
-  if (!hasCapsule && !props.showScrollToEnd) {
+  if (!hasCapsule && !hasScrollButtons) {
     return null;
   }
 
@@ -335,23 +346,45 @@ export function FloatingWorkingControl(props: {
             {capsuleContent}
           </AnimatedGlassView>
 
-          <AnimatedGlassView
-            colorScheme={props.colorScheme}
-            glassEffectStyle={{ style: props.showScrollToEnd ? "regular" : "none", animate: true }}
-            isInteractive
-            pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-            accessibilityElementsHidden={!props.showScrollToEnd}
-            importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-            className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
-            style={arrowTransformStyle}
-          >
-            <Animated.View style={arrowContentStyle}>
-              <ScrollToEndButton disabled={!props.showScrollToEnd} onPress={props.onScrollToEnd} />
-            </Animated.View>
-          </AnimatedGlassView>
+          {showJumpToLatestReply && props.onJumpToLatestReply ? (
+            <AnimatedGlassView
+              colorScheme={props.colorScheme}
+              glassEffectStyle="regular"
+              isInteractive
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+              style={arrowTransformStyle}
+            >
+              <Animated.View style={arrowContentStyle}>
+                <JumpToLatestReplyButton onPress={props.onJumpToLatestReply} />
+              </Animated.View>
+            </AnimatedGlassView>
+          ) : null}
+
+          {props.showScrollToEnd || !showJumpToLatestReply ? (
+            <AnimatedGlassView
+              colorScheme={props.colorScheme}
+              glassEffectStyle={{
+                style: props.showScrollToEnd ? "regular" : "none",
+                animate: true,
+              }}
+              isInteractive
+              pointerEvents={props.showScrollToEnd ? "auto" : "none"}
+              accessibilityElementsHidden={!props.showScrollToEnd}
+              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+              style={arrowTransformStyle}
+            >
+              <Animated.View style={arrowContentStyle}>
+                <ScrollToEndButton
+                  disabled={!props.showScrollToEnd}
+                  onPress={props.onScrollToEnd}
+                />
+              </Animated.View>
+            </AnimatedGlassView>
+          ) : null}
         </UniwindGlassContainer>
       ) : hasCapsule ? (
-        <View pointerEvents="box-none" className="flex-row items-center gap-4">
+        <View pointerEvents="box-none" className="flex-row items-center gap-3">
           <Animated.View
             pointerEvents={capsuleInteractive ? "box-none" : "none"}
             className="h-11 items-center justify-center overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10"
@@ -360,37 +393,80 @@ export function FloatingWorkingControl(props: {
             {capsuleContent}
           </Animated.View>
 
-          <Animated.View
-            pointerEvents={props.showScrollToEnd ? "auto" : "none"}
-            accessibilityElementsHidden={!props.showScrollToEnd}
-            importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
-            style={[arrowTransformStyle, arrowContentStyle]}
-          >
+          {showJumpToLatestReply && props.onJumpToLatestReply ? (
+            <Animated.View style={[arrowTransformStyle, arrowContentStyle]}>
+              <ControlPill
+                accessibilityLabel={gt`Jump to latest reply`}
+                className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
+                icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
+                onPress={props.onJumpToLatestReply}
+              />
+            </Animated.View>
+          ) : null}
+
+          {props.showScrollToEnd || !showJumpToLatestReply ? (
+            <Animated.View
+              pointerEvents={props.showScrollToEnd ? "auto" : "none"}
+              accessibilityElementsHidden={!props.showScrollToEnd}
+              importantForAccessibility={props.showScrollToEnd ? "auto" : "no-hide-descendants"}
+              style={[arrowTransformStyle, arrowContentStyle]}
+            >
+              <ControlPill
+                accessibilityLabel={gt`Scroll to end`}
+                className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
+                disabled={!props.showScrollToEnd}
+                icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
+                onPress={props.onScrollToEnd}
+              />
+            </Animated.View>
+          ) : null}
+        </View>
+      ) : NATIVE_LIQUID_GLASS_SUPPORTED ? (
+        <UniwindGlassContainer
+          spacing={GLASS_MERGE_SPACING}
+          pointerEvents="box-none"
+          className="flex-row items-center gap-3"
+        >
+          {showJumpToLatestReply && props.onJumpToLatestReply ? (
+            <UniwindGlassView
+              colorScheme={props.colorScheme}
+              glassEffectStyle="regular"
+              isInteractive
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+            >
+              <JumpToLatestReplyButton onPress={props.onJumpToLatestReply} />
+            </UniwindGlassView>
+          ) : null}
+          {props.showScrollToEnd ? (
+            <UniwindGlassView
+              colorScheme={props.colorScheme}
+              glassEffectStyle="regular"
+              isInteractive
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+            >
+              <ScrollToEndButton onPress={props.onScrollToEnd} />
+            </UniwindGlassView>
+          ) : null}
+        </UniwindGlassContainer>
+      ) : (
+        <View pointerEvents="box-none" className="flex-row items-center gap-3">
+          {showJumpToLatestReply && props.onJumpToLatestReply ? (
+            <ControlPill
+              accessibilityLabel={gt`Jump to latest reply`}
+              className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
+              icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
+              onPress={props.onJumpToLatestReply}
+            />
+          ) : null}
+          {props.showScrollToEnd ? (
             <ControlPill
               accessibilityLabel={gt`Scroll to end`}
               className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
-              disabled={!props.showScrollToEnd}
               icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
               onPress={props.onScrollToEnd}
             />
-          </Animated.View>
+          ) : null}
         </View>
-      ) : NATIVE_LIQUID_GLASS_SUPPORTED ? (
-        <UniwindGlassView
-          colorScheme={props.colorScheme}
-          glassEffectStyle="regular"
-          isInteractive
-          className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
-        >
-          <ScrollToEndButton onPress={props.onScrollToEnd} />
-        </UniwindGlassView>
-      ) : (
-        <ControlPill
-          accessibilityLabel={gt`Scroll to end`}
-          className="h-11 w-11 border border-border bg-glass-fallback shadow-md shadow-black/10"
-          icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
-          onPress={props.onScrollToEnd}
-        />
       )}
     </Animated.View>
   );
@@ -557,6 +633,22 @@ function StatusLabelRow(props: {
         </View>
       )}
     </Animated.View>
+  );
+}
+
+function JumpToLatestReplyButton(props: {
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <ControlPill
+      accessibilityLabel={gt`Jump to latest reply`}
+      className="h-11 w-11 bg-transparent"
+      disabled={props.disabled}
+      icon={{ ios: "chevron.up", android: "keyboard_arrow_up" }}
+      onPress={props.onPress}
+    />
   );
 }
 
