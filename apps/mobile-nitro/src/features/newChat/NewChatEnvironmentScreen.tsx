@@ -1,13 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
 import { type NewChatDraft, newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
+import { projectEnvironment } from "../../state/projects.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -15,6 +23,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { alert } from "../../ui/uikit.ts";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../home/ThreadListRow.tsx";
 import {
   ConnectionDiagnosisDetails,
@@ -145,8 +154,53 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation();
-  const { targets, allProjects, environmentId, project } = useNewChatContext(props.draft);
-  const select = (chosen: EnvironmentId) => {
+  const { targets, allProjects, environmentId, project, isScratchDraft } = useNewChatContext(
+    props.draft,
+  );
+  const pendingSwitch = useRef<{
+    readonly target: EnvironmentId;
+    readonly draft: NewChatDraft;
+  } | null>(null);
+  useEffect(
+    () => () => {
+      pendingSwitch.current = null;
+    },
+    [],
+  );
+  const select = async (chosen: EnvironmentId) => {
+    if (chosen !== environmentId && isScratchDraft) {
+      if (pendingSwitch.current?.target === chosen && pendingSwitch.current.draft === props.draft) {
+        return;
+      }
+      const request = (pendingSwitch.current = { target: chosen, draft: props.draft });
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        projectEnvironment.openScratch,
+        { environmentId: chosen, input: {} },
+        { reportFailure: false },
+      );
+      if (pendingSwitch.current !== request) return;
+      pendingSwitch.current = null;
+      if (appAtomRegistry.get(newChatDraftAtom) !== props.draft) return;
+      if (result._tag === "Success") {
+        updateNewChat({
+          environmentId: result.value.environmentId,
+          projectId: result.value.id,
+          workspaceMode: "local",
+          baseBranch: null,
+          repositories: null,
+        });
+        navigation.goBack();
+      } else if (!isAtomCommandInterrupted(result)) {
+        alert(
+          mNow(msg("Could not switch machine")),
+          errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
+            mNow(msg("The folder for threads without a project could not be created.")),
+        );
+      }
+      return;
+    }
+    pendingSwitch.current = null;
     if (chosen !== environmentId) {
       // The same project on the other machine, matched by title as apps/mobile falls back to.
       const match = allProjects.find(
@@ -171,7 +225,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         title={target.label}
         pinned={target.pinned}
         selected={target.environmentId === environmentId}
-        onPress={() => select(target.environmentId)}
+        onPress={() => void select(target.environmentId)}
       />
     ));
   return (
