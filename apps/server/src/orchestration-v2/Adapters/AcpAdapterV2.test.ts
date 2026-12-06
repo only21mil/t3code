@@ -2622,6 +2622,170 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not hold an unsolicited cancelled turn open for deferred background work", () =>
+    Effect.gen(function* () {
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      let promptCallbackDone = yield* Deferred.make<void>();
+      let deferredBackgroundHoldHit = false;
+      let deferredFinalizeScheduled = false;
+      let promptOrdinal = 0;
+      const instanceId = ProviderInstanceId.make("acp-cancelled-deferred-bg");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          deferFinalizeForBackgroundWork: true,
+          replyEndsWithUsageUpdate: true,
+          toolOutlivesPrompt: (toolCall) =>
+            toolCall.kind === "execute" || toolCall.title === "Run schedule",
+          postSettleCommandHold: {
+            timeout: "30 minutes",
+            isCommand: (toolCall) => toolCall.kind === "execute",
+          },
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (next) =>
+                Effect.sync(() => {
+                  sessionUpdate = next;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+              prompt: () =>
+                Effect.gen(function* () {
+                  assert.isDefined(sessionUpdate);
+                  promptOrdinal += 1;
+                  yield* sessionUpdate!({
+                    sessionId: "mock-session-1",
+                    update:
+                      promptOrdinal === 1
+                        ? {
+                            sessionUpdate: "tool_call",
+                            toolCallId: "bg-schedule-1",
+                            title: "Run schedule",
+                            kind: "other",
+                            status: "in_progress",
+                          }
+                        : {
+                            sessionUpdate: "tool_call",
+                            toolCallId: "bg-exec-2",
+                            title: "sleep 300",
+                            kind: "execute",
+                            status: "in_progress",
+                          },
+                  });
+                  if (promptOrdinal === 2) {
+                    yield* sessionUpdate!({
+                      sessionId: "mock-session-1",
+                      update: {
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: "Started background command." },
+                      },
+                    });
+                  }
+                  return { stopReason: "cancelled" as const };
+                }),
+            }),
+          }),
+        },
+        testHooks: {
+          afterPromptCallback: () =>
+            Deferred.succeed(promptCallbackDone, undefined).pipe(Effect.asVoid),
+          afterPromptSettledWithBackgroundWork: () =>
+            Effect.sync(() => {
+              deferredBackgroundHoldHit = true;
+            }),
+          onDeferredFinalizeScheduled: () =>
+            Effect.sync(() => {
+              deferredFinalizeScheduled = true;
+            }),
+        },
+      });
+      const threadId = ThreadId.make("thread-acp-cancelled-deferred-bg");
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("session-acp-cancelled-deferred-bg"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const takeThroughTerminal = Effect.gen(function* () {
+        const collected: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        while (true) {
+          const event = yield* Queue.take(events);
+          collected.push(event);
+          if (event.type === "turn.terminal") return collected;
+        }
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const startCancelledTurn = (ordinal: number) =>
+        Effect.gen(function* () {
+          promptCallbackDone = yield* Deferred.make<void>();
+          yield* runtime.startTurn(
+            makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
+          );
+          yield* Deferred.await(promptCallbackDone);
+          assert.isFalse(deferredBackgroundHoldHit);
+        });
+
+      yield* startCancelledTurn(1);
+      assert.isFalse(deferredFinalizeScheduled);
+      yield* TestClock.adjust("3 seconds");
+      const turn1Events = yield* takeThroughTerminal;
+      const turn1Terminal = turn1Events.at(-1);
+      assert.equal(
+        turn1Terminal?.type === "turn.terminal" ? turn1Terminal.status : undefined,
+        "cancelled",
+      );
+      const turn1ToolStatuses = turn1Events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "bg-schedule-1"
+          ? [event.turnItem.status]
+          : [],
+      );
+      assert.deepEqual(
+        [turn1ToolStatuses[0], turn1ToolStatuses.at(-1)],
+        ["running", "interrupted"],
+      );
+
+      yield* startCancelledTurn(2);
+      yield* TestClock.adjust("1 second");
+      yield* sessionUpdate!({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-exec-2",
+          status: "completed",
+        },
+      });
+      assert.isFalse(deferredFinalizeScheduled);
+      yield* TestClock.adjust("2 seconds");
+      const turn2Terminal = (yield* takeThroughTerminal).at(-1);
+      assert.equal(
+        turn2Terminal?.type === "turn.terminal" ? turn2Terminal.status : undefined,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live(
     "reinjects ACP instructions after successful native compact, but not failed compact",
     () =>
