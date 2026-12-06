@@ -18,7 +18,7 @@ import {
 import { preferencesAtom, preferencesLoadedAtom } from "../state/preferences.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { serverEnvironment } from "../state/server.ts";
-import { themeFor } from "../ui/theme.ts";
+import { useThemeFor } from "../ui/theme.ts";
 import { republishAppShortcuts } from "../features/shortcuts/appShortcutsRuntime.ts";
 import { republishAgentActivityWidget } from "./agentActivityWidget.ts";
 import {
@@ -121,6 +121,8 @@ export function WidgetSyncCoordinator() {
   const resolve = useMessages();
   const locale = useLocale();
   const snapshot = useAtomValue(snapshotAtom(locale, resolve));
+  const light = useThemeFor(preferences.lightThemeId, "light").variables;
+  const dark = useThemeFor(preferences.darkThemeId, "dark").variables;
   const hasPublishedOnceRef = useRef(false);
 
   // Periodic background quota refresher (only after thread shells settle).
@@ -134,8 +136,6 @@ export function WidgetSyncCoordinator() {
     const timer = setTimeout(() => {
       hasPublishedOnceRef.current = true;
       try {
-        const light = themeFor(preferences.lightThemeId, "light").variables;
-        const dark = themeFor(preferences.darkThemeId, "dark").variables;
         const payload = {
           ...snapshot,
           theme: createWidgetTheme(preferences.theme, { light, dark }),
@@ -147,14 +147,7 @@ export function WidgetSyncCoordinator() {
       }
     }, delay);
     return () => clearTimeout(timer);
-  }, [
-    catalog.isReady,
-    preferencesLoaded,
-    snapshot,
-    preferences.theme,
-    preferences.lightThemeId,
-    preferences.darkThemeId,
-  ]);
+  }, [catalog.isReady, preferencesLoaded, snapshot, preferences.theme, light, dark]);
 
   useEffect(() => {
     republishAgentActivityWidget(resolve);

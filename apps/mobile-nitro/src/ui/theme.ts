@@ -14,9 +14,11 @@ import { useSyncExternalStore } from "react";
 import { Platform } from "nitro-ui-core";
 import { Appearance } from "nitro-ui-renderer";
 
+import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { preferencesAtom } from "../state/preferences.ts";
 import type { ThemeId } from "../state/preferences.logic.ts";
 import {
+  isSystemColorsAvailable,
   materialYouPaletteToMobileThemeVariables,
   readSystemColorPalettes,
 } from "./materialYou.ts";
@@ -161,7 +163,7 @@ function buildTheme(themeId: ThemeId, appearance: MobileThemeAppearance) {
     themeId === "material-you" ? DEFAULT_MOBILE_THEME_ID : themeId,
     appearance,
   );
-  const systemPalettes = themeId === "material-you" ? readSystemColorPalettes() : null;
+  const systemPalettes = themeId === "material-you" ? cachedSystemColorPalettes() : null;
   const resolved =
     themeId === "material-you" && systemPalettes !== null
       ? materialYouPaletteToMobileThemeVariables(
@@ -252,6 +254,23 @@ function buildTheme(themeId: ThemeId, appearance: MobileThemeAppearance) {
 export type Theme = ReturnType<typeof buildTheme>;
 
 const cache = new Map<string, Theme>();
+let palettesCache: ReturnType<typeof readSystemColorPalettes> = null;
+let palettesKey: string | null = null;
+let paletteRevision = 0;
+function syncPalettes(notify = true) {
+  const palettes = readSystemColorPalettes();
+  const key = palettes && JSON.stringify(palettes);
+  if (!key || key === palettesKey) return palettesCache;
+  const changed = cache.delete("material-you:light") || palettesKey !== null;
+  palettesCache = palettes;
+  palettesKey = key;
+  if ((cache.delete("material-you:dark") || changed) && notify) {
+    paletteRevision += 1;
+    for (const notifyListener of appearanceListeners) notifyListener();
+  }
+  return palettes;
+}
+export const cachedSystemColorPalettes = () => palettesCache ?? syncPalettes(false);
 
 export function themeFor(themeId: ThemeId, appearance: MobileThemeAppearance): Theme {
   const key = `${themeId}:${appearance}`;
@@ -268,9 +287,10 @@ let observedAppearance: ReturnType<typeof Appearance.getColorScheme> | undefined
 let nativeAppearanceSubscription:
   | ReturnType<typeof Appearance.addOnColorSchemeChangedListener>
   | undefined;
+let appStateUnsubscribe: (() => void) | undefined;
+let pendingRefreshFrame: number | undefined;
 
 function subscribeAppearance(listener: () => void): () => void {
-  appearanceListeners.add(listener);
   if (nativeAppearanceSubscription === undefined) {
     nativeAppearanceSubscription = Appearance.addOnColorSchemeChangedListener(() => {
       const appearance = Appearance.getColorScheme();
@@ -278,19 +298,49 @@ function subscribeAppearance(listener: () => void): () => void {
       observedAppearance = appearance;
       for (const notify of appearanceListeners) notify();
     });
-    observedAppearance = Appearance.getColorScheme();
+    try {
+      observedAppearance = Appearance.getColorScheme();
+      if (isSystemColorsAvailable()) {
+        syncPalettes();
+        // Defer to rAF: Android fires onActivityStarted before NitroActivity re-attaches AndroidHost.
+        appStateUnsubscribe = onAppStateChange((state) => {
+          if (state !== "active") return;
+          if (typeof requestAnimationFrame !== "function") return syncPalettes();
+          pendingRefreshFrame ??= requestAnimationFrame(() => {
+            pendingRefreshFrame = undefined;
+            if (appearanceListeners.size > 0) syncPalettes();
+          });
+        });
+      }
+    } catch (error) {
+      nativeAppearanceSubscription.remove();
+      nativeAppearanceSubscription = undefined;
+      observedAppearance = undefined;
+      throw error;
+    }
   }
+  appearanceListeners.add(listener);
   return () => {
     appearanceListeners.delete(listener);
     if (appearanceListeners.size !== 0) return;
     nativeAppearanceSubscription?.remove();
     nativeAppearanceSubscription = undefined;
+    appStateUnsubscribe?.();
+    if (pendingRefreshFrame !== undefined) globalThis.cancelAnimationFrame?.(pendingRefreshFrame);
+    appStateUnsubscribe = pendingRefreshFrame = undefined;
     observedAppearance = undefined;
   };
 }
 
 function getAppearance() {
   return observedAppearance ?? Appearance.getColorScheme();
+}
+
+const getRevision = () => paletteRevision;
+// Pass revision so React Compiler invalidates its memo cache on Material You palette refreshes.
+const themeAt = (id: ThemeId, a: MobileThemeAppearance, _rev: number) => themeFor(id, a);
+export function useThemeFor(themeId: ThemeId, appearance: MobileThemeAppearance): Theme {
+  return themeAt(themeId, appearance, useSyncExternalStore(subscribeAppearance, getRevision));
 }
 
 /** The chosen color theme for the current appearance, like apps/mobile's per-appearance themes. */
@@ -300,7 +350,7 @@ export function useTheme(): Theme {
   const themeId = useAtomValue(preferencesAtom, (preferences) =>
     appearance === "dark" ? preferences.darkThemeId : preferences.lightThemeId,
   );
-  return themeFor(themeId, appearance);
+  return useThemeFor(themeId, appearance);
 }
 
 // apps/mobile's project monogram colors: Tailwind 500, on a 15% tint of itself.
