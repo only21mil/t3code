@@ -504,6 +504,16 @@ describe("chunked Markdown footnotes", () => {
       "| a | b |\n| --- | --- |\n| $$$ x|y$$$ | [^1] |",
       [],
     ],
+    ["double-dollar math starting a line", "$$E = mc^2$$ was published in 1905.[^1]", ["1"]],
+    ["double-dollar math after an open code span", "a `open\n$$x$$ [^1] `", ["1"]],
+    ["escaped double dollars in display math", "$$ a \\$$ b[^2]\n\nc $$\n\nSee[^1].", ["1"]],
+    ["one-line display math", "$$ x[^2]$$\n\nSee[^1].", ["1"]],
+    ["double-dollar math after a footnote definition", "[^9]: def\n$$x$$ y[^1]", ["1"]],
+    [
+      "table header starting with double-dollar math",
+      "$$x$$ `open | b\n--- | ---\n[^1] | `",
+      ["1"],
+    ],
   ])("matches inline math footnote boundaries: %s", (_name, body, refs) => {
     const filler = "filler paragraph text.\n\n".repeat(10);
     const text = `${filler}${body}\n\n${filler}[^1]: note\n[^2]: hidden\n`;
