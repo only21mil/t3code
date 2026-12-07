@@ -183,14 +183,17 @@ export function collectComposerInlineTokens(
     });
   }
 
+  const sameToken = (token: ComposerInlineToken) => (match: ComposerInlineToken) =>
+    match.type === token.type && match.start === token.start && match.end === token.end;
+  let spaced: ReadonlyArray<ComposerInlineToken> | undefined;
   for (const token of options.preserveTrailingFrom ?? []) {
     if (
-      token.end === text.length &&
+      TRAILING_TOKEN_DELIMITER_REGEX.test(text.slice(token.end)) &&
       text.slice(token.start, token.end) === token.source &&
-      !matches.some(
-        (match) =>
-          match.type === token.type && match.start === token.start && match.end === token.end,
-      )
+      !matches.some(sameToken(token)) &&
+      // Only punctuation may follow, and only where one space would confirm this same chip.
+      (token.end === text.length ||
+        (spaced ??= collectComposerInlineTokens(`${text} `)).some(sameToken(token)))
     ) {
       matches.push(token);
     }

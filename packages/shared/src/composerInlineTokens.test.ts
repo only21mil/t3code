@@ -73,6 +73,33 @@ describe("collectComposerInlineTokens", () => {
     ]);
   });
 
+  it.each([
+    ["Review [package.json](package.json). ", "Review [package.json](package.json)."],
+    ["Check **[a.md](a.md)** ", "Check **[a.md](a.md)**"],
+    ["Check ~~[a.md](a.md)~~ ", "Check ~~[a.md](a.md)~~"],
+    ["look at @AGENTS.md ", "look at @AGENTS.md?"],
+  ])("keeps confirmed %j while only punctuation follows it", (confirmedText, editedText) => {
+    const confirmed = collectComposerInlineTokens(confirmedText);
+
+    expect(confirmed).toHaveLength(1);
+    expect(collectComposerInlineTokens(editedText, { preserveTrailingFrom: confirmed })).toEqual(
+      confirmed,
+    );
+  });
+
+  it.each([
+    ["use $ui ", "use $ui."],
+    ["look at @a.md ", "look at @a.md*"],
+    ["Review [a.md](a.md) ", "Review [a.md](a.md).x"],
+  ])("drops confirmed %j once the edit would not chip it", (confirmedText, editedText) => {
+    const confirmed = collectComposerInlineTokens(confirmedText);
+
+    expect(confirmed).toHaveLength(1);
+    expect(collectComposerInlineTokens(editedText, { preserveTrailingFrom: confirmed })).toEqual(
+      [],
+    );
+  });
+
   it.each(["@expo/ui"])("keeps scoped package reference %s as plain text", (reference) => {
     expect(collectComposerInlineTokens(`Install ${reference} next`)).toEqual([]);
   });
