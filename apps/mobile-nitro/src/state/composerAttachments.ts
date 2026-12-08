@@ -478,7 +478,7 @@ export async function addPastedImages(input: {
   readonly fileURLs: ReadonlyArray<string>;
 }): Promise<void> {
   const title = mNow(msg("Could not paste images"));
-  const remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
+  let remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
   if (remaining <= 0) {
     void showAlert(title, mNow(ATTACHMENT_LIMIT_MESSAGE));
     return;
@@ -494,11 +494,17 @@ export async function addPastedImages(input: {
     void showAlert(title, mNow(msg("Try again.")));
     return;
   }
+  // Other imports can land while this one awaits.
+  remaining = Math.min(
+    remaining,
+    PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length,
+  );
   const accepted = result.attachments.map((picked): DraftAttachment => ({
     ...picked,
     kind: picked.kind === "image" ? "image" : "file",
     id: randomUUID(),
   }));
+  discardAttachmentFiles(accepted.splice(Math.max(0, remaining)));
   if (accepted.length > 0) {
     setDraft(input.key, input.environmentId, [...readDraftAttachments(input.key), ...accepted]);
   }
@@ -540,6 +546,13 @@ export async function addPastedTextAttachment(input: {
     await t3Platform().writeCacheFile(path, input.text);
   } catch {
     void showAlert(title, mNow(msg("Try again.")));
+    return true;
+  }
+  if (readDraftAttachments(input.key).length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    void t3Platform()
+      .removeCacheFiles(path)
+      .catch(() => undefined);
+    void showAlert(title, mNow(ATTACHMENT_LIMIT_MESSAGE));
     return true;
   }
   setDraft(input.key, input.environmentId, [
@@ -596,7 +609,7 @@ export async function pickDraftAttachments(input: {
     void showAlert(title, mNow(msg("This server does not support file attachments.")));
     return;
   }
-  const remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(key).length;
+  let remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(key).length;
   if (remaining <= 0) {
     void showAlert(title, mNow(ATTACHMENT_LIMIT_MESSAGE));
     return;
@@ -622,6 +635,7 @@ export async function pickDraftAttachments(input: {
     );
     return;
   }
+  remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(key).length;
   const fileLimit = clampFileAttachmentUploadBytes(
     maxUploadBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   );
@@ -662,7 +676,7 @@ export async function addSharedAttachmentFiles(input: {
   readonly fileURLs: ReadonlyArray<string>;
 }): Promise<{ readonly addedCount: number; readonly warnings: ReadonlyArray<string> }> {
   if (input.fileURLs.length === 0) return { addedCount: 0, warnings: [] };
-  const remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
+  let remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
   if (remaining <= 0) {
     return { addedCount: 0, warnings: [mNow(ATTACHMENT_LIMIT_MESSAGE)] };
   }
@@ -688,6 +702,7 @@ export async function addSharedAttachmentFiles(input: {
       warnings: [...warnings, mNow(msg("Could not import shared content."))],
     };
   }
+  remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
   for (const failed of result.failedNames) {
     warnings.push(mNow(msg`Could not read '${{ name: failed }}'.`));
   }
