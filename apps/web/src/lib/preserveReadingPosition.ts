@@ -39,10 +39,11 @@ export function preserveReadingPosition(
   let width: number | null = null;
   let anchor: { range: Range; top: number; container: Node } | null = null;
   let frame: number | null = null;
+  let collapsed = false;
 
   const capture = () => {
     width ??= scroller.clientWidth;
-    if (frame !== null || scroller.clientWidth !== width) return;
+    if (frame !== null || collapsed || scroller.clientWidth !== width) return;
     anchor = null;
     if (!enabled() || scroller.scrollTop === 0) return;
     const box = scroller.getBoundingClientRect();
@@ -97,7 +98,10 @@ export function preserveReadingPosition(
     const delta = rect.top - scroller.getBoundingClientRect().top - anchor.top;
     if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
   };
-  const stop = observeResize(scroller, () => {
+  const stop = observeResize(scroller, (entries) => {
+    // A column collapsed beside a maximized panel keeps its anchor for when it reopens. Side
+    // padding keeps clientWidth above zero there, so only the content box shows the collapse.
+    collapsed = entries.at(-1)?.contentRect.width === 0;
     const nextWidth = scroller.clientWidth;
     if (width === null) width = nextWidth;
     if (nextWidth === width) {
@@ -105,11 +109,13 @@ export function preserveReadingPosition(
       return;
     }
     width = nextWidth;
-    restore();
     if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    if (collapsed) return;
+    restore();
     // Virtualized rows can finish measuring in the next frame. Keep the same text anchor then.
     frame = requestAnimationFrame(() => {
-      restore();
+      if (scroller.clientWidth === width) restore();
       frame = null;
       capture();
     });
