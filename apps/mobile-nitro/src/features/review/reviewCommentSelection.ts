@@ -17,8 +17,8 @@ export interface PendingReviewCommentRange extends Pick<
 }
 
 /**
- * apps/mobile's line selection. `scope` names the thread, section and diff it was made over, so
- * a selection from another section or an older diff reads as empty.
+ * apps/mobile's line selection. `scope` names the screen, thread, section and diff it was made
+ * over, so a selection from a reopened screen, another section or an older diff reads as empty.
  */
 export interface ReviewCommentSelection {
   readonly scope: string | null;
@@ -31,6 +31,13 @@ export const EMPTY_REVIEW_COMMENT_SELECTION: ReviewCommentSelection = {
   target: null,
   pending: null,
 };
+
+let lastReviewSheetId = 0;
+
+export function nextReviewSheetId(): number {
+  lastReviewSheetId += 1;
+  return lastReviewSheetId;
+}
 
 export const reviewCommentSelectionAtom = Atom.make(EMPTY_REVIEW_COMMENT_SELECTION).pipe(
   Atom.keepAlive,

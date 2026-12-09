@@ -43,6 +43,7 @@ import { getCachedNativeReviewDiffData } from "./nativeReviewDiffAdapter.ts";
 import {
   EMPTY_REVIEW_COMMENT_SELECTION,
   inlineReviewComment,
+  nextReviewSheetId,
   reviewCommentSelectionAtom,
 } from "./reviewCommentSelection.ts";
 import { type ReviewDiffHandle, ReviewDiffView } from "./ReviewDiffView.tsx";
@@ -213,10 +214,12 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set());
   const handle = useRef<ReviewDiffHandle | null>(null);
 
+  const [sheetId] = useState(nextReviewSheetId);
   const scope =
     section === null
       ? null
       : JSON.stringify([
+          sheetId,
           environmentId,
           threadId,
           section.id,
