@@ -4,6 +4,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2SubscribeThreadInput,
@@ -139,6 +140,7 @@ describe("applyThreadStreamItem text-delta", () => {
       snapshotSequence: 10,
       historyCursor: "cursor-1",
       hasMoreHistory: true,
+      latestLocalTurnOrdinal: 1,
       projection: streamingProjection("Live final", false),
     });
     const earlierId = MessageId.make("msg-earlier");
@@ -196,6 +198,34 @@ describe("applyThreadStreamItem text-delta", () => {
       [earlierId, "Earlier pruned reply"],
       [MESSAGE_ID, "Live final"],
     ]);
+
+    // With the whole thread loaded, a question asked between turns (no run, low ordinal) is new.
+    const question: OrchestrationV2TurnItem = {
+      ...earlierItem,
+      id: TurnItemId.make("item-between-turns-question"),
+      type: "user_input_request",
+      runId: null,
+      ordinal: 1,
+      status: "waiting",
+      completedAt: null,
+      requestId: RuntimeRequestId.make("request-between-turns"),
+      questions: [],
+    };
+    const asked = applyThreadStreamItem(paged, {
+      kind: "event",
+      sequence: 11,
+      event: {
+        id: EventId.make("evt-between-turns-question"),
+        threadId: v2ThreadId,
+        type: "turn-item.updated",
+        occurredAt: LATER,
+        payload: question,
+      },
+    });
+    expect(asked.projection?.visibleTurnItems.map((row) => row.sourceItemId)).toContain(
+      question.id,
+    );
+    expect(asked.partial).toBeNull();
   });
 });
 
