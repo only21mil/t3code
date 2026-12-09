@@ -246,6 +246,7 @@ export function attachmentsToReleaseOnUploadCapabilityLoss(
 export function clipboardHtmlImageContent(html: string): "only-image" | "image-and-text" | "none" {
   if (html.length === 0) return "none";
   const body = new DOMParser().parseFromString(html, "text/html").body;
+  for (const hidden of body.querySelectorAll("style, script, noscript")) hidden.remove();
   if (body.querySelector("img") === null) return "none";
   return (body.textContent ?? "").trim().length === 0 ? "only-image" : "image-and-text";
 }
