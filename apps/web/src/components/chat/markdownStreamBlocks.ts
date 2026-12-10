@@ -10,7 +10,29 @@ const FENCE_PATTERN = /^ {0,3}(`{3,}(?![^`\n]*`)|~{3,})/;
 // Raw HTML that closes or scopes a paragraph in wordsHast can stay open past the next blank line.
 const UNCLOSED_HTML_PATTERN =
   /<(?:address|applet|article|aside|blockquote|button|caption|center|d[dlt]|details|dialog|dir|div|fieldset|fig(?:caption|ure)|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|marquee|menu|nav|object|ol|p|plaintext|pre|search|section|summary|t[dh]|table|template|ul|xmp)(?![\w:-])/i;
-const CODE_SPAN_PATTERN = /(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)/g;
+// A complete tag shaped like wordsHast's TAG, so it may span lines; groups are name and attributes.
+const HTML_TAG_PATTERN =
+  /<([A-Za-z][\w:-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g;
+// Line indents and `>` markers, so a tag that continues on a quoted line still matches.
+const LINE_INDENT_PATTERN = /^[ \t>]*/gm;
+const htmlMatches = (html: string) => {
+  if (UNCLOSED_HTML_PATTERN.test(html)) return true;
+  // An `id` joins the heading ids numbered across the whole text, and a bare `<a>` is a link only
+  // when a later `</a>` closes it.
+  for (const [, name, attributes] of html.matchAll(HTML_TAG_PATTERN)) {
+    if (attributes ? /\sid\s*=/i.test(attributes) : name === "a" || name === "A") return true;
+  }
+  return false;
+};
+// A deeply indented `>` may close a tag rather than open a quote, and the lines may be separate
+// blocks whose code spans never pair, so any reading that leaves the HTML keeps the text whole.
+const paragraphNeedsWholeDocument = (paragraph: string) =>
+  [paragraph, paragraph.replace(LINE_INDENT_PATTERN, "")].some(
+    (html) =>
+      htmlMatches(html) &&
+      (htmlMatches(stripCodeSpans(html)) ||
+        htmlMatches(html.split("\n").map(stripCodeSpans).join("\n"))),
+  );
 const BLANK_LINE_PATTERN = /^[ \t]*$/;
 // After a blank line these still continue the previous block: a list item or indented content.
 const CONTINUATION_PATTERN = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/;
@@ -23,6 +45,30 @@ const ATX_HEADING_PATTERN =
 // Setext headings may span a paragraph and containers, so leave their parsing to the renderer.
 const SETEXT_UNDERLINE_PATTERN =
   /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*(?:=+|-+)[ \t]*$/;
+
+// Pairs a paragraph's backtick runs as CommonMark does, ignoring HTML: a backslash escapes a
+// backtick only outside a code span. A length that found no closer never will, so it scans once.
+function stripCodeSpans(markdown: string): string {
+  const unclosed = new Set<number>();
+  const token = /\\[\s\S]|`+/g;
+  let result = "";
+  let start = 0;
+  for (let match = token.exec(markdown); match; match = token.exec(markdown)) {
+    const length = match[0].length;
+    if (match[0][0] !== "`" || unclosed.has(length)) continue;
+    const closer = /`+/g;
+    closer.lastIndex = token.lastIndex;
+    let close = closer.exec(markdown);
+    while (close && close[0].length !== length) close = closer.exec(markdown);
+    if (!close) {
+      unclosed.add(length);
+      continue;
+    }
+    result += markdown.slice(start, match.index);
+    start = token.lastIndex = closer.lastIndex;
+  }
+  return result + markdown.slice(start);
+}
 
 /**
  * Cuts Markdown at blank lines that close every open block, so each piece renders exactly as it
@@ -45,6 +91,7 @@ export function splitMarkdownBlocks(text: string): string[] | null {
   let fenceIndent = 0;
   let afterBlankLine = false;
   let insightIndent: string | null = null;
+  let paragraph = "";
   const headingKeys = new Set<string>();
   const needsWholeHeading = (headingText: string | undefined) => {
     if (headingText === undefined) return false;
@@ -68,8 +115,9 @@ export function splitMarkdownBlocks(text: string): string[] | null {
     if (fence !== null) {
       // A line left of an indented fence may end the list item holding it, which isn't tracked.
       if (/\S/.test(line.slice(0, fenceIndent))) {
-        const rest = text.slice(lineStart).split("\n");
-        for (const restLine of rest) {
+        const rest = text.slice(lineStart);
+        if (rest.split(/\n[ \t]*\n/).some(paragraphNeedsWholeDocument)) return null;
+        for (const restLine of rest.split("\n")) {
           if (headingNeedsWholeDocument(restLine)) return null;
         }
         break;
@@ -87,13 +135,13 @@ export function splitMarkdownBlocks(text: string): string[] | null {
       afterBlankLine = false;
     } else if (BLANK_LINE_PATTERN.test(line)) {
       afterBlankLine = true;
+      if (paragraphNeedsWholeDocument(paragraph)) return null;
+      paragraph = "";
     } else {
       if (headingNeedsWholeDocument(line, mayUnderline)) return null;
-      if (
-        UNCLOSED_HTML_PATTERN.test(line) &&
-        UNCLOSED_HTML_PATTERN.test(line.replace(CODE_SPAN_PATTERN, ""))
-      )
-        return null;
+      if (opener === undefined) paragraph += `${line}\n`;
+      else if (paragraphNeedsWholeDocument(paragraph)) return null;
+      else paragraph = "";
       afterContentLine = opener === undefined;
       if (
         afterBlankLine &&
@@ -116,6 +164,7 @@ export function splitMarkdownBlocks(text: string): string[] | null {
     }
     lineStart += line.length + 1;
   }
+  if (paragraphNeedsWholeDocument(paragraph)) return null;
   blocks.push(text.slice(blockStart));
   return blocks;
 }

@@ -39,6 +39,12 @@ describe("splitMarkdownBlocks", () => {
     "Note: <details><summary>More</summary>\n\nBody</details>",
     "See <DIV\nclass=x>\n\ninside",
     "Hi <center>x\n\nb</center> c",
+    "See \\``a` \\\\`b` <details>x `c`\n\nbody</details>",
+    "Text `x\n***\nNote <details> `y\n\nBody</details>",
+    '# Summary\n\n> See <span\n> id\n> ="summary">here</span>',
+    'See <a title="x<y" id="notes">anchor</a>\n\n# Notes',
+    "Hello <a\n    >foo\n\nbar</a>",
+    "# Notes\n\npara\n\n- a\n\n  ```\n  x\nb <h1>Notes</h1>",
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
@@ -66,6 +72,9 @@ describe("splitMarkdownBlocks", () => {
     ]);
     expect(splitMarkdownBlocks("a\n\n---\n\nb")).toEqual(["a\n\n", "---\n\n", "b"]);
     expect(splitMarkdownBlocks("Use `<details>`\n\nb")).toEqual(["Use `<details>`\n\n", "b"]);
+    const inlineHtml = 'See <a href="/x">x</a>, `<a>`, `id="x"` and \\\\`<p>`\n\n';
+    expect(splitMarkdownBlocks(`${inlineHtml}b`)).toEqual([inlineHtml, "b"]);
+    expect(splitMarkdownBlocks("See `Array<T>`, x<y the id = 1\n\nthe id\n\nb")).toHaveLength(3);
   });
 
   it.each(["[ref]\n\n[ref]: /later", "<details>\n\nbody\n\n</details>", "$$\na\n\nb\n$$"])(
