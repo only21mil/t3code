@@ -92,6 +92,17 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.assistantText).toBe("Note: run vp test. See docs.");
   });
 
+  it("runs the text inside any HTML the chat unwraps together, keeping its blocks apart", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText:
+        "<bdi>**Note**: run</bdi> <label>`vp test`.</label> <menu><li>See</li><li>*docs*.</li></menu>",
+    });
+    expect(preview?.assistantText).toBe("Note: run vp test. See docs.");
+  });
+
   it("runs the text inside a details summary together, as the reply shows it", () => {
     const preview = resolveTimelineMinimapPreview({
       id: "turn-1",

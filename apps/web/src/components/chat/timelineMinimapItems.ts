@@ -4,6 +4,7 @@ import {
   splitsSurrogatePair,
 } from "@t3tools/shared/assistantCitations";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
+import { CHAT_MARKDOWN_SANITIZE_SCHEMA } from "@t3tools/shared/markdownHast";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -63,7 +64,7 @@ function resolveFinalAssistantTextForTurn(
   return finalAssistantText;
 }
 
-// Elements whose children run together; every other element is separated by a space.
+// Elements whose children run together, as do tags the chat unwraps (below); others get a space.
 // A tight list item holds its text bare, without the paragraph a loose one wraps it in.
 const INLINE_PARENTS = new Set([
   "p",
@@ -99,17 +100,9 @@ const INLINE_PARENTS = new Set([
   "summary",
   "dt",
   "dd",
-  // Inline raw HTML the chat unwraps to its text.
-  "u",
-  "mark",
-  "small",
-  "big",
-  "abbr",
-  "cite",
-  "dfn",
-  "font",
-  "time",
 ]);
+// Raw HTML the chat's sanitizer does not keep is unwrapped to its text, so it runs together too.
+const CHAT_KEPT_TAGS = new Set(CHAT_MARKDOWN_SANITIZE_SCHEMA.tagNames);
 
 // Blocks stay apart even inside an element whose inline children run together, like paragraphs in a dd.
 const BLOCK_CHILDREN = new Set([
@@ -122,6 +115,12 @@ const BLOCK_CHILDREN = new Set([
   "dl",
   "table",
   "details",
+  "summary",
+  "section",
+  "hr",
+  "li",
+  "dt",
+  "dd",
   "h1",
   "h2",
   "h3",
@@ -156,7 +155,8 @@ function markdownNodeText(node: Nodes): string {
     }
   }
   const text =
-    node.type === "element" && INLINE_PARENTS.has(node.tagName)
+    node.type === "element" &&
+    (INLINE_PARENTS.has(node.tagName) || !CHAT_KEPT_TAGS.has(node.tagName))
       ? node.children
           .map((child) =>
             child.type === "element" && BLOCK_CHILDREN.has(child.tagName)
