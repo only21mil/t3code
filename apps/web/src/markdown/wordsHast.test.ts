@@ -367,6 +367,13 @@ describe("wordsHast", () => {
         extensions: { preview: { fallback: "Thinking", maxLength: 120, html: "text" } },
       }),
     ).toBe("&#x3C;details>snake_case&#x3C;/details>");
+    for (const tag of ["details", "section", "ul", "pre"]) {
+      const blockLine = `<${tag}>First sentence. __literal__</${tag}> after __closed tag__`;
+      expect(escapeAsterisksAndUnderscoresOutsideMath(blockLine), tag).toBe(blockLine);
+    }
+    expect(escapeAsterisksAndUnderscoresOutsideMath("Before <details>snake_case</details>")).toBe(
+      "Before <details>snake\\_case</details>",
+    );
     const previewOptions = {
       ...options,
       extensions: { preview: { fallback: "Thinking", maxLength: 120, html: "text" as const } },

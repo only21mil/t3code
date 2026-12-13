@@ -1609,19 +1609,45 @@ export function markdownMathRanges(text: string): Array<{ start: number; end: nu
 }
 
 // Backslashes before emphasis markers are doubled too, or `\\*` or `\\_` would leave them unescaped.
-// Keep URLs, drive paths, and block HTML intact because preview rendering flattens them to source text.
+// Keep URLs and drive paths intact because preview rendering flattens them to source text.
 const escapeEmphasis = (text: string) =>
   text.replace(
-    /https?:\/\/\S+|www\.\S+|(?<![\p{L}\p{N}])[a-z]:[\\/]\S*|<(?:details|div|p|table)\b[^>]*>[\s\S]*?<\/(?:details|div|p|table)\s*>|(?<!\\)(\\*)([*_])/giu,
+    /https?:\/\/\S+|www\.\S+|(?<![\p{L}\p{N}])[a-z]:[\\/]\S*|(?<!\\)(\\*)([*_])/giu,
     (match, slashes, mark) => (mark ? `${slashes}${slashes}\\${mark}` : match),
   );
+
+// CommonMark block HTML openers can carry ordinary text on the same line. Preview rendering keeps
+// that line as source text, so emphasis markers after the opener or its closing tag stay literal.
+const PREVIEW_BLOCK_HTML_LINE =
+  /^ {0,3}<(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|search|section|script|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|xmp)(?=[ \t>]|\/>|\r?$)[^\r\n]*(?:\r?\n|$)/gim;
+
+function previewBlockHtmlLineRanges(text: string): Array<{ start: number; end: number }> {
+  return [...text.matchAll(PREVIEW_BLOCK_HTML_LINE)].map((match) => ({
+    start: match.index!,
+    end: match.index! + match[0].length,
+  }));
+}
+
+function mergeRanges(ranges: Array<{ start: number; end: number }>) {
+  ranges.sort((left, right) => left.start - right.start || right.end - left.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
 
 /** Resolved text for a Markdown preview: `*` and `_` stay literal, formulas and links stay as written. */
 export function escapeAsterisksAndUnderscoresOutsideMath(text: string): string {
   if (!/[*_]/.test(text)) return text;
   let escaped = "";
   let from = 0;
-  for (const { start, end } of markdownMathRanges(text)) {
+  for (const { start, end } of mergeRanges([
+    ...markdownMathRanges(text),
+    ...previewBlockHtmlLineRanges(text),
+  ])) {
     escaped += escapeEmphasis(text.slice(from, start)) + text.slice(start, end);
     from = end;
   }
