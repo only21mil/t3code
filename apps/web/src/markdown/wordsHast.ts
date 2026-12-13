@@ -1608,7 +1608,7 @@ export function markdownMathRanges(text: string): Array<{ start: number; end: nu
   return ranges;
 }
 
-// Backslashes before a `*` are doubled too, or `\\*` would leave the `*` unescaped.
+// Backslashes before emphasis markers are doubled too, or `\\*` or `\\_` would leave them unescaped.
 // The lookbehind starts each match at a run's first backslash, keeping long runs linear.
 // Words keeps an escape's backslash in a drive path's word, so that word stays as written.
 const escapeEmphasis = (text: string) =>
@@ -1616,25 +1616,68 @@ const escapeEmphasis = (text: string) =>
     mark ? `${slashes}${slashes}\\${mark}` : path,
   );
 
+const PREVIEW_BLOCK_HTML = new Set(["details", "div", "p", "table"]);
+
+function previewBlockHtmlRanges(text: string): Array<{ start: number; end: number }> {
+  const open: Array<{ tag: string; start: number }> = [];
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const match of text.matchAll(TAG)) {
+    const tag = match[2]?.toLowerCase();
+    if (!tag || !PREVIEW_BLOCK_HTML.has(tag)) continue;
+    if (match[1]) {
+      const at = open.findLastIndex((entry) => entry.tag === tag);
+      if (at < 0) continue;
+      const entry = open[at]!;
+      open.splice(at, 1);
+      if (open.length === 0)
+        ranges.push({ start: entry.start, end: match.index + match[0].length });
+    } else if (!VOID.has(tag) && !match[4]) {
+      open.push({ tag, start: match.index });
+    }
+  }
+  if (open.length > 0) ranges.push({ start: open[0]!.start, end: text.length });
+  return ranges;
+}
+
+function mergeRanges(ranges: Array<{ start: number; end: number }>) {
+  ranges.sort((left, right) => left.start - right.start || right.end - left.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+
 /** Resolved text for a Markdown preview: `*` and `_` stay literal, formulas and links stay as written. */
-export function escapeAsterisksOutsideMath(text: string): string {
+export function escapeAsterisksAndUnderscoresOutsideMath(text: string): string {
   if (!/[*_]/.test(text)) return text;
-  const kept: Array<{ start: number; end: number }> = [];
+  const kept = previewBlockHtmlRanges(text);
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element") continue;
       const at = child.position;
-      if (at && (child.tagName === "svg" || child.tagName === "a"))
-        kept.push({ start: at.start.offset!, end: at.end.offset! });
-      else visit(child);
+      if (
+        at &&
+        (child.tagName === "svg" || child.tagName === "a" || PREVIEW_BLOCK_HTML.has(child.tagName))
+      ) {
+        const start = at.start.offset!;
+        let end = at.end.offset!;
+        if (child.tagName === "a" && /^(?:https?:\/\/|www\.)/i.test(text.slice(start, end))) {
+          while (text[end] === "*") end++;
+        }
+        kept.push({ start, end });
+      } else visit(child);
     }
   };
   if (/[$\\<@]|:\/\/|www\./i.test(text)) {
     visit(parse(text, { math: true, texDelimiters: true, autolinkBoundaries: true }));
   }
+  const ranges = mergeRanges(kept);
   let escaped = "";
   let from = 0;
-  for (const { start, end } of kept) {
+  for (const { start, end } of ranges) {
     escaped += escapeEmphasis(text.slice(from, start)) + text.slice(start, end);
     from = end;
   }

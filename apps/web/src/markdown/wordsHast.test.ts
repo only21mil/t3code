@@ -2,7 +2,7 @@ import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  escapeAsterisksOutsideMath,
+  escapeAsterisksAndUnderscoresOutsideMath,
   markdownReferenceDefinitions,
   wordsHast,
   type WordsHastOptions,
@@ -346,18 +346,35 @@ describe("wordsHast", () => {
     };
     const plain = "Compare **/foo/**, build\\** and 2**3 * 4.";
     expect(wordsHtml(plain, options)).not.toBe(plain);
-    expect(wordsHtml(escapeAsterisksOutsideMath(plain), options)).toBe(plain);
+    expect(wordsHtml(escapeAsterisksAndUnderscoresOutsideMath(plain), options)).toBe(plain);
     for (const text of ["Compare build\\** and dist\\** now.", "path\\\\*glob"]) {
-      expect(wordsHtml(escapeAsterisksOutsideMath(text), options)).toBe(text);
+      expect(wordsHtml(escapeAsterisksAndUnderscoresOutsideMath(text), options)).toBe(text);
     }
-    expect(wordsHtml(escapeAsterisksOutsideMath("**x** $a*b$"), options)).toMatch(
+    expect(wordsHtml(escapeAsterisksAndUnderscoresOutsideMath("**x** $a*b$"), options)).toMatch(
       /^\*\*x\*\* <span[^>]* data-markdown-math="inline"[^>]*><svg [^>]*aria-label="a\*b"/,
     );
     const dunders = "Read __init__.py, __tests__/a.ts and https://x.dev/a*b/__y__ for __proto__.";
     expect(wordsHtml(dunders, options)).not.toBe(dunders);
     for (const text of [dunders, "Edit C:\\Users\\my_name\\_build and C:/a_b/*.ts now."]) {
-      expect(wordsHtml(escapeAsterisksOutsideMath(text), options)).toBe(text);
+      expect(wordsHtml(escapeAsterisksAndUnderscoresOutsideMath(text), options)).toBe(text);
     }
+    expect(escapeAsterisksAndUnderscoresOutsideMath("<details>snake_case</details>")).toBe(
+      "<details>snake_case</details>",
+    );
+    expect(
+      wordsHtml(escapeAsterisksAndUnderscoresOutsideMath("<details>snake_case</details>"), {
+        ...options,
+        extensions: { preview: { fallback: "Thinking", maxLength: 120, html: "text" } },
+      }),
+    ).toBe("&#x3C;details>snake_case&#x3C;/details>");
+    const previewOptions = {
+      ...options,
+      extensions: { preview: { fallback: "Thinking", maxLength: 120, html: "text" as const } },
+    };
+    const wildcardUrls = "See https://x.dev/* and https://example.com/api/*";
+    expect(wordsHtml(escapeAsterisksAndUnderscoresOutsideMath(wildcardUrls), previewOptions)).toBe(
+      wildcardUrls,
+    );
   });
 
   it("makes a saved file's Markdown inert", () => {
