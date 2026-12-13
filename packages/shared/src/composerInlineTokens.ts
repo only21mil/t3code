@@ -219,6 +219,11 @@ export function composerMathRanges(
     const opener = masked.lastIndexOf("$", at);
     return opener >= 0 && !/[\r\n]/.test(masked.slice(opener, at)) ? ` ${match.slice(1)}` : match;
   });
+  // Likewise `$review ($x$)`: read the parenthesis as a space so the formula's `$` opens, not closes.
+  masked = masked.replace(/(?<=[ \t])\((?=\$[^\s$])/g, (paren: string, at: number) => {
+    const opener = masked.lastIndexOf("$", at);
+    return opener >= 0 && !/[\r\n]/.test(masked.slice(opener, at)) ? " " : paren;
+  });
   // A `$` after emphasis markers opens a skill (`*$review*`), so a formula closing on it is prose.
   const markedSkills = new Set(
     [...text.matchAll(SKILL_MENTION_PATTERN)]

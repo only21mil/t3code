@@ -66,6 +66,12 @@ describe("collectComposerInlineTokens", () => {
     expect(sources("请用（$review）和（$council） ")).toEqual(["$review", "$council"]);
     expect(sources("预算$100，$review ")).toEqual(["$review"]);
     expect(sources("请用 $review\u3000$council ")).toEqual(["$review", "$council"]);
+    expect(sources("Use $review on [a.md](a.md) ($x + 1$) ")).toEqual(["$review", "[a.md](a.md)"]);
+    expect(
+      composerMathRanges("Use $review ($x + 1$) and ($y + 2$)", markdownMathRanges).map(
+        ({ source }) => source,
+      ),
+    ).toEqual(["$x + 1$", "$y + 2$"]);
     const formulas = composerMathRanges(
       "   （$a + b$）和（$c + d$），$x$，$y$，$（¥z）$",
       markdownMathRanges,
