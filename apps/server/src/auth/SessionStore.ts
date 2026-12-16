@@ -566,8 +566,8 @@ const make = Effect.gen(function* () {
   );
   const connectedSessionsRef = yield* Ref.make(new Map<AuthSessionId, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
-  // Newest session per DPoP key. A live socket moves to it at expiry, so a
-  // client that renews its short-lived token keeps its socket.
+  // Newest session per DPoP key and subject. A live socket moves to it at
+  // expiry, so a client that renews its short-lived token keeps its socket.
   const latestSessionByProofKey = new Map<string, AuthSessionId>();
   const cookieInput = {
     mode: serverConfig.mode,
@@ -783,7 +783,7 @@ const make = Effect.gen(function* () {
             })
           : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>))
       ).pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
-      if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
+      if (claims.jkt) latestSessionByProofKey.set(`${claims.jkt}:${claims.sub}`, sessionId);
       if (replacedSessionIds.length > 0) {
         yield* Ref.update(connectedSessionsRef, (current) => {
           const next = new Map(current);
@@ -1317,7 +1317,9 @@ const make = Effect.gen(function* () {
             continue;
           }
           const successorId =
-            renewalKey === undefined ? undefined : latestSessionByProofKey.get(renewalKey);
+            renewalKey === undefined
+              ? undefined
+              : latestSessionByProofKey.get(`${renewalKey}:${original.value.subject}`);
           if (successorId === undefined || successorId === current.sessionId) return;
           const successor = yield* readRow(successorId);
           // The socket keeps its original scopes, so the renewal must still grant all of them.

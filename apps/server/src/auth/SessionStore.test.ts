@@ -139,6 +139,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
   it.effect.each([
     { name: "a renewal for the same key", renewal: {}, closesAtMinute: 119 },
     {
+      name: "a renewal then same-key one-time-token pairing",
+      renewal: {},
+      pairing: true,
+      closesAtMinute: 115,
+    },
+    {
       name: "a renewal for the same key, on a media ticket",
       renewal: {},
       closesAtMinute: 119,
@@ -187,11 +193,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
           Effect.andThen(Deferred.succeed(invalidated, undefined)),
           Effect.forkScoped({ startImmediately: true }),
         );
-      yield* TestClock.adjust(Duration.minutes(59));
+      const renewalAtMinute = "pairing" in testCase ? 55 : 59;
+      yield* TestClock.adjust(Duration.minutes(renewalAtMinute));
       const renewal = yield* sessions.issue({ ...relaySessionInput, ...testCase.renewal });
-      yield* TestClock.adjust(Duration.millis((testCase.closesAtMinute - 59) * 60_000 - 1));
-      expect(yield* Deferred.isDone(invalidated)).toBe(false);
-      yield* TestClock.adjust(Duration.millis(1));
+      if ("pairing" in testCase) {
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* sessions.issue({ ...relaySessionInput, subject: "one-time-token" });
+        yield* TestClock.adjust(Duration.minutes(4));
+        expect(yield* Deferred.isDone(invalidated)).toBe(false);
+        yield* TestClock.adjust(Duration.millis((testCase.closesAtMinute - 60) * 60_000 - 1));
+        expect(yield* Deferred.isDone(invalidated)).toBe(false);
+        yield* TestClock.adjust(Duration.millis(1));
+      } else {
+        yield* TestClock.adjust(
+          Duration.millis((testCase.closesAtMinute - renewalAtMinute) * 60_000 - 1),
+        );
+        expect(yield* Deferred.isDone(invalidated)).toBe(false);
+        yield* TestClock.adjust(Duration.millis(1));
+      }
       if ("revoke" in testCase) {
         yield* sessions.revoke(
           testCase.revoke === "original" ? client.sessionId : renewal.sessionId,
