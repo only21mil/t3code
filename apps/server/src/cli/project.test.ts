@@ -375,22 +375,32 @@ it.effect("rejects own, parent, and duplicate tracked paths but allows children"
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-containment-" });
     const workspaceRoot = NodePath.join(root, "project");
     const child = NodePath.join(workspaceRoot, "child");
+    const external = NodePath.join(root, "external");
+    const nestedLink = NodePath.join(workspaceRoot, "linked");
     const shared = NodePath.join(root, "shared");
     const link = NodePath.join(root, "shared-link");
     yield* fs.makeDirectory(child, { recursive: true });
+    yield* fs.makeDirectory(external);
     yield* fs.makeDirectory(shared);
 
     const cases: Array<{
       readonly paths: ReadonlyArray<string>;
       readonly expected: string | undefined;
+      readonly accepted?: { readonly path: string; readonly name: string };
     }> = [
       { paths: [workspaceRoot], expected: "own folder" },
-      { paths: [child], expected: undefined },
+      { paths: [child], expected: undefined, accepted: { path: child, name: "child" } },
       { paths: [NodePath.dirname(workspaceRoot)], expected: "parent or ancestor" },
       { paths: [shared, shared], expected: "duplicate or symlink path" },
     ];
     if (symlinksSupported) {
+      yield* fs.symlink(external, nestedLink);
       yield* fs.symlink(shared, link);
+      cases.push({
+        paths: [nestedLink],
+        expected: undefined,
+        accepted: { path: nestedLink, name: "linked" },
+      });
       cases.push({ paths: [shared, link], expected: "duplicate or symlink path" });
     }
     for (const [index, current] of cases.entries()) {
@@ -407,9 +417,10 @@ it.effect("rejects own, parent, and duplicate tracked paths but allows children"
       );
       if (current.expected === undefined) {
         assert.equal(result._tag, "Success");
-        assert.deepEqual((yield* readProjects(baseDir)).projects[0]?.trackedFolders, [
-          { path: child, name: "child" },
-        ]);
+        assert.deepEqual(
+          (yield* readProjects(baseDir)).projects[0]?.trackedFolders,
+          current.accepted === undefined ? [] : [current.accepted],
+        );
       } else {
         assert.equal(result._tag, "Failure");
         if (result._tag === "Failure") assert.include(result.failure.message, current.expected);
