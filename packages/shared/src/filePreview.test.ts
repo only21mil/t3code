@@ -148,6 +148,11 @@ describe("media path parsing", () => {
 describe("attachment preview classification", () => {
   it.each([
     ["example.json", "application/octet-stream", "text"],
+    [".asdf-version", "", "text"],
+    [".bun-version", "application/octet-stream", "text"],
+    [".deno-version", "", "text"],
+    [".rust-toolchain", "application/octet-stream", "text"],
+    [".ruby-gemset", "", "text"],
     ["report.pdf", "application/pdf", "pdf"],
     ["page.HTML", "", "html"],
     ["diagram.mmd", "", "mermaid"],

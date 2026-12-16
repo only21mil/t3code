@@ -78,7 +78,7 @@ export function filePreviewKind(
       /^\.(txt|log|json|jsonc|jsonl|ndjson|yaml|yml|toml|ini|conf|config|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|diff|patch|lock|properties|gradle)$/.test(
         extension,
       ) ||
-      /^(dockerfile|makefile|gemfile|rakefile|license|readme|\.gitignore|\.gitattributes|\.editorconfig|\.env)(\.|$)/i.test(
+      /^(dockerfile|makefile|gemfile|rakefile|license|readme|\.asdf-version|\.bun-version|\.deno-version|\.rust-toolchain|\.ruby-gemset|\.gitignore|\.gitattributes|\.editorconfig|\.env)(\.|$)/i.test(
         name.split(/[\\/]/).at(-1) ?? "",
       )
     )
