@@ -325,6 +325,45 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect.each(["missing", "file"] as const)(
+  "explains when a live server project add --track path is not a folder ($0)",
+  (kind) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-error-" });
+      const baseDir = NodePath.join(root, "state");
+      const workspaceRoot = NodePath.join(root, "workspace");
+      const trackedPath = NodePath.join(root, kind === "file" ? "tracked.txt" : "missing");
+      yield* fs.makeDirectory(workspaceRoot);
+      if (kind === "file") yield* fs.writeFileString(trackedPath, "not a folder\n");
+      yield* persistServerRuntimeState({
+        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const methods: Array<string | undefined> = [];
+      const fetch: typeof globalThis.fetch = async (_input, init) => {
+        methods.push(init?.method);
+        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+      };
+
+      const error = yield* runCli([
+        "project",
+        "add",
+        workspaceRoot,
+        "--track",
+        trackedPath,
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
+
+      assert.equal(error.message, `'${trackedPath}' is not a folder on this machine.`);
+      assert.deepEqual(methods, ["GET"]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixture")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-lookup-" });

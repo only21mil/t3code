@@ -181,6 +181,15 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
   }
 }
 
+export class ProjectTrackedFolderNotDirectoryError extends Schema.TaggedError<ProjectTrackedFolderNotDirectoryError>()(
+  "ProjectTrackedFolderNotDirectoryError",
+  { operation: Schema.Literal("addProject"), path: Schema.String },
+) {
+  override get message(): string {
+    return `'${this.path}' is not a folder on this machine.`;
+  }
+}
+
 export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyError>()(
   "ProjectNotEmptyError",
   {
@@ -224,6 +233,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
+  ProjectTrackedFolderNotDirectoryError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
   ProjectPathTrailingWhitespaceError,
@@ -329,6 +339,29 @@ const resolveProjectTitle = Effect.fn("resolveProjectTitle")(function* (
   const path = yield* Path.Path;
   const basename = path.basename(workspaceRoot).trim();
   return basename.length > 0 ? basename : "project";
+});
+
+const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")(function* (
+  folders: ReadonlyArray<{ readonly path: string }>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  yield* Effect.forEach(
+    folders,
+    (folder) =>
+      fileSystem.stat(folder.path).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+        Effect.filterOrFail(
+          (isFolder) => isFolder,
+          () =>
+            new ProjectTrackedFolderNotDirectoryError({
+              operation: "addProject",
+              path: folder.path,
+            }),
+        ),
+      ),
+    { discard: true },
+  );
 });
 
 const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (input: {
@@ -537,6 +570,7 @@ const projectAddCommand = Command.make("add", {
           const added = named.filter(
             (folder) => !kept.some((existing) => existing.path === folder.path),
           );
+          yield* validateProjectTrackedFolders(added);
           if (kept.length + added.length > PROJECT_TRACKED_FOLDERS_MAX) {
             return yield* new ProjectTooManyTrackedFoldersError({
               operation: "addProject",
@@ -566,6 +600,7 @@ const projectAddCommand = Command.make("add", {
         }
 
         const title = yield* resolveProjectTitle(workspaceRoot, Option.getOrUndefined(flags.title));
+        yield* validateProjectTrackedFolders(named);
         // Found here, not by a running server: this command runs on the server's machine.
         const found = yield* discoverFolders(workspaceRoot);
         if (named.length > PROJECT_TRACKED_FOLDERS_MAX) {
