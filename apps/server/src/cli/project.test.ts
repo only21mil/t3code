@@ -327,7 +327,7 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["missing", "file"] as const)(
+it.effect.each(["missing", "file", "nested"] as const)(
   "explains when a live server project add --track path is not a folder ($0)",
   (kind) =>
     Effect.gen(function* () {
@@ -335,8 +335,13 @@ it.effect.each(["missing", "file"] as const)(
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-error-" });
       const baseDir = NodePath.join(root, "state");
       const workspaceRoot = NodePath.join(root, "workspace");
-      const trackedPath = NodePath.join(root, kind === "file" ? "tracked.txt" : "missing");
-      yield* fs.makeDirectory(workspaceRoot);
+      const trackedPath = NodePath.join(
+        kind === "file" ? root : kind === "nested" ? workspaceRoot : root,
+        kind === "file" ? "tracked.txt" : kind === "nested" ? "inside" : "missing",
+      );
+      yield* fs.makeDirectory(kind === "nested" ? trackedPath : workspaceRoot, {
+        recursive: true,
+      });
       if (kind === "file") yield* fs.writeFileString(trackedPath, "not a folder\n");
       yield* persistServerRuntimeState({
         path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
@@ -361,7 +366,12 @@ it.effect.each(["missing", "file"] as const)(
         baseDir,
       ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
 
-      assert.equal(error.message, `'${trackedPath}' is not a folder on this machine.`);
+      assert.equal(
+        error.message,
+        kind === "nested"
+          ? `Tracked folder '${trackedPath}' is inside the project's own folder.`
+          : `'${trackedPath}' is not a folder on this machine.`,
+      );
       assert.deepEqual(methods, ["GET"]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

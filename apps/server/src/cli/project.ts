@@ -383,11 +383,17 @@ const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")
     }
     const folderPath = path.resolve(folder.path);
     const real = yield* realPath(folderPath);
-    if (isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real)) {
+    const folderContainsProject =
+      isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real);
+    const projectContainsFolder =
+      isWithinRoot(path, folderPath, workspaceRoot) || isWithinRoot(path, real, realRoot);
+    if (folderContainsProject || projectContainsFolder) {
       return yield* invalid(
         folderPath === workspaceRoot || real === realRoot
           ? "The project's own folder is always part of it; track other folders."
-          : `Tracked folder '${folderPath}' contains the project's own folder.`,
+          : projectContainsFolder
+            ? `Tracked folder '${folderPath}' is inside the project's own folder.`
+            : `Tracked folder '${folderPath}' contains the project's own folder.`,
       );
     }
     if (seen.has(real)) {
