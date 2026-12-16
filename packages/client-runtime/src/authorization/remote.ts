@@ -183,11 +183,13 @@ export const fetchRemoteSessionState = Effect.fn(
   return yield* executeEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/api/auth/session"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
-    client.session({
-      headers: {
-        authorization: `Bearer ${input.bearerToken}`,
-      },
-    }),
+    hedgeIdempotentRequest(
+      client.session({
+        headers: {
+          authorization: `Bearer ${input.bearerToken}`,
+        },
+      }),
+    ),
   );
 });
 

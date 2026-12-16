@@ -10,6 +10,7 @@ import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import {
   bootstrapRemoteBearerSession,
   exchangeRemoteDpopAccessToken,
+  fetchRemoteSessionState,
   issueRemoteDpopWebSocketTicket,
   issueRemoteWebSocketTicket,
   resolveRemoteDpopWebSocketConnectionUrl,
@@ -330,6 +331,44 @@ describe("remote environment authorization", () => {
         }),
       );
       expect(yield* Fiber.join(fiber)).toMatchObject({ environmentId: "environment-remote" });
+    }),
+  );
+
+  it.effect("hedges a hung session request and keeps waiting for a success", () =>
+    Effect.gen(function* () {
+      const attempts: Array<{
+        readonly resolve: (response: Response) => void;
+        readonly reject: (error: unknown) => void;
+      }> = [];
+      const fetchFn = (() =>
+        new Promise<Response>((resolve, reject) => {
+          attempts.push({ resolve, reject });
+        })) satisfies typeof fetch;
+      const fiber = yield* fetchRemoteSessionState({
+        httpBaseUrl: "http://remote.example.com/",
+        bearerToken: "bearer-token",
+      }).pipe(provideRemoteHttp(fetchFn), Effect.forkChild({ startImmediately: true }));
+
+      yield* TestClock.adjust(Duration.millis(1_999));
+      expect(attempts).toHaveLength(1);
+      yield* TestClock.adjust(Duration.millis(1));
+      expect(attempts).toHaveLength(2);
+
+      attempts[0]?.reject(new TypeError("Network request failed"));
+      attempts[1]?.resolve(
+        Response.json({
+          authenticated: true,
+          auth: {
+            policy: "remote-reachable",
+            bootstrapMethods: ["one-time-token"],
+            sessionMethods: ["bearer-access-token"],
+            sessionCookieName: "t3_session",
+          },
+          scopes: [],
+          permissions: [],
+        }),
+      );
+      expect(yield* Fiber.join(fiber)).toMatchObject({ authenticated: true });
     }),
   );
 });
