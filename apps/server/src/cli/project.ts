@@ -187,12 +187,12 @@ export class ProjectTrackedFolderNotDirectoryError extends Schema.TaggedError<Pr
   { path: Schema.String },
 ) {
   override get message(): string {
-    return `'${this.path}' is not a folder on this machine.`;
+    return `Tracked folder '${this.path}' is missing or is not a folder on this machine.`;
   }
 }
 
-export class ProjectTrackedFolderInvalidError extends Schema.TaggedError<ProjectTrackedFolderInvalidError>()(
-  "ProjectTrackedFolderInvalidError",
+class ProjectTrackedFolderValidationError extends Schema.TaggedError<ProjectTrackedFolderValidationError>()(
+  "ProjectTrackedFolderValidationError",
   { detail: Schema.String },
 ) {
   override get message(): string {
@@ -244,7 +244,6 @@ export const ProjectCommandError = Schema.Union([
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
   ProjectTrackedFolderNotDirectoryError,
-  ProjectTrackedFolderInvalidError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
   ProjectPathTrailingWhitespaceError,
@@ -365,7 +364,7 @@ const checkProjectTrackedFoldersLimit = (count: number) => {
 
 const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")(function* (
   workspaceRoot: string,
-  folders: ReadonlyArray<{ readonly path: string; readonly discovered?: boolean }>,
+  folders: ReadonlyArray<{ readonly path: string }>,
   known: ReadonlyArray<{ readonly path: string }> = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -375,23 +374,26 @@ const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")
   const realRoot = yield* realPath(workspaceRoot);
   const normalized: Array<{ readonly path: string }> = [];
   const seen = new Set<string>();
-  const invalid = (detail: string) => Effect.fail(new ProjectTrackedFolderInvalidError({ detail }));
+  const invalid = (detail: string) =>
+    Effect.fail(new ProjectTrackedFolderValidationError({ detail }));
 
-  for (const folder of folders.filter((entry) => entry.discovered !== true)) {
-    if (!path.isAbsolute(folder.path)) {
-      return yield* invalid(`Tracked folder '${folder.path}' must be an absolute path.`);
-    }
-    const folderPath = path.resolve(folder.path);
+  for (const folder of folders) {
+    const folderPath = folder.path;
     const real = yield* realPath(folderPath);
+    if (folderPath === workspaceRoot || real === realRoot) {
+      return yield* invalid(
+        `Tracked folder '${folderPath}' is the project's own folder, which is already included.`,
+      );
+    }
     if (isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real)) {
       return yield* invalid(
-        folderPath === workspaceRoot || real === realRoot
-          ? "The project's own folder is always part of it; track other folders."
-          : `Tracked folder '${folderPath}' contains the project's own folder.`,
+        `Tracked folder '${folderPath}' is a parent or ancestor of the project's own folder.`,
       );
     }
     if (seen.has(real)) {
-      return yield* invalid(`Tracked folder '${folderPath}' is listed twice.`);
+      return yield* invalid(
+        `Tracked folder '${folderPath}' is already listed (duplicate or symlink path).`,
+      );
     }
     seen.add(real);
     normalized.push({ path: folderPath });
@@ -561,7 +563,7 @@ const projectAddCommand = Command.make("add", {
   title: Flag.String("title").pipe(Flag.withDescription("Optional project title."), Flag.optional),
   track: Flag.String("track").pipe(
     Flag.withDescription(
-      "A folder outside the path that the project also works in. Repositories inside the path are found on their own. Repeat for more.",
+      "A folder the project also works in. Its own folder and any parent or ancestor are already included; child folders are allowed. Repeat for more.",
     ),
     Flag.atLeast(0),
   ),
@@ -597,18 +599,14 @@ const projectAddCommand = Command.make("add", {
         );
         const path = yield* Path.Path;
         const home = yield* HostProcess.HomeDirectory;
-        const named = flags.track
-          .map((folder) => {
-            const resolved = path.resolve(expandHomePath(folder, home));
-            const name = (path.basename(resolved) || resolved).trim() || "folder";
-            return {
-              path: resolved,
-              name: cutGraphemes(name, 128).trim(),
-            };
-          })
-          .filter(
-            (folder, index, all) => all.findIndex((other) => other.path === folder.path) === index,
-          );
+        const named = flags.track.map((folder) => {
+          const resolved = path.resolve(expandHomePath(folder, home));
+          const name = (path.basename(resolved) || resolved).trim() || "folder";
+          return {
+            path: resolved,
+            name: cutGraphemes(name, 128).trim(),
+          };
+        });
         // Re-adding an archived project's folder restores it, matching the clients.
         if (existingProject?.archivedAt != null) {
           const title = Option.isSome(flags.title)

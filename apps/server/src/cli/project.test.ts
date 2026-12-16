@@ -361,9 +361,61 @@ it.effect.each(["missing", "file"] as const)(
         baseDir,
       ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
 
-      assert.equal(error.message, `'${trackedPath}' is not a folder on this machine.`);
+      assert.equal(
+        error.message,
+        `Tracked folder '${trackedPath}' is missing or is not a folder on this machine.`,
+      );
       assert.deepEqual(methods, ["GET"]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("rejects own, parent, and duplicate tracked paths but allows children", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-containment-" });
+    const workspaceRoot = NodePath.join(root, "project");
+    const child = NodePath.join(workspaceRoot, "child");
+    const shared = NodePath.join(root, "shared");
+    const link = NodePath.join(root, "shared-link");
+    yield* fs.makeDirectory(child, { recursive: true });
+    yield* fs.makeDirectory(shared);
+
+    const cases: Array<{
+      readonly paths: ReadonlyArray<string>;
+      readonly expected: string | undefined;
+    }> = [
+      { paths: [workspaceRoot], expected: "own folder" },
+      { paths: [child], expected: undefined },
+      { paths: [NodePath.dirname(workspaceRoot)], expected: "parent or ancestor" },
+      { paths: [shared, shared], expected: "duplicate or symlink path" },
+    ];
+    if (symlinksSupported) {
+      yield* fs.symlink(shared, link);
+      cases.push({ paths: [shared, link], expected: "duplicate or symlink path" });
+    }
+    for (const [index, current] of cases.entries()) {
+      const baseDir = NodePath.join(root, `state-${index}`);
+      const result = yield* Effect.result(
+        runCli([
+          "project",
+          "add",
+          workspaceRoot,
+          ...current.paths.flatMap((trackedPath) => ["--track", trackedPath]),
+          "--base-dir",
+          baseDir,
+        ]),
+      );
+      if (current.expected === undefined) {
+        assert.equal(result._tag, "Success");
+        assert.deepEqual((yield* readProjects(baseDir)).projects[0]?.trackedFolders, [
+          { path: child, name: "child" },
+        ]);
+      } else {
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") assert.include(result.failure.message, current.expected);
+      }
+    }
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("reports the --track limit before checking folder paths", () =>
@@ -386,6 +438,34 @@ it.effect("reports the --track limit before checking folder paths", () =>
     assert.equal(
       error.message,
       `--track names ${folders.length} folders, but a project tracks at most ${PROJECT_TRACKED_FOLDERS_MAX}.`,
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps all 128 tracked folders in input order", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-order-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    yield* fs.makeDirectory(workspaceRoot);
+    const folders = Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX }, (_, index) =>
+      NodePath.join(root, `tracked-${String(index).padStart(3, "0")}`),
+    );
+    yield* Effect.forEach(folders, (folder) => fs.makeDirectory(folder), { discard: true });
+
+    yield* runCli([
+      "project",
+      "add",
+      workspaceRoot,
+      ...folders.flatMap((folder) => ["--track", folder]),
+      "--base-dir",
+      baseDir,
+    ]);
+
+    assert.deepEqual(
+      (yield* readProjects(baseDir)).projects[0]?.trackedFolders?.map((folder) => folder.path),
+      folders,
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
