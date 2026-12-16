@@ -11,7 +11,12 @@ import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
 import * as ServerSettings from "../serverSettings.ts";
+import { atomize } from "./cleanup/atoms.ts";
+import { type Config } from "./cleanup/config.ts";
+import { decodeLine, type Logits } from "./cleanup/decode.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
+import { formatWithContext } from "./cleanup/itn.ts";
+import { ProtectedTerms } from "./cleanup/safety.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import type { loadNativeSpeechModel } from "./native.ts";
@@ -763,4 +768,59 @@ it.effect("recovers Auto stream finalization on a fresh CPU worker with retained
     yield* speech.selectModel(FALLBACK_MODEL_ID);
     expect(cpu.dispose).toHaveBeenCalledOnce();
   }).pipe(Effect.provide(layer));
+});
+
+const cleanupZeros = (length: number) => Array.from({ length }, () => 0);
+
+const cleanupConfig: Config = {
+  maxSeqLen: 512,
+  expectedFoldedMatmuls: 0,
+  actionCrf: {
+    start: cleanupZeros(15),
+    end: cleanupZeros(15),
+    trans: Array.from({ length: 15 }, () => cleanupZeros(15)),
+  },
+  punctPair: {
+    weight: Array.from({ length: 9 }, () => cleanupZeros(131)),
+    bias: cleanupZeros(9),
+  },
+  prefixTokens: false,
+  decode: () => ({
+    keepBias: 0,
+    minSpanProb: 0.5,
+    minPunctEditProb: 0.95,
+    minNonseamPunctEditProb: 0.85,
+    minCaseEditProb: 0.95,
+    deleteOpeners: false,
+    useItn: true,
+  }),
+};
+
+const cleanupLogitsForNumberSpan = (text: string, start: number, end: number): Logits[] =>
+  atomize(text).items.map((_, index) => ({
+    action: Object.assign(cleanupZeros(15), { 0: 100 }),
+    left: cleanupZeros(64),
+    right: cleanupZeros(64),
+    case: cleanupZeros(4),
+    span: Object.assign(cleanupZeros(11), {
+      [index === start ? 1 : index <= end ? 2 : 0]: 100,
+    }),
+  }));
+
+const decodeCleanupNumberSpan = (text: string, start: number, end: number) =>
+  decodeLine(
+    atomize(text),
+    cleanupLogitsForNumberSpan(text, start, end),
+    cleanupConfig,
+    "qwen3",
+    new ProtectedTerms(),
+  ).text;
+
+it("formats spoken oh-minutes when a time lead or following meridiem anchors the span", () => {
+  expect(formatWithContext("number", ["two", "oh", "five"], "at", undefined)).toBe("2:05");
+  expect(formatWithContext("number", ["two", "oh", "five"], undefined, "pm")).toBe("2:05");
+  expect(formatWithContext("number", ["two", "oh", "five"], undefined, undefined)).toBe("205");
+  expect(decodeCleanupNumberSpan("at two oh five", 1, 3)).toBe("at 2:05");
+  expect(decodeCleanupNumberSpan("at two oh five pm", 1, 3)).toBe("at 2:05 pm");
+  expect(decodeCleanupNumberSpan("at two oh five pm", 1, 4)).toBe("at 2:05 pm");
 });
