@@ -39,6 +39,7 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { discoverFolders, mergeProjectFolders } from "../workspace/WorkspaceFolders.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { type CliAuthLocationFlags, projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
@@ -183,10 +184,19 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
 
 export class ProjectTrackedFolderNotDirectoryError extends Schema.TaggedError<ProjectTrackedFolderNotDirectoryError>()(
   "ProjectTrackedFolderNotDirectoryError",
-  { operation: Schema.Literal("addProject"), path: Schema.String },
+  { path: Schema.String },
 ) {
   override get message(): string {
     return `'${this.path}' is not a folder on this machine.`;
+  }
+}
+
+export class ProjectTrackedFolderInvalidError extends Schema.TaggedError<ProjectTrackedFolderInvalidError>()(
+  "ProjectTrackedFolderInvalidError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
   }
 }
 
@@ -234,6 +244,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
   ProjectTrackedFolderNotDirectoryError,
+  ProjectTrackedFolderInvalidError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
   ProjectPathTrailingWhitespaceError,
@@ -341,12 +352,53 @@ const resolveProjectTitle = Effect.fn("resolveProjectTitle")(function* (
   return basename.length > 0 ? basename : "project";
 });
 
+const checkProjectTrackedFoldersLimit = (count: number) => {
+  if (count <= PROJECT_TRACKED_FOLDERS_MAX) return Effect.void;
+  return Effect.fail(
+    new ProjectTooManyTrackedFoldersError({
+      operation: "addProject",
+      count,
+      max: PROJECT_TRACKED_FOLDERS_MAX,
+    }),
+  );
+};
+
 const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")(function* (
-  folders: ReadonlyArray<{ readonly path: string }>,
+  workspaceRoot: string,
+  folders: ReadonlyArray<{ readonly path: string; readonly discovered?: boolean }>,
+  known: ReadonlyArray<{ readonly path: string }> = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const realPath = (target: string) =>
+    fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+  const realRoot = yield* realPath(workspaceRoot);
+  const normalized: Array<{ readonly path: string }> = [];
+  const seen = new Set<string>();
+  const invalid = (detail: string) => Effect.fail(new ProjectTrackedFolderInvalidError({ detail }));
+
+  for (const folder of folders.filter((entry) => entry.discovered !== true)) {
+    if (!path.isAbsolute(folder.path)) {
+      return yield* invalid(`Tracked folder '${folder.path}' must be an absolute path.`);
+    }
+    const folderPath = path.resolve(folder.path);
+    const real = yield* realPath(folderPath);
+    if (isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real)) {
+      return yield* invalid(
+        folderPath === workspaceRoot || real === realRoot
+          ? "The project's own folder is always part of it; track other folders."
+          : `Tracked folder '${folderPath}' contains the project's own folder.`,
+      );
+    }
+    if (seen.has(real)) {
+      return yield* invalid(`Tracked folder '${folderPath}' is listed twice.`);
+    }
+    seen.add(real);
+    normalized.push({ path: folderPath });
+  }
+
   yield* Effect.forEach(
-    folders,
+    normalized.filter((folder) => !known.some((existing) => existing.path === folder.path)),
     (folder) =>
       fileSystem.stat(folder.path).pipe(
         Effect.map((info) => info.type === "Directory"),
@@ -355,7 +407,6 @@ const validateProjectTrackedFolders = Effect.fn("validateProjectTrackedFolders")
           (isFolder) => isFolder,
           () =>
             new ProjectTrackedFolderNotDirectoryError({
-              operation: "addProject",
               path: folder.path,
             }),
         ),
@@ -570,14 +621,8 @@ const projectAddCommand = Command.make("add", {
           const added = named.filter(
             (folder) => !kept.some((existing) => existing.path === folder.path),
           );
-          yield* validateProjectTrackedFolders(added);
-          if (kept.length + added.length > PROJECT_TRACKED_FOLDERS_MAX) {
-            return yield* new ProjectTooManyTrackedFoldersError({
-              operation: "addProject",
-              count: kept.length + added.length,
-              max: PROJECT_TRACKED_FOLDERS_MAX,
-            });
-          }
+          yield* checkProjectTrackedFoldersLimit(kept.length + added.length);
+          yield* validateProjectTrackedFolders(workspaceRoot, [...kept, ...added], kept);
           yield* dispatch({
             type: "project.update",
             commandId: CommandId.make(yield* projectCommandUuid),
@@ -600,16 +645,10 @@ const projectAddCommand = Command.make("add", {
         }
 
         const title = yield* resolveProjectTitle(workspaceRoot, Option.getOrUndefined(flags.title));
-        yield* validateProjectTrackedFolders(named);
+        yield* checkProjectTrackedFoldersLimit(named.length);
+        yield* validateProjectTrackedFolders(workspaceRoot, named);
         // Found here, not by a running server: this command runs on the server's machine.
         const found = yield* discoverFolders(workspaceRoot);
-        if (named.length > PROJECT_TRACKED_FOLDERS_MAX) {
-          return yield* new ProjectTooManyTrackedFoldersError({
-            operation: "addProject",
-            count: named.length,
-            max: PROJECT_TRACKED_FOLDERS_MAX,
-          });
-        }
         const trackedFolders = mergeProjectFolders(found, named);
         const projectId = ProjectId.make(yield* projectCommandUuid);
         yield* dispatch({

@@ -11,6 +11,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
+  PROJECT_TRACKED_FOLDERS_MAX,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationV2AppThread,
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -325,11 +327,10 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["missing", "file"] as const)(
-  "explains when a live server project add --track path is not a folder ($0)",
-  (kind) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
+it.effect("validates project --track paths before a live or local mutation", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    for (const kind of ["missing", "file"] as const) {
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-error-" });
       const baseDir = NodePath.join(root, "state");
       const workspaceRoot = NodePath.join(root, "workspace");
@@ -348,7 +349,6 @@ it.effect.each(["missing", "file"] as const)(
         methods.push(init?.method);
         return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
       };
-
       const error = yield* runCli([
         "project",
         "add",
@@ -358,10 +358,117 @@ it.effect.each(["missing", "file"] as const)(
         "--base-dir",
         baseDir,
       ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
-
       assert.equal(error.message, `'${trackedPath}' is not a folder on this machine.`);
       assert.deepEqual(methods, ["GET"]);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }
+
+    if (symlinksSupported) {
+      const root = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-v2-project-track-validation-",
+      });
+      const baseDir = NodePath.join(root, "state");
+      const workspaceRoot = NodePath.join(root, "parent", "project");
+      const parent = NodePath.dirname(workspaceRoot);
+      const api = NodePath.join(root, "api");
+      const apiLink = NodePath.join(root, "api-link");
+      yield* fs.makeDirectory(workspaceRoot, { recursive: true });
+      yield* fs.makeDirectory(api);
+      yield* fs.symlink(api, apiLink);
+      yield* persistServerRuntimeState({
+        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const methods: Array<string | undefined> = [];
+      const fetch: typeof globalThis.fetch = async (_input, init) => {
+        methods.push(init?.method);
+        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+      };
+      const cases = [
+        { paths: [workspaceRoot], detail: "always part of it" },
+        { paths: [parent], detail: "contains the project's own folder" },
+        { paths: [api, apiLink], detail: "listed twice" },
+      ] as const;
+
+      for (const { paths, detail } of cases) {
+        const args = [
+          "project",
+          "add",
+          workspaceRoot,
+          ...paths.flatMap((trackedPath) => ["--track", trackedPath]),
+          "--base-dir",
+          baseDir,
+        ];
+        const error = yield* runCli(args).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fetch),
+          Effect.flip,
+        );
+        assert.include(error.message, detail);
+        assert.deepEqual(methods, ["GET"]);
+        methods.length = 0;
+      }
+
+      const fixture = yield* makeProjectLookupFixture();
+      const project = fixture.project;
+      const kept = NodePath.join(root, "archived-kept");
+      const keptLink = NodePath.join(root, "archived-kept-link");
+      yield* fs.makeDirectory(kept);
+      yield* fs.symlink(kept, keptLink);
+      yield* persistServerRuntimeState({
+        path: NodePath.join(fixture.baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      methods.length = 0;
+      const archivedFetch: typeof globalThis.fetch = async (_input, init) => {
+        methods.push(init?.method);
+        return Response.json({
+          projects: [
+            {
+              ...project,
+              archivedAt: "2026-01-01T00:00:00.000Z",
+              trackedFolders: [{ path: kept, name: "archived-kept" }],
+            },
+          ],
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        });
+      };
+      const archivedError = yield* runCli([
+        "project",
+        "add",
+        fixture.workspaceRoot,
+        "--track",
+        keptLink,
+        "--base-dir",
+        fixture.baseDir,
+      ]).pipe(Effect.provideService(FetchHttpClient.Fetch, archivedFetch), Effect.flip);
+      assert.include(archivedError.message, "listed twice");
+      assert.deepEqual(methods, ["GET"]);
+    }
+
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-limit-" });
+    const workspaceRoot = NodePath.join(root, "workspace");
+    yield* fs.makeDirectory(workspaceRoot);
+    const folders = Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX + 1 }, (_, index) =>
+      NodePath.join(root, `missing-${index}`),
+    );
+    const error = yield* runCli([
+      "project",
+      "add",
+      workspaceRoot,
+      ...folders.flatMap((folder) => ["--track", folder]),
+      "--base-dir",
+      NodePath.join(root, "state"),
+    ]).pipe(Effect.flip);
+    assert.equal(
+      error.message,
+      `--track names ${folders.length} folders, but a project tracks at most ${PROJECT_TRACKED_FOLDERS_MAX}.`,
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixture")(function* () {
