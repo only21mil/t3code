@@ -622,7 +622,9 @@ const projectAddCommand = Command.make("add", {
             (folder) => !kept.some((existing) => existing.path === folder.path),
           );
           yield* checkProjectTrackedFoldersLimit(kept.length + added.length);
-          yield* validateProjectTrackedFolders(workspaceRoot, [...kept, ...added], kept);
+          if (added.length > 0) {
+            yield* validateProjectTrackedFolders(workspaceRoot, [...kept, ...added], kept);
+          }
           yield* dispatch({
             type: "project.update",
             commandId: CommandId.make(yield* projectCommandUuid),

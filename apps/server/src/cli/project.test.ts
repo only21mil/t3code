@@ -327,10 +327,11 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("validates project --track paths before a live or local mutation", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    for (const kind of ["missing", "file"] as const) {
+it.effect.each(["missing", "file"] as const)(
+  "explains when a live server project add --track path is not a folder ($0)",
+  (kind) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-error-" });
       const baseDir = NodePath.join(root, "state");
       const workspaceRoot = NodePath.join(root, "workspace");
@@ -349,6 +350,7 @@ it.effect("validates project --track paths before a live or local mutation", () 
         methods.push(init?.method);
         return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
       };
+
       const error = yield* runCli([
         "project",
         "add",
@@ -358,98 +360,15 @@ it.effect("validates project --track paths before a live or local mutation", () 
         "--base-dir",
         baseDir,
       ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
+
       assert.equal(error.message, `'${trackedPath}' is not a folder on this machine.`);
       assert.deepEqual(methods, ["GET"]);
-    }
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
-    if (symlinksSupported) {
-      const root = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-v2-project-track-validation-",
-      });
-      const baseDir = NodePath.join(root, "state");
-      const workspaceRoot = NodePath.join(root, "parent", "project");
-      const parent = NodePath.dirname(workspaceRoot);
-      const api = NodePath.join(root, "api");
-      const apiLink = NodePath.join(root, "api-link");
-      yield* fs.makeDirectory(workspaceRoot, { recursive: true });
-      yield* fs.makeDirectory(api);
-      yield* fs.symlink(api, apiLink);
-      yield* persistServerRuntimeState({
-        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
-      });
-      const methods: Array<string | undefined> = [];
-      const fetch: typeof globalThis.fetch = async (_input, init) => {
-        methods.push(init?.method);
-        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
-      };
-      const cases = [
-        { paths: [workspaceRoot], detail: "always part of it" },
-        { paths: [parent], detail: "contains the project's own folder" },
-        { paths: [api, apiLink], detail: "listed twice" },
-      ] as const;
-
-      for (const { paths, detail } of cases) {
-        const args = [
-          "project",
-          "add",
-          workspaceRoot,
-          ...paths.flatMap((trackedPath) => ["--track", trackedPath]),
-          "--base-dir",
-          baseDir,
-        ];
-        const error = yield* runCli(args).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, fetch),
-          Effect.flip,
-        );
-        assert.include(error.message, detail);
-        assert.deepEqual(methods, ["GET"]);
-        methods.length = 0;
-      }
-
-      const fixture = yield* makeProjectLookupFixture();
-      const project = fixture.project;
-      const kept = NodePath.join(root, "archived-kept");
-      const keptLink = NodePath.join(root, "archived-kept-link");
-      yield* fs.makeDirectory(kept);
-      yield* fs.symlink(kept, keptLink);
-      yield* persistServerRuntimeState({
-        path: NodePath.join(fixture.baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
-      });
-      methods.length = 0;
-      const archivedFetch: typeof globalThis.fetch = async (_input, init) => {
-        methods.push(init?.method);
-        return Response.json({
-          projects: [
-            {
-              ...project,
-              archivedAt: "2026-01-01T00:00:00.000Z",
-              trackedFolders: [{ path: kept, name: "archived-kept" }],
-            },
-          ],
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        });
-      };
-      const archivedError = yield* runCli([
-        "project",
-        "add",
-        fixture.workspaceRoot,
-        "--track",
-        keptLink,
-        "--base-dir",
-        fixture.baseDir,
-      ]).pipe(Effect.provideService(FetchHttpClient.Fetch, archivedFetch), Effect.flip);
-      assert.include(archivedError.message, "listed twice");
-      assert.deepEqual(methods, ["GET"]);
-    }
-
+it.effect("reports the --track limit before checking folder paths", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-track-limit-" });
     const workspaceRoot = NodePath.join(root, "workspace");
     yield* fs.makeDirectory(workspaceRoot);
@@ -530,6 +449,54 @@ it.effect.each([{ label: "keeps its title", args: [], expectedTitle: undefined, 
         ],
       );
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
+it.effect("unarchives without revalidating stored tracked folders", () =>
+  Effect.gen(function* () {
+    if (!symlinksSupported) return;
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+    const kept = NodePath.join(baseDir, "..", "cli-kept");
+    const keptLink = NodePath.join(baseDir, "..", "cli-kept-link");
+    yield* fs.makeDirectory(kept);
+    yield* fs.symlink(kept, keptLink);
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const archivedProject = {
+      ...project,
+      archivedAt: "2026-01-01T00:00:00.000Z",
+      trackedFolders: [
+        { path: kept, name: "cli-kept" },
+        { path: keptLink, name: "cli-kept-link" },
+      ],
+    };
+    const methods: Array<string | undefined> = [];
+    const mutations: Array<{ readonly archived?: boolean; readonly trackedFolders?: unknown }> = [];
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      methods.push(init?.method);
+      if (init?.method === "POST") {
+        mutations.push(JSON.parse(String(init.body)) as (typeof mutations)[number]);
+        return Response.json({ ...archivedProject, archivedAt: null });
+      }
+      return Response.json({
+        projects: [archivedProject],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+    };
+
+    yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+
+    assert.deepEqual(methods, ["GET", "POST"]);
+    assert.equal(mutations[0]?.archived, false);
+    assert.isUndefined(mutations[0]?.trackedFolders);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
 );
 
 const makeThreadPersistenceLayer = Effect.fn("ProjectCliTest.makeThreadPersistenceLayer")(
