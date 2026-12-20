@@ -189,12 +189,19 @@ export const definition = defineSourceControl({
       .filter((part) => part !== "")
       .map(decodeUrlPathSegment);
     const at = segments.indexOf("_git");
-    if (at === 2) return segments.slice(0, at).join("/");
     const repository = segments[at + 1];
-    if ((at !== 0 && at !== 1) || repository === undefined) return null;
     const host = identity.canonicalKey?.split("/", 1)[0]?.toLowerCase() ?? "";
-    const legacy = host.endsWith(".visualstudio.com");
     const [first = ""] = segments;
+    if (at === 2) {
+      // DefaultCollection on dev.azure.com is reserved shorthand for a project named like its repo.
+      return host === "dev.azure.com" &&
+        segments[1]?.toLowerCase() === "defaultcollection" &&
+        repository !== undefined
+        ? `${first}/${repository}`
+        : segments.slice(0, at).join("/");
+    }
+    if ((at !== 0 && at !== 1) || repository === undefined) return null;
+    const legacy = host.endsWith(".visualstudio.com");
     if (at === 0) return legacy ? repository : null;
     if (host === "dev.azure.com") return `${first}/${repository}`;
     if (!legacy) return null;

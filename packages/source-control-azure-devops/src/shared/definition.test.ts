@@ -231,4 +231,47 @@ describe("Azure DevOps issue scope", () => {
       definition.parseIssueUrl?.(new URL("https://dev.azure.com/acme/_workitems/edit/9")),
     ).toBeNull();
   });
+
+  it("maps dev.azure.com DefaultCollection shorthand to the repository project scope", () => {
+    const kind = SourceControlProviderKind.make("azure-devops");
+    const scopeOn = (canonicalKey: string, displayName: string) =>
+      definition.issueScope?.({ provider: kind, canonicalKey, displayName });
+    expect(
+      scopeOn("dev.azure.com/acme/defaultcollection/_git/web", "acme/DefaultCollection/_git/Web"),
+    ).toBe("acme/Web");
+    expect(
+      scopeOn(
+        "dev.azure.com/acme/defaultcollection/_git/web%20app",
+        "acme/defaultcollection/_git/Web%20App",
+      ),
+    ).toBe("acme/Web App");
+    expect(
+      definition.parseIssueUrl?.(new URL("https://dev.azure.com/acme/web/_workitems/edit/12"))
+        ?.scope,
+    ).toBe(
+      scopeOn(
+        "dev.azure.com/acme/defaultcollection/_git/web",
+        "acme/DefaultCollection/_git/web",
+      )?.toLowerCase(),
+    );
+    // Preserve normal dev.azure.com projects, legacy visualstudio.com collections, and missing repo segments.
+    expect(scopeOn("dev.azure.com/acme/platform/_git/web", "acme/platform/_git/web")).toBe(
+      "acme/platform",
+    );
+    expect(
+      scopeOn(
+        "acme.visualstudio.com/defaultcollection/web%20app/_git/web",
+        "DefaultCollection/Web%20App/_git/web",
+      ),
+    ).toBe("DefaultCollection/Web App");
+    expect(
+      scopeOn("dev.azure.com/acme/defaultcollection/_git", "acme/DefaultCollection/_git"),
+    ).toBe("acme/DefaultCollection");
+    expect(
+      definition.issueScope?.({
+        provider: kind,
+        displayName: "acme/DefaultCollection/_git/web",
+      }),
+    ).toBe("acme/DefaultCollection");
+  });
 });
