@@ -194,6 +194,20 @@ function resetAtFromHeader(value: string | undefined, now: number): number | und
   return Number.isSafeInteger(resetAt) && resetAt > now ? resetAt : undefined;
 }
 
+/** Pick the exhausted bucket's reset, or the later valid reset when both or neither hit zero. */
+function rateLimitResetAt(headers: Headers.Headers, now: number): number | undefined {
+  const requestsReset = resetAtFromHeader(headers["x-ratelimit-requests-reset"], now);
+  const complexityReset = resetAtFromHeader(headers["x-ratelimit-complexity-reset"], now);
+  const requestsExhausted = headers["x-ratelimit-requests-remaining"]?.trim() === "0";
+  const complexityExhausted = headers["x-ratelimit-complexity-remaining"]?.trim() === "0";
+  if (requestsExhausted !== complexityExhausted) {
+    return requestsExhausted ? requestsReset : complexityReset;
+  }
+  if (requestsReset === undefined) return complexityReset;
+  if (complexityReset === undefined) return requestsReset;
+  return Math.max(requestsReset, complexityReset);
+}
+
 /** Linear's answer as the tracker's error. Linear writes its messages for people. */
 const toTrackerError = (
   operation: string,
@@ -207,10 +221,7 @@ const toTrackerError = (
   const errors = reason._tag === "ResponseError" ? reason.errors : [];
   const headers = reason.headers ?? Headers.empty;
   if (reason.status === 429 || hasCode(errors, "RATELIMITED")) {
-    const retryAt = resetAtFromHeader(
-      headers["x-ratelimit-requests-reset"] ?? headers["x-ratelimit-complexity-reset"],
-      now,
-    );
+    const retryAt = rateLimitResetAt(headers, now);
     return fail(
       operation,
       "rate-limited",

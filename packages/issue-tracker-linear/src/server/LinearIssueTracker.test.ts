@@ -268,6 +268,114 @@ describe("LinearIssueTracker", () => {
     }),
   );
 
+  it.effect("waits for the exhausted Linear rate-limit bucket's reset", () =>
+    Effect.gen(function* () {
+      const soon = 4_102_444_800_000;
+      const later = soon + 1_800_000;
+      const cases: ReadonlyArray<{
+        readonly name: string;
+        readonly status: number;
+        readonly body: Record<string, unknown>;
+        readonly headers: Record<string, string>;
+        readonly retryAt: number | undefined;
+      }> = [
+        {
+          name: "complexity exhausted while requests remain",
+          status: 400,
+          body: {
+            errors: [{ message: "Rate limit exceeded", extensions: { code: "RATELIMITED" } }],
+          },
+          headers: {
+            "x-ratelimit-requests-remaining": "4990",
+            "x-ratelimit-requests-reset": String(soon),
+            "x-ratelimit-complexity-remaining": "0",
+            "x-ratelimit-complexity-reset": String(later),
+          },
+          retryAt: later,
+        },
+        {
+          name: "requests exhausted while complexity remains",
+          status: 429,
+          body: { errors: [{ message: "Rate limited" }] },
+          headers: {
+            "x-ratelimit-requests-remaining": "0",
+            "x-ratelimit-requests-reset": String(soon),
+            "x-ratelimit-complexity-remaining": "50000",
+            "x-ratelimit-complexity-reset": String(later),
+          },
+          retryAt: soon,
+        },
+        {
+          name: "both buckets exhausted picks the later reset",
+          status: 429,
+          body: { errors: [{ message: "Rate limited" }] },
+          headers: {
+            "x-ratelimit-requests-remaining": "0",
+            "x-ratelimit-requests-reset": String(soon),
+            "x-ratelimit-complexity-remaining": "0",
+            "x-ratelimit-complexity-reset": String(later),
+          },
+          retryAt: later,
+        },
+        {
+          name: "neither bucket at zero picks the later reset",
+          status: 429,
+          body: { errors: [{ message: "Rate limited" }] },
+          headers: {
+            "x-ratelimit-requests-remaining": "10",
+            "x-ratelimit-requests-reset": String(soon),
+            "x-ratelimit-complexity-remaining": "50",
+            "x-ratelimit-complexity-reset": String(later),
+          },
+          retryAt: later,
+        },
+        {
+          name: "single complexity reset header fallback",
+          status: 429,
+          body: { errors: [{ message: "Rate limited" }] },
+          headers: { "x-ratelimit-complexity-reset": String(later) },
+          retryAt: later,
+        },
+        {
+          name: "invalid exhausted bucket reset does not use the other bucket",
+          status: 400,
+          body: {
+            errors: [{ message: "Rate limit exceeded", extensions: { code: "RATELIMITED" } }],
+          },
+          headers: {
+            "x-ratelimit-requests-remaining": "0",
+            "x-ratelimit-requests-reset": "not-a-number",
+            "x-ratelimit-complexity-remaining": "50000",
+            "x-ratelimit-complexity-reset": String(later),
+          },
+          retryAt: undefined,
+        },
+      ];
+      for (const testCase of cases) {
+        const limited = fakeLinear({
+          T3Issues: () =>
+            new Response(JSON.stringify(testCase.body), {
+              status: testCase.status,
+              headers: { "content-type": "application/json", ...testCase.headers },
+            }),
+        });
+        const refused = yield* Effect.flip(
+          (yield* limited.tracker).listIssues({
+            ...target,
+            state: "open",
+            involvement: "all",
+            sort: "updated",
+            limit: 50,
+          }),
+        );
+        expect([refused.reason, refused.retryAt], testCase.name).toEqual([
+          "rate-limited",
+          testCase.retryAt,
+        ]);
+      }
+    }),
+  );
+
   it.effect("reads an issue with its comments, reactions, history and linked pull requests", () =>
     Effect.gen(function* () {
       const { tracker } = fakeLinear({
