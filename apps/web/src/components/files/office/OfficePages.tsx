@@ -1,5 +1,6 @@
 /* oxlint-disable react/no-array-index-key -- A page keeps its ordinal throughout incremental layout. */
 import { useGT } from "gt-react";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import {
   useEffect,
@@ -35,10 +36,13 @@ export function OfficePages(props: {
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<number, HTMLDivElement>());
+  const nearListeners = useRef(new Map<Element, (near: boolean) => void>());
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const [ratio, setRatio] = useState(1);
   const [width, setWidth] = useState(0);
   const [settledWidth, setSettledWidth] = useState(0);
   const [mounted, setMounted] = useState(6);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the scroll container before paint and observe its width, debouncing raster resizing and releasing the observer and timer on unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the scroll container before paint, share one observer and DPR listener across pages, and release them on unmount.
   useLayoutEffect(() => {
     const root = scroller.current;
     if (!root) return;
@@ -52,9 +56,28 @@ export function OfficePages(props: {
       clearTimeout(timer);
       timer = setTimeout(() => setSettledWidth(next), 150);
     });
+    const view = root.ownerDocument.defaultView ?? window;
+    const observer = new view.IntersectionObserver(
+      (entries) => entries.forEach((e) => nearListeners.current.get(e.target)?.(e.isIntersecting)),
+      { root, rootMargin: "100% 0px" },
+    );
+    observerRef.current = observer;
+    rows.current.forEach((row) => observer.observe(row));
+    let query: MediaQueryList | undefined;
+    const sync = () => {
+      const next = view.devicePixelRatio || 1;
+      setRatio(next);
+      query?.removeEventListener("change", sync);
+      if (typeof view.matchMedia !== "function") return;
+      (query = view.matchMedia(`(resolution: ${next}dppx)`)).addEventListener("change", sync);
+    };
+    sync();
     return () => {
       clearTimeout(timer);
       unobserve();
+      observer.disconnect();
+      observerRef.current = null;
+      query?.removeEventListener("change", sync);
     };
   }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Yield between page mounting batches with a timer so large documents do not block the browser.
@@ -84,6 +107,25 @@ export function OfficePages(props: {
     });
     if (root.scrollTop !== before) programmaticScrollTop.current = root.scrollTop;
   };
+  const register = useStableCallback(
+    (index: number, el: HTMLDivElement | null, onNear: (near: boolean) => void) => {
+      const prev = rows.current.get(index);
+      if (prev === (el ?? undefined)) return;
+      if (prev) {
+        observerRef.current?.unobserve(prev);
+        nearListeners.current.delete(prev);
+      }
+      if (!el) return void rows.current.delete(index);
+      rows.current.set(index, el);
+      nearListeners.current.set(el, onNear);
+      observerRef.current?.observe(el);
+      const pending = pendingScroll.current;
+      const page = props.pages[index];
+      if (pending?.index !== index || !page) return;
+      pendingScroll.current = undefined;
+      if (scroller.current?.scrollTop === pending.top) scrollToRow(el, page, pending.y);
+    },
+  );
   useImperativeHandle(
     props.scrollRef,
     () =>
@@ -122,8 +164,9 @@ export function OfficePages(props: {
           props.onPageChange(Math.min(mounted, props.pages.length) - 1);
           return;
         }
-        for (const [index, row] of [...rows.current].sort(([a], [b]) => a - b)) {
-          if (row.offsetTop + row.offsetHeight > root.scrollTop + 24) {
+        for (let index = 0, count = Math.min(mounted, props.pages.length); index < count; index++) {
+          const row = rows.current.get(index);
+          if (row && row.offsetTop + row.offsetHeight > root.scrollTop + 24) {
             props.onPageChange(index);
             break;
           }
@@ -136,18 +179,8 @@ export function OfficePages(props: {
             key={index}
             page={page}
             index={index}
-            root={scroller}
-            register={(el) => {
-              if (!el) {
-                rows.current.delete(index);
-                return;
-              }
-              rows.current.set(index, el);
-              const pending = pendingScroll.current;
-              if (pending?.index !== index) return;
-              pendingScroll.current = undefined;
-              if (scroller.current?.scrollTop === pending.top) scrollToRow(el, page, pending.y);
-            }}
+            register={register}
+            ratio={ratio}
             scale={Math.min(1, Math.max(0, width - 48) / page.width)}
             rasterScale={Math.min(1, Math.max(0, (settledWidth || width) - 48) / page.width)}
             {...props}
@@ -161,8 +194,8 @@ export function OfficePages(props: {
 function OfficePage(props: {
   page: PageSize;
   index: number;
-  root: RefObject<HTMLDivElement | null>;
-  register: (element: HTMLDivElement | null) => void;
+  register: (i: number, el: HTMLDivElement | null, onNear: (near: boolean) => void) => void;
+  ratio: number;
   scale: number;
   rasterScale: number;
   paint: PaintPage;
@@ -171,30 +204,13 @@ function OfficePage(props: {
   footer?: (index: number) => ReactNode;
   onError: (error: unknown) => void;
 }) {
-  const { root, rasterScale, index, onError, page, paint, scale, register, kind, overlay, footer } =
+  const { rasterScale, index, onError, page, paint, scale, register, kind, overlay, footer } =
     props;
+  const { ratio } = props;
   const gt = useGT();
-  const row = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [near, setNear] = useState(false);
-  const [ratio, setRatio] = useState(window.devicePixelRatio || 1);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe the page's viewport proximity to limit painting and text layers to nearby pages.
-  useEffect(() => {
-    if (!row.current) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setNear(entry?.isIntersecting ?? false),
-      { root: root.current, rootMargin: "100% 0px" },
-    );
-    observer.observe(row.current);
-    return () => observer.disconnect();
-  }, [root]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to display density changes so canvas rasters match the current screen.
-  useEffect(() => {
-    const query = matchMedia(`(resolution: ${ratio}dppx)`);
-    const change = () => setRatio(window.devicePixelRatio || 1);
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, [ratio]);
+  const setRow = useStableCallback((el: HTMLDivElement | null) => register(index, el, setNear));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Paint the visible page canvas at the current raster scale and cancel obsolete paint requests.
   useEffect(() => {
     const target = canvas.current;
@@ -216,10 +232,7 @@ function OfficePage(props: {
   return (
     <div className="flex shrink-0 flex-col gap-3" style={{ width: page.width * scale }}>
       <div
-        ref={(el) => {
-          row.current = el;
-          register(el);
-        }}
+        ref={setRow}
         role="group"
         aria-label={
           kind === "slide"
