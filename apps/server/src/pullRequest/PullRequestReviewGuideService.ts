@@ -355,12 +355,23 @@ const make = Effect.gen(function* () {
         .removeWorktree({ cwd: workspaceRoot, path, force: true })
         .pipe(Effect.ignore({ log: true })),
     );
-    const mergeBase = yield* git.execute({
-      operation: "PullRequestReviewGuideService.mergeBase",
-      cwd: path,
-      args: ["merge-base", baseTip.commitSha, "HEAD"],
-    });
-    return { path, baseCommit: mergeBase.stdout.trim(), stack: layers };
+    const mergeBaseWith = (revision: string) =>
+      git
+        .execute({
+          operation: "PullRequestReviewGuideService.mergeBase",
+          cwd: path,
+          args: ["merge-base", revision, "HEAD"],
+        })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const mergeBase = yield* mergeBaseWith(baseTip.commitSha);
+    const mergeCommit = detail.mergeCommitSha?.toLowerCase() ?? "";
+    const baseCommit =
+      mergeBase === resolvedHead.commitSha &&
+      mergeCommit !== mergeBase &&
+      COMMIT_HASH_PATTERN.test(mergeCommit)
+        ? yield* mergeBaseWith(`${mergeCommit}^1`).pipe(Effect.orElseSucceed(() => mergeBase))
+        : mergeBase;
+    return { path, baseCommit, stack: layers };
   });
 
   const readChange = Effect.fn("PullRequestReviewGuideService.readChange")(function* (

@@ -98,7 +98,10 @@ const makeRepositories = Effect.gen(function* () {
   return { root, remote, workspace, headSha, lowerSha, upperSha };
 });
 
-const changeRequestDetail = (headSha: string): ProviderChangeRequestDetail => ({
+const changeRequestDetail = (
+  headSha: string,
+  overrides?: Partial<ProviderChangeRequestDetail>,
+): ProviderChangeRequestDetail => ({
   number: 7,
   title: "Add the feature",
   url: "https://github.com/acme/app/pull/7",
@@ -129,6 +132,7 @@ const changeRequestDetail = (headSha: string): ProviderChangeRequestDetail => ({
     verdicts: ["comment", "approve", "request-changes"],
     requestReviewers: true,
   },
+  ...overrides,
 });
 
 const activity: PullRequestActivity = {
@@ -184,6 +188,7 @@ const makeService = (input: {
   readonly generate: TextGeneration.TextGeneration["Service"]["generateReviewGuide"];
   readonly stored: Deferred.Deferred<void>;
   readonly activity?: PullRequestActivity;
+  readonly detailOverrides?: Partial<ProviderChangeRequestDetail>;
   readonly identity?: RepositoryIdentity;
   readonly locator?: RepositoryIdentity["locator"];
   readonly worktreesDirectory?: string;
@@ -208,7 +213,8 @@ const makeService = (input: {
       ],
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-          getChangeRequest: () => Effect.succeed(changeRequestDetail(input.headSha)),
+          getChangeRequest: () =>
+            Effect.succeed(changeRequestDetail(input.headSha, input.detailOverrides)),
           getChangeRequestActivity: () => Effect.succeed(input.activity ?? activity),
           getChangeRequestStack: () => Effect.succeed(stack(input)),
         }),
@@ -574,6 +580,68 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
         ].join("\n"),
       );
       yield* Deferred.await(stored);
+    }),
+  );
+
+  it.effect("uses the merge commit's first parent when a PR was landed with a merge commit", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const fs = yield* FileSystem.FileSystem;
+      yield* git(repositories.remote, ["checkout", "--quiet", "stack-base"]);
+      yield* fs.writeFileString(`${repositories.remote}/unrelated-base.txt`, "base moved\n");
+      yield* git(repositories.remote, ["add", "unrelated-base.txt"]);
+      yield* git(repositories.remote, ["commit", "--quiet", "-m", "base moved"]);
+      yield* git(repositories.remote, [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        "Merge feature",
+        "feature",
+      ]);
+      const mergeCommitSha = yield* git(repositories.remote, ["rev-parse", "HEAD"]);
+      yield* fs.writeFileString(`${repositories.remote}/after-merge.txt`, "after merge\n");
+      yield* git(repositories.remote, ["add", "after-merge.txt"]);
+      yield* git(repositories.remote, ["commit", "--quiet", "-m", "after merge"]);
+      const changed = yield* Deferred.make<string>();
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const stored = yield* Deferred.make<void>();
+      const service = yield* makeService({
+        ...repositories,
+        stored,
+        detailOverrides: {
+          state: "merged",
+          mergedAt: "2026-07-03T00:00:00Z",
+          mergeCommitSha,
+        },
+        generate: (input) =>
+          git(input.cwd, ["diff", "--name-only", `${input.baseCommit}...HEAD`]).pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+            Effect.orDie,
+            Effect.flatMap((names) => Deferred.succeed(changed, names)),
+            Effect.as({
+              stops: [
+                {
+                  title: "The feature",
+                  summary: "The change.",
+                  attention: null,
+                  excerpts: [{ path: "feature.txt", side: "new", start: 1, end: 3, caption: "" }],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+          ),
+      });
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.strictEqual(yield* Deferred.await(changed), "feature.txt");
+      assert.strictEqual(result.guide?.headSha, repositories.headSha);
+      assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
+        { path: "feature.txt", side: "new", start: 1, end: 3, caption: "" },
+      ]);
     }),
   );
 });
