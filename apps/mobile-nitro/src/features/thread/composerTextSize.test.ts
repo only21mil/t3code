@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { nextComposerTextSize } from "./composerTextSize.logic.ts";
+import {
+  matchesSlashCommandQuery,
+  USAGE_LIMITS_COMMAND_ALIASES,
+} from "./composerSlashCommandSearch.ts";
 
 const metrics = { lineHeight: 23, minMeasurableWidth: 48 };
 
@@ -39,5 +43,18 @@ describe("nextComposerTextSize", () => {
         metrics,
       ).expanded,
     ).toBe(true);
+  });
+});
+
+describe("usage limits slash command search", () => {
+  it.each(["usage", "usage-", "usage-limits", "limits"])(
+    "keeps the Usage item visible for /%s",
+    (query) => {
+      expect(matchesSlashCommandQuery("usage", query, USAGE_LIMITS_COMMAND_ALIASES)).toBe(true);
+    },
+  );
+
+  it("does not make unrelated commands match the usage aliases", () => {
+    expect(matchesSlashCommandQuery("clear", "limits")).toBe(false);
   });
 });

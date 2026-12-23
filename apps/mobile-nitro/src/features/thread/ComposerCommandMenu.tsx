@@ -106,6 +106,10 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { useComposerLocalCommands } from "./composerLocalCommands.ts";
+import {
+  matchesSlashCommandQuery,
+  USAGE_LIMITS_COMMAND_ALIASES,
+} from "./composerSlashCommandSearch.ts";
 
 // apps/mobile's useComposerPathSearch.
 const PATH_SEARCH_DEBOUNCE_MS = 200;
@@ -302,8 +306,9 @@ function slashItems(input: {
   const local = (
     command: "side" | "btw" | "clear" | "fork" | "usage" | "secret",
     description: string,
+    aliases: readonly string[] = [],
   ) => {
-    if (command.includes(query)) {
+    if (matchesSlashCommandQuery(command, query, aliases)) {
       items.push({
         id: `cmd:${command}`,
         type: "command",
@@ -333,12 +338,16 @@ function slashItems(input: {
       input.provider.driver,
     );
     for (const command of commands) {
-      if (!foldSearchText(command.name).includes(query)) continue;
+      const aliases =
+        command.name === USAGE_LIMITS_COMMAND.name ? USAGE_LIMITS_COMMAND_ALIASES : undefined;
+      if (!matchesSlashCommandQuery(command.name, input.trigger.query, aliases)) continue;
       if (command.name.toLowerCase() === "fork") continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
       if (command.name === USAGE_LIMITS_COMMAND.name) {
-        if (input.local.offersUsageLimits) local("usage", command.description ?? "");
+        if (input.local.offersUsageLimits) {
+          local("usage", command.description ?? "", USAGE_LIMITS_COMMAND_ALIASES);
+        }
         continue;
       }
       if (command.name === "compact" && !input.local.hasCompactableConversation) continue;
