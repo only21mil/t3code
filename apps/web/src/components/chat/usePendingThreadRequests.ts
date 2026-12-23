@@ -29,6 +29,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
@@ -68,6 +69,11 @@ import { readEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import {
+  previewAnnotationContextId,
+  reviewCommentContextId,
+  terminalContextReference,
+} from "../../lib/composerContextRecords";
 import { toastManager } from "../ui/toast";
 
 import type { ChatComposerHandle } from "./ChatComposer";
@@ -242,6 +248,38 @@ function readPendingUserInputDraft(scope: PendingUserInputDraftScope) {
     )(useAttachmentUploadStore.getState()),
     selectQuestionPreparations(keys)(useQuestionAttachmentPreparation.getState()),
   );
+}
+
+/** Answered chips keep their records in the thread draft; without a chip there they would be sent unseen. */
+function discardAnsweredContexts(
+  target: ScopedThreadRef | DraftId,
+  answers: Record<string, unknown>,
+) {
+  const store = useComposerDraftStore.getState();
+  const draft = store.getComposerDraft(target);
+  if (!draft) return;
+  const kept = new Set(collectInlineContextIds(draft.prompt));
+  const answered = new Set(
+    Object.values(answers)
+      .flatMap((answer) => (typeof answer === "string" ? collectInlineContextIds(answer) : []))
+      .filter((contextId) => !kept.has(contextId)),
+  );
+  for (const comment of draft.reviewComments) {
+    if (answered.has(reviewCommentContextId(comment.id))) {
+      store.removeReviewComment(target, comment.id);
+    }
+  }
+  for (const annotation of draft.previewAnnotations) {
+    if (answered.has(previewAnnotationContextId(annotation.id))) {
+      store.removePreviewAnnotation(target, annotation.id);
+    }
+  }
+  const terminals = draft.terminalContexts.filter(
+    (context) => !answered.has(terminalContextReference(context).contextId),
+  );
+  if (terminals.length !== draft.terminalContexts.length) {
+    store.setTerminalContexts(target, terminals);
+  }
 }
 
 function makePendingCustomAnswerSetter(input: {
@@ -505,6 +543,7 @@ export function usePendingThreadRequests(input: {
             : {}),
         },
       });
+      if (result._tag === "Success") discardAnsweredContexts(composerDraftTarget, answers);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         setThreadError(
