@@ -1004,6 +1004,11 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
     const launcherContents = platform === "win32" ? undefined : yield* readSmallLauncher(launcher);
     const launcherTarget =
       launcherContents === undefined ? undefined : posixLauncherTarget(launcherContents);
+    const mentionsVersionsDir =
+      launcherContents !== undefined &&
+      [versionsDir, realVersionsDir].some((directory) =>
+        launcherContents.includes(`${directory}${path.sep}`),
+      );
     const resolved =
       platform === "win32"
         ? yield* fs.readFileString(launcher).pipe(
@@ -1034,7 +1039,12 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
       continue;
     }
     targets.push(target);
-    if (inVersionsDir(target) && !recorded.includes(launcher) && !unrecorded.includes(launcher)) {
+    if (mentionsVersionsDir && launcherContents !== undefined) targets.push(launcherContents);
+    if (
+      (mentionsVersionsDir || inVersionsDir(target)) &&
+      !recorded.includes(launcher) &&
+      !unrecorded.includes(launcher)
+    ) {
       unrecorded.push(launcher);
     }
   }

@@ -653,7 +653,33 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     }),
   );
 
-  it.effect("keeps a runtime referenced by an edited launcher on a custom PATH", () =>
+  it.effect.each([
+    {
+      name: "an edited launcher on a custom PATH",
+      launcher: (target: string) => `#!/bin/sh\nexport T3_CUSTOMIZED=1\nexec '${target}' "$@"\n`,
+    },
+    {
+      name: "a conditional exec launcher",
+      launcher: (target: string) =>
+        `#!/bin/sh\nif [ -x '${target}' ]; then exec '${target}' "$@"; fi\nexec '${target}' "$@"\n`,
+    },
+    {
+      name: "an assignment-prefixed exec launcher",
+      launcher: (target: string) => `#!/bin/sh\nT3_CUSTOMIZED=1 exec '${target}' "$@"\n`,
+    },
+    {
+      name: "an env-prefixed exec launcher",
+      launcher: (target: string) => `#!/bin/sh\nexec env T3_CUSTOMIZED=1 '${target}' "$@"\n`,
+    },
+    {
+      name: "an unquoted exec launcher",
+      launcher: (target: string) => `#!/bin/sh\nexec ${target} "$@"\n`,
+    },
+    {
+      name: "a launcher that mentions its runtime",
+      launcher: (target: string) => `#!/bin/sh\nprintf '%s\\n' '${target}'\n`,
+    },
+  ])("keeps $name", ({ launcher: makeLauncher }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -661,10 +687,7 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       const binDir = path.join(baseDir, "custom-bin");
       yield* fs.makeDirectory(binDir);
       const launcher = path.join(binDir, "t3");
-      yield* fs.writeFileString(
-        launcher,
-        `#!/bin/sh\nexport T3_CUSTOMIZED=1\nexec '${path.join(versionsDir, "1.0.0", "t3")}' "$@"\n`,
-      );
+      yield* fs.writeFileString(launcher, makeLauncher(path.join(versionsDir, "1.0.0", "t3")));
 
       const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
