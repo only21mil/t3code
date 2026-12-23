@@ -653,6 +653,60 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     }),
   );
 
+  it.effect("keeps a runtime referenced by an edited launcher on a custom PATH", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
+      const binDir = path.join(baseDir, "custom-bin");
+      yield* fs.makeDirectory(binDir);
+      const launcher = path.join(binDir, "t3");
+      yield* fs.writeFileString(
+        launcher,
+        `#!/bin/sh\nexport T3_CUSTOMIZED=1\nexec '${path.join(versionsDir, "1.0.0", "t3")}' "$@"\n`,
+      );
+
+      const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+      );
+
+      assert.deepEqual(removed, ["1.1.0"]);
+      assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
+    }),
+  );
+
+  it.effect("keeps an edited launcher through a symlinked T3 home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
+      const root = yield* fs.makeTempDirectoryScoped();
+      const linkedBaseDir = path.join(root, "t3-home");
+      yield* fs.symlink(baseDir, linkedBaseDir);
+      const binDir = path.join(linkedBaseDir, "custom-bin");
+      yield* fs.makeDirectory(binDir);
+      const launcher = path.join(binDir, "t3");
+      yield* fs.writeFileString(
+        launcher,
+        `#!/bin/sh\nexport T3_CUSTOMIZED=1\nexec '${path.join(linkedBaseDir, "runtime", "versions", "1.0.0", "t3")}' "$@"\n`,
+      );
+
+      const removed = yield* prunePinnedRuntimes({
+        baseDir: linkedBaseDir,
+        keep: ["2.0.0"],
+      }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, { T3CODE_INSTALL_BIN_DIR: binDir }),
+      );
+
+      assert.deepEqual(removed, ["1.1.0"]);
+      assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
+    }),
+  );
+
   it.effect("keeps a recorded Windows shim target reached through a junction", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -837,6 +837,14 @@ export function isVersionExecutable(
 /** The executable a `t3.cmd` shim written by the install script or `t3 update` runs. */
 export const windowsShimTarget = (contents: string) => /^"([^"]+)"/m.exec(contents)?.[1];
 
+/** The executable an edited POSIX launcher invokes, when its exec command names a path directly. */
+const posixLauncherTarget = (contents: string) => {
+  const singleQuoted = /(?:^|\n)\s*exec\s+'((?:[^']|'\\'')*)'/m.exec(contents)?.[1];
+  return (
+    singleQuoted?.replaceAll("'\\''", "'") ?? /(?:^|\n)\s*exec\s+"([^"]+)"/m.exec(contents)?.[1]
+  );
+};
+
 /** Like {@link windowsShimTarget}, but only for a shim exactly as written; never a user's wrapper. */
 export const generatedWindowsShimTarget = (contents: string) =>
   /^@echo off\r?\n"([^"]+)" %\*\s*$/.exec(contents)?.[1];
@@ -848,18 +856,23 @@ export const generatedWindowsShimTarget = (contents: string) =>
 export const posixLauncherScript = (executable: string) =>
   `#!/bin/sh\nexec '${executable.replaceAll("'", "'\\''")}' "$@"\n`;
 
+const readSmallLauncher = Effect.fn("cloud.pinned_runtime.read_small_launcher")(function* (
+  launcher: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs.stat(launcher).pipe(Effect.option);
+  if (Option.isNone(info) || info.value.type !== "File" || info.value.size > 4096n) {
+    return undefined;
+  }
+  return yield* fs.readFileString(launcher).pipe(Effect.orElseSucceed(() => undefined));
+});
+
 /** The executable a script exactly as {@link posixLauncherScript} writes it runs; never a user's wrapper. */
 export const readPosixLauncherTarget = Effect.fn("cloud.pinned_runtime.read_posix_launcher")(
   function* (launcher: string) {
-    const fs = yield* FileSystem.FileSystem;
-    // Stat first so a runtime binary found the same way is never read whole.
-    const info = yield* fs.stat(launcher).pipe(Effect.option);
-    if (Option.isNone(info) || info.value.type !== "File" || info.value.size > 4096n) {
-      return undefined;
-    }
-    const contents = yield* fs.readFileString(launcher).pipe(Effect.option);
-    if (Option.isNone(contents)) return undefined;
-    const quoted = /^#!\/bin\/sh\nexec '((?:[^']|'\\'')*)' "\$@"\n$/.exec(contents.value)?.[1];
+    const contents = yield* readSmallLauncher(launcher);
+    if (contents === undefined) return undefined;
+    const quoted = /^#!\/bin\/sh\nexec '((?:[^']|'\\'')*)' "\$@"\n$/.exec(contents)?.[1];
     return quoted?.replaceAll("'\\''", "'");
   },
 );
@@ -988,6 +1001,9 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
   const unrecorded: Array<string> = [];
   const targets: Array<string> = [];
   for (const launcher of [...recorded, ...found]) {
+    const launcherContents = platform === "win32" ? undefined : yield* readSmallLauncher(launcher);
+    const launcherTarget =
+      launcherContents === undefined ? undefined : posixLauncherTarget(launcherContents);
     const resolved =
       platform === "win32"
         ? yield* fs.readFileString(launcher).pipe(
@@ -1000,22 +1016,18 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
             ),
             Effect.orElseSucceed(() => undefined),
           )
-        : // Fully resolved, through chained links and a symlinked T3 home alike.
-          yield* fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined));
+        : yield* launcherTarget === undefined
+            ? fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined))
+            : fs.realPath(launcherTarget).pipe(Effect.orElseSucceed(() => launcherTarget));
     if (resolved === undefined) continue;
-    const scriptTarget =
-      platform === "win32" ? undefined : yield* readPosixLauncherTarget(resolved);
-    const target =
-      scriptTarget === undefined
-        ? resolved
-        : yield* fs.realPath(scriptTarget).pipe(Effect.orElseSucceed(() => scriptTarget));
+    const target = resolved;
     // A runtime's own entry, on the macOS service PATH or recorded by an earlier prune, is no launcher.
     // It is named as `versions/<version>/t3`, and neither it nor its directory is a link.
     const entryDir = path.dirname(path.resolve(launcher));
     const parent = path.dirname(entryDir);
     if (
       platform !== "win32" &&
-      scriptTarget === undefined &&
+      launcherTarget === undefined &&
       (parent === versionsDir || parent === realVersionsDir) &&
       target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
     ) {
