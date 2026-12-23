@@ -11,6 +11,7 @@ import appCss from "~/index.css?inline";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { isMacPlatform } from "~/lib/utils";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
+import { refocusOpener } from "./filePreviewDialogFocus";
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
@@ -29,6 +30,31 @@ const state = vi.hoisted(() => ({
   openedBrowserUrls: [] as string[],
   diffWorkersReady: true,
 }));
+
+describe("file preview dialog focus", () => {
+  it("returns focus to an opener from a pop-out window realm", () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const popoutDocument = iframe.contentDocument;
+    if (popoutDocument === null) throw new Error("Expected the pop-out document");
+
+    const opener = popoutDocument.createElement("a");
+    opener.href = "#file";
+    popoutDocument.body.append(opener);
+    opener.focus();
+    expect(opener instanceof HTMLElement).toBe(false);
+
+    const popup = popoutDocument.createElement("div");
+    popup.dataset.slot = "dialog-popup";
+    popup.tabIndex = -1;
+    popoutDocument.body.append(popup);
+    popup.focus();
+    refocusOpener({ element: opener, focusVisible: false });
+
+    expect(popoutDocument.activeElement).toBe(opener);
+    iframe.remove();
+  });
+});
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),

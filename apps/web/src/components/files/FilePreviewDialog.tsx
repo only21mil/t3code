@@ -28,6 +28,7 @@ import {
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { FileLinkOpenerContext } from "./fileLinkOpener";
+import { refocusOpener, type Opener } from "./filePreviewDialogFocus";
 import {
   isMarkdownPreviewFile,
   RENDER_MARKDOWN_IN_DIALOG_STORAGE_KEY,
@@ -43,11 +44,6 @@ const filePreviewDialogAtom = makeThreadOverlayAtom<{
 }>("file-preview-dialog");
 let lastRevealRequestId = 0;
 
-interface Opener {
-  readonly element: Element | null;
-  readonly focusVisible: boolean;
-}
-
 function readOpener(doc: Document): Opener {
   const element = doc.activeElement;
   return { element, focusVisible: element?.matches(":focus-visible") ?? false };
@@ -57,20 +53,6 @@ function readOpener(doc: Document): Opener {
  * Refocuses the link that opened the dialog the way it was focused. After a mouse click, visible
  * focus would open the link's path tooltip over the links above it.
  */
-function refocusOpener({ element, focusVisible }: Opener): false {
-  // Opening the file in the panel can have moved focus there already.
-  if (
-    element instanceof HTMLElement &&
-    element.isConnected &&
-    element.ownerDocument.activeElement?.matches(
-      "body, [data-slot=dialog-popup], [data-slot=dialog-popup] *",
-    ) !== false
-  ) {
-    element.focus({ preventScroll: true, focusVisible });
-  }
-  return false;
-}
-
 /** Focus starts on the header, and only a key press opens the code's search, so pass it on. */
 function passFindToCode(
   { target, currentTarget, nativeEvent }: ReactKeyboardEvent<HTMLElement>,
