@@ -5892,7 +5892,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env, stdin: addSelection.stdin },
         );
       }
-      return { ...selection, filePaths, fromStdin };
+      const root = (yield* runGitStdout("GitVcsDriver.commit.root", cwd, [
+        "rev-parse",
+        "--show-toplevel",
+      ])).replace(/\n$/, "");
+      // `commit --only` treats a folder replacing a tracked file as a submodule unless it ends in `/`.
+      const committedPaths = yield* Effect.forEach(
+        filePaths,
+        (filePath) =>
+          fileSystem.lstat(path.join(root, filePath)).pipe(
+            Effect.map(({ type }) =>
+              type === "Directory" && !filePath.endsWith("/") ? `${filePath}/` : filePath,
+            ),
+            Effect.orElseSucceed(() => filePath),
+          ),
+        { concurrency: 16 },
+      );
+      return { ...commitPathspecs(committedPaths, fromStdin), filePaths, fromStdin };
     } else {
       // add -A marks unmerged paths resolved, so refuse while one still has conflict markers.
       const unmergedPaths = (yield* runGitStdoutWithOptions(

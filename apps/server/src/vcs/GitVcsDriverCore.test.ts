@@ -10429,6 +10429,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("commits a selected folder that replaced a tracked file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        yield* writeTextFile(cwd, "cfg", "before\n");
+        yield* git(cwd, ["add", "cfg"]);
+        yield* git(cwd, ["commit", "-m", "add cfg"]);
+        yield* fileSystem.remove(path.join(cwd, "cfg"));
+        yield* fileSystem.makeDirectory(path.join(cwd, "cfg"));
+        yield* writeTextFile(cwd, "cfg/nested.txt", "after\n");
+        yield* writeTextFile(cwd, "README.md", "left out\n");
+
+        yield* driver.commit(cwd, "Replace cfg", "", { stage: { filePaths: ["cfg"] } });
+        assert.equal(yield* git(cwd, ["show", "HEAD:cfg/nested.txt"]), "after");
+        assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "# test");
+        assert.include(yield* git(cwd, ["status", "--porcelain"]), "M README.md");
+      }),
+    );
+
     it.effect("treats selected file paths literally", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
