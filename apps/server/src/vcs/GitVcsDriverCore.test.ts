@@ -5588,6 +5588,110 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("shows rewritten staged deletions and keeps unchanged copies deleted", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        yield* writeTextFile(cwd, "renamed.ts", "old\n");
+        yield* writeTextFile(cwd, "deleted.ts", "deleted old\n");
+        yield* writeTextFile(cwd, "unchanged.ts", "same\n");
+        yield* writeTextFile(cwd, ".gitattributes", "converted.txt text eol=crlf\n");
+        yield* writeTextFile(cwd, "converted.txt", "line\n");
+        if (symlinksSupported)
+          yield* (yield* FileSystem.FileSystem).symlink("unchanged.ts", `${cwd}/unchanged-link.ts`);
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "add review fixtures"]);
+
+        yield* git(cwd, ["mv", "renamed.ts", "moved.ts"]);
+        yield* writeTextFile(cwd, "renamed.ts", "replacement\n");
+        yield* git(cwd, ["rm", "deleted.ts"]);
+        yield* writeTextFile(cwd, "deleted.ts", "replacement\n");
+        yield* git(cwd, ["rm", "--cached", "unchanged.ts"]);
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd, ignoreWhitespace: false });
+        const source = preview.sources.find((candidate) => candidate.kind === "working-tree")!;
+        const paths = source.files?.map((file) => file.path) ?? [];
+        assert.include(paths, "moved.ts");
+        assert.include(paths, "renamed.ts");
+        assert.include(paths, "deleted.ts");
+        assert.include(paths, "unchanged.ts");
+        const unchanged = source.files?.find((file) => file.path === "unchanged.ts");
+        assert.equal(unchanged?.changeType, "deleted");
+        assert.equal(unchanged?.additions, 0);
+        assert.include(source.diff, "+replacement");
+
+        const status = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        assert.isAtLeast(status.branchChanges?.insertions ?? 0, 2);
+        assert.isAtLeast(status.branchChanges?.deletions ?? 0, 2);
+
+        const scoped = yield* driver.getReviewDiffPreview({
+          cwd,
+          file: { path: "renamed.ts", previousPath: null, sourceKind: "working-tree" },
+        });
+        assert.include(
+          scoped.sources.find((candidate) => candidate.kind === "working-tree")?.diff ?? "",
+          "+replacement",
+        );
+        const deletedScoped = yield* driver.getReviewDiffPreview({
+          cwd,
+          file: { path: "deleted.ts", previousPath: null, sourceKind: "working-tree" },
+        });
+        assert.include(
+          deletedScoped.sources.find((candidate) => candidate.kind === "working-tree")?.diff ?? "",
+          "+replacement",
+        );
+        const unchangedScoped = yield* driver.getReviewDiffPreview({
+          cwd,
+          file: { path: "unchanged.ts", previousPath: null, sourceKind: "working-tree" },
+        });
+        assert.equal(
+          unchangedScoped.sources.find((candidate) => candidate.kind === "working-tree")?.files?.[0]
+            ?.changeType,
+          "deleted",
+        );
+      }),
+    );
+
+    it.effect("keeps staged deletions visible when the hash probe fails", () =>
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("hash-object") &&
+            command.args.includes("--stdin-paths")
+          ) {
+            return Effect.succeed(makeFailedHandle("probe failed"));
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const cwd = yield* makeTmpDir();
+        yield* Effect.gen(function* () {
+          yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(cwd, "unchanged.ts", "same\n");
+          yield* writeTextFile(cwd, "rewritten.ts", "old\n");
+          yield* git(cwd, ["add", "unchanged.ts", "rewritten.ts"]);
+          yield* git(cwd, ["commit", "-m", "add unchanged fixture"]);
+          yield* git(cwd, ["rm", "--cached", "unchanged.ts", "rewritten.ts"]);
+          yield* writeTextFile(cwd, "rewritten.ts", "new\n");
+          const preview = yield* driver.getReviewDiffPreview({ cwd });
+          const source = preview.sources.find((candidate) => candidate.kind === "working-tree");
+          const unchanged = source?.files?.find((file) => file.path === "unchanged.ts");
+          assert.equal(unchanged?.changeType, "deleted");
+          assert.equal(unchanged?.additions, 0);
+          const rewritten = source?.files?.find((file) => file.path === "rewritten.ts");
+          assert.equal(rewritten?.changeType, "deleted");
+          assert.equal(rewritten?.additions, 0);
+        }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
+      }),
+    );
+
     it.effect("detects an unstaged rename with edits without mutating a split index", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
