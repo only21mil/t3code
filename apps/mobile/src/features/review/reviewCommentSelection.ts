@@ -335,8 +335,9 @@ export function parseReviewInlineComments(
   for (const block of parseReviewCommentBlocks(value, masked, resolve)) {
     comments.push(block.comment);
   }
+  const recordIds = new Set(context?.records.map((record) => record.contextId));
   const referencedIds = new Set(
-    collectComposerContextReferences(value)
+    collectComposerContextReferences(value, recordIds)
       .filter((reference) => reference.kind === "review-comment")
       .map((reference) => reference.contextId),
   );
@@ -389,10 +390,14 @@ export function relocateDraftReviewComments(
   });
   if (moved.size === 0) return null;
   return {
-    text: replaceComposerContextReferences(text, (reference) => {
-      const record = moved.get(reference.contextId);
-      return record ? formatComposerContextReference(record) : reference.source;
-    }),
+    text: replaceComposerContextReferences(
+      text,
+      (reference) => {
+        const record = moved.get(reference.contextId);
+        return record ? formatComposerContextReference(record) : reference.source;
+      },
+      moved,
+    ),
     context: { ...context, records },
   };
 }

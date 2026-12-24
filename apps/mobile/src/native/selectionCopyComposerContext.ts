@@ -22,12 +22,16 @@ export function writeCopiedSelectionComposerContext(
   if (event.format === "imageUrls") return false;
   const recordById = new Map(fragment.records.map((record) => [record.contextId, record]));
   let matched = false;
-  const canonical = replaceComposerContextReferences(event.text, (reference) => {
-    const record = recordById.get(reference.contextId);
-    if (!record) return reference.source;
-    matched = true;
-    return formatComposerContextReference({ ...reference, label: record.label });
-  });
+  const canonical = replaceComposerContextReferences(
+    event.text,
+    (reference) => {
+      const record = recordById.get(reference.contextId);
+      if (!record) return reference.source;
+      matched = true;
+      return formatComposerContextReference({ ...reference, label: record.label });
+    },
+    recordById,
+  );
   if (!matched) return false;
   void attach(canonical, fragment, event.text).catch(() => {});
   return true;

@@ -4041,15 +4041,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const prompt =
               replacements.size === 0
                 ? existing.prompt
-                : replaceComposerContextReferences(existing.prompt, (occurrence) => {
-                    const original = existing.files.find(
-                      (file) => fileContextReference(file).contextId === occurrence.contextId,
-                    );
-                    const replacement = original ? replacements.get(original.id) : undefined;
-                    return replacement
-                      ? formatInlineContextReference(fileContextReference(replacement))
-                      : occurrence.source;
-                  });
+                : replaceComposerContextReferences(
+                    existing.prompt,
+                    (occurrence) => {
+                      const original = existing.files.find(
+                        (file) => fileContextReference(file).contextId === occurrence.contextId,
+                      );
+                      const replacement = original ? replacements.get(original.id) : undefined;
+                      return replacement
+                        ? formatInlineContextReference(fileContextReference(replacement))
+                        : occurrence.source;
+                    },
+                    new Set(existing.files.map((file) => fileContextReference(file).contextId)),
+                  );
             return {
               draftsByThreadKey: {
                 ...state.draftsByThreadKey,
@@ -4549,6 +4553,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 const reference = references.get(occurrence.contextId);
                 return reference ? formatInlineContextReference(reference) : occurrence.source;
               },
+              references,
             );
             const nextDraft = { ...existing, prompt, reviewComments };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };

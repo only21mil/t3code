@@ -774,7 +774,7 @@ function restoreMissingComposerFileReferences(
   const records = [...(context?.records ?? [])];
   const usedIds = new Set<string>(records.map((record) => record.contextId));
   const referenced = new Set(
-    collectComposerContextReferences(text).map(
+    collectComposerContextReferences(text, new Set(records.map((record) => record.contextId))).map(
       (reference) => `${reference.kind}:${reference.contextId}`,
     ),
   );
@@ -1786,8 +1786,10 @@ export function replaceComposerDraftAttachments(
         .filter((record) => "attachmentId" in record && !retainedIds.has(record.attachmentId))
         .map((record) => record.contextId),
     );
-    const text = replaceComposerContextReferences(existing.text, (ref) =>
-      droppedContextIds.has(ref.contextId) ? "" : ref.source,
+    const text = replaceComposerContextReferences(
+      existing.text,
+      (ref) => (droppedContextIds.has(ref.contextId) ? "" : ref.source),
+      droppedContextIds,
     );
     const draft = {
       ...existing,
@@ -1811,8 +1813,10 @@ export function removeComposerDraftAttachment(draftKey: string, imageId: string)
         .filter((record) => "attachmentId" in record && record.attachmentId === imageId)
         .map((record) => record.contextId),
     );
-    const text = replaceComposerContextReferences(existing.text, (ref) =>
-      removedIds.has(ref.contextId) ? "" : ref.source,
+    const text = replaceComposerContextReferences(
+      existing.text,
+      (ref) => (removedIds.has(ref.contextId) ? "" : ref.source),
+      removedIds,
     );
     const draft = {
       ...existing,

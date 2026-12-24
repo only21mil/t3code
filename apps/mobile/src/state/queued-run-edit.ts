@@ -109,8 +109,10 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   const startedIds = new Set(
     edit.context?.records.flatMap((record) => ("attachmentId" in record ? [record.contextId] : [])),
   );
-  const recoveredText = replaceComposerContextReferences(editDraft.text, (ref) =>
-    startedIds.has(ref.contextId) ? "" : ref.source,
+  const recoveredText = replaceComposerContextReferences(
+    editDraft.text,
+    (ref) => (startedIds.has(ref.contextId) ? "" : ref.source),
+    startedIds,
   );
   const editRestorable = recoveredText.trim().length > 0 || editDraft.attachments.length > 0;
   const modelChanged =
