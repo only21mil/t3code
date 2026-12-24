@@ -19,7 +19,7 @@ const directory: {
   refresh: () => void;
   revalidate: (directoryPath: string) => void;
   ready: boolean;
-  error: null;
+  error: string | null;
   isPending: boolean;
   loadingDirectories: ReadonlySet<string>;
 } = {
@@ -32,7 +32,13 @@ const directory: {
   isPending: false,
   loadingDirectories,
 };
-const pathSearch = {
+const pathSearch: {
+  entries: readonly ProjectEntry[];
+  isPending: boolean;
+  error: string | null;
+  truncated: boolean;
+  refresh: () => void;
+} = {
   entries: [],
   isPending: false,
   error: null,
@@ -74,6 +80,23 @@ function withDirectoryListing(listing: readonly ProjectEntry[]): Disposable {
     [Symbol.dispose]: () => {
       directory.entries = entries;
       directory.ready = true;
+    },
+  };
+}
+
+function withPathSearch(
+  searchEntries: readonly ProjectEntry[],
+  isPending = false,
+  error: string | null = null,
+): Disposable {
+  pathSearch.entries = searchEntries;
+  pathSearch.isPending = isPending;
+  pathSearch.error = error;
+  return {
+    [Symbol.dispose]: () => {
+      pathSearch.entries = [];
+      pathSearch.isPending = false;
+      pathSearch.error = null;
     },
   };
 }
@@ -247,6 +270,94 @@ describe("FileBrowserPanel", () => {
     });
   });
 
+  it("shows every server match even when its path does not contain the typed text", async () => {
+    using _listing = withDirectoryListing([]);
+    using _search = withPathSearch([{ path: "browser-panel.md", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-server-search")}
+        cwd="/repo-server-search"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+
+    await userEvent.type(page.getByRole("searchbox", { name: "Search repo files" }), "fbp");
+    await vi.waitFor(() => expect(findTreeRow("browser-panel.md")).not.toBeNull());
+  });
+
+  it("keeps loaded literal matches when the server omits them or fails", async () => {
+    using _listing = withDirectoryListing([{ path: "loaded-browser-panel.md", kind: "file" }]);
+    using _search = withPathSearch([], false, "search failed");
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-search-fallback")}
+        cwd="/repo-search-fallback"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "browser-panel");
+    await vi.waitFor(() => expect(findTreeRow("loaded-browser-panel.md")).not.toBeNull());
+  });
+
+  it("restores folder expansion after clearing a search", async () => {
+    using _listing = withDirectoryListing([
+      { path: "loaded", kind: "directory" },
+      { path: "loaded/browser-panel.md", kind: "file" },
+    ]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-search-expansion")}
+        cwd="/repo-search-expansion"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const folder = findTreeRow("loaded/")!;
+    folder.click();
+    await vi.waitFor(() => expect(folder.getAttribute("aria-expanded")).toBe("true"));
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "browser");
+    await userEvent.fill(search, "");
+    await vi.waitFor(() =>
+      expect(findTreeRow("loaded/")?.getAttribute("aria-expanded")).toBe("true"),
+    );
+  });
+
+  it("keeps the previous server rows while a narrower answer is pending", async () => {
+    using _listing = withDirectoryListing([]);
+    using _search = withPathSearch([{ path: "hidden/alpha/match.txt", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-search-pending")}
+        cwd="/repo-search-pending"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "alpha");
+    await vi.waitFor(() => expect(findTreeRow("hidden/alpha/match.txt")).not.toBeNull());
+
+    pathSearch.isPending = true;
+    await userEvent.type(search, "/");
+    await vi.waitFor(() => expect(findTreeRow("hidden/alpha/match.txt")).not.toBeNull());
+  });
+
   it("keeps an open search accurate when a very large folder listing arrives", async () => {
     const renderPanel = () => (
       <FileBrowserPanel
@@ -264,6 +375,7 @@ describe("FileBrowserPanel", () => {
       { path: "lib", kind: "directory" },
       { path: "lib/generated-existing.ts", kind: "file" },
     ]);
+    using _search = withPathSearch([{ path: "lib/generated-existing.ts", kind: "file" }]);
     await using screen = await render(renderPanel());
     const search = page.getByRole("searchbox", { name: "Search repo files" });
     await userEvent.fill(search, "generated-");
