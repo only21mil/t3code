@@ -3738,6 +3738,7 @@
   "34edf13e0fbde802": "Ange en projektsökväg.",
   "4959f93cc44b0b17": "Sökvägar i Windows-stil stöds bara i Windows-miljöer.",
   "f1d1686e9329c118": "Relativa sökvägar kräver ett aktivt projekt i den här miljön.",
+  "49bebc42afdc9546": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
   "52e0f2acd8eefc92": "Bifogad bild",
   "a9406cb603a18154": "Bifogade bilder",
   "d18a37db2d462005": ["Fil: ", ["name"]],

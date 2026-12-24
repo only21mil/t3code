@@ -3772,6 +3772,7 @@
   "34edf13e0fbde802": "Gib einen Projektpfad ein.",
   "4959f93cc44b0b17": "Windows-Pfade werden nur in Windows-Umgebungen unterstützt.",
   "f1d1686e9329c118": "Relative Pfade erfordern ein aktives Projekt in dieser Umgebung.",
+  "49bebc42afdc9546": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "52e0f2acd8eefc92": "Angehängtes Bild",
   "a9406cb603a18154": "Angehängte Bilder",
   "d18a37db2d462005": ["Datei: ", ["name"]],

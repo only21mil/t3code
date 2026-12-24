@@ -40,6 +40,7 @@ export function useOpenLocalWorkspace() {
 
   const open = (request: DesktopAppActivationRequest) =>
     handleDesktopAppActivationRequest(request, {
+      resolveMessage: m,
       getTarget: () => {
         if (localEnvironmentId === null) return null;
         const localEnvironment = readEnvironment(localEnvironmentId);

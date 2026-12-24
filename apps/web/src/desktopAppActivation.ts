@@ -1,3 +1,5 @@
+import { UNREPRESENTABLE_PROJECT_PATH_MESSAGE } from "@t3tools/client-runtime/operations/projects";
+import { isUnrepresentablePickedProjectPath } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopAppActivationFailure,
@@ -8,6 +10,8 @@ import type {
   ExecutionEnvironmentPlatformOs,
   ScopedProjectRef,
 } from "@t3tools/contracts/environment";
+
+import type { MessageResolver } from "./i18n/messages";
 
 export interface DesktopAppActivationProject {
   readonly id: ProjectId;
@@ -21,6 +25,7 @@ export interface DesktopAppActivationTarget {
 }
 
 export interface DesktopAppActivationDependencies {
+  readonly resolveMessage: MessageResolver;
   readonly getTarget: () => DesktopAppActivationTarget | null;
   readonly findProject: (
     environmentId: EnvironmentId,
@@ -73,6 +78,15 @@ export async function handleDesktopAppActivationRequest(
       request.requestId,
       "platform-mismatch",
       `The command path is for ${requestPlatform}, but the desktop app's primary environment uses ${target.platform}. Cross-platform path mapping is not supported.`,
+    );
+  }
+
+  // The trimmed path would name the folder's sibling and open or add the wrong project.
+  if (isUnrepresentablePickedProjectPath(request.workspaceRoot, request.platform)) {
+    return failure(
+      request.requestId,
+      "project-create-failed",
+      dependencies.resolveMessage(UNREPRESENTABLE_PROJECT_PATH_MESSAGE),
     );
   }
 

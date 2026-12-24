@@ -1,6 +1,6 @@
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { FilesystemBrowseError } from "@t3tools/contracts/filesystem";
+import { FilesystemBrowseError, type FilesystemBrowseInput } from "@t3tools/contracts/filesystem";
 import type { ProjectMutation, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
@@ -33,6 +33,7 @@ import {
   getBrowseParentPath,
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
+  isUnrepresentablePickedProjectPath,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
 } from "../state/projects.ts";
@@ -454,6 +455,29 @@ export function resolveAddProjectPath(
   return path.length === 0
     ? { ok: false, error: resolve(msg("Enter a project path.")) }
     : { ok: true, path };
+}
+
+export const UNREPRESENTABLE_PROJECT_PATH_MESSAGE = msg(
+  "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+);
+
+/**
+ * The lookup that tells whether a typed path ending in whitespace names a real folder, or null
+ * when the path does not end in any. Trimming such a folder's path would add its sibling, but a
+ * stray space after a path is a common paste slip, so refuse the path only when the lookup
+ * succeeds. Folder lists leave such names out; browsing into the folder still finds it.
+ */
+export function trailingWhitespaceFolderLookup(input: {
+  readonly rawPath: string;
+  readonly currentProjectCwd?: string | null;
+  readonly platform: string;
+}): FilesystemBrowseInput | null {
+  const path = input.rawPath.trimStart();
+  if (!isUnrepresentablePickedProjectPath(path, input.platform)) return null;
+  return {
+    partialPath: `${path}/`,
+    ...(input.currentProjectCwd ? { cwd: input.currentProjectCwd } : {}),
+  };
 }
 
 export function findExistingAddProject(input: {

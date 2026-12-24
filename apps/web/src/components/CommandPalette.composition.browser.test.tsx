@@ -215,7 +215,7 @@ async function submitProjectAdd(source: string, input: string, draftId?: DraftId
 
 const environmentId = EnvironmentId.make("local");
 
-it("rejects a picked POSIX folder whose name ends in a space instead of adding its sibling", async () => {
+it("rejects a picked or pasted POSIX folder whose name ends in a space instead of adding its sibling", async () => {
   setup();
   scopes.projects = [
     {
@@ -241,17 +241,31 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
     (page.getByRole("button", { name: /Open in/ }).element() as HTMLButtonElement).click(),
   );
 
+  const rejection = expect.objectContaining({
+    type: "error",
+    description:
+      "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+  });
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(rejection));
+
+  toast.mockClear();
+  await page.getByRole("combobox").fill("'/workspace/demo '");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(rejection));
+  expect(scopes.addProject).not.toHaveBeenCalled();
+  expect(scopes.openDraft).not.toHaveBeenCalled();
+
+  // A stray space after a path is a paste slip unless a folder is really named that.
+  scopes.browse.mockResolvedValueOnce({ _tag: "Failure" });
+  await page.getByRole("combobox").fill("/workspace/other ");
+  await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
+    expect(scopes.addProject).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "error",
-        description:
-          "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+        input: expect.objectContaining({ workspaceRoot: "/workspace/other" }),
       }),
     ),
   );
-  expect(scopes.addProject).not.toHaveBeenCalled();
-  expect(scopes.openDraft).not.toHaveBeenCalled();
 });
 
 it.each([

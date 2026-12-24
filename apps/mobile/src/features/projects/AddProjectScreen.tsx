@@ -28,6 +28,7 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   isMissingCloneParentBrowseFailure,
   defaultHostCloneUrl,
+  trailingWhitespaceFolderLookup,
   normalizePastedCloneUrl,
   parseAddProjectRemoteSource,
   resolveAddProjectEnvironment,
@@ -35,6 +36,7 @@ import {
   sortAddProjectProviderSources,
   type OfferedSourceControlProviders,
   type AddProjectRemoteSource,
+  UNREPRESENTABLE_PROJECT_PATH_MESSAGE,
 } from "@t3tools/client-runtime/operations/projects";
 import {
   connectionStatusText,
@@ -469,7 +471,14 @@ function useBrowsePathInput(
       : path;
   };
 
-  return { isBrowseNavigating, pathInput, setPathInput, navigateToBrowsePath, resolveHomePath };
+  return {
+    isBrowseNavigating,
+    pathInput,
+    setPathInput,
+    navigateToBrowsePath,
+    resolveHomePath,
+    loadBrowsePath,
+  };
 }
 
 function useEnvironmentOptions(
@@ -1528,8 +1537,14 @@ export function AddProjectLocalFolderScreen(props: {
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
-  const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
-    useBrowsePathInput(environment);
+  const {
+    isBrowseNavigating,
+    navigateToBrowsePath,
+    pathInput,
+    setPathInput,
+    resolveHomePath,
+    loadBrowsePath,
+  } = useBrowsePathInput(environment);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gt = useGT();
@@ -1570,6 +1585,21 @@ export function AddProjectLocalFolderScreen(props: {
       return;
     }
     const originRoute = getActiveRoute(navigation);
+    // The trimmed path would name the folder's sibling and open or create the wrong project.
+    const spacedFolder = trailingWhitespaceFolderLookup({
+      rawPath: pathInput,
+      platform: environment.platform,
+    });
+    if (
+      spacedFolder &&
+      AsyncResult.isSuccess(
+        await loadBrowsePath({ environmentId: environment.environmentId, input: spacedFolder }),
+      )
+    ) {
+      setError(m(UNREPRESENTABLE_PROJECT_PATH_MESSAGE));
+      setIsSubmitting(false);
+      return;
+    }
     const lookupPath = resolved.path.startsWith("~")
       ? await resolveHomePath(resolved.path)
       : resolved.path;

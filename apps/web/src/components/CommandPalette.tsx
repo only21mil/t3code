@@ -24,6 +24,7 @@ import {
   getNewProjectRepository,
   getAddProjectInitialQuery,
   githubIncompleteOwnerRepositoryMessage,
+  trailingWhitespaceFolderLookup,
   normalizePastedCloneUrl,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
@@ -31,6 +32,7 @@ import {
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
+  UNREPRESENTABLE_PROJECT_PATH_MESSAGE,
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
@@ -2347,22 +2349,25 @@ function OpenCommandPaletteDialog(props: {
   // would fail on the claimed folder and supersede the add that succeeds.
   const addProjectSubmission = useRef<AddProjectSubmission | null>(null);
   const pendingAddProjects = useRef(new Map<string, AddProjectSubmission>());
+  // The trimmed path would name the folder's sibling and open or create the wrong project.
+  const reportUnrepresentablePath = () => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: gt`Failed to add project`,
+        description: messages(UNREPRESENTABLE_PROJECT_PATH_MESSAGE),
+      }),
+    );
+  };
   const handleAddProjectForEnvironment = async (
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
   ) => {
-    // The trimmed path would name the folder's sibling and open or create the wrong project.
     if (
       input.pathSource === "picked" &&
       isUnrepresentablePickedProjectPath(input.rawCwd, input.platform)
     ) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Failed to add project`,
-          description: gt`This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.`,
-        }),
-      );
+      reportUnrepresentablePath();
       return;
     }
 
@@ -2442,6 +2447,20 @@ function OpenCommandPaletteDialog(props: {
           description: gt`Relative paths require an active project.`,
         }),
       );
+      return;
+    }
+
+    const spacedFolder = trailingWhitespaceFolderLookup({
+      rawPath: rawCwd,
+      currentProjectCwd: input.currentProjectCwd,
+      platform: input.platform,
+    });
+    if (
+      spacedFolder &&
+      (await loadBrowsePath({ environmentId: input.environmentId, input: spacedFolder }))._tag ===
+        "Success"
+    ) {
+      reportUnrepresentablePath();
       return;
     }
 
@@ -2940,7 +2959,7 @@ function OpenCommandPaletteDialog(props: {
 
   const resolvedAddProjectPath = hasTrailingPathSeparator(query)
     ? (browseResult?.parentPath ?? query.trim())
-    : (exactBrowseEntry?.fullPath ?? query.trim());
+    : (exactBrowseEntry?.fullPath ?? query);
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 

@@ -20,11 +20,13 @@ import {
   getNewProjectRepository,
   githubIncompleteOwnerRepositoryMessage,
   isMissingCloneParentBrowseFailure,
+  trailingWhitespaceFolderLookup,
   normalizePastedCloneUrl,
   parseAddProjectRemoteSource,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
+  UNREPRESENTABLE_PROJECT_PATH_MESSAGE,
 } from "@t3tools/client-runtime/operations/projects";
 import {
   filterFilesystemBrowseEntries,
@@ -584,6 +586,26 @@ function LocalFolderScreen(props: {
         navigation.goBack();
       }
       return;
+    }
+    // The trimmed path would name the folder's sibling and open or create the wrong project.
+    const spacedFolder = trailingWhitespaceFolderLookup({
+      rawPath: path,
+      platform: environment.platform,
+    });
+    if (spacedFolder) {
+      const found = await executeAtomQuery(
+        appAtomRegistry,
+        filesystemEnvironment.browse({
+          environmentId: environment.environmentId,
+          input: spacedFolder,
+        }),
+        { reportFailure: false },
+      );
+      if (found._tag === "Success") {
+        setError(mNow(UNREPRESENTABLE_PROJECT_PATH_MESSAGE));
+        setSubmitting(false);
+        return;
+      }
     }
     const lookupPath = await resolveHomePath(resolved.path);
     if (await openExistingProject(navigation, environment.environmentId, lookupPath)) {
