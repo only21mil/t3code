@@ -9,6 +9,7 @@ import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
@@ -279,6 +280,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     if (!activeThreadRef || !threadTriagePermitted(activeThreadRef.environmentId)) return;
     const threadKey = scopedThreadKey(activeThreadRef);
     setUnsettlingThreadKey(threadKey);
+    ThreadUndo.invalidate("settle", threadKey);
     // Commands settle into a result, so this always runs.
     const result = await unsettleThreadMutation({
       environmentId: activeThreadRef.environmentId,
@@ -308,6 +310,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     if (!activeThreadRef || !threadTriagePermitted(activeThreadRef.environmentId)) return;
     const threadKey = scopedThreadKey(activeThreadRef);
     setUnsnoozingThreadKey(threadKey);
+    ThreadUndo.invalidate("snooze", threadKey);
     // Commands settle into a result, so this always runs.
     const recovery = activeThreadShell?.limitRecovery;
     const recoveryOwnsSnooze =

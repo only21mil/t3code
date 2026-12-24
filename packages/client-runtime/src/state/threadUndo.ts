@@ -47,6 +47,15 @@ export function invalidate(kind: string, threadKey: string) {
   notify();
 }
 
+/**
+ * False once the opposite action took the latest one back, such as an un-settle after a settle.
+ * While an action is on its way, only a press that repeats it is dropped: Snooze, Wake and Snooze
+ * again must all send.
+ */
+export function isCurrent(kind: string, threadKey: string): boolean {
+  return currentActions.has(JSON.stringify([kind, threadKey]));
+}
+
 export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
