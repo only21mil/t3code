@@ -104,6 +104,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 import { useStore } from "zustand";
@@ -530,7 +531,10 @@ function OpenCommandPaletteDialog(props: {
   const { query, views: viewStack } = searchState;
   const viewGeneration = useRef(0);
   const setQuery = (query: string) => dispatchSearch({ type: "query", query });
-  const deferredQuery = useDeferredValue(query);
+  const lazyQuery = useDeferredValue(query);
+  // Enter applies the typed text at once, so it never runs a row that older text left on screen.
+  const [enteredQuery, setEnteredQuery] = useState<string | null>(null);
+  const deferredQuery = enteredQuery === query ? query : lazyQuery;
   const isActionsOnly = deferredQuery.startsWith(">");
   const [highlight] = useState(createPaletteHighlight);
   const setHighlightedItemValue = (value: string | null) => highlight.setState({ value });
@@ -3106,6 +3110,13 @@ function OpenCommandPaletteDialog(props: {
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
     !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+  const findItemForEnter = useStableCallback(() =>
+    findHighlightedCommandPaletteItem(
+      displayedGroups,
+      highlight.getState().value ??
+        (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
+    ),
+  );
 
   const inputPlaceholder =
     workspaceFolder !== null
@@ -3409,16 +3420,15 @@ function OpenCommandPaletteDialog(props: {
 
     // Virtualization may unmount the highlighted row; handle Enter directly instead of Base UI's click.
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-      const highlightedItem = findHighlightedCommandPaletteItem(
-        displayedGroups,
-        highlightedItemValue ?? firstItemValue ?? null,
-      );
-      if (highlightedItem) {
+      const rowsAreStale = deferredQuery !== query;
+      if (rowsAreStale) flushSync(() => setEnteredQuery(query));
+      const highlightedItem = findItemForEnter();
+      if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();
         event.stopPropagation();
-        executeItem(highlightedItem);
       }
+      if (highlightedItem) executeItem(highlightedItem);
     }
   }
 
