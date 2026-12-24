@@ -461,6 +461,39 @@ describe("V2 thread find", () => {
     ),
   );
 
+  it.effect("finds completed messages sent by the agent with the shared Markdown text", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const sent: OrchestrationV2TurnItem = {
+        ...item("sent", 2, ""),
+        type: "dynamic_tool",
+        toolName: "execute",
+        input: { message: "The **release** includes `const ready = true`." },
+        output: JSON.stringify({ sentMessage: "The **release** includes `const ready = true`." }),
+      };
+      yield* putItems([item("before", 1, "Start here"), sent, item("after", 3, "Done")]);
+      assert.equal(
+        (yield* projection.searchThread({ threadId, query: "release" })).totalMatches,
+        0,
+      );
+
+      const release = yield* projection.searchThread({
+        threadId,
+        query: "release",
+        findSentMessages: true,
+      });
+      assert.deepEqual(release.match, { entryId: "sent", runId, occurrence: 0 });
+      assert.equal(release.totalMatches, 1);
+      const code = yield* projection.searchThread({
+        threadId,
+        query: "const ready",
+        findSentMessages: true,
+      });
+      assert.deepEqual(code.match, { entryId: "sent", runId, occurrence: 0 });
+      assert.equal(code.totalMatches, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("finds the question and same-run answer shown in an answered question card", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

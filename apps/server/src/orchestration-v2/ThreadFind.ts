@@ -12,7 +12,11 @@ import {
 } from "@t3tools/shared/threadSearch";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
-import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -325,6 +329,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: OrchestrationV2SearchThreadInput.fields.skills,
         theme: OrchestrationV2SearchThreadInput.fields.theme,
         noneSelectedLabel: OrchestrationV2SearchThreadInput.fields.noneSelectedLabel,
+        findSentMessages: OrchestrationV2SearchThreadInput.fields.findSentMessages,
       }),
     ),
   );
@@ -442,6 +447,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
         ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
+        ...(input.findSentMessages === undefined
+          ? {}
+          : { findSentMessages: input.findSentMessages }),
       });
       // Completed scans keep counts only; a snippet's hit is found in the rendered text.
       const cached = input.start?.near ? undefined : scans.get(cacheKey);
@@ -457,6 +465,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
         ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
+        ...(input.findSentMessages === undefined
+          ? {}
+          : { findSentMessages: input.findSentMessages }),
       });
       const rendered = renderedSnapshot.current;
       if (rendered?.key === documentKey && rendered.sequence === sequence)
@@ -480,7 +491,31 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           AND inline_work_output = 1
           AND (instr(toolName, 'html_render') > 0 OR toolName = 'execute')
       `;
+      const sentMessageSources = input.findSentMessages
+        ? yield* sql<{
+            thread_id: ThreadId;
+            turn_item_id: TurnItemId;
+          }>`
+        SELECT thread_id, turn_item_id
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (SELECT value FROM json_each(${yield* encodeThreadIds(sourceThreadIds)}))
+          AND type = 'dynamic_tool' AND status = 'completed'
+          AND instr(payload_json, 'sentMessage') > 0
+      `
+        : [];
       const byId = new Map(renders.map((render) => [render.turn_item_id, render]));
+      const indexBySource = new Map(
+        index.map((row, position) => [
+          `${row.sourceThreadId}:${row.sourceItemId}`,
+          { ...row, position },
+        ]),
+      );
+      const sentCandidates = sentMessageSources.flatMap((source) => {
+        const row = indexBySource.get(`${source.thread_id}:${source.turn_item_id}`);
+        return row === undefined
+          ? []
+          : [{ ...row, sourceThreadId: source.thread_id, sourceItemId: source.turn_item_id }];
+      });
       const visuals = renders.length
         ? index.flatMap((row, position) => {
             const render = byId.get(row.sourceItemId);
@@ -489,13 +524,16 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               : [];
           })
         : [];
-      const candidates = index
-        .map((row, position) => ({ ...row, position }))
-        .filter((row) =>
-          ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
-            row.item.type,
+      const candidates = [
+        ...index
+          .map((row, position) => ({ ...row, position }))
+          .filter((row) =>
+            ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
+              row.item.type,
+            ),
           ),
-        );
+        ...sentCandidates,
+      ].toSorted((a, b) => a.position - b.position);
       const loadAll = Effect.fnUntraced(function* (rows: readonly FindRow[]) {
         const loaded: FindPayload[] = [];
         for (let start = 0; start < rows.length; start += 128) {
@@ -674,7 +712,22 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             rendered = card;
           } else {
             const decoded = yield* decode(row);
-            const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
+            const sentText =
+              decoded.item.type === "dynamic_tool"
+                ? sentMessageFromToolItem(decoded.item)
+                : undefined;
+            const key =
+              sentText === undefined
+                ? textKey(decoded.item, cwd, input.skills ?? [], input.theme)
+                : new TextKey({
+                    text: sentText,
+                    role: "assistant",
+                    streaming: false,
+                    hasContext: false,
+                    cwd,
+                    skills: input.skills ?? [],
+                    theme: input.theme,
+                  });
             const segments =
               decoded.item.type === "assistant_message" &&
               row.emptyText &&
