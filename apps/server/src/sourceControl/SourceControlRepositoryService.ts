@@ -79,7 +79,11 @@ export interface SourceControlCloneOptions {
   readonly onProgress?: (line: GitCloneProgressLine) => Effect.Effect<void>;
   /** Overrides the default clone budget; `null` disables the deadline. */
   readonly timeoutMs?: number | null;
+  /** Runs once the destination was found empty, so whatever a failed clone leaves there is its own. */
+  readonly onDestinationEmpty?: Effect.Effect<void>;
 }
+
+export const DESTINATION_NOT_EMPTY = "Destination path already exists and is not empty.";
 
 // Older/mobile synchronous RPCs need deadlines; tracked clones use progress and Cancel instead.
 const CLONE_TIMEOUT_MS = 120_000;
@@ -338,7 +342,7 @@ export const make = Effect.gen(function* () {
           return yield* new SourceControlRepositoryError({
             operation: "cloneRepository",
             provider: SourceControlProviderKind.make("unknown"),
-            detail: "Destination path already exists and is not empty.",
+            detail: DESTINATION_NOT_EMPTY,
           });
         }
       } else {
@@ -508,6 +512,7 @@ export const make = Effect.gen(function* () {
     options?: SourceControlCloneOptions,
   ) {
     const prepared = yield* prepareClone(input);
+    yield* options?.onDestinationEmpty ?? Effect.void;
     const fallback = fallbackClone(input, prepared);
     const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
       Effect.as(prepared.remoteUrl),
@@ -576,9 +581,17 @@ export const make = Effect.gen(function* () {
         detail: "Destination path contains files that are not from the clone.",
       });
     }
-    // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.
-    yield* fileSystem.remove(normalized, { recursive: true, force: true }).pipe(
-      Effect.andThen(fileSystem.makeDirectory(normalized, { recursive: true })),
+    // Empty the workspace directory in place, as it can be a link; retry while interrupted git closes files.
+    yield* fileSystem.readDirectory(normalized).pipe(
+      Effect.flatMap(
+        Effect.forEach((entry) =>
+          fileSystem.remove(path.join(normalized, entry), { recursive: true, force: true }),
+        ),
+      ),
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => fileSystem.makeDirectory(normalized, { recursive: true }),
+      ),
       Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }),
       Effect.mapError(
         (cause) =>

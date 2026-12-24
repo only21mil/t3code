@@ -493,9 +493,13 @@ it.effect("discards only a directory git wrote to", () =>
     const partial = path.join(parent, "partial");
     yield* fs.makeDirectory(path.join(partial, ".git"), { recursive: true });
     yield* fs.writeFileString(path.join(partial, "README.md"), "half");
+    const linked = path.join(parent, "linked");
+    yield* fs.makeDirectory(path.join(parent, "target", ".git"), { recursive: true });
+    yield* fs.symlink(path.join(parent, "target"), linked);
     const foreign = path.join(parent, "foreign");
     yield* fs.makeDirectory(foreign);
     yield* fs.writeFileString(path.join(foreign, "notes.txt"), "mine");
+    yield* fs.symlink(foreign, path.join(linked, "outside"));
 
     const replaced = path.join(parent, "replaced");
     yield* fs.writeFileString(replaced, "not a directory");
@@ -503,6 +507,7 @@ it.effect("discards only a directory git wrote to", () =>
     yield* Effect.gen(function* () {
       const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
       yield* service.discardClone(partial);
+      yield* service.discardClone(linked);
       const error = yield* Effect.flip(service.discardClone(foreign));
       assert.include(error.detail, "not from the clone");
       const replacedError = yield* Effect.flip(service.discardClone(replaced));
@@ -511,9 +516,33 @@ it.effect("discards only a directory git wrote to", () =>
     }).pipe(Effect.provide(layer({})));
 
     assert.deepStrictEqual(yield* fs.readDirectory(partial), []);
+    assert.strictEqual(yield* fs.readLink(linked), path.join(parent, "target"));
+    assert.deepStrictEqual(yield* fs.readDirectory(linked), []);
     assert.deepStrictEqual(yield* fs.readDirectory(foreign), ["notes.txt"]);
     assert.strictEqual(yield* fs.readFileString(replaced), "not a directory");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("calls a clone destination its own only when the folder starts empty", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-owned-" });
+    yield* fs.makeDirectory(path.join(parent, "empty"));
+    yield* fs.makeDirectory(path.join(parent, "mine", ".git"), { recursive: true });
+    const owned: Array<string> = [];
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    const clone = (name: string) =>
+      service.cloneRepository(
+        { remoteUrl: CLONE_URLS.sshUrl, destinationPath: path.join(parent, name) },
+        { onDestinationEmpty: Effect.sync(() => void owned.push(name)) },
+      );
+    yield* clone("empty");
+    yield* clone("missing");
+    const error = yield* Effect.flip(clone("mine"));
+    assert.include(error.detail, "not empty");
+    assert.deepStrictEqual(owned, ["empty", "missing"]);
+  }).pipe(Effect.provide(Layer.mergeAll(layer({}), NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("redacts query tokens and userinfo containing '@' from reported URLs", () =>
