@@ -21,7 +21,7 @@ export interface MentionModel {
   readonly driver: string;
 }
 
-const SKILL_SIGN = /\p{Sc}[A-Za-z0-9]/u;
+const SKILL_SIGN = /\p{Sc}[\p{L}0-9]/u;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // apps/mobile's accents (lib/composerChipPresentation.ts, lib/contextChipIcons.generated.ts).

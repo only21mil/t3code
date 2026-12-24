@@ -53,7 +53,9 @@ export const SKILL_TRAILING_BOUNDARY = String.raw`(?=${SKILL_TRAILING_END}|[${SK
 // Amounts and ranges of them (`$20k`, `$40mn`, `$50-100k`) are money, as in composerTrigger.ts.
 const AMOUNT = String.raw`[0-9][0-9_]*(?:[kK]|[mMbBtT]n?|[eE][0-9]+)?`;
 // Bold, italic and strikethrough markers may wrap a skill (`**$review**`), as they do a file link.
-const SKILL_MENTION_SOURCE = String.raw`((?:^|\s|${SCRIPT_PUNCTUATION.source})[*~]*)\p{Sc}(?!${AMOUNT}(?:-${AMOUNT})?(?![a-zA-Z0-9_-]|:[a-zA-Z0-9_-]))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)`;
+const SKILL_MENTION_PREFIX = String.raw`((?:^|\s|${SCRIPT_PUNCTUATION.source})[*~]*)\p{Sc}`;
+const SKILL_MENTION_NAME = String.raw`(?!${AMOUNT}(?:-${AMOUNT})?(?![a-zA-Z0-9_-]|:[a-zA-Z0-9_-]))(?=[a-zA-Z0-9:_-]*[a-zA-Z])[a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*`;
+const SKILL_MENTION_SOURCE = `${SKILL_MENTION_PREFIX}(${SKILL_MENTION_NAME})`;
 // Keep bare `$name` and `$name:` unchipped at end-of-input while typing.
 const SKILL_TOKEN_REGEX = new RegExp(
   `${SKILL_MENTION_SOURCE}(?!(?::)?$)${SKILL_TRAILING_BOUNDARY}`,
@@ -63,6 +65,23 @@ export const SKILL_MENTION_PATTERN = new RegExp(
   `${SKILL_MENTION_SOURCE}${SKILL_TRAILING_BOUNDARY}`,
   "gu",
 );
+
+/**
+ * `SKILL_MENTION_PATTERN` plus the listed names it cannot read, such as `révision`, `レビュー` or
+ * `next.js-review`. Those match only as the exact name, so other prices, math and prose stay text.
+ */
+export function skillMentionPattern(names: Iterable<string>): RegExp {
+  const listed = [...names]
+    .filter((name) => /^\p{L}\S*$/u.test(name) && !/^[\w:-]+$/.test(name))
+    .sort((left, right) => right.length - left.length)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (listed.length === 0) return SKILL_MENTION_PATTERN;
+  return new RegExp(
+    `${SKILL_MENTION_PREFIX}(${[...listed, SKILL_MENTION_NAME].join("|")})${SKILL_TRAILING_BOUNDARY}`,
+    "gu",
+  );
+}
+
 // Markers that wrap a formula from the left: `($x$)`, `（$x$）`, `**$a + b$**`.
 const FORMULA_OPEN_MARKERS = "(（*~";
 const WRAPPED_FORMULA_REGEX = /\$\$[^$]+\$\$|\$(?!\s)[^$\r\n]*[^$\s]\$/y;

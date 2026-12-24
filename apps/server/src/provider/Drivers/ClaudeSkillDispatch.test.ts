@@ -47,6 +47,17 @@ describe("planClaudeSkillDispatch", () => {
     );
   });
 
+  it("runs installed skills named outside the typed grammar, and only by their exact name", () => {
+    const skills = skillMap(["révision", "レビュー", "next.js-review", "1.5k", "code review"]);
+    for (const name of ["révision", "レビュー", "next.js-review"]) {
+      expect(planClaudeSkillDispatch(`$${name} the page`, skills)?.commandText).toBe(
+        `/${name} the page`,
+      );
+      expect(planClaudeSkillDispatch(`$${name}s the page`, skills)).toBeUndefined();
+    }
+    expect(planClaudeSkillDispatch("$1.5k for $code review", skills)).toBeUndefined();
+  });
+
   it("bounds notes for repeated user-only skills and leaves the native dispatch unannotated", () => {
     const skills = new Map([
       ["interrogate", { path: skillPath("interrogate"), userInvocationOnly: true }],

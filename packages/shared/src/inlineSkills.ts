@@ -1,5 +1,5 @@
 import type { ServerProviderSkill } from "@t3tools/contracts/server";
-import { SKILL_MENTION_PATTERN } from "./composerInlineTokens.ts";
+import { skillMentionPattern } from "./composerInlineTokens.ts";
 
 export type InlineSkill = Pick<ServerProviderSkill, "name" | "displayName">;
 
@@ -13,8 +13,9 @@ export function* matchInlineSkills<Skill extends InlineSkill>(
   text: string,
   skills: readonly Skill[],
 ) {
+  if (!/\p{Sc}/u.test(text)) return;
   const byName = new Map<string, Skill | undefined>();
-  for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
+  for (const match of text.matchAll(skillMentionPattern(skills.map((skill) => skill.name)))) {
     const name = match[2] ?? "";
     if (!byName.has(name)) {
       byName.set(
