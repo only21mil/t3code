@@ -624,15 +624,16 @@ export const layer: Layer.Layer<
         ),
         loadUnsettledWork: (threadId: ThreadId, nodeIds: ReadonlyArray<NodeId>) =>
           projectionStore
-            .getThreadRecords(threadId, ["subagents", "nodes", "turnItems"], {
+            .getThreadRecords(threadId, ["subagents", "nodes", "turnItems", "messages"], {
               nodeIds,
+              messageRunIds: [input.runId],
               subagentIds: nodeIds,
               turnItemStatuses: ["pending", "running", "waiting"],
             })
             .pipe(
               Effect.catchTags({
                 ProjectionStoreThreadNotFoundError: () =>
-                  Effect.succeed({ subagents: [], nodes: [], turnItems: [] }),
+                  Effect.succeed({ subagents: [], nodes: [], turnItems: [], messages: [] }),
               }),
             ),
         loadRunInterruptReason: () =>

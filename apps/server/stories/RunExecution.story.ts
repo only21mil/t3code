@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import { NodeId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
@@ -533,14 +534,44 @@ describe("Regressions: Run Execution", () => {
   );
 
   it.effect(
-    "[#37290] fails the run and ends its running command when the provider process exits",
+    "[#37290] fails the run and ends all of its open work when the provider process exits",
     () => {
       const t1 = Thread.ref("process-exit");
-      return story(
+      const child = Thread.ref("process-exit-child");
+      // Only finished paragraphs of streamed text are stored at once.
+      const text = "First paragraph.\n\nSecond";
+      const streaming = Story.make({
+        name: "process-exit",
+        responseStreamingMode: "paragraph",
+      });
+      return streaming(
         Story.runningTurn(t1, "run the tests"),
         Story.emit(Provider.turnRunning(t1, 100)),
         Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
         Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
+        Story.emit(Provider.assistantSnapshot(t1, { id: "reply", text, streaming: true })),
+        ...[
+          { id: "thinking", type: "reasoning", text, streaming: true } as const,
+          { id: "search", type: "web_search", patterns: ["effect"] } as const,
+          { id: "edit", type: "file_change", fileName: "a.ts" } as const,
+        ].map((item) =>
+          Story.emit(Provider.noWait(Provider.turnItem(t1, { ...item, status: "running" }))),
+        ),
+        Story.emit(Provider.nativeChild(t1, { child, status: "running" })),
+        Story.emit(
+          Provider.turnItem(t1, {
+            id: "helper",
+            type: "subagent",
+            status: "running",
+            subagentId: NodeId.make(`node:native:${child}`),
+            origin: "provider_native",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            childThreadId: child,
+            prompt: "help",
+            result: null,
+          }),
+        ),
         Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
         // The dead process cannot take the interrupt either.
         Story.call(Provider.interruptTurn, { threadId: t1 }),
@@ -552,7 +583,13 @@ describe("Regressions: Run Execution", () => {
               message.includes("provider event stream closed unexpectedly"),
             ),
           );
-          assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
+          const status = (id: string) => p.turnItems.find((item) => item.id === id)?.status;
+          assert.deepEqual([status("helper"), p.subagents[0]?.status], ["failed", "failed"]);
+          for (const id of ["cmd:tests", "item:reply", "thinking", "search", "edit"]) {
+            assert.equal(status(id), "interrupted", id);
+          }
+          const rows = [...p.messages, ...p.turnItems];
+          assert.isFalse(rows.some((row) => "streaming" in row && row.streaming));
           assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
           assert.equal(p.providerTurns[0]?.status, "running");
         }),
