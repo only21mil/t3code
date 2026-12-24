@@ -430,4 +430,11 @@ describe("DesktopApplicationMenu", () => {
       assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
     }),
   );
+
+  it.effect("shows a dialog when a menu check is already running", () =>
+    Effect.gen(function* () {
+      const dialog = yield* checkForUpdatesFromMacMenu({ status: "checking" });
+      assert.equal(dialog.title, "Update check failed");
+    }),
+  );
 });

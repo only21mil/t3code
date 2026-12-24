@@ -159,7 +159,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
           : m(msg`T3 Code ${{ version: updateState.availableVersion }} is already downloading.`),
       buttons: [m(msg("OK"))],
     });
-  } else if (updateState.status === "error") {
+  } else if (updateState.status === "error" || updateState.status === "checking") {
     yield* electronDialog.showMessageBox({
       type: "warning",
       title: m(msg("Update check failed")),
@@ -211,6 +211,7 @@ export const make = Effect.gen(function* () {
   const runPromise = Effect.runPromiseWith(context);
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
+  let checkForUpdatesMenuRunning = false;
 
   const runMenuEffect = <E>(
     action: string,
@@ -238,7 +239,18 @@ export const make = Effect.gen(function* () {
     );
 
     const checkForUpdatesClick = () => {
-      runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
+      if (checkForUpdatesMenuRunning) return;
+      checkForUpdatesMenuRunning = true;
+      runMenuEffect(
+        "check-for-updates",
+        handleCheckForUpdatesMenuClick.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              checkForUpdatesMenuRunning = false;
+            }),
+          ),
+        ),
+      );
     };
     const settingsClick = () => {
       runMenuEffect("open-settings", dispatchMenuAction("open-settings"));

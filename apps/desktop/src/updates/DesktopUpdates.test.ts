@@ -392,6 +392,29 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("menu checks wait for a running check and return its result", () => {
+    const gate = Deferred.makeUnsafe<void>();
+    const harness = makeHarness({
+      checkForUpdates: Deferred.await(gate).pipe(
+        Effect.andThen(Effect.sync(() => harness.emit("update-not-available"))),
+      ),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* TestClock.adjust("15 seconds");
+        yield* flushCallbacks;
+        const fiber = yield* Effect.forkChild(updates.check("menu"));
+        yield* flushCallbacks;
+        assert.isUndefined(fiber.pollUnsafe());
+        yield* Deferred.succeed(gate, undefined);
+        const result = yield* Fiber.join(fiber);
+        assert.equal(result.state.status, "up-to-date");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect.each([
     { action: "download", offer: "update-available", found: "1.2.5", accepted: true },
     { action: "install", offer: "update-downloaded", found: "1.2.5", accepted: false },

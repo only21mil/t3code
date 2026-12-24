@@ -684,7 +684,21 @@ export const make = Effect.gen(function* () {
     }
 
     if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) {
-      yield* logUpdaterInfo("skipping update check while another update action runs", { reason });
+      const activeAction = yield* Ref.get(activeUpdateActionRef);
+      if (Option.isSome(activeAction) && activeAction.value === "check") {
+        yield* Effect.scoped(
+          admitAfterCheck(
+            Effect.gen(function* () {
+              const currentAction = yield* Ref.get(activeUpdateActionRef);
+              return Option.isSome(currentAction) && currentAction.value === "check"
+                ? ("wait-for-check" as const)
+                : ("admitted" as const);
+            }),
+          ),
+        );
+      } else {
+        yield* logUpdaterInfo("skipping update check while another update action runs", { reason });
+      }
       return false;
     }
 
