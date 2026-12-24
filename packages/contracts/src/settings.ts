@@ -8,7 +8,9 @@ import {
   type AuthEnvironmentScope,
 } from "./auth.ts";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
@@ -717,6 +719,51 @@ export const CLIENT_LABS_SETTING_KEYS = [
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
+
+/** Saved keys with a value this build cannot read, such as an option a newer version added. */
+const unreadableClientSettings = (saved: unknown): Record<string, unknown> =>
+  Predicate.isObject(saved)
+    ? Object.fromEntries(
+        Object.entries(ClientSettingsSchema.fields)
+          .filter(
+            ([key, field]) =>
+              Object.hasOwn(saved, key) &&
+              Option.isNone(Schema.decodeUnknownOption(field)(Reflect.get(saved, key))),
+          )
+          .map(([key]) => [key, Reflect.get(saved, key)]),
+      )
+    : {};
+
+/** Reads saved client settings. A value this build cannot read falls back to its default alone. */
+export const SavedClientSettings = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    ClientSettingsSchema,
+    SchemaTransformation.transform({
+      decode: (saved) =>
+        (Predicate.isObject(saved)
+          ? Struct.omit(saved, Object.keys(unreadableClientSettings(saved)))
+          : saved) as typeof ClientSettingsSchema.Encoded,
+      encode: (settings): unknown => settings,
+    }),
+  ),
+);
+
+const ENCODED_DEFAULT_CLIENT_SETTINGS =
+  Schema.encodeSync(ClientSettingsSchema)(DEFAULT_CLIENT_SETTINGS);
+
+/**
+ * `next` for saving over `saved`. An unreadable value stays until its setting is changed here, so
+ * the version that wrote it still finds it.
+ */
+export function keepUnreadableClientSettings(
+  next: typeof ClientSettingsSchema.Encoded,
+  saved: unknown,
+): Record<string, unknown> {
+  const kept = Object.entries(unreadableClientSettings(saved)).filter(([key]) =>
+    Equal.equals(Reflect.get(next, key), Reflect.get(ENCODED_DEFAULT_CLIENT_SETTINGS, key)),
+  );
+  return { ...next, ...Object.fromEntries(kept) };
+}
 
 const UsageModelTokenPrice = Schema.Number.check(
   Schema.isFinite(),

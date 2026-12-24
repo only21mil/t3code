@@ -37,7 +37,37 @@ afterEach(() => {
 });
 
 describe("clientPersistenceStorage", () => {
-  it.each(['{"wordWrap":"invalid"}'])(
+  it("reads and keeps the other settings around one this version does not know", async () => {
+    const testWindow = getTestWindow();
+    const key = "t3code:client-settings:v1";
+    const value = JSON.stringify({
+      chatWidth: "from-a-newer-version",
+      diffLayout: "from-a-newer-version",
+      wordWrap: false,
+      favorites: [{ provider: "codex", model: "gpt" }],
+    });
+    testWindow.localStorage.setItem(key, value);
+    const { readBrowserClientSettings, writeBrowserClientSettings } =
+      await import("./clientPersistenceStorage");
+
+    const settings = readBrowserClientSettings()!;
+    expect(settings).toMatchObject({
+      chatWidth: "comfortable",
+      diffLayout: "stacked",
+      wordWrap: false,
+      favorites: [{ provider: "codex", model: "gpt" }],
+    });
+    expect(testWindow.localStorage.getItem(key)).toBe(value);
+
+    writeBrowserClientSettings({ ...settings, diffLayout: "split", wordWrap: true });
+    expect(JSON.parse(testWindow.localStorage.getItem(key)!)).toMatchObject({
+      chatWidth: "from-a-newer-version",
+      diffLayout: "split",
+      wordWrap: true,
+    });
+  });
+
+  it.each(["not-json", "[]"])(
     "does not treat invalid saved settings as absent: %s",
     async (value) => {
       const testWindow = getTestWindow();

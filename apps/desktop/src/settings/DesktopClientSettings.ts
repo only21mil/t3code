@@ -1,5 +1,12 @@
-import { ClientSettingsSchema, type ClientSettings } from "@t3tools/contracts/settings";
-import { decodeClientSettingsJson } from "@t3tools/shared/clientSettingsFile";
+import {
+  type ClientSettings,
+  ClientSettingsSchema,
+  keepUnreadableClientSettings,
+} from "@t3tools/contracts/settings";
+import {
+  decodeClientSettingsJson,
+  parseClientSettingsJson,
+} from "@t3tools/shared/clientSettingsFile";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as Context from "effect/Context";
@@ -14,8 +21,8 @@ import * as Ref from "effect/Ref";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
-const ClientSettingsJson = fromLenientJson(ClientSettingsSchema);
-const encodeClientSettingsJson = Schema.encodeEffect(ClientSettingsJson);
+const encodeClientSettings = Schema.encodeEffect(ClientSettingsSchema);
+const encodeSettingsJson = Schema.encodeEffect(fromLenientJson(Schema.Unknown));
 
 export class DesktopClientSettingsReadError extends Schema.TaggedError<DesktopClientSettingsReadError>()(
   "DesktopClientSettingsReadError",
@@ -132,7 +139,12 @@ const writeClientSettings = Effect.fnUntraced(function* (input: {
   );
   const directory = input.path.dirname(targetPath);
   const tempPath = `${targetPath}.${process.pid}.${input.suffix}.tmp`;
-  const encoded = yield* encodeClientSettingsJson(input.settings).pipe(
+  const saved = yield* input.fileSystem.readFileString(input.settingsPath).pipe(
+    Effect.flatMap(parseClientSettingsJson),
+    Effect.orElseSucceed(() => null),
+  );
+  const encoded = yield* encodeClientSettings(input.settings).pipe(
+    Effect.flatMap((settings) => encodeSettingsJson(keepUnreadableClientSettings(settings, saved))),
     Effect.mapError(
       (cause) =>
         new DesktopClientSettingsWriteError({

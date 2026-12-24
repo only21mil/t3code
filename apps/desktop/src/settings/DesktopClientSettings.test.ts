@@ -171,7 +171,8 @@ describe("DesktopClientSettings", () => {
           environment.clientSettingsPath,
           `{
             "settings": {
-              "timestampFormat": "12-hour"
+              "timestampFormat": "12-hour",
+              "chatWidth": "from-a-newer-version"
             }
           }\n`,
         );
@@ -180,6 +181,14 @@ describe("DesktopClientSettings", () => {
         assert.isTrue(Option.isSome(persisted));
         if (Option.isSome(persisted)) {
           assert.equal(persisted.value.timestampFormat, "12-hour");
+          assert.equal(persisted.value.chatWidth, DEFAULT_CLIENT_SETTINGS.chatWidth);
+          yield* settings.set({ ...persisted.value, wordWrap: false });
+          const saved = yield* fileSystem.readFileString(environment.clientSettingsPath);
+          assert.include(saved, "from-a-newer-version");
+          assert.deepEqual(
+            yield* settings.get,
+            Option.some({ ...persisted.value, wordWrap: false }),
+          );
         }
       }),
     ),
