@@ -489,6 +489,73 @@ it.each([{ richText: true, composing: false, text: "*", expected: "*word*" }])(
   },
 );
 
+it.each(["(", "[", "{", "'", '"', "“", "`", "<", "«", "*", "_"])(
+  "wraps the whole draft after Select All with $text",
+  async (text) => {
+    await using screen = await mountEditor("word");
+    const { editor } = screen;
+    await act(async () => {
+      editor.commands.selectAll();
+      typeText(editor, editor.state.selection.from, editor.state.selection.to, text);
+    });
+    const closer = {
+      "(": ")",
+      "[": "]",
+      "{": "}",
+      "'": "'",
+      '"': '"',
+      "“": "”",
+      "`": "`",
+      "<": ">",
+      "«": "»",
+      "*": "*",
+      _: "_",
+    }[text];
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(
+      text === "_" ? "*word*" : `${text}word${closer}`,
+    );
+  },
+);
+
+it.each([
+  ["multiple lines", "first\nsecond", "[", "[first\nsecond]"],
+  ["a list", "- one\n- two", "(", "- (one\n- two)"],
+  [
+    "a context chip",
+    `before ${formatInlineContextReference({ kind: "file", contextId: "file_a", label: "a.ts" })} after`,
+    "[",
+    "[",
+  ],
+  [
+    "a trailing code block",
+    "notes\n```ts\nconst x = 1\n```",
+    "(",
+    "(notes\n```ts\nconst x = 1)\n```",
+  ],
+])("wraps $0 after Select All", async (_name, value, text, expected) => {
+  await using screen = await mountEditor(value);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.selectAll();
+    typeText(editor, editor.state.selection.from, editor.state.selection.to, text);
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
+it("undoes a Select All wrapper in one step", async () => {
+  await using screen = await mountEditor("word");
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.selectAll();
+    typeText(editor, editor.state.selection.from, editor.state.selection.to, "(");
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("(word)");
+  await act(async () => {
+    editor.commands.undo();
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("word");
+});
+
 it("collects a typed draft's context references once per keystroke", async () => {
   const chip = (id: string) => `[${id}](t3-context://v1/thread/${id})`;
   const value = [

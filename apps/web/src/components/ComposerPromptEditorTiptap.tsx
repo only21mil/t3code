@@ -2043,20 +2043,28 @@ function ComposerPromptEditorTiptapInner(
           if (!richText || view.composing || text.length !== 1) return false;
           const closer = SURROUND_CLOSE[text];
           const { selection } = view.state;
+          const textSelection =
+            selection instanceof AllSelection
+              ? TextSelection.between(selection.$from, selection.$to)
+              : selection;
+          const selectionFrom = textSelection.from;
+          const selectionTo = textSelection.to;
           // Compose preedit updates replace a range even without a user selection.
           if (
             !closer ||
-            !(selection instanceof TextSelection) ||
-            selection.empty ||
-            selection.from !== from ||
-            selection.to !== to
+            (!(selection instanceof TextSelection) && !(selection instanceof AllSelection)) ||
+            textSelection.empty ||
+            (selection instanceof AllSelection
+              ? (from !== selection.from && from !== selectionFrom) ||
+                (to !== selection.to && to !== selectionTo)
+              : selectionFrom !== from || selectionTo !== to)
           ) {
             return false;
           }
           // Do not wrap chips, atoms, or styled text; default replacement preserves marks.
           // Shown Markdown source is plain text, so typed delimiters wrap it.
           let touchesSpecial = false;
-          view.state.doc.nodesBetween(from, to, (node) => {
+          view.state.doc.nodesBetween(selectionFrom, selectionTo, (node) => {
             if (
               (node.isAtom && node.isInline && !node.isText) ||
               (node.isText && node.marks.some((mark) => mark.type.name !== MARKDOWN_SOURCE_MARK))
@@ -2069,17 +2077,19 @@ function ComposerPromptEditorTiptapInner(
           if (touchesSpecial) return false;
           if (!selectionInOneCodeBlock(view.state)) {
             const map = serializeEditorDoc(view.state.doc);
-            const startMd = flatToMarkdown(map, pmToFlat(map, from));
-            const endMd = flatToMarkdown(map, pmToFlat(map, to));
+            const startMd = flatToMarkdown(map, pmToFlat(map, selectionFrom));
+            const endMd = flatToMarkdown(map, pmToFlat(map, selectionTo));
             if (selectionTouchesMentionBoundary(map.value, startMd, endMd)) return false;
           }
-          const markTr = surroundSelectionWithMark(view.state, from, to, text);
+          const markTr = surroundSelectionWithMark(view.state, selectionFrom, selectionTo, text);
           if (markTr) {
             view.dispatch(markTr);
             return true;
           }
-          const tr = view.state.tr.insertText(closer, to).insertText(text, from);
-          tr.setSelection(TextSelection.create(tr.doc, from + text.length, to + text.length));
+          const tr = view.state.tr.insertText(closer, selectionTo).insertText(text, selectionFrom);
+          tr.setSelection(
+            TextSelection.create(tr.doc, selectionFrom + text.length, selectionTo + text.length),
+          );
           view.dispatch(tr);
           return true;
         },
