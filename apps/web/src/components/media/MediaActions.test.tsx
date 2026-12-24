@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   openFile: vi.fn(),
   clipboard: vi.fn(),
   copyText: vi.fn(),
+  loadingTitles: [] as string[],
   menuFinished: null as (() => void) | null,
 }));
 
@@ -59,7 +60,8 @@ vi.mock("../ui/tooltip", () => ({
 vi.mock("../ui/toast", () => ({
   stackedThreadToast: <A,>(toast: A) => toast,
   toastManager: {
-    add: (toast: { type: string }) => {
+    add: (toast: { type: string; title?: string }) => {
+      if (toast.type === "loading") state.loadingTitles.push(toast.title ?? "");
       if (toast.type !== "loading") state.menuFinished?.();
       return "toast";
     },
@@ -96,7 +98,7 @@ function openMenu(source: MediaActionSource) {
   };
   const handler = find(MediaActions({ source, children: createElement("img") }));
   if (!handler) throw new Error("Media menu handler missing");
-  handler({
+  const event = {
     defaultPrevented: false,
     preventDefault() {},
     stopPropagation() {},
@@ -105,7 +107,9 @@ function openMenu(source: MediaActionSource) {
     button: 2,
     clientX: 1,
     clientY: 1,
-  });
+  };
+  handler(event);
+  return () => handler(event);
 }
 
 beforeEach(() => {
@@ -119,6 +123,7 @@ beforeEach(() => {
   state.showMenu.mockReset().mockResolvedValue(null);
   state.openFile.mockReset();
   state.copyText.mockReset().mockResolvedValue(true);
+  state.loadingTitles = [];
   state.menuFinished = null;
   class TestClipboardItem {
     constructor(readonly items: Record<string, Promise<Blob>>) {}
@@ -184,3 +189,30 @@ it.each(["workspace-file"] as const)(
     expect(state.clipboard).not.toHaveBeenCalled();
   },
 );
+
+it("allows another media menu while the previous save is still running", async () => {
+  state.showMenu.mockResolvedValue("save");
+  state.download.mockImplementation(() => new Promise(() => {}));
+  const source = hostSource();
+
+  const open = openMenu(source);
+  await Promise.resolve();
+  await Promise.resolve();
+  open();
+  await vi.waitFor(() => expect(state.loadingTitles).toHaveLength(2));
+
+  expect(state.showMenu).toHaveBeenCalledTimes(2);
+  expect(state.loadingTitles).toEqual(["Preparing image download…", "Preparing image download…"]);
+});
+
+it("releases the media menu lock when opening the menu fails", async () => {
+  state.showMenu.mockRejectedValue(new Error("menu unavailable"));
+  const open = openMenu(hostSource());
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  open();
+  await Promise.resolve();
+
+  expect(state.showMenu).toHaveBeenCalledTimes(2);
+});

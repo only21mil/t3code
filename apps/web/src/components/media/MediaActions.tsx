@@ -215,7 +215,16 @@ export function MediaActions({
         items.push({ id: "copy-file", label: m(msg("Copy file")), disabled: unavailable });
       }
 
-      const action = await api.contextMenu.show(items, position, menuSource);
+      const action = await api.contextMenu.show(items, position, menuSource).then(
+        (value) => {
+          menuOpen.current = false;
+          return value;
+        },
+        (error: unknown) => {
+          menuOpen.current = false;
+          throw error;
+        },
+      );
       if (!action) return;
       failureTitle =
         action === "copy-full-path"
@@ -287,7 +296,6 @@ export function MediaActions({
       if (progressToast) toastManager.update(progressToast, toast);
       else toastManager.add(toast);
     }
-    menuOpen.current = false;
   };
 
   return (
