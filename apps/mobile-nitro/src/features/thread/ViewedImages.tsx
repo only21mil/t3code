@@ -22,6 +22,7 @@ import { useTheme } from "../../ui/theme.ts";
 import type { ImageGalleryItem } from "../files/FilePreviews.tsx";
 import { TIMELINE_GUTTER, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { openImagePreview } from "../files/openImagePreview.ts";
+import { useFileRevision } from "../files/threadWorkspace.ts";
 
 const GAP = 8;
 const MAX_SIDE = 480;
@@ -83,7 +84,8 @@ export function ViewedImage(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const state = useAssetUrlState(props.environmentId, props.asset.resource);
+  const revision = useFileRevision({ ...props.asset, environmentId: props.environmentId });
+  const state = useAssetUrlState(props.environmentId, props.asset.resource, revision);
   const svg = /\.svg$/i.test(props.asset.resource.path);
   const bitmap = useAssetImageLoader(props.environmentId, props.asset.resource, svg ? null : state);
   const cacheKey = `${props.environmentId}:${props.asset.resource.path}`;

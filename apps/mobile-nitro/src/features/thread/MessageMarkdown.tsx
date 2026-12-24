@@ -113,6 +113,7 @@ import {
   useThreadInspectorPreviewOpener,
 } from "./threadInspectorContext.ts";
 import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
+import { useFileRevision } from "../files/threadWorkspace.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
@@ -795,7 +796,7 @@ function InlineImageAssetResolver(props: {
   readonly srcFragment: string;
   readonly onResolved: (href: string, signedUrl: string | null) => void;
 }) {
-  const state = useImageAssetUrlState(props.environmentId, props.resource);
+  const state = useImageAssetUrlState(props.environmentId, props.resource, useFileRevision(props));
   const signedUrl = state._tag === "Success" ? state.url + props.srcFragment : null;
   const { href, onResolved } = props;
   useEffect(() => {
@@ -1345,7 +1346,7 @@ function EnvironmentVideoEmbed(props: {
   readonly alt: string;
   readonly width: number;
 }) {
-  const state = useAssetUrlState(props.environmentId, props.resource);
+  const state = useAssetUrlState(props.environmentId, props.resource, useFileRevision(props));
   const url = state._tag === "Success" ? state.url + props.srcFragment : null;
   return (
     <View layout={{ gap: IMAGE_BLOCK_LAYOUT.gap, width: props.width }}>
@@ -1374,7 +1375,7 @@ function EnvironmentMessageImage(props: {
   const theme = useTheme();
   const thumbnail = useRef<NativeView | null>(null);
   const m = useMessages();
-  const state = useImageAssetUrlState(props.environmentId, props.resource);
+  const state = useImageAssetUrlState(props.environmentId, props.resource, useFileRevision(props));
   const cacheKey = `${props.environmentId}:${props.resource._tag}:${props.resource.path}`;
   if (state._tag === "Success" && state.imageDimensions !== undefined) {
     rememberImageDimensions(cacheKey, state.imageDimensions);

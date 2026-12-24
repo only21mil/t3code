@@ -293,6 +293,12 @@ export function VideoPreviewScreen() {
   );
 }
 
+/** Plays the URL it started with: a new one, as for a changed file, would start it over. */
+function StartedVideo(props: Parameters<typeof VideoPlayerView>[0]) {
+  const [url] = useState(props.url);
+  return <VideoPlayerView {...props} url={url} />;
+}
+
 interface VideoFilePreviewProps {
   readonly url: string | null;
   readonly inline?: boolean;
@@ -376,8 +382,8 @@ function VideoFile(
               style={{ background: "#000000", cornerRadius: radius }}
             >
               {playing ? (
-                <VideoPlayerView
-                  key={`${props.url}:${attempt}`}
+                <StartedVideo
+                  key={attempt}
                   url={props.url}
                   autoplay
                   showsControls
