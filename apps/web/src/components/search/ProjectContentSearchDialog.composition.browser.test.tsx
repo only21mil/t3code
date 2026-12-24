@@ -75,7 +75,7 @@ it("ignores composing keys in the search", async () => {
   expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "a.ts", 1);
 });
 
-it("counts every match of a file, not only the rendered ones", async () => {
+it("counts and announces every match of a file, not only the rendered ones", async () => {
   const matches = search.matches;
   search.matches = Array.from({ length: 150 }, (_, index) => ({
     path: "big.ts",
@@ -87,6 +87,14 @@ it("counts every match of a file, not only the rendered ones", async () => {
     await using _screen = await render(<ProjectContentSearchDialog onOpenChange={vi.fn()} />);
     await page.getByRole("combobox").fill("計画");
     await expect.element(page.getByText("150", { exact: true })).toBeVisible();
+
+    // Wrapping to the last match goes past the first rendered rows.
+    await userEvent.keyboard("{ArrowUp}");
+    const highlighted = page.getByRole("option", { name: "150 計画", selected: true });
+    await expect.element(highlighted).toBeVisible();
+    await expect
+      .element(page.getByRole("combobox"))
+      .toHaveAttribute("aria-activedescendant", highlighted.element().id);
   } finally {
     search.matches = matches;
   }

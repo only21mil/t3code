@@ -3,7 +3,7 @@ import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ProjectContentMatch } from "@t3tools/contracts/project";
 
 import { plural, T, useGT, useMessages } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
@@ -90,6 +90,7 @@ function OpenContentSearchDialog(props: {
   const gt = useGT();
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const messages = useMessages();
+  const resultsId = useId();
   const { resolvedTheme } = useTheme();
   const renderedAppearance = useRenderedAppearance();
   const [query, setQuery] = useState("");
@@ -151,6 +152,7 @@ function OpenContentSearchDialog(props: {
     props.onOpenChange(false);
     useRightPanelStore.getState().openFile(target.threadRef, match.path, match.lineNumber);
   };
+  const resultElementId = (resultIndex: number) => `${resultsId}-${resultIndex}`;
   const fileCount = contentSearchFileCount(matches);
   const showSearchStatus =
     search.canReadFiles &&
@@ -191,6 +193,10 @@ function OpenContentSearchDialog(props: {
         </div>
       }
       inputProps={{
+        "aria-activedescendant": matches[selectedIndex]
+          ? resultElementId(selectedIndex)
+          : undefined,
+        "aria-controls": matches.length > 0 ? resultsId : undefined,
         className: "pe-30",
         disabled: !search.canReadFiles,
         placeholder: gt`Search in ${{ project: target.projectName }}`,
@@ -260,9 +266,14 @@ function OpenContentSearchDialog(props: {
         </div>
       ) : (
         <ScrollArea className="min-h-0 flex-1" scrollFade>
-          <div className="py-2">
+          <div
+            id={resultsId}
+            role="listbox"
+            aria-label={gt`Search project contents`}
+            className="py-2"
+          >
             {groups.map((group) => (
-              <section className="pb-2" key={group.path}>
+              <section role="group" aria-label={group.path} className="pb-2" key={group.path}>
                 <div className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm">
                   <PierreEntryIcon
                     pathValue={group.path}
@@ -283,6 +294,9 @@ function OpenContentSearchDialog(props: {
                 {group.matches.map(({ match, resultIndex }) => (
                   <button
                     type="button"
+                    id={resultElementId(resultIndex)}
+                    role="option"
+                    aria-selected={resultIndex === selectedIndex}
                     key={`${match.path}:${match.lineNumber}:${resultIndex}`}
                     ref={
                       scrollSelectionIntoView && resultIndex === selectedIndex
