@@ -3116,6 +3116,38 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "keeps Pi confirmation titles and messages on approval cards",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi();
+      yield* thread.startTurn("Hello pi");
+      yield* fake.takeRequest("prompt");
+      const cases = [
+        ["both", "Allow deploy?", "staging.json", "Allow deploy?"],
+        ["duplicate", "Same text", "Same text", undefined],
+        ["title-only", "Clear session?", undefined, "Clear session?"],
+        ["message-only", "", "The extension needs your answer.", undefined],
+        ["empty-message", "Allow deploy?", "", "Allow deploy?"],
+        [
+          "long-title",
+          "Allow the very long extension action name?",
+          "Proceed?",
+          "Allow the very long extension action name?",
+        ],
+      ] as const;
+      for (const [id, title, message, expectedReason] of cases) {
+        const fresh = afterEvents(harness);
+        yield* fake.emit(pi.confirm(id, title, message));
+        const item = yield* awaitItem(harness, "approval_request", undefined, fresh);
+        assert.equal(
+          item.prompt,
+          message === undefined || message.length === 0 ? undefined : message,
+        );
+        assert.equal(item.reason, expectedReason);
+      }
+    }),
+  );
+
+  piTest(
     "reads a thread snapshot from pi's active branch",
     Effect.gen(function* () {
       const { fake, thread } = yield* openPi();

@@ -2070,7 +2070,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           nativeRequestId,
         });
         const nodeId = idAllocator.derive.approvalNode({ requestId });
-        const title = recordString(event, "title") ?? method;
+        const dialogTitle = recordString(event, "title");
+        const title = dialogTitle ?? method;
+        const dialogMessage = recordString(event, "message");
         const threadId =
           turn?.turnInput.threadId ?? state?.providerThread.appThreadId ?? input.threadId;
         const providerThreadId = state?.providerThread.id ?? null;
@@ -2130,7 +2132,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 type: "approval_request",
                 requestId,
                 requestKind: piApprovalRequestKind(title),
-                prompt: recordString(event, "message") ?? title,
+                ...(dialogMessage !== undefined && dialogMessage.length > 0
+                  ? { prompt: dialogMessage }
+                  : {}),
+                ...(dialogTitle !== undefined &&
+                dialogTitle.length > 0 &&
+                dialogTitle !== dialogMessage
+                  ? { reason: dialogTitle }
+                  : {}),
               }
             : {
                 ...itemBase,
