@@ -20,6 +20,7 @@ import "~/index.css";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
+import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -198,6 +199,12 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
   useEnvironmentSettings: (() => state.settings) as never,
 }));
+vi.mock(import("../../hooks/useNowSecond"), () => ({
+  useNowSecond: () => Date.parse("2026-12-23T20:02:45.000Z"),
+}));
+vi.mock(import("../../hooks/useNowMinute"), () => ({
+  useNowMinute: () => "2026-12-23T20:02",
+}));
 
 function setupEffortTask() {
   setup();
@@ -253,6 +260,11 @@ async function fillTitleAndPrompt() {
 }
 
 describe("ScheduledTasksSettings", () => {
+  it("labels a recent past delivery as just now", async () => {
+    await using screen = await render(<ScheduledRelativeLabel value="2026-12-23T20:02:30.000Z" />);
+    await expect.element(screen.getByText("just now", { exact: true })).toBeVisible();
+  });
+
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
     setup();
     await using screen = await render(
