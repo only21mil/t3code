@@ -456,6 +456,19 @@ function withinOneEditSlice(
   return equalSlice(left, index, right, rightStart + index + 1, leftLength - index);
 }
 
+function sameDigitSequence(left: string, right: string): boolean {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length || rightIndex < right.length) {
+    while (leftIndex < left.length && !DIGIT.test(left[leftIndex]!)) leftIndex++;
+    while (rightIndex < right.length && !DIGIT.test(right[rightIndex]!)) rightIndex++;
+    if (left[leftIndex] !== right[rightIndex]) return false;
+    leftIndex++;
+    rightIndex++;
+  }
+  return true;
+}
+
 const WHOLE_WORD = 1;
 // The bonus for a field equal to the whole query lifts a whole word to this.
 const WHOLE_NAME = 1.5;
@@ -543,7 +556,11 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
       }
       const wordLen = runEnd - index;
       // The same length first, so "githbu" highlights all of "GitHub".
-      if (tokenLen <= wordLen && withinOneEditSlice(tokenText, text, index, tokenLen, short)) {
+      if (
+        tokenLen <= wordLen &&
+        withinOneEditSlice(tokenText, text, index, tokenLen, short) &&
+        sameDigitSequence(tokenText, text.slice(index, index + tokenLen))
+      ) {
         if (isPrimary) {
           matchedTokenStart = index;
           matchedTokenEnd = index + tokenLen;
@@ -554,7 +571,8 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
       if (
         !short &&
         tokenLen - 1 <= wordLen &&
-        withinOneEditSlice(tokenText, text, index, tokenLen - 1, false)
+        withinOneEditSlice(tokenText, text, index, tokenLen - 1, false) &&
+        sameDigitSequence(tokenText, text.slice(index, index + tokenLen - 1))
       ) {
         if (isPrimary) {
           matchedTokenStart = index;
@@ -565,7 +583,8 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
       }
       if (
         tokenLen + 1 <= wordLen &&
-        withinOneEditSlice(tokenText, text, index, tokenLen + 1, false)
+        withinOneEditSlice(tokenText, text, index, tokenLen + 1, false) &&
+        sameDigitSequence(tokenText, text.slice(index, index + tokenLen + 1))
       ) {
         if (isPrimary) {
           matchedTokenStart = index;
@@ -593,7 +612,8 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
     const ends = letters.ends;
     if (
       tokenLen <= wordLen &&
-      withinOneEditSlice(tokenText, letters.text, start, tokenLen, short)
+      withinOneEditSlice(tokenText, letters.text, start, tokenLen, short) &&
+      sameDigitSequence(tokenText, letters.text.slice(start, start + tokenLen))
     ) {
       if (isPrimary) {
         matchedTokenStart = index;
@@ -605,7 +625,8 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
     if (
       !short &&
       tokenLen - 1 <= wordLen &&
-      withinOneEditSlice(tokenText, letters.text, start, tokenLen - 1, false)
+      withinOneEditSlice(tokenText, letters.text, start, tokenLen - 1, false) &&
+      sameDigitSequence(tokenText, letters.text.slice(start, start + tokenLen - 1))
     ) {
       if (isPrimary) {
         matchedTokenStart = index;
@@ -616,7 +637,8 @@ function matchTokenTypo(field: SearchField, token: PreparedToken, isPrimary: boo
     }
     if (
       tokenLen + 1 <= wordLen &&
-      withinOneEditSlice(tokenText, letters.text, start, tokenLen + 1, false)
+      withinOneEditSlice(tokenText, letters.text, start, tokenLen + 1, false) &&
+      sameDigitSequence(tokenText, letters.text.slice(start, start + tokenLen + 1))
     ) {
       if (isPrimary) {
         matchedTokenStart = index;

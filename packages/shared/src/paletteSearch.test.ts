@@ -268,6 +268,9 @@ describe("scoreThreadSearch", () => {
     expect(rankTitles("t3coed", [thread("t3code perf audit"), thread("Other")])).toEqual([
       "t3code perf audit",
     ]);
+    expect(rankTitles("raect19", [thread("react19 migration")])).toEqual(["react19 migration"]);
+    expect(rankTitles("react19", [thread("react18 migration")])).toEqual([]);
+    expect(rankTitles("node22", [thread("node20 migration")])).toEqual([]);
     expect(rankTitles("oath2", [thread("Fix oauth2 redirect")])).toEqual(["Fix oauth2 redirect"]);
     // A typo beats a mid-word accident: "ilde" is "idle", not the middle of "Builder".
     expect(
