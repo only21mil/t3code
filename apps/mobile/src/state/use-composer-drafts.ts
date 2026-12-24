@@ -2413,6 +2413,29 @@ export function findNewTaskDraftKeys(
     .map(([key]) => key);
 }
 
+/** Moves a removed checkout's unsent tasks to a remaining one; with none left they go with it. */
+export async function moveOrClearNewTaskDrafts(
+  removed: Pick<ComposerDraftProject, "environmentId" | "projectId">,
+  remaining: ReadonlyArray<Pick<ComposerDraftProject, "environmentId" | "projectId">>,
+): Promise<void> {
+  await waitForComposerDraftsLoaded();
+  // Uploads stay usable only on their own machine, so prefer another checkout there.
+  const target =
+    remaining.find((project) => project.environmentId === removed.environmentId) ?? remaining[0];
+  for (const draftKey of findNewTaskDraftKeys(appAtomRegistry.get(composerDraftsAtom), removed)) {
+    if (target === undefined) {
+      clearComposerDraft(draftKey);
+      continue;
+    }
+    const { attachments } = getComposerDraftSnapshot(draftKey);
+    retargetNewTaskDraft(draftKey, target);
+    // Another machine cannot use the old uploads; the phone still has the files.
+    if (target.environmentId !== removed.environmentId) {
+      scheduleUnusedComposerAttachmentCleanup(attachments);
+    }
+  }
+}
+
 export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {

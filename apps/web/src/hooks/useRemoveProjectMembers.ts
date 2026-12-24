@@ -5,7 +5,10 @@ import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
 
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
+import {
+  releaseProjectDraftUploads,
+  releaseUploadsBeforeMachineMove,
+} from "../lib/composerDraftUploads";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
@@ -66,7 +69,7 @@ export function useRemoveProjectMembers() {
     if (checkProjectConnection(members, gt`Failed to remove project`, resolveMessage)) return false;
 
     const draftStore = useComposerDraftStore.getState();
-    const remainingMember = allMembers.find(
+    const remainingMembers = allMembers.filter(
       (candidate) =>
         !members.some(
           (member) =>
@@ -99,10 +102,10 @@ export function useRemoveProjectMembers() {
       }
       const projectRef = scopeProjectRef(member.environmentId, member.id);
       await waitForProjectRemoval(projectRef);
-      releaseProjectDraftUploads(
-        projectRef,
-        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
-      );
+      // Uploads stay usable only on their own machine, so prefer another checkout there.
+      const remainingMember =
+        remainingMembers.find((candidate) => candidate.environmentId === member.environmentId) ??
+        remainingMembers[0];
       // A checkout holds its ordinary draft plus one draft per thread group; move them all.
       if (remainingMember) {
         const drafts = Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey);
@@ -111,6 +114,9 @@ export function useRemoveProjectMembers() {
             continue;
           }
           if (draft.promotedTo) continue;
+          if (remainingMember.environmentId !== member.environmentId) {
+            releaseUploadsBeforeMachineMove(DraftId.make(draftId));
+          }
           draftStore.setDraftThreadContext(DraftId.make(draftId), {
             projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
             environmentSelection: "manual",
@@ -118,6 +124,11 @@ export function useRemoveProjectMembers() {
           });
         }
       }
+      // After the move, so only drafts that go with the checkout lose their files.
+      releaseProjectDraftUploads(
+        projectRef,
+        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+      );
       draftStore.clearProjectDraftThreadId(projectRef);
     }
 
