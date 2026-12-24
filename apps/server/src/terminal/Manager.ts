@@ -2,6 +2,8 @@
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- path comparison follows the launched platform rules.
+import * as NodePath from "node:path";
 
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -49,6 +51,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution, mergePathEntries } from "@t3tools/shared/shell";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 import { acpRegistryManagedBinaryDirectories } from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
@@ -2033,7 +2036,11 @@ function toSessionKey(threadId: string, terminalId: string): string {
   return `${threadId}\u0000${terminalId}`;
 }
 
-function shouldExcludeTerminalEnvKey(key: string): boolean {
+function shouldExcludeTerminalEnvKey(
+  key: string,
+  value: string,
+  npmPrefix: string | undefined,
+): boolean {
   const normalizedKey = key.toUpperCase();
   if (normalizedKey.startsWith("T3CODE_")) {
     return true;
@@ -2041,7 +2048,24 @@ function shouldExcludeTerminalEnvKey(key: string): boolean {
   if (normalizedKey.startsWith("VITE_")) {
     return true;
   }
-  return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
+  if (TERMINAL_ENV_BLOCKLIST.has(normalizedKey)) return true;
+  return (
+    normalizedKey === "NPM_CONFIG_PREFIX" &&
+    npmPrefix !== undefined &&
+    normalizeProjectPathForComparison(value) === normalizeProjectPathForComparison(npmPrefix)
+  );
+}
+
+function npmPrefixFromExecPath(
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const execPath = Object.entries(baseEnv).find(
+    ([key, value]) => key.toLowerCase() === "npm_node_execpath" && value !== undefined,
+  )?.[1];
+  if (!execPath) return undefined;
+  const path = platform === "win32" ? NodePath.win32 : NodePath.posix;
+  return platform === "win32" ? path.dirname(execPath) : path.dirname(path.dirname(execPath));
 }
 
 // Unset names are applied as a set (case-insensitively on Windows), so order and duplicates
@@ -2066,10 +2090,11 @@ function createTerminalSpawnEnv(
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
+  const npmPrefix = npmPrefixFromExecPath(baseEnv, platform);
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
-    if (shouldExcludeTerminalEnvKey(key)) continue;
+    if (shouldExcludeTerminalEnvKey(key, value, npmPrefix)) continue;
     if (unset.has(envName(key))) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();

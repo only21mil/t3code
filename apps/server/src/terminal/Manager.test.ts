@@ -2278,6 +2278,37 @@ it.layer(
     }),
   );
 
+  it.effect("drops npm's derived prefix but keeps a user prefix", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: {
+          npm_node_execpath: "/home/user/.nvm/versions/node/v22/bin/node",
+          NPM_CONFIG_PREFIX: "/home/user/.nvm/versions/node/v22",
+          npm_config_prefix: "/home/user/custom-prefix",
+        },
+      });
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env?.NPM_CONFIG_PREFIX).toBeUndefined();
+      expect(env?.npm_config_prefix).toBe("/home/user/custom-prefix");
+    }),
+  );
+
+  it.effect("drops npm's derived prefix with Windows environment spelling", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: {
+          NPM_NODE_EXECPATH: "C:\\Program Files\\nodejs\\node.exe",
+          NPM_CONFIG_PREFIX: "C:\\Program Files\\nodejs",
+          npm_config_prefix: "C:\\custom-prefix",
+        },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+      yield* manager.open(openInput());
+      expect(ptyAdapter.spawnInputs[0]?.env.NPM_CONFIG_PREFIX).toBeUndefined();
+      expect(ptyAdapter.spawnInputs[0]?.env.npm_config_prefix).toBe("C:\\custom-prefix");
+    }),
+  );
+
   it.effect("gives terminal shells a UTF-8 character locale when the server has none", () =>
     Effect.gen(function* () {
       // launchd and systemd start the background service with no LANG or LC_*.
