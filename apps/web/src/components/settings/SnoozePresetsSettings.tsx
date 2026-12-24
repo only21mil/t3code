@@ -438,6 +438,7 @@ function SnoozePresetFields(props: {
 function DurationFields(props: { minutes: number; onChange: (minutes: number) => void }) {
   const gt = useGT();
   const m = useMessages();
+  const locale = useFormattingLocale();
   // The chosen unit stays put while stepping, so 59 → 60 minutes does not jump to hours.
   const [chosenUnit, setChosenUnit] = useState(() => splitMinutes(props.minutes).unit);
   const unit =
@@ -460,6 +461,7 @@ function DurationFields(props: { minutes: number; onChange: (minutes: number) =>
         min={1}
         max={maxAmount}
         step={1}
+        locale={locale}
         value={draft}
         onValueChange={setDraft}
         onValueCommitted={(value) => {

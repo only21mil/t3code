@@ -50,6 +50,7 @@ import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 import { getMessages, msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import { type MessageResolver } from "../../i18n/messages";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
 import { resolveEnvironmentOptionLabel } from "~/components/BranchToolbar.logic";
@@ -339,6 +340,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const viewport = useClientSettings((settings) => settings.browserDefaultViewport);
   const updateSettings = useUpdateScopedSettings();
 
@@ -444,6 +446,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
                 max={PREVIEW_VIEWPORT_MAX_DIMENSION}
                 disabled={disabled}
                 format={NO_GROUPING}
+                locale={locale}
                 size="sm"
                 className="w-20"
                 onValueCommitted={(value) => commitDimension("width", value)}
@@ -462,6 +465,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
                 max={PREVIEW_VIEWPORT_MAX_DIMENSION}
                 disabled={disabled}
                 format={NO_GROUPING}
+                locale={locale}
                 size="sm"
                 className="w-20"
                 onValueCommitted={(value) => commitDimension("height", value)}

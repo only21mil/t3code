@@ -182,7 +182,7 @@ export function CustomSnoozeDialog() {
                       id={`${id}-amount`}
                       min={0}
                       step="any"
-                      {...(locale === undefined ? {} : { locale })}
+                      locale={locale}
                       value={amount === "" ? null : Number(amount)}
                       onValueChange={(value) => {
                         unparsedAmounts.current.clear();

@@ -10,6 +10,8 @@ export function resolveWebLocaleSelection(
   browserLocales: ReadonlyArray<string>,
   // Packaged desktop pins `navigator.languages` to en-US; the OS list matches the native menus.
   systemLocales: ReadonlyArray<string> = [],
+  // Packaged desktop also pins the renderer's default number locale to en-US.
+  hostLocale?: string,
 ) {
   const catalogLocale = resolveLocale(
     language,
@@ -20,6 +22,11 @@ export function resolveWebLocaleSelection(
   // Undefined formats with the host locale: "system", and English over a regional English browser.
   const keepEnglishRegion =
     language === DEFAULT_LOCALE && /^en(?:-|$)/i.test(browserLocales[0] ?? "");
-  const formattingLocale = language === catalogLocale && !keepEnglishRegion ? language : undefined;
+  const formattingLocale =
+    language === "system"
+      ? hostLocale
+      : language === catalogLocale && !keepEnglishRegion
+        ? language
+        : undefined;
   return { catalogLocale, formattingLocale };
 }

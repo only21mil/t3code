@@ -10,6 +10,7 @@ import {
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
 } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages } from "gt-react";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import {
@@ -327,6 +328,7 @@ function WorkflowSkippedRunsRow() {
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["workflowSkippedRunsKept"]);
   const gt = useGT();
+  const locale = useFormattingLocale();
   if (!settings.workflowsEnabled) return null;
   const kept = settings.workflowSkippedRunsKept;
   return (
@@ -352,6 +354,7 @@ function WorkflowSkippedRunsRow() {
             min={0}
             max={MAX_WORKFLOW_SKIPPED_RUNS_KEPT}
             format={NO_GROUPING}
+            locale={locale}
             size="sm"
             onValueCommitted={(value) => {
               if (value === null || !Number.isInteger(value) || (!mixed && value === kept)) return;

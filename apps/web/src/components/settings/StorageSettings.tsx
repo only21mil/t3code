@@ -128,6 +128,7 @@ function RetentionControl({
   minimum?: number;
 }) {
   const gt = useGT();
+  const locale = useFormattingLocale();
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
   // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft.
@@ -216,6 +217,7 @@ function RetentionControl({
           min={minimum}
           max={3650}
           step={1}
+          locale={locale}
           size="sm"
           className="w-auto"
           onValueChange={(next, { reason }) => {

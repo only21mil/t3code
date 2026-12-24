@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import {
   NumberField,
@@ -22,6 +23,7 @@ export function IntervalSecondsField({
   step: number;
   onCommit: (seconds: number, options: { onFailed: () => void }) => void;
 }) {
+  const locale = useFormattingLocale();
   const [field, setField] = useState({
     saved: value,
     draft: value as number | null,
@@ -37,6 +39,7 @@ export function IntervalSecondsField({
       value={field.draft}
       min={min}
       step={step}
+      locale={locale}
       size="sm"
       className="w-32"
       onValueChange={(draft) => setField((current) => ({ ...current, draft }))}
