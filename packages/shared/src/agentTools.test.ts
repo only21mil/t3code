@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyThreadToolOverrides } from "./agentTools.ts";
+import { applyThreadToolOverrides, mcpServerStartsEagerly } from "./agentTools.ts";
 import { resolveProjectSettings } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
@@ -126,19 +126,25 @@ describe("mcpServers patches", () => {
     expect(next.mcpServers).toEqual({ supabase: switched });
   });
 
-  it("clears an explicit startup name when the same patch removes its server", () => {
-    const current = {
-      ...DEFAULT_SERVER_SETTINGS,
-      eagerMcpServers: ["linear"],
-      mcpServers: { linear },
-    };
-    const next = applyServerSettingsPatch(current, {
-      eagerMcpServers: ["linear"],
-      mcpServers: { linear: null },
-    });
+  it.each([
+    ["is removed", null],
+    ["moves to a web address", linear],
+  ])(
+    "keeps the startup name a project's own server follows when the environment's %s",
+    (_, server) => {
+      const next = applyServerSettingsPatch(
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          eagerMcpServers: ["supabase"],
+          mcpServers: { supabase },
+          projectSettingsOverrides: { [projectId]: { mcpServers: { supabase } } },
+        },
+        { mcpServers: { supabase: server } },
+      );
 
-    expect(next.eagerMcpServers).toEqual([]);
-  });
+      expect(mcpServerStartsEagerly(next, projectId, "supabase")).toBe(true);
+    },
+  );
 
   it("needs provider management to define a server, not to switch one for a project", () => {
     expect(requiredScopesForServerSettingsPatch({ mcpServers: { linear } })).toEqual([

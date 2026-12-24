@@ -314,11 +314,9 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
     const settings = yield* Settings.ServerSettingsService;
     const update = Effect.fnUntraced(function* (input: {
       readonly projectId?: typeof projectId;
-      readonly server: {
-        readonly command?: string;
-        readonly url?: string;
-        readonly eager?: boolean;
-      };
+      readonly server:
+        | { readonly command: string; readonly eager?: boolean }
+        | { readonly url: string };
     }) {
       const result = yield* toolkit
         .handle("t3_mcp_server_update", { name: "watcher", ...input })
@@ -329,7 +327,8 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
       servers: { watcher: { command: "watch", eager: true } },
     });
     yield* update({ projectId, server: { command: "own", eager: false } });
-    // Left out, the project's choice stays.
+    // Left out, the project's choice stays, also while the server has a web address.
+    yield* update({ projectId, server: { url: "https://example.com/mcp" } });
     yield* update({ projectId, server: { command: "own-2" } });
     const saved = yield* settings.getSettings;
     expect(saved.eagerMcpServers).toEqual(["watcher"]);
@@ -337,30 +336,6 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
       transport: { command: "own-2" },
       eager: false,
     });
-
-    yield* toolkit
-      .handle("t3_mcp_server_update", {
-        projectId,
-        name: "watcher",
-        server: { url: "https://example.com/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    yield* toolkit
-      .handle("t3_mcp_server_update", {
-        projectId,
-        name: "watcher",
-        server: { command: "own-3" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    const switched = yield* settings.getSettings;
-    expect(switched.projectSettingsOverrides[projectId]?.mcpServers?.watcher).not.toHaveProperty(
-      "eager",
-    );
-
-    yield* update({ server: { url: "https://example.com/environment-mcp" } });
-    yield* update({ server: { command: "watch-again" } });
-    const environmentSwitched = yield* settings.getSettings;
-    expect(environmentSwitched.eagerMcpServers).toEqual([]);
   }).pipe(Effect.provide(layerEnvironment())),
 );
 
