@@ -862,24 +862,21 @@ function UserTimelineRow({
         });
   const copyText =
     resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
-  const copySnapshot = async (id: string) => {
+  const copySnapshot = async (id: string, previewUrl?: string) => {
     const image = userImages.find((candidate) => candidate.id === id);
     const record = resolvedContext.records
       .map(asKnownContextRecord)
       .find((candidate) => candidate?.kind === "image" && candidate.attachmentId === id);
-    if (!image?.previewUrl || record?.kind !== "image")
+    const sourceUrl = previewUrl ?? image?.previewUrl;
+    if (!sourceUrl || record?.kind !== "image")
       throw new Error(gt`Snapshot is no longer available.`);
     const fragment = encodeComposerContextFragment({
       version: 1,
       source: { environmentId: ctx.activeThreadEnvironmentId, messageId: row.message.id },
-      records: [{ ...record, ...(image.source ? { source: image.source } : {}) }],
+      records: [{ ...record, ...(image?.source ? { source: image.source } : {}) }],
     });
     if (!fragment) throw new Error(gt`The snapshot is too large to copy.`);
-    await copySnapshotToClipboard(
-      image.previewUrl,
-      formatComposerContextReference(record),
-      fragment,
-    );
+    await copySnapshotToClipboard(sourceUrl, formatComposerContextReference(record), fragment);
   };
   const onBodyCopyCapture = (event: React.ClipboardEvent<HTMLDivElement>) => {
     if (resolvedContext.records.length === 0 || !event.clipboardData) return;

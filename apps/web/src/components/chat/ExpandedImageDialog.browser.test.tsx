@@ -8,10 +8,50 @@ import { act, render } from "../../../test/render";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { isMacPlatform } from "~/lib/utils";
 import { PortalContainerContext } from "../ui/portal-container";
-import { ExpandedImageDialog } from "./ExpandedImageDialog";
+import { ExpandedImageDialog, replaceExpandedImagePreview } from "./ExpandedImageDialog";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ZoomableImage } from "./ZoomableImage";
 
 describe("ExpandedImageDialog", () => {
+  it("moves an open gallery to server URLs before its sent-image blobs are revoked", async () => {
+    const copySnapshot = vi.fn(async () => undefined);
+    const onClose = vi.fn();
+    const blob =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='2' height='2' fill='blue'/%3E%3C/svg%3E";
+    const server =
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='2' height='2' fill='red'/%3E%3C/svg%3E";
+    const preview = {
+      images: [
+        { src: blob, name: "one.png", mimeType: "image/png", onCopySnapshot: copySnapshot },
+        {
+          src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='2' height='2' fill='green'/%3E%3C/svg%3E",
+          name: "two.png",
+          mimeType: "image/png",
+        },
+      ],
+      index: 0,
+    } satisfies ExpandedImagePreview;
+    await using screen = await render(<ExpandedImageDialog preview={preview} onClose={onClose} />, {
+      router: false,
+    });
+
+    await expect.element(screen.getByRole("img", { name: "one.png" })).toBeVisible();
+    const handedOffPreview = replaceExpandedImagePreview(preview, new Map([[blob, server]]));
+    await screen.rerender(<ExpandedImageDialog preview={handedOffPreview} onClose={onClose} />);
+    await expect
+      .element(screen.getByRole("img", { name: "one.png" }))
+      .toHaveAttribute("src", server);
+    await userEvent.click(screen.getByRole("button", { name: "Copy snapshot" }));
+    await vi.waitFor(() => expect(copySnapshot).toHaveBeenCalledOnce());
+
+    await userEvent.click(screen.getByRole("button", { name: "Next media" }));
+    await expect.element(screen.getByText("two.png (2/2)")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Previous media" }));
+    await expect.element(screen.getByText("one.png (1/2)")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("cancels unfinished images when advancing and closing the gallery", async () => {
     const session = cdp();
     // Await the CDP events themselves: on a busy runner they arrive later than waitFor's 1s.

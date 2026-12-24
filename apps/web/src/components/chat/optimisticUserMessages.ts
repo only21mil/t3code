@@ -153,8 +153,8 @@ const preloadImage = Effect.fn("optimisticUserMessages.preloadImage")(function* 
 
 /**
  * Loads one handoff's server previews, keyed by `[serverUrls, blobUrls]`. Once they have all
- * loaded the blobs are no longer shown, so they are revoked here, once per load. A failed load
- * keeps the handoff, and its blobs, until the thread is left.
+ * loaded the blobs are no longer shown, so the owning hook revokes them after moving any open
+ * viewer to the server URLs. A failed load keeps the handoff, and its blobs, until the thread is left.
  */
 const handoffPreloadAtom = Atom.family((key: string) => {
   const [serverUrls, blobUrls] = JSON.parse(key) as [string[], string[]];
@@ -162,11 +162,7 @@ const handoffPreloadAtom = Atom.family((key: string) => {
     typeof Image === "undefined"
       ? Effect.never
       : Effect.forEach(serverUrls, preloadImage, { concurrency: "unbounded", discard: true }).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              for (const blobUrl of blobUrls) URL.revokeObjectURL(blobUrl);
-            }),
-          ),
+          Effect.map(() => blobUrls),
         ),
   );
 });

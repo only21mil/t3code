@@ -374,7 +374,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               ) : item.source ? (
                 <SnapShotContentsButton source={item.source} expanded />
               ) : null}
-              {item.onCopySnapshot && <SnapShotCopyButton onCopy={item.onCopySnapshot} expanded />}
+              {item.onCopySnapshot && (
+                <SnapShotCopyButton
+                  onCopy={() => item.onCopySnapshot?.(item.src ?? undefined) ?? Promise.resolve()}
+                  expanded
+                />
+              )}
               {onAttachFile ? (
                 <AttachPreviewFileButton
                   source={actionsSource}
@@ -434,7 +439,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             ) : (
               <ZoomableImage
                 ref={zoomableImageRef}
-                key={`${index}:${item.src}`}
+                // Keep the image element mounted while a sent preview changes from its blob URL
+                // to the already-preloaded server URL.
+                key={item.edit ? `${index}:${item.src}` : index}
                 src={item.src}
                 name={item.name}
                 mimeType={itemMimeType(item)}
@@ -482,6 +489,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 type ExpandedImagePreviewState = {
   readonly threadKey: string;
   readonly preview: ExpandedImagePreview;
+  readonly key: string;
   readonly fromTimeline: boolean;
 } | null;
 
@@ -493,6 +501,40 @@ const expandedImagePreviewAtom = Atom.make<ExpandedImagePreviewState>(null).pipe
 function ownedSrc(state: ExpandedImagePreviewState): string | null {
   const item = state?.preview.images[state.preview.index];
   return item?.ownsSrc === true ? item.src : null;
+}
+
+/** Replace handed-off blob URLs before their owner releases them. */
+export function replaceExpandedImagePreview(
+  preview: ExpandedImagePreview,
+  replacements: ReadonlyMap<string, string>,
+): ExpandedImagePreview {
+  let changed = false;
+  const images = preview.images.map((item) => {
+    const src = item.src === null ? null : (replacements.get(item.src) ?? item.src);
+    const actionsSource =
+      item.actionsSource && item.actionsSource.src !== null
+        ? {
+            ...item.actionsSource,
+            src: replacements.get(item.actionsSource.src) ?? item.actionsSource.src,
+          }
+        : item.actionsSource;
+    if (src !== item.src || actionsSource !== item.actionsSource) changed = true;
+    return { ...item, src, ...(actionsSource ? { actionsSource } : {}) };
+  });
+  return changed ? { ...preview, images } : preview;
+}
+
+export function replaceExpandedImagePreviewSources(
+  replacements: ReadonlyMap<string, string>,
+): void {
+  const current = appAtomRegistry.get(expandedImagePreviewAtom);
+  if (current === null) return;
+  const preview = replaceExpandedImagePreview(current.preview, replacements);
+  if (preview === current.preview) return;
+  appAtomRegistry.set(expandedImagePreviewAtom, {
+    ...current,
+    preview,
+  });
 }
 
 // The preview owns a blob URL made for it, so whatever replaces it releases that URL.
@@ -507,7 +549,7 @@ export function openExpandedImagePreview(
   preview: ExpandedImagePreview,
   fromTimeline = false,
 ): void {
-  setExpandedImagePreview({ threadKey, preview, fromTimeline });
+  setExpandedImagePreview({ threadKey, preview, key: expandedImageKey(preview), fromTimeline });
 }
 
 function closeExpandedImagePreview(): void {
@@ -532,7 +574,7 @@ export function ExpandedImageDialogHost({
   const { preview, fromTimeline } = state;
   return (
     <ExpandedImageDialog
-      key={expandedImageKey(preview)}
+      key={state.key}
       preview={preview}
       onClose={closeExpandedImagePreview}
       onAttachFile={fromTimeline ? onAttachFile : undefined}

@@ -1,4 +1,4 @@
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { type Dispatch, type SetStateAction, useEffect } from "react";
 import { selectHandoffImageResources } from "../../session-logic";
@@ -10,6 +10,7 @@ import {
   type OptimisticBlobPreviews,
   type OptimisticUserMessages,
 } from "./optimisticUserMessages";
+import { replaceExpandedImagePreviewSources } from "./ExpandedImageDialog";
 
 interface AttachmentPreviewHandoffInput {
   readonly environmentId: EnvironmentId;
@@ -24,7 +25,7 @@ interface AttachmentPreviewHandoffInput {
 /**
  * A sent image keeps showing its local blob preview until the server's copy has loaded, so the
  * timeline does not flash an empty frame. The handoff ends, and its blobs are revoked, once the
- * server previews load.
+ * server previews load. An open viewer is moved to those server URLs before release.
  */
 export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput) {
   const {
@@ -77,19 +78,44 @@ export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput
     if (serverPreviewUrls.length === 0 || serverPreviewUrls.length !== pairs.length) continue;
     pendingPreloads.push([row.item.messageId, serverPreviewUrls, pairs.map(([, url]) => url)]);
   }
-  const loadedHandoffMessageIds = useAtomValue(
-    loadedHandoffMessageIdsAtom(JSON.stringify(pendingPreloads)),
-  );
-  // The handoff is state of the rendering ChatView, so dropping a loaded one here is React's
-  // adjust-state-while-rendering pattern; the preload atom has already revoked its blobs.
-  if (loadedHandoffMessageIds.length > 0) {
+  const pendingPreloadsKey = JSON.stringify(pendingPreloads);
+  const loadedHandoffMessageIds = useAtomValue(loadedHandoffMessageIdsAtom(pendingPreloadsKey));
+  const loadedHandoffMessageIdsKey = JSON.stringify(loadedHandoffMessageIds);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves the open viewer, releases external blob resources, and drops the completed handoff together after server previews load
+  useEffect(() => {
+    const loadedIds = new Set(JSON.parse(loadedHandoffMessageIdsKey) as ReadonlyArray<MessageId>);
+    if (loadedIds.size === 0) return;
+    const preloads = JSON.parse(pendingPreloadsKey) as Array<
+      [MessageId, ReadonlyArray<string>, ReadonlyArray<string>]
+    >;
+    const loadedBlobUrls = preloads.flatMap(([messageId, serverUrls, handoffUrls]) =>
+      loadedIds.has(messageId)
+        ? handoffUrls.flatMap((blobUrl, index) => {
+            const serverUrl = serverUrls[index];
+            return serverUrl ? [{ blobUrl, serverUrl }] : [];
+          })
+        : [],
+    );
+    replaceExpandedImagePreviewSources(
+      new Map(loadedBlobUrls.map(({ blobUrl, serverUrl }) => [blobUrl, serverUrl])),
+    );
+    blobPreviews.revoke(
+      threadId,
+      loadedBlobUrls.map(({ blobUrl }) => blobUrl),
+    );
     setOptimisticUserMessages((state) =>
-      loadedHandoffMessageIds.reduce(
+      [...loadedIds].reduce(
         (next, messageId) => dropOptimisticHandoff(next, threadId, messageId),
         state,
       ),
     );
-  }
+  }, [
+    blobPreviews,
+    loadedHandoffMessageIdsKey,
+    pendingPreloadsKey,
+    setOptimisticUserMessages,
+    threadId,
+  ]);
 
   const timelineAttachmentUrlById = (() => {
     const urls = new Map(serverAttachmentUrlById);
