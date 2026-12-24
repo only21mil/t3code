@@ -3,9 +3,12 @@ import {
   UsageDay,
   USAGE_CONTRACT_VERSION,
   type UsageModelFilter,
+  type UsageProviderKind,
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
+import { makeWindow } from "@t3tools/shared/usageFormat";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -13,7 +16,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { currentUsageWindow, refreshUsage, refreshUsageLimits, shownUsage } from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
@@ -137,6 +140,68 @@ describe("manual usage refresh", () => {
       { environmentId: "filtered", input: { ...input, modelFilter } },
       { environmentId: "plain", input },
     ]);
+  });
+});
+
+describe("returning to a chosen period", () => {
+  it("moves the same period to now only when there is something newer to read", () => {
+    const at = (time: string) => DateTime.toDateUtc(DateTime.makeUnsafe(time));
+    const opened = at("2026-12-22T12:00:00Z");
+    const nextDay = at("2026-12-23T12:00:00Z");
+    const week = { days: 7, window: makeWindow(7, opened) };
+    expect(currentUsageWindow(week, at("2026-12-22T12:30:00Z"))).toBe(week);
+    expect(currentUsageWindow(week, nextDay)).toEqual({ days: 7, window: makeWindow(7, nextDay) });
+
+    const past24Hours = { days: 1, window: makeWindow(1, opened, "hour") };
+    expect(currentUsageWindow(past24Hours, at("2026-12-22T12:01:00Z"))).toBe(past24Hours);
+    const later = at("2026-12-22T12:30:00Z");
+    expect(currentUsageWindow(past24Hours, later)).toEqual({
+      days: 1,
+      window: makeWindow(1, later, "hour"),
+    });
+  });
+});
+
+describe("numbers shown while a period moves", () => {
+  const at = (time: string) => DateTime.toDateUtc(DateTime.makeUnsafe(time));
+  const day = at("2026-12-22T12:00:00Z");
+  const nextDay = at("2026-12-23T12:00:00Z");
+  // A waiting and a failed read look the same here: no environment has a summary.
+  const usage = (
+    window: UsageSummaryInput,
+    answers: Record<string, UsageSummary | null>,
+    hidden: readonly UsageProviderKind[] = [],
+  ) => ({
+    window,
+    hidden: new Set(hidden),
+    environments: Object.entries(answers).map(([id, answer]) => ({
+      environmentId: EnvironmentId.make(id),
+      summary: answer,
+    })),
+  });
+  const month = usage(makeWindow(30, day), { a: summary, b: summary });
+
+  it.each([
+    ["30 days", month, makeWindow(30, nextDay)],
+    [
+      "24 hours",
+      usage(makeWindow(1, day, "hour"), { a: summary, b: summary }),
+      makeWindow(1, nextDay, "hour"),
+    ],
+  ])("keeps the last answer and its dates until the moved %s answers", (_, last, moved) => {
+    expect(shownUsage(last, usage(moved, { a: null, b: null }))).toBe(last);
+    // One new answer replaces everything, so no total mixes two periods.
+    const partial = usage(moved, { a: summary, b: null });
+    expect(shownUsage(last, partial)).toBe(partial);
+  });
+
+  it.each([
+    ["period", usage(makeWindow(7, nextDay), { a: null, b: null })],
+    ["24 hours", usage(makeWindow(1, nextDay, "hour"), { a: null, b: null })],
+    ["environment", usage(makeWindow(30, nextDay), { a: null })],
+    ["hidden agent", usage(makeWindow(30, nextDay), { a: null, b: null }, ["codex"])],
+  ])("never shows the last answer for another %s", (_, asked) => {
+    expect(shownUsage(month, asked)).toBe(asked);
   });
 });
 

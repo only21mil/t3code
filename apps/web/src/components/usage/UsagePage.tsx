@@ -16,7 +16,11 @@ import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import {
+  currentUsageWindow,
+  environmentIdsKey,
+  refreshUsageLimits,
+} from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -31,6 +35,7 @@ import {
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
 
+import { subscribeDocumentReturn } from "../../lib/documentActivity";
 import { cn } from "../../lib/utils";
 import {
   handleHighlightedPinKeyDown,
@@ -229,6 +234,7 @@ export function UsagePage() {
     environments,
     selectedEnvironments,
     shown,
+    isPending,
     isPartial,
     refresh,
   } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
@@ -236,7 +242,7 @@ export function UsagePage() {
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
-  const showingKept = shown !== null && shown.window !== window;
+  const showingKept = isPending && shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
@@ -253,6 +259,16 @@ export function UsagePage() {
       driver: request.driver,
     })),
   );
+  // An open access question comes with the loaded period; moving on would take it off the screen.
+  const followsClock = accessPrompts.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a page left open reads the clock again when its window comes back to the front
+  useEffect(() => {
+    if (!followsClock) return;
+    const moveToNow = () =>
+      setWindowSelection((selection) => currentUsageWindow(selection, new Date()));
+    moveToNow();
+    return subscribeDocumentReturn(moveToNow);
+  }, [followsClock]);
 
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthProvidersManageScope, AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageProviderKind, UsageSummaryInput } from "@t3tools/contracts/usage";
-import { refreshUsage, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
+import { refreshUsage, shownUsage, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
 import {
   resolveUsageAccess,
   unansweredUsageAccessRequests,
@@ -202,8 +202,9 @@ export function useUsage(
     sameSet(lastAnswered.hidden, hiddenProviders)
       ? lastAnswered
       : null;
-  const fresh = { window: input, merged, environments: selectedEnvironments };
-  const shown = isPending ? kept : fresh;
+  const hidden = hiddenProviders;
+  const fresh = { window: input, merged, environments: selectedEnvironments, hidden };
+  const shown = isPending ? kept : shownUsage(kept, fresh);
 
   return {
     merged,
