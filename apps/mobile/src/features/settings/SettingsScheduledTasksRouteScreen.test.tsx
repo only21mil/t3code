@@ -1,5 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Atom from "effect/reactivity/Atom";
@@ -53,15 +58,21 @@ vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     actions,
     onPressAction,
+    children,
   }: {
     actions: readonly { id: string; title: string }[];
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
-  }) =>
-    actions.map(({ id, title }) => (
-      <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
-        Select {title}
-      </button>
-    )),
+    children?: ReactNode;
+  }) => (
+    <>
+      {children}
+      {actions.map(({ id, title }) => (
+        <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
+          Select {title}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
@@ -73,7 +84,7 @@ vi.mock("./components/ScheduledTaskPromptField", () => ({ ScheduledTaskPromptFie
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => vi.fn(),
 }));
-vi.mock("../../state/threads", () => ({ threadFamilies: {} }));
+vi.mock("../../state/threads", () => ({ threadFamilies: { familyAtom: () => ({}) } }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../voice-input/useVoiceInputController", () => ({
   useVoiceInputController: () => ({ blocksSubmission: false }),
@@ -112,15 +123,55 @@ vi.mock("../../state/entities", () => ({
     { environmentId: "target", id: "target-project", title: "Target project" },
   ],
   useServerConfigs: () => new Map(),
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: (environmentId: string) =>
+    environmentId === "environment"
+      ? {
+          environment: {
+            platform: "linux",
+            capabilities: {
+              oneTimeSchedules: false,
+              scheduledTaskThreadModes: true,
+              scheduledTaskSendMode: true,
+              scheduledTaskGateScripts: true,
+            },
+          },
+          managedPolicy: {
+            organization: "Environment",
+            limits: { maxRuntimeMode: "approval-required" },
+          },
+          providers: [],
+        }
+      : null,
   useQuietThreadShell: () => null,
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     selectedTargets: [{ environmentId: "environment", label: "Environment" }],
     availableTargets: [
-      { environmentId: "environment", label: "Environment" },
-      { environmentId: "target", label: "Target" },
+      {
+        environmentId: "environment",
+        label: "Environment",
+        serverConfig: { environment: { platform: "linux" } },
+      },
+      {
+        environmentId: "target",
+        label: "Target",
+        serverConfig: {
+          environment: {
+            platform: "linux",
+            capabilities: {
+              oneTimeSchedules: false,
+              scheduledTaskThreadModes: true,
+              scheduledTaskSendMode: true,
+              scheduledTaskGateScripts: true,
+            },
+          },
+          managedPolicy: {
+            organization: "Target",
+            limits: { maxRuntimeMode: "approval-required" },
+          },
+        },
+      },
     ],
     selectedProjectKey: null,
     projectGroups: [],
@@ -290,5 +341,66 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+
+  it("keeps task settings when a new task changes environments", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          schedule: { ...editor.draft.schedule, mode: "interval" },
+          threadId: "thread" as ThreadId,
+          threadMode: "continue",
+          workspace: "root",
+          startFromOrigin: false,
+          runtimeMode: "full-access",
+          sendMode: "auto",
+          gateScript: 'test -n "$(git status --porcelain)"',
+        },
+      }),
+    );
+
+    act(() => button("Select Target").click());
+
+    const switched = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!switched) throw new Error("Missing switched editor");
+    expect(switched).toMatchObject({
+      environmentId: "target",
+      draft: {
+        title: "Task",
+        prompt: "Prompt",
+        projectId: "target-project",
+        threadId: null,
+        modelSelection: null,
+        modelSelectionIsExplicit: false,
+        schedule: { mode: "interval", intervalMinutes: "60" },
+        enabled: true,
+        threadMode: "continue",
+        workspace: "worktree",
+        baseRef: "",
+        checkoutPath: "",
+        startFromOrigin: true,
+        runtimeMode: "full-access",
+        sendMode: "auto",
+        gateScript: 'test -n "$(git status --porcelain)"',
+      },
+    });
+  });
+
+  it("clamps runtime mode when saving a task", async () => {
+    await act(async () => {
+      button("Save changes").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        id: "task",
+        runtimeMode: "approval-required",
+      }),
+    });
   });
 });

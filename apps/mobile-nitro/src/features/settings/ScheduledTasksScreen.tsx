@@ -603,12 +603,12 @@ function ScheduledTaskEditor(props: {
     const nextProject = defaultProjectForEnvironment(allProjects, nextEnvironmentId);
     const nextModel = scheduledTaskDefaultModel(nextConfig, nextProject);
     const nextDraft = {
-      ...draft,
+      ...unbindDraftFromThread(draft),
       projectId: nextProject?.id ?? null,
-      threadId: null,
       modelSelection: nextModel,
       modelSelectionIsExplicit: false,
       baseRef: "",
+      startFromOrigin: true,
       checkoutPath: "",
     };
     setScheduledTaskEditorSession({
