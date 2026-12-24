@@ -679,11 +679,6 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       name: "a launcher that mentions its runtime",
       launcher: (target: string) => `#!/bin/sh\nprintf '%s\\n' '${target}'\n`,
     },
-    {
-      name: "a launcher using $HOME",
-      launcher: (target: string) =>
-        `#!/bin/sh\nexec "$HOME${target.slice(target.indexOf("/runtime/versions"))}" "$@"\n`,
-    },
   ])("keeps $name", ({ launcher: makeLauncher }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -702,6 +697,71 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
 
       assert.deepEqual(removed, ["1.1.0"]);
       assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
+    }),
+  );
+
+  it.effect.each([
+    { name: "$HOME", homePath: (_home: string) => "$HOME/.t3" },
+    { name: "${HOME}", homePath: (_home: string) => "${HOME}/.t3" },
+    { name: "~/", homePath: (_home: string) => "~/.t3" },
+  ])("keeps a launcher using $name for this host home", ({ homePath }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launcher-home-" });
+      yield* fs.symlink(baseDir, path.join(home, ".t3"));
+      const binDir = path.join(baseDir, "custom-bin");
+      yield* fs.makeDirectory(binDir);
+      const launcher = path.join(binDir, "t3");
+      yield* fs.writeFileString(
+        launcher,
+        `#!/bin/sh\nexec '${homePath(home)}/runtime/versions/1.0.0/t3' "$@"\n`,
+      );
+
+      const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+      );
+
+      assert.deepEqual(removed, ["1.1.0"]);
+      assert.isTrue(yield* fs.exists(path.join(versionsDir, "1.0.0", "t3")));
+    }),
+  );
+
+  it.effect("does not keep or record a launcher from a foreign home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, versionsDir } = yield* setup(["1.0.0", "1.1.0"]);
+      const foreignHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-foreign-home-" });
+      yield* fs.makeDirectory(path.join(foreignHome, ".t3/runtime/versions/1.0.0"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        path.join(foreignHome, ".t3/runtime/versions/1.0.0/t3"),
+        "foreign\n",
+      );
+      const binDir = path.join(baseDir, "custom-bin");
+      yield* fs.makeDirectory(binDir);
+      const launcher = path.join(binDir, "t3");
+      yield* fs.writeFileString(
+        launcher,
+        `#!/bin/sh\nexec '$HOME/.t3/runtime/versions/1.0.0/t3' "$@"\n`,
+      );
+
+      const removed = yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("explorer.exe\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.HomeDirectory, foreignHome),
+        Effect.provideService(HostProcess.Environment, { PATH: binDir }),
+      );
+
+      assert.deepEqual(removed, ["1.0.0", "1.1.0"]);
+      assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime", "launchers")));
+      assert.isFalse(yield* fs.exists(path.join(versionsDir, "1.0.0")));
     }),
   );
 

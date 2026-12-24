@@ -845,6 +845,11 @@ const posixLauncherTarget = (contents: string) => {
   );
 };
 
+const expandLauncherHome = (contents: string, home: string): string =>
+  contents
+    .replace(/\$\{HOME\}(?=\/|[\s'")]|$)|\$HOME(?=\/|[\s'")]|$)/g, home)
+    .replace(/(^|[\s'"=(:(])~(?=\/|$)/gm, (_, prefix: string) => `${prefix}${home}`);
+
 /** Like {@link windowsShimTarget}, but only for a shim exactly as written; never a user's wrapper. */
 export const generatedWindowsShimTarget = (contents: string) =>
   /^@echo off\r?\n"([^"]+)" %\*\s*$/.exec(contents)?.[1];
@@ -995,37 +1000,45 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
   const realVersionsDir = yield* fs
     .realPath(versionsDir)
     .pipe(Effect.orElseSucceed(() => versionsDir));
+  const comparePath = (value: string) => (platform === "win32" ? value.toLowerCase() : value);
   const inVersionsDir = (candidate: string) =>
-    launcherOwnsVersionsDir(path, versionsDir, candidate) ||
-    launcherOwnsVersionsDir(path, realVersionsDir, candidate);
+    launcherOwnsVersionsDir(path, comparePath(versionsDir), comparePath(candidate)) ||
+    launcherOwnsVersionsDir(path, comparePath(realVersionsDir), comparePath(candidate));
   const unrecorded: Array<string> = [];
   const targets: Array<string> = [];
   for (const launcher of [...recorded, ...found]) {
     const launcherContents = platform === "win32" ? undefined : yield* readSmallLauncher(launcher);
-    const launcherTarget =
-      launcherContents === undefined ? undefined : posixLauncherTarget(launcherContents);
-    const launcherVersions =
-      launcherContents === undefined
-        ? []
-        : [...launcherContents.matchAll(/\/runtime\/versions\/([^/\\\s'"]+)/g)].flatMap((match) =>
-            match[1] === undefined ? [] : [match[1]],
-          );
-    const resolved =
+    const expandedLauncherContents =
+      launcherContents === undefined ? [] : [expandLauncherHome(launcherContents, home)];
+    const launcherTargets =
       platform === "win32"
-        ? yield* fs.readFileString(launcher).pipe(
-            Effect.map(windowsShimTarget),
-            // The shim may name the T3 home through a junction; process lists name the real path.
-            Effect.flatMap((shimTarget) =>
-              shimTarget === undefined
-                ? Effect.undefined
-                : fs.realPath(shimTarget).pipe(Effect.orElseSucceed(() => shimTarget)),
+        ? [
+            yield* fs.readFileString(launcher).pipe(
+              Effect.map(windowsShimTarget),
+              Effect.orElseSucceed(() => undefined),
             ),
-            Effect.orElseSucceed(() => undefined),
-          )
-        : yield* launcherTarget === undefined
-            ? fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined))
-            : fs.realPath(launcherTarget).pipe(Effect.orElseSucceed(() => launcherTarget));
+          ]
+        : expandedLauncherContents.map(posixLauncherTarget);
+    const launcherTarget = platform === "win32" ? undefined : launcherTargets[0];
+    const mentionsVersionsDir = expandedLauncherContents.some((contents) =>
+      [versionsDir, realVersionsDir].some((directory) =>
+        contents.includes(`${directory}${path.sep}`),
+      ),
+    );
+    const resolvedTargets =
+      platform === "win32" ? launcherTargets : launcherTargets.map((target) => target ?? launcher);
+    const resolved = yield* Effect.forEach(
+      resolvedTargets.filter((target): target is string => target !== undefined),
+      (target) => fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
+    ).pipe(
+      Effect.map(
+        (targets) =>
+          targets.find((target) => inVersionsDir(target)) ??
+          (mentionsVersionsDir ? targets[0] : undefined),
+      ),
+    );
     if (resolved === undefined) continue;
+    const target = resolved;
     // A runtime's own entry, on the macOS service PATH or recorded by an earlier prune, is no launcher.
     // It is named as `versions/<version>/t3`, and neither it nor its directory is a link.
     const entryDir = path.dirname(path.resolve(launcher));
@@ -1034,16 +1047,14 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
       platform !== "win32" &&
       launcherTarget === undefined &&
       (parent === versionsDir || parent === realVersionsDir) &&
-      resolved === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
+      target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
     ) {
       continue;
     }
-    targets.push(
-      resolved,
-      ...launcherVersions.map((version) => path.join(versionsDir, version, launcherName)),
-    );
+    targets.push(target);
+    if (mentionsVersionsDir) targets.push(...expandedLauncherContents);
     if (
-      (launcherVersions.length > 0 || inVersionsDir(resolved)) &&
+      (mentionsVersionsDir || inVersionsDir(target)) &&
       !recorded.includes(launcher) &&
       !unrecorded.includes(launcher)
     ) {
