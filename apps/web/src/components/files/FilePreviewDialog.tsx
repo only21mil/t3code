@@ -251,7 +251,7 @@ export function FilePreviewDialogHost(props: {
                   composerDraftTarget={props.composerDraftTarget}
                   keybindings={props.keybindings}
                   availableEditors={props.availableEditors}
-                  openInShortcutEnabled
+                  visible
                   relativePath={file.relativePath}
                   revealLine={file.line ?? null}
                   revealRequestId={file.revealRequestId}

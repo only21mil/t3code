@@ -269,7 +269,7 @@ function filePreview(
       composerDraftTarget={thread}
       keybindings={[]}
       availableEditors={[]}
-      openInShortcutEnabled={false}
+      visible
       revealLine={reveal?.line ?? null}
       revealRequestId={reveal?.requestId ?? 0}
       onOpenFile={vi.fn()}
