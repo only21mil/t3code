@@ -91,6 +91,7 @@ import {
   joinLinksJson,
   markdownLinkUrls,
   markdownParts,
+  markdownWithCodexTemplateNames,
   rewriteInlineMarkdownImageUrls,
 } from "../markdown/markdownDocument.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -995,7 +996,10 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     },
     [mentionTarget, openLink, navigation, threadRef],
   );
-  const text = useMemo(() => renderCodexInlineDirectivesAsMarkdown(props.text), [props.text]);
+  const text = useMemo(
+    () => renderCodexInlineDirectivesAsMarkdown(markdownWithCodexTemplateNames(props.text)),
+    [props.text],
+  );
 
   const mediaContext = useMemo<MessageImageContext>(
     () => ({

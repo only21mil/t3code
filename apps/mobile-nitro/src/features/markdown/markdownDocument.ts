@@ -1,3 +1,4 @@
+import { splitCodexArtifactTemplateMarkdown } from "@t3tools/shared/codexMarkdownDirectives";
 import { fileLinkLabel } from "@t3tools/shared/fileLinks";
 import { resolveMarkdownFileIcon } from "@t3tools/shared/markdownFileIcon";
 import {
@@ -1080,4 +1081,15 @@ export function preparedMarkdown(
     preparedByOptions.set(key, prepare);
   }
   return prepare(text);
+}
+
+/** Each Codex template line as the template's name, in a paragraph of its own. */
+export function markdownWithCodexTemplateNames(markdown: string): string {
+  return splitCodexArtifactTemplateMarkdown(markdown)
+    .map((segment) =>
+      segment.kind === "markdown"
+        ? segment.markdown
+        : `\n\n${segment.template.displayName.replace(/[!-/:-@[-`{-~]/g, "\\$&")}\n\n`,
+    )
+    .join("");
 }

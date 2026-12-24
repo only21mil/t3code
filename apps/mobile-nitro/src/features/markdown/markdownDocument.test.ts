@@ -12,6 +12,7 @@ import {
   markdownLinksJson,
   markdownLinkUrls,
   markdownParts,
+  markdownWithCodexTemplateNames,
   markdownCitationRange,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
@@ -32,6 +33,18 @@ it("keeps artifact tasks read-only without changing links or code examples", () 
   expect(
     markdownWithReadOnlyTasks("- [ ] [Plan](https://example.com)\n  - [X] Done" + example),
   ).toBe("- ☐ [Plan](https://example.com)\n  - ☑ Done" + example);
+});
+
+it("shows a Codex template line as the template's name, but not one in a code example", () => {
+  const line = (name: string) =>
+    `::artifact-template{skill_name="artifact-template-report" skill_directory="/Users/ada/.codex/skills/artifact-template-report" display_name="${name}" artifact_kind="document"}`;
+  expect(
+    markdownWithCodexTemplateNames(
+      `Saved both.\n${line("Weekly report")}\n${line("1. *Draft*")}\nAsk any time.`,
+    ),
+  ).toMatch(/^Saved both\.\n{2,}Weekly report\n{2,}1\\\. \\\*Draft\\\*\n{2,}Ask any time\.$/);
+  const example = `\`\`\`\n${line("Weekly report")}\n\`\`\``;
+  expect(markdownWithCodexTemplateNames(example)).toBe(example);
 });
 
 describe("markdownWithNativeAutolinks", () => {
