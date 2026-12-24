@@ -223,6 +223,9 @@ export function isHostPath(value: string): boolean {
 const QUOTED_PATH_AT_END =
   /(?:'((?:[^']|'\\'')+)'|"([a-zA-Z]:[^"]*|\\\\[^"]*)"|"((?:[^"\\]|\\[\s\S])+)")\s*$/;
 const SHELL_ESCAPE = /\\([\s'"\\()[\]{}<>|&;$`!*?#~^=,])/g;
+// A backslash can also separate Windows folders or belong to a name, so text pasted after a folder
+// is only unescaped when a shell would have written it: each backslash escapes, no special is bare.
+const SHELL_ESCAPED_TEXT = /^(?:[^\s'"\\()[\]{}<>|&;$`*?]|\\[\s'"\\()[\]{}<>|&;$`!*?#~^=,])+\s*$/;
 // Inside POSIX double quotes a backslash only escapes these; `"\q"` keeps its backslash.
 const DOUBLE_QUOTED_ESCAPE = /\\(["\\$`])/g;
 
@@ -255,7 +258,15 @@ export function resolvePastedPath(previous: string, next: string): string {
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
   const path = afterFolder ? next.slice(previous.length) : next;
-  if (!isPastedFolderPath(path)) return next;
+  if (!isPastedFolderPath(path)) {
+    // `/a/` replaced by `/a/b\ c` looks the same as `b\ c` pasted after it. `~/` may be a Windows
+    // home, where only an escaped space cannot be a separator.
+    const isEscaped =
+      afterFolder &&
+      SHELL_ESCAPED_TEXT.test(path) &&
+      (isPosixAbsolutePath(previous) || (previous.startsWith("~/") && /\\\s/.test(path)));
+    return isEscaped ? previous + path.replace(SHELL_ESCAPE, "$1") : next;
+  }
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;
   // A //host/share (or /\host/share, as Windows reads either separator) is ambiguous without the
