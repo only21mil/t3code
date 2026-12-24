@@ -1,5 +1,6 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
+import { trackSettingsSave } from "@t3tools/client-runtime/state/shared-settings";
 import {
   boundIssueTrackerScopes,
   hasIssueTrackerTeams,
@@ -101,10 +102,11 @@ function IntegrationRow(props: {
   readonly toggle?: {
     readonly value: boolean;
     readonly disabled: boolean;
-    readonly onChange: (value: boolean) => void;
+    readonly onChange: (value: boolean) => Promise<void>;
   };
 }) {
   const theme = useTheme();
+  const [saving, setSaving] = useState(false);
   const summary = (
     <View layout={{ gap: 2 }}>
       <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -167,8 +169,11 @@ function IntegrationRow(props: {
       {props.toggle ? (
         <Switch
           value={props.toggle.value}
-          disabled={props.toggle.disabled}
-          onChange={props.toggle.onChange}
+          disabled={props.toggle.disabled || saving}
+          onChange={(value) => {
+            setSaving(true);
+            void props.toggle?.onChange(value).then(() => setSaving(false));
+          }}
         />
       ) : null}
       {props.onPress && !props.toggle ? (
@@ -309,9 +314,13 @@ function EnvironmentProviders(props: {
       </GroupedSection>
     ) : null;
   }
-  const setOffered = (kind: string, value: boolean) => {
+  const setOffered = async (kind: string, value: boolean) => {
     setFailure(null);
-    void runAtomCommand(
+    const shown = trackSettingsSave(
+      appAtomRegistry,
+      serverEnvironment.settingsValueAtom(environmentId),
+    );
+    const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.updateSettings,
       {
@@ -319,9 +328,9 @@ function EnvironmentProviders(props: {
         input: { patch: { offeredSourceControlProviders: { [kind]: value } } },
       },
       { label: "save source control providers" },
-    ).then((result) => {
-      if (result._tag !== "Success") setFailure(saveFailure(result));
-    });
+    );
+    if (result._tag === "Success") await shown(result.value);
+    else setFailure(saveFailure(result));
   };
   return (
     <>

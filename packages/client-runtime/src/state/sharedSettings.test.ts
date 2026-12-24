@@ -1,8 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { ProjectGroup } from "./projectGrouping.ts";
-import { isSettingsConfigPending, isSettingsScopeConfigPending } from "./sharedSettings.ts";
+import {
+  isSettingsConfigPending,
+  isSettingsScopeConfigPending,
+  trackSettingsSave,
+} from "./sharedSettings.ts";
 
 const ready = { connection: { phase: "connected" as const }, serverConfig: {} };
 const awaitingConfig = { connection: { phase: "connected" as const }, serverConfig: null };
@@ -51,5 +58,28 @@ describe("isSettingsScopeConfigPending", () => {
         projectGroups,
       }),
     ).toBe(false);
+  });
+});
+
+describe("trackSettingsSave", () => {
+  const saved = { ...DEFAULT_SERVER_SETTINGS, autoUpdateProviders: true };
+  const otherClient = { ...saved, enableAssistantStreaming: true };
+
+  it.each<[string, ServerSettings | null, ServerSettings | null]>([
+    ["waits for settings that arrive after the reply", null, saved],
+    ["does not wait when they arrived before it", saved, null],
+    ["does not wait when another client has changed them since", otherClient, null],
+  ])("%s", async (_name, beforeReply, afterReply) => {
+    const registry = AtomRegistry.make();
+    const settings = Atom.make<ServerSettings | null>(DEFAULT_SERVER_SETTINGS);
+    const shown = trackSettingsSave(registry, settings);
+    if (beforeReply) registry.set(settings, beforeReply);
+    let done = false;
+    const save = shown(saved).then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(afterReply === null);
+    if (afterReply) registry.set(settings, afterReply);
+    await save;
+    registry.dispose();
   });
 });

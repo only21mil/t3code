@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useRef, useSyncExternalStore, use } from "react";
+import { useRef, useState, useSyncExternalStore, use } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
@@ -25,6 +25,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { trackSettingsSave } from "@t3tools/client-runtime/state/shared-settings";
 import { ensureLocalApi } from "~/localApi";
 import { subscribeBrowserClientSettingsWrites } from "~/clientPersistenceStorage";
 import {
@@ -624,7 +625,10 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
   };
   const updateSettings = (
     patch: UnifiedSettingsPatch,
-    options?: { readonly onFailed?: () => void; readonly onSaved?: () => void },
+    options?: {
+      readonly onFailed?: () => void;
+      readonly onSaved?: (saved: ServerSettings) => void;
+    },
   ) => {
     const { serverPatch, clientPatch } = splitPatch(patch);
 
@@ -650,7 +654,7 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
           { environmentId, input: { patch: serverPatch } },
           options?.onFailed,
         ).then((result) => {
-          if (result._tag === "Success") options?.onSaved?.();
+          if (result._tag === "Success") options?.onSaved?.(result.value);
         });
       } else {
         // Dropping the write silently leaves the control looking saved.
@@ -672,6 +676,32 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
 
 export function useUpdateEnvironmentSettings(environmentId: EnvironmentId | null) {
   return useUpdateSettingsTarget(environmentId);
+}
+
+/** Which switches have a save out, so each can wait until the settings show its last press. */
+export function useSwitchSaves(environmentId: EnvironmentId | null) {
+  const registry = use(RegistryContext);
+  const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
+  const saveKey = (key: string) => `${environmentId}:${key}`;
+  return {
+    isSaving: (key: string) => saving.has(saveKey(key)),
+    begin: (key: string) => {
+      const id = saveKey(key);
+      const shown = trackSettingsSave(
+        registry,
+        environmentId
+          ? serverEnvironment.settingsValueAtom(environmentId)
+          : noEnvironmentSettingsAtom,
+      );
+      const finish = () =>
+        setSaving((current) => new Set([...current].filter((entry) => entry !== id)));
+      setSaving((current) => new Set(current).add(id));
+      return {
+        onSaved: (saved: ServerSettings) => void shown(saved).then(finish),
+        onFailed: finish,
+      };
+    },
+  };
 }
 
 export function useUpdatePrimarySettings() {

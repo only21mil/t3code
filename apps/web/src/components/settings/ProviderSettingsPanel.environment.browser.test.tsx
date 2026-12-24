@@ -4,6 +4,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type { ReactNode } from "react";
@@ -268,8 +269,22 @@ describe("EnvironmentProviderSettings routing", () => {
         },
       },
     };
-    await using _screen = await render(panel());
-    await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
+    const reply = Promise.withResolvers<unknown>();
+    state.mutateProviderInstance.mockReturnValue(reply.promise);
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    const enable = page.getByRole("switch", { name: "Enable Work" });
+    const usageAccess = page.getByRole("switch", { name: "Usage access for Work" });
+    await userEvent.click(enable);
+
+    // Each save resends the whole instance, so its other switch waits too. Other providers do not.
+    await expect.element(enable).toHaveAttribute("data-disabled");
+    await expect.element(usageAccess).toHaveAttribute("data-disabled");
+    await expect
+      .element(page.getByRole("switch", { name: "Enable Claude" }))
+      .not.toHaveAttribute("data-disabled");
+    await act(async () => reply.resolve(AsyncResult.failure(Cause.fail(new Error("Refused")))));
+    await expect.element(enable).not.toHaveAttribute("data-disabled");
+    await expect.element(enable).toBeChecked();
 
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(
       {
@@ -448,7 +463,10 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await using _screen = await render(panel());
     await userEvent.click(page.getByRole("switch", { name: "Automatically update provider CLIs" }));
 
-    expect(state.updateSettings).toHaveBeenCalledWith({ autoUpdateProviders: true });
+    expect(state.updateSettings).toHaveBeenCalledWith(
+      { autoUpdateProviders: true },
+      expect.anything(),
+    );
   });
 
   it("records the latest server checkedAt on refresh completion after a concurrent provider push", async () => {

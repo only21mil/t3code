@@ -619,6 +619,8 @@ interface ProviderInstanceCardProps {
   readonly onRunUpdate?: ((targetVersion: string | undefined) => void) | undefined;
   /** This client asked for an update whose answer is still out. */
   readonly isUpdateDispatching?: boolean | undefined;
+  /** A switch of this instance is being saved. Each save resends the whole instance. */
+  readonly isSwitchSaving?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
@@ -689,6 +691,7 @@ export function ProviderInstanceCard({
   onModelOrderChange,
   onRunUpdate,
   isUpdateDispatching = false,
+  isSwitchSaving = false,
   onAcceptUrlAuth,
   environmentId,
   acpProjects = EMPTY_ACP_PROJECTS,
@@ -1071,6 +1074,7 @@ export function ProviderInstanceCard({
               mixed={projectOverride?.mixed === true}
               disabled={
                 isProviderSwitchFixed(instance.driver) ||
+                isSwitchSaving ||
                 (projectOverride ? projectOverride.disabled : readOnly)
               }
               onCheckedChange={(checked) =>
@@ -1239,7 +1243,7 @@ export function ProviderInstanceCard({
             control={
               <Switch
                 checked={instance.usageAccess === "allowed"}
-                disabled={readOnly}
+                disabled={readOnly || isSwitchSaving}
                 onCheckedChange={(checked) => updateUsageAccess(Boolean(checked))}
                 aria-label={gt`Usage access for ${{ provider: displayName }}`}
               />

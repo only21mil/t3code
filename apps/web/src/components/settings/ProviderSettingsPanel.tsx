@@ -67,6 +67,7 @@ import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
+  useSwitchSaves,
   useUpdateEnvironmentSettings,
   useUpdateEnvironmentModelPreferences,
   useToggleEnvironmentModelFavorite,
@@ -532,6 +533,9 @@ function AccessGatedProviderSettings({
 
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
+/** A project's switches share one save key: each write resends all of that project's switches. */
+const PROJECT_SWITCHES = "projects:";
+const AUTO_UPDATE_SWITCH = "auto-update:";
 
 export function EnvironmentProviderSettings({
   environmentId,
@@ -592,6 +596,7 @@ export function EnvironmentProviderSettings({
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
+  const switchSaves = useSwitchSaves(environmentId);
   const refreshingRef = useRef(false);
   const updatingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
 
@@ -732,11 +737,13 @@ export function EnvironmentProviderSettings({
         next,
         canWriteSettings: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
       });
-      const save = settleProviderInstanceSave(
-        await persistProviderInstance(providerInstanceMutation, patch),
-        providerInstanceMutation,
-        resolveNow,
-      );
+      const isSwitch =
+        next.enabled !== previous.enabled || next.usageAccess !== previous.usageAccess;
+      const switchSave = isSwitch ? switchSaves.begin(instanceId) : undefined;
+      const result = await persistProviderInstance(providerInstanceMutation, patch);
+      if (result._tag === "Success") switchSave?.onSaved(result.value);
+      else switchSave?.onFailed();
+      const save = settleProviderInstanceSave(result, providerInstanceMutation, resolveNow);
       if (save.saved) return true;
       if (save.error !== null) {
         toastManager.add({
@@ -791,14 +798,17 @@ export function EnvironmentProviderSettings({
 
   const writeProjectOverride = useStableCallback(
     (instanceId: ProviderInstanceId, next: boolean | undefined) => {
-      updateSettings({
-        projectSettingsOverrides: buildProviderInstanceOverridePatch(
-          settings,
-          projectIds,
-          instanceId,
-          next,
-        ),
-      });
+      updateSettings(
+        {
+          projectSettingsOverrides: buildProviderInstanceOverridePatch(
+            settings,
+            projectIds,
+            instanceId,
+            next,
+          ),
+        },
+        switchSaves.begin(PROJECT_SWITCHES),
+      );
     },
   );
 
@@ -839,12 +849,14 @@ export function EnvironmentProviderSettings({
         canWriteSettings={canWriteSettings}
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
+        isSwitchSaving={switchSaves.isSaving(row.instanceId)}
         showProjectOverride={enablement.projectScoped}
         projectOverridden={enablement.overridden}
         projectOverrideMixed={enablement.mixed}
         projectOverrideEffectiveEnabled={enablement.enabled}
         projectOverrideDenied={enablement.projectDenial !== undefined}
         projectOverrideDisabled={
+          switchSaves.isSaving(PROJECT_SWITCHES) ||
           enablement.projectDenial !== undefined ||
           !canWriteProviderOverride(
             session.hasError ? null : session.data,
@@ -1007,9 +1019,12 @@ export function EnvironmentProviderSettings({
           control={
             <Switch
               checked={settings.autoUpdateProviders}
-              disabled={readOnly || !canManageProviders}
+              disabled={readOnly || !canManageProviders || switchSaves.isSaving(AUTO_UPDATE_SWITCH)}
               onCheckedChange={(checked) =>
-                updateSettings({ autoUpdateProviders: Boolean(checked) })
+                updateSettings(
+                  { autoUpdateProviders: Boolean(checked) },
+                  switchSaves.begin(AUTO_UPDATE_SWITCH),
+                )
               }
               aria-label={gt`Automatically update provider CLIs`}
             />
@@ -1141,6 +1156,7 @@ function ProviderInstanceRow({
   canWriteSettings,
   liveProvider,
   isUpdateDispatching,
+  isSwitchSaving,
   showProjectOverride,
   projectOverridden,
   projectOverrideMixed,
@@ -1163,6 +1179,7 @@ function ProviderInstanceRow({
   readonly canWriteSettings: boolean;
   readonly liveProvider: ServerProvider | undefined;
   readonly isUpdateDispatching: boolean;
+  readonly isSwitchSaving: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverridden: boolean;
   readonly projectOverrideMixed: boolean;
@@ -1347,6 +1364,7 @@ function ProviderInstanceRow({
             }
       }
       isUpdateDispatching={isUpdateDispatching}
+      isSwitchSaving={isSwitchSaving}
     />
   );
 }

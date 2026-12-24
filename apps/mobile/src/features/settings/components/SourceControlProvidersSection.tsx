@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { trackSettingsSave } from "@t3tools/client-runtime/state/shared-settings";
 import {
   readHostCredentialSettings,
   sourceControlClients,
@@ -22,8 +26,10 @@ import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
+import * as Dialog from "../../../components/ui/Dialog";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
 import { useEnvironmentQuery } from "../../../state/query";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { serverEnvironment } from "../../../state/server";
 import { sourceControlEnvironment } from "../../../state/sourceControl";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -129,11 +135,20 @@ function EnvironmentProviders(props: {
               accessibilityLabel: gt`Offer ${{ provider: item.label }} when adding or publishing a project`,
               value: isSourceControlProviderOffered(offered, item.kind),
               disabled,
-              onValueChange: (value) =>
-                void updateSettings({
+              onValueChange: async (value) => {
+                const shown = trackSettingsSave(
+                  appAtomRegistry,
+                  serverEnvironment.settingsValueAtom(environmentId),
+                );
+                const result = await updateSettings({
                   environmentId,
                   input: { patch: { offeredSourceControlProviders: { [item.kind]: value } } },
-                }),
+                });
+                if (result._tag === "Success") await shown(result.value);
+                else if (!isAtomCommandInterrupted(result)) {
+                  Dialog.alert(gt`Could not save settings`, saveFailure(result, messages));
+                }
+              },
             }}
           />
         );

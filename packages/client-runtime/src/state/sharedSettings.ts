@@ -1,5 +1,8 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { CodexMcpToolApproval, ServerSettings } from "@t3tools/contracts/settings";
+import * as Equal from "effect/Equal";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 import type { ProjectGroup } from "./projectGrouping.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -7,6 +10,26 @@ import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 interface SettingsEnvironmentState {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: object | null;
+}
+
+/**
+ * Call before a save. The result takes the reply and resolves once `settingsAtom` shows the save,
+ * which can be after the reply. A control enabled in between would act on the old value.
+ */
+export function trackSettingsSave(
+  registry: AtomRegistry.AtomRegistry,
+  settingsAtom: Atom.Atom<ServerSettings | null>,
+): (saved: ServerSettings) => Promise<void> {
+  const before = registry.get(settingsAtom);
+  return (saved) =>
+    new Promise((resolve) => {
+      const current = registry.get(settingsAtom);
+      if (current === null || current !== before || Equal.equals(current, saved)) return resolve();
+      const stop = registry.subscribe(settingsAtom, () => {
+        stop();
+        resolve();
+      });
+    });
 }
 
 export function supportsSharedSettingsSync(environment: SettingsEnvironmentState): boolean {

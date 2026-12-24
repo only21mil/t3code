@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
@@ -25,10 +25,11 @@ export function SettingsProviderRow(props: {
     readonly accessibilityLabel: string;
     readonly value: boolean;
     readonly disabled: boolean;
-    readonly onValueChange: (value: boolean) => void;
+    readonly onValueChange: (value: boolean) => Promise<void>;
   };
 }) {
   const gt = useGT();
+  const [saving, setSaving] = useState(false);
   const summary = (
     <View className="min-w-0 flex-1 gap-0.5">
       <View className="flex-row items-center gap-2 overflow-hidden">
@@ -86,8 +87,11 @@ export function SettingsProviderRow(props: {
         <ThemedSwitch
           accessibilityLabel={props.toggle.accessibilityLabel}
           style={{ alignSelf: "center" }}
-          disabled={props.toggle.disabled}
-          onValueChange={props.toggle.onValueChange}
+          disabled={props.toggle.disabled || saving}
+          onValueChange={(value) => {
+            setSaving(true);
+            void props.toggle?.onValueChange(value).then(() => setSaving(false));
+          }}
           value={props.toggle.value}
         />
       ) : null}
