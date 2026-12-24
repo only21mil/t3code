@@ -107,6 +107,8 @@ import {
 import { PROVIDER_STATUS_STYLES } from "./providerStatus";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+type ProviderEnvironment = ReadonlyArray<ProviderInstanceEnvironmentVariable>;
+
 function ProviderStatusDiagnostic({
   detail,
   children,
@@ -560,7 +562,10 @@ interface ProviderInstanceCardProps {
   readonly onSelect?: (() => void) | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
-  readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
+  /** `edit` runs on the newest saved instance, which can be ahead of the `instance` prop. */
+  readonly onUpdate: (
+    edit: (current: ProviderInstanceConfig) => ProviderInstanceConfig,
+  ) => Promise<boolean>;
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
@@ -722,50 +727,63 @@ export function ProviderInstanceCard({
     : null;
   const [customModels, updateCustomModels] = useCustomModelSaves(
     readInstanceCustomModels(instance),
-    (next) => onUpdate(withCustomModels(instance, next)),
+    (next) => onUpdate((current) => withCustomModels(current, next)),
   );
   const modelsForDisplay = providerModelsForDisplay(liveProvider?.models, customModels);
-  const updateDisplayName = (value: string) => onUpdate(withProviderDisplayName(instance, value));
+  const updateDisplayName = (value: string) =>
+    onUpdate((current) => withProviderDisplayName(current, value));
 
   const updateEnabled = (value: boolean) => {
     if (projectOverride) {
       projectOverride.onChange(value);
       return;
     }
-    onUpdate(withProviderEnabled(instance, value));
+    onUpdate((current) => withProviderEnabled(current, value));
   };
 
   const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
     (presentation) => presentation.driverKind === instance.driver,
   );
   const updateUsageAccess = (allowed: boolean) =>
-    onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
+    onUpdate((current) => ({ ...current, usageAccess: allowed ? "allowed" : "denied" }));
 
-  const updateAccentColor = (value: string) => onUpdate(withProviderAccentColor(instance, value));
-  const updateConfig = (config: Record<string, unknown> | undefined) =>
-    onUpdate(withProviderConfig(instance, config));
-  const updateEnvironment = (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) =>
-    onUpdate(withProviderEnvironment(instance, environment));
+  const updateAccentColor = (value: string) =>
+    onUpdate((current) => withProviderAccentColor(current, value));
+  const updateConfig = (config: Record<string, unknown> = {}) =>
+    onUpdate((current) => {
+      const shown = { ...(instance.config as Record<string, unknown> | undefined) };
+      const next = { ...(current.config as Record<string, unknown> | undefined) };
+      // The form copies the keys it leaves alone, so only an edited one has a new value.
+      for (const key of Object.keys({ ...shown, ...config })) {
+        if (!(key in config)) delete next[key];
+        else if (config[key] !== shown[key]) next[key] = config[key];
+      }
+      return withProviderConfig(current, Object.keys(next).length > 0 ? next : undefined);
+    });
+  const updateEnvironment = (
+    edit: (environment: ProviderEnvironment | undefined) => ProviderEnvironment,
+  ) => onUpdate((current) => withProviderEnvironment(current, edit(current.environment)));
   const environmentFields = driverOption?.environmentFields ?? [];
   const environmentFieldNames = new Set(environmentFields.map((field) => field.name));
   const genericEnvironment = providerEnvironmentWithoutNames(
     instance.environment,
     environmentFieldNames,
   );
-  const updateGenericEnvironment = (
-    environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
-  ) => onUpdate(withGenericProviderEnvironment(instance, environmentFieldNames, environment));
+  const updateGenericEnvironment = (environment: ProviderEnvironment) =>
+    onUpdate((current) =>
+      withGenericProviderEnvironment(current, environmentFieldNames, environment),
+    );
   const updateEnvironmentField = (field: ProviderEnvironmentField, value: string) => {
-    updateEnvironment(nextProviderEnvironmentWithFieldValue(instance.environment, field, value));
+    updateEnvironment((saved) => nextProviderEnvironmentWithFieldValue(saved, field, value));
   };
   const updateEnvironmentFieldSecret = (
     field: ProviderEnvironmentField,
     secret: SecretReference | undefined,
   ) => {
-    updateEnvironment(nextProviderEnvironmentWithFieldSecret(instance.environment, field, secret));
+    updateEnvironment((saved) => nextProviderEnvironmentWithFieldSecret(saved, field, secret));
   };
   const removeEnvironmentField = (field: ProviderEnvironmentField) => {
-    updateEnvironment(providerEnvironmentWithoutNames(instance.environment, new Set([field.name])));
+    updateEnvironment((saved) => providerEnvironmentWithoutNames(saved, new Set([field.name])));
   };
 
   const titleIconNode = (
