@@ -2177,6 +2177,7 @@ describe("environment query lifecycle", () => {
         attempt: 0,
       }),
       expectedFailure: null,
+      expectedMessage: null,
     },
     {
       condition: "while the environment is offline",
@@ -2187,8 +2188,40 @@ describe("environment query lifecycle", () => {
         lastFailure: OFFLINE_QUERY_FAILURE,
       }),
       expectedFailure: OFFLINE_QUERY_FAILURE,
+      expectedMessage: null,
     },
-  ] as const)("settles as unavailable $condition", ({ state, expectedFailure }) =>
+    {
+      condition: "while the environment is offline without a prior failure",
+      state: queryConnectionState({
+        network: "offline",
+        phase: "offline",
+        stage: null,
+        lastFailure: null,
+      }),
+      expectedFailure: null,
+      expectedMessage: "Environment Query environment is offline.",
+    },
+    {
+      condition: "while the environment is blocked without a prior failure",
+      state: queryConnectionState({
+        phase: "blocked",
+        stage: null,
+        lastFailure: null,
+      }),
+      expectedFailure: null,
+      expectedMessage: "Environment Query environment is blocked.",
+    },
+    {
+      condition: "while the environment is available without a session",
+      state: queryConnectionState({
+        phase: "available",
+        stage: null,
+        lastFailure: null,
+      }),
+      expectedFailure: null,
+      expectedMessage: "Environment Query environment is not connected.",
+    },
+  ] as const)("settles as unavailable $condition", ({ state, expectedFailure, expectedMessage }) =>
     Effect.gen(function* () {
       const harness = yield* makeEnvironmentQueryHarness(Effect.succeed("connected"));
       const registry = yield* mountEnvironmentQuery(harness.atom);
@@ -2207,6 +2240,9 @@ describe("environment query lifecycle", () => {
       expect(result.waiting).toBe(false);
       if (AsyncResult.isFailure(result) && expectedFailure !== null) {
         expect(Cause.squash(result.cause)).toBe(expectedFailure);
+      }
+      if (AsyncResult.isFailure(result) && expectedMessage !== null) {
+        expect(Cause.squash(result.cause)).toMatchObject({ message: expectedMessage });
       }
     }),
   );

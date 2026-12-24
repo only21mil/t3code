@@ -898,16 +898,23 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
               if (connectionState.lastFailure !== null) {
                 return Effect.fail(connectionState.lastFailure);
               }
-              return Effect.fail(
-                new EnvironmentRpcUnavailableError({
-                  environmentId: target.environmentId,
-                  ...translatableMessage(
-                    connectionState.phase === "offline"
-                      ? msg`Environment ${{ environmentId: target.environmentId }} is offline.`
-                      : connectionState.phase === "blocked"
-                        ? msg`Environment ${{ environmentId: target.environmentId }} is blocked.`
-                        : msg`Environment ${{ environmentId: target.environmentId }} is not connected.`,
-                  ),
+              return runInEnvironment(
+                target.environmentId,
+                Effect.gen(function* () {
+                  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+                  const label = supervisor.target.label.trim();
+                  const environmentName =
+                    label === "" || label === target.environmentId ? target.environmentId : label;
+                  return yield* new EnvironmentRpcUnavailableError({
+                    environmentId: target.environmentId,
+                    ...translatableMessage(
+                      connectionState.phase === "offline"
+                        ? msg`Environment ${{ environmentId: environmentName }} is offline.`
+                        : connectionState.phase === "blocked"
+                          ? msg`Environment ${{ environmentId: environmentName }} is blocked.`
+                          : msg`Environment ${{ environmentId: environmentName }} is not connected.`,
+                    ),
+                  });
                 }),
               );
           }
