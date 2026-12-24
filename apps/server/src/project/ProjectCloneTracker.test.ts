@@ -170,6 +170,7 @@ describe("ProjectCloneTracker", () => {
       yield* tracker.start({ ...startInput, protocol: "ssh" }, harness.hooks);
       const failed = yield* awaitPhase(tracker, projectId, "failed");
       expect(failed).toMatchObject({ phase: "failed", error: "fatal: repository not found" });
+      expect(harness.discarded).toEqual(["/workspace/t3code"]);
 
       expect(yield* tracker.retry(projectId)).toBe(true);
       expect(harness.discarded).toEqual(["/workspace/t3code"]);
@@ -210,6 +211,36 @@ describe("ProjectCloneTracker", () => {
       expect(harness.discarded).toEqual(["/workspace/t3code"]);
       expect(yield* tracker.cancel(projectId)).toBe(false);
       expect(yield* tracker.retry(projectId)).toBe(true);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("does not remove an occupied folder when a retry is cancelled", () => {
+    const started = Deferred.makeUnsafe<void>();
+    let attempts = 0;
+    const harness = makeHarness({
+      clone: (_input, options) =>
+        ++attempts === 1
+          ? Effect.fail(
+              new SourceControlRepositoryError({
+                operation: "cloneRepository",
+                provider: SourceControlProviderKind.make("unknown"),
+                detail: "fatal: failed",
+              }),
+            )
+          : Effect.gen(function* () {
+              yield* options?.onDestinationPrepared?.(false) ?? Effect.void;
+              yield* Deferred.succeed(started, undefined);
+              return yield* Effect.never;
+            }),
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, harness.hooks);
+      yield* awaitPhase(tracker, projectId, "failed");
+      yield* tracker.retry(projectId);
+      yield* Deferred.await(started);
+      yield* tracker.cancel(projectId);
+      expect(harness.discarded).toEqual(["/workspace/t3code"]);
     }).pipe(Effect.provide(harness.layer));
   });
 

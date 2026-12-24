@@ -516,6 +516,75 @@ it.effect("discards only a directory git wrote to", () =>
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("adopts a finished checkout only when its origin is the requested repository", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-adopt-" });
+    const destination = path.join(parent, "checkout");
+    yield* fs.makeDirectory(destination);
+    yield* fs.writeFileString(path.join(destination, "README.md"), "mine");
+    const remote = "https://github.com/octocat/t3code.git";
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    const adopted = yield* service.cloneRepository(
+      { remoteUrl: remote, destinationPath: destination },
+      { acceptExistingCheckout: true },
+    );
+    assert.equal(adopted.cwd, destination);
+    assert.equal(yield* fs.readFileString(path.join(destination, "README.md")), "mine");
+
+    const other = path.join(parent, "other");
+    yield* fs.makeDirectory(other);
+    yield* fs.writeFileString(path.join(other, "notes.txt"), "keep");
+    const error = yield* Effect.flip(
+      service.cloneRepository(
+        { remoteUrl: remote, destinationPath: other },
+        {
+          acceptExistingCheckout: true,
+        },
+      ),
+    );
+    assert.equal(error.detail, "The folder isn't empty.");
+    assert.equal(yield* fs.readFileString(path.join(other, "notes.txt")), "keep");
+
+    const missing = path.join(parent, "missing");
+    yield* fs.makeDirectory(missing);
+    yield* fs.writeFileString(path.join(missing, "README.md"), "partial");
+    const missingError = yield* Effect.flip(
+      service.cloneRepository(
+        { remoteUrl: remote, destinationPath: missing },
+        { acceptExistingCheckout: true },
+      ),
+    );
+    assert.equal(missingError.detail, "The checkout has tracked files missing.");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layer({
+          git: {
+            execute: (input) =>
+              Effect.succeed({
+                ...processOutput(),
+                stdout:
+                  input.args[0] === "rev-parse"
+                    ? "abc123\n"
+                    : input.args[0] === "remote"
+                      ? input.cwd.endsWith("/checkout") || input.cwd.endsWith("/missing")
+                        ? "https://github.com/octocat/t3code.git\n"
+                        : "https://github.com/other/repo.git\n"
+                      : input.args[0] === "ls-files" && input.cwd.endsWith("/missing")
+                        ? "big.bin\n"
+                        : "",
+              }),
+          },
+        }),
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);
+
 it.effect("redacts query tokens and userinfo containing '@' from reported URLs", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

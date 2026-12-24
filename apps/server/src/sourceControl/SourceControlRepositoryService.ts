@@ -73,12 +73,16 @@ export interface SourceControlPreparedClone {
   readonly remoteUrl: string;
   readonly cloneUrl: string;
   readonly repository: SourceControlRepositoryInfo | null;
+  readonly existingCheckout?: boolean;
+  readonly destinationWasEmpty?: boolean;
 }
 
 export interface SourceControlCloneOptions {
   readonly onProgress?: (line: GitCloneProgressLine) => Effect.Effect<void>;
   /** Overrides the default clone budget; `null` disables the deadline. */
   readonly timeoutMs?: number | null;
+  readonly acceptExistingCheckout?: boolean;
+  readonly onDestinationPrepared?: (wasEmpty: boolean) => Effect.Effect<void>;
 }
 
 // Older/mobile synchronous RPCs need deadlines; tracked clones use progress and Cancel instead.
@@ -318,8 +322,9 @@ export const make = Effect.gen(function* () {
   );
 
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
-    function* (destinationPath: string) {
+    function* (destinationPath: string, acceptExistingCheckout = false) {
       const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
+      let occupied = false;
       if (yield* fileSystem.exists(normalizedDestination)) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })
@@ -334,7 +339,8 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-        if (entries.length > 0) {
+        occupied = entries.length > 0;
+        if (occupied && !acceptExistingCheckout) {
           return yield* new SourceControlRepositoryError({
             operation: "cloneRepository",
             provider: SourceControlProviderKind.make("unknown"),
@@ -353,14 +359,19 @@ export const make = Effect.gen(function* () {
         destinationPath: normalizedDestination,
         parentPath: path.dirname(normalizedDestination),
         directoryName: path.basename(normalizedDestination),
+        occupied,
       };
     },
   );
 
   const prepareClone = Effect.fn("SourceControlRepositoryService.prepareClone")(function* (
     input: SourceControlCloneRepositoryInput,
+    options?: Pick<SourceControlCloneOptions, "acceptExistingCheckout">,
   ) {
-    const preparedDestination = yield* prepareDestination(input.destinationPath);
+    const preparedDestination = yield* prepareDestination(
+      input.destinationPath,
+      options?.acceptExistingCheckout === true,
+    );
     let repository: SourceControlRepositoryInfo | null = null;
     let remoteUrl = input.remoteUrl?.trim() ?? null;
     let provider: SourceControlProviderKind =
@@ -384,11 +395,60 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    if (options?.acceptExistingCheckout === true && preparedDestination.occupied) {
+      const head = yield* git.execute({
+        operation: "SourceControlRepositoryService.existingCheckout.head",
+        cwd: preparedDestination.destinationPath,
+        args: ["rev-parse", "--verify", "HEAD"],
+        allowNonZeroExit: true,
+      });
+      const remote = yield* git.execute({
+        operation: "SourceControlRepositoryService.existingCheckout.remote",
+        cwd: preparedDestination.destinationPath,
+        args: ["remote", "get-url", "origin"],
+        allowNonZeroExit: true,
+      });
+      const missing = yield* git.execute({
+        operation: "SourceControlRepositoryService.existingCheckout.missing",
+        cwd: preparedDestination.destinationPath,
+        args: ["ls-files", "--deleted"],
+        allowNonZeroExit: true,
+      });
+      const existingKey = sourceControlDefinitions.repositoryKeyFromRemote(remote.stdout.trim());
+      const requestedKey = sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl);
+      const sameRemote =
+        (existingKey !== null && existingKey === requestedKey) ||
+        remote.stdout.trim() === remoteUrl;
+      if (missing.stdout.trim().length > 0) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider,
+          detail: "The checkout has tracked files missing.",
+        });
+      }
+      if (head.exitCode === 0 && remote.exitCode === 0 && sameRemote) {
+        return {
+          destinationPath: preparedDestination.destinationPath,
+          remoteUrl: redactRemoteUrl(remoteUrl),
+          cloneUrl: remoteUrl,
+          repository,
+          existingCheckout: true,
+          destinationWasEmpty: false,
+        } satisfies SourceControlPreparedClone;
+      }
+      return yield* new SourceControlRepositoryError({
+        operation: "cloneRepository",
+        provider,
+        detail: "The folder isn't empty.",
+      });
+    }
+
     return {
       destinationPath: preparedDestination.destinationPath,
       remoteUrl: redactRemoteUrl(remoteUrl),
       cloneUrl: remoteUrl,
       repository,
+      destinationWasEmpty: !preparedDestination.occupied,
     } satisfies SourceControlPreparedClone;
   });
 
@@ -507,7 +567,17 @@ export const make = Effect.gen(function* () {
     input: SourceControlCloneRepositoryInput,
     options?: SourceControlCloneOptions,
   ) {
-    const prepared = yield* prepareClone(input);
+    const prepared = yield* prepareClone(input, options).pipe(
+      Effect.tapError(() => options?.onDestinationPrepared?.(false) ?? Effect.void),
+    );
+    yield* options?.onDestinationPrepared?.(prepared.destinationWasEmpty ?? true) ?? Effect.void;
+    if (prepared.existingCheckout) {
+      return {
+        cwd: prepared.destinationPath,
+        remoteUrl: prepared.remoteUrl,
+        repository: prepared.repository,
+      };
+    }
     const fallback = fallbackClone(input, prepared);
     const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
       Effect.as(prepared.remoteUrl),

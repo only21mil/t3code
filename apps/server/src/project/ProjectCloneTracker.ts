@@ -93,6 +93,8 @@ interface TrackedClone {
     readonly repository: SourceControlRepositoryInfo | null;
     readonly protocol: SourceControlCloneProtocol;
     readonly subdirectory: string | null;
+    readonly acceptExistingCheckout: boolean;
+    readonly ownsDestination: boolean;
   };
 }
 
@@ -108,6 +110,15 @@ export const make = Effect.gen(function* () {
   // Serialize actions on the shared entry and directory so retries cannot race clones.
   const actionLock = yield* Semaphore.make(1);
   const locked = <A, E, R>(effect: Effect.Effect<A, E, R>) => actionLock.withPermits(1)(effect);
+  const discardOwnedClone = (projectId: ProjectId) =>
+    Ref.get(clones).pipe(
+      Effect.flatMap((current) => {
+        const tracked = current.get(projectId);
+        return tracked?.input.ownsDestination
+          ? repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore)
+          : Effect.void;
+      }),
+    );
 
   const list = Ref.get(clones).pipe(
     Effect.map((current) => Array.from(current.values(), (tracked) => tracked.snapshot)),
@@ -233,6 +244,12 @@ export const make = Effect.gen(function* () {
         onProgress: (update) =>
           Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
         timeoutMs: null,
+        acceptExistingCheckout: tracked.input.acceptExistingCheckout,
+        onDestinationPrepared: (wasEmpty) =>
+          modify(projectId, (entry) => ({
+            ...entry,
+            input: { ...entry.input, ownsDestination: wasEmpty },
+          })).pipe(Effect.asVoid),
       },
     );
   }, Effect.scoped);
@@ -251,7 +268,10 @@ export const make = Effect.gen(function* () {
             ? Effect.void
             : Cause.hasInterruptsOnly(exit.cause)
               ? finish(projectId, "cancelled", null)
-              : finish(projectId, "failed", describeCloneFailure(exit.cause)),
+              : Effect.gen(function* () {
+                  yield* discardOwnedClone(projectId);
+                  yield* finish(projectId, "failed", describeCloneFailure(exit.cause));
+                }),
         ),
         Effect.flatMap(() =>
           tracked.hooks
@@ -332,6 +352,8 @@ export const make = Effect.gen(function* () {
             repository: prepared.repository,
             protocol: input.protocol ?? "auto",
             subdirectory: input.subdirectory ?? null,
+            acceptExistingCheckout: false,
+            ownsDestination: prepared.destinationWasEmpty ?? true,
           },
         });
         return [overlapping.map((stale) => stale.snapshot.projectId), next] as const;
@@ -398,7 +420,7 @@ export const make = Effect.gen(function* () {
           const after = yield* get(projectId);
           if (after?.phase === "done") return;
           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+          yield* discardOwnedClone(projectId);
         }),
       );
       return true;
@@ -415,7 +437,6 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* repositories.discardClone(tracked.input.destinationPath);
       const startedAt = yield* nowIso;
       yield* modify(projectId, (entry) => ({
         ...entry,
@@ -430,6 +451,11 @@ export const make = Effect.gen(function* () {
           startedAt,
           endedAt: null,
         },
+        input: {
+          ...entry.input,
+          acceptExistingCheckout: true,
+          ownsDestination: false,
+        },
       }));
       yield* launch(projectId);
       return true;
@@ -442,12 +468,13 @@ export const make = Effect.gen(function* () {
     const current = yield* Ref.get(clones);
     const tracked = current.get(projectId);
     if (!tracked) return;
+    const running = tracked.snapshot.phase === "running" && tracked.fiber !== null;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
     // Git may have finished while the interrupt was landing; the project
     // is going away either way, but a complete checkout is the user's.
     const after = yield* get(projectId);
-    if (after?.phase !== "done") {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+    if (running && after?.phase !== "done") {
+      yield* discardOwnedClone(projectId);
     }
     yield* clearRetention(projectId);
     yield* remove(projectId);
