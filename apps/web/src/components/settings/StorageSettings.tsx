@@ -22,7 +22,7 @@ import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { getMessages, mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { useFormattingLocale, useNumberLocale } from "../../i18n/I18nProvider";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { Input } from "../ui/input";
@@ -128,6 +128,7 @@ function RetentionControl({
   minimum?: number;
 }) {
   const gt = useGT();
+  const numberLocale = useNumberLocale();
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
   // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft.
@@ -270,7 +271,8 @@ function RetentionControl({
                   // skips an unedited value, so an untouched draft is committed here.
                   const input = event.currentTarget;
                   const shown =
-                    draft !== null && input.value === new Intl.NumberFormat().format(draft);
+                    draft !== null &&
+                    input.value === new Intl.NumberFormat(numberLocale).format(draft);
                   if (enabling === "draft" && shown) commit(draft);
                   commitNumberFieldOnEnter(event);
                 }

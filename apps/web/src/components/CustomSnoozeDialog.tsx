@@ -13,7 +13,7 @@ import { CalendarIcon, Settings2Icon } from "lucide-react";
 import { Calendar } from "./ui/calendar";
 import { weekStartsOn } from "../timestampFormat";
 import { useNowMinute } from "../hooks/useNowMinute";
-import { useFormattingLocale } from "../i18n/I18nProvider";
+import { useFormattingLocale, useNumberLocale } from "../i18n/I18nProvider";
 import { Popover, PopoverTrigger, PopoverPopup } from "./ui/popover";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -45,6 +45,7 @@ function startOfLocalDay(ms: number) {
 export function CustomSnoozeDialog() {
   const gt = useGT();
   const locale = useFormattingLocale();
+  const amountLocale = useNumberLocale() ?? locale;
   const id = useId();
   const navigate = useNavigate();
   const [initial] = useState(() => new Date(Date.now() + 3_600_000));
@@ -178,11 +179,11 @@ export function CustomSnoozeDialog() {
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <NumberField
-                      key={locale ?? "system"}
+                      key={amountLocale ?? "system"}
                       id={`${id}-amount`}
                       min={0}
                       step="any"
-                      {...(locale === undefined ? {} : { locale })}
+                      {...(amountLocale === undefined ? {} : { locale: amountLocale })}
                       value={amount === "" ? null : Number(amount)}
                       onValueChange={(value) => {
                         unparsedAmounts.current.clear();

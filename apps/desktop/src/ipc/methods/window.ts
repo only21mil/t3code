@@ -171,6 +171,15 @@ export const getSystemLocale = DesktopIpc.makeSyncIpcMethod({
   }),
 });
 
+export const getSystemNumberLocale = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.GET_SYSTEM_NUMBER_LOCALE_CHANNEL,
+  result: Schema.String,
+  handler: Effect.fn("desktop.ipc.window.getSystemNumberLocale")(function* () {
+    const electronApp = yield* ElectronApp.ElectronApp;
+    return yield* electronApp.systemNumberLocale;
+  }),
+});
+
 export const getPrimaryPasteEnabled = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_PRIMARY_PASTE_ENABLED_CHANNEL,
   result: Schema.Boolean,
