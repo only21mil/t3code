@@ -2015,7 +2015,26 @@ export function useComposerSend(input: ComposerSendInput) {
 
   const onSendLatest = useStableCallback(onSend);
   const reportDraftChangedBeforeSend = () => {
-    if (currentRouteThreadKeyRef.current !== routeThreadKey || !activeThread) return;
+    if (currentRouteThreadKeyRef.current !== routeThreadKey || !activeThread) {
+      if (draftId && useComposerDraftStore.getState().getDraftSession(draftId)) {
+        toastManager.add({
+          id: `chat-send-draft-not-sent:${draftId}`,
+          ...stackedThreadToast({
+            type: "warning",
+            title: m(msg("Message not sent")),
+            description: m(msg("Your new draft was kept.")),
+            timeout: 0,
+            actionProps: {
+              children: m(msg("Open draft")),
+              onClick: () => {
+                void navigate({ to: "/draft/$draftId", params: { draftId } });
+              },
+            },
+          }),
+        });
+      }
+      return;
+    }
     setThreadError(
       activeThread.id,
       m(msg("Draft changed while preparing this message. Review it and send again.")),
@@ -2050,20 +2069,22 @@ export function useComposerSend(input: ComposerSendInput) {
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
-    const { result, draftReady } = await waitBeforeSend(refresh);
+    const { result, draftReady, sameRoute } = await waitBeforeSend(refresh);
     if (!draftReady) return;
     if (result === "changed") return reportDraftChangedBeforeSend();
+    if (!sameRoute) return reportDraftChangedBeforeSend();
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
-    const workspaceDefault =
-      draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
+    const workspaceDefault = draftId ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
+    if (sendInFlightRef.current) return;
     const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
     if (result === "moved") reportDraftChangedBeforeSend();
-    if (result === false || result === "moved" || !draftReady || !sameRoute) return;
+    if (result === false || result === "moved" || !draftReady) return;
+    if (!sameRoute) return reportDraftChangedBeforeSend();
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the

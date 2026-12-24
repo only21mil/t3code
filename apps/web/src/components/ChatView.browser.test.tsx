@@ -71,6 +71,8 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
+import { toastManager } from "~/components/ui/toast";
 import { act, stubGlobal } from "../../test/render";
 
 const PNG = Uint8Array.from(
@@ -213,6 +215,54 @@ it("a first New worktree send reaches launch while Git status is pending", async
   launch.release();
   await expect.element(projectCheck).not.toBeInTheDocument();
   await expect.element(editor).toHaveTextContent("Start without waiting for status");
+});
+
+it("does not silently drop a new worktree draft after leaving while workspace defaults load", async () => {
+  using _environment = installFakeEnvironment([]);
+  const workspace = Promise.withResolvers<{
+    envMode: "local" | "worktree";
+    startFromOrigin: boolean;
+  }>();
+  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  const draftId = DraftId.make("draft-leave-after-send");
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const other = threadWithHistory("leave-after-send-other", 1);
+  useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
+    threadId: ThreadId.make("thread-leave-after-send"),
+    envMode: "local",
+  });
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, () =>
+    Effect.fail(new LaunchRefused()),
+  );
+  await using app = await openApp(`/draft/${draftId}`);
+  trackPendingWorkspaceDefault(
+    draftId,
+    projectRef,
+    { envMode: "local", startFromOrigin: false },
+    workspace.promise,
+  );
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("send after leaving");
+  using toast = vi.spyOn(toastManager, "add");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Enter}");
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${other.id}`),
+  );
+  workspace.resolve({ envMode: "worktree", startFromOrigin: false });
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  expect(
+    toast.mock.calls.filter(([options]) => options.id === `chat-send-draft-not-sent:${draftId}`),
+  ).toHaveLength(1);
+  await expect.element(page.getByRole("button", { name: "Open draft", exact: true })).toBeVisible();
+  await app.router.navigate({ to: "/draft/$draftId", params: { draftId } });
+  await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("send after leaving");
 });
 
 it.each(["image only", "text with an image"] as const)(

@@ -26,6 +26,7 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { toastManager } from "../ui/toast";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
@@ -405,6 +406,27 @@ it("sends a fresh draft when the picker fills its base during the wait", async (
   );
   await vi.waitFor(() => expect(prepared).toHaveBeenCalled());
   expect(prepared).toHaveBeenCalledWith(true);
+});
+
+it("returns false with one Auto balance warning when no machine is available", async () => {
+  const { a, draftId, input, store } = setup();
+  resources.refreshSelection.mockResolvedValue(null);
+  const prepared = vi.fn();
+  using toast = vi.spyOn(toastManager, "add");
+  await using screen = await render(
+    <Harness
+      input={{ ...input, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(false));
+  expect(resources.refreshSelection).toHaveBeenCalledWith([
+    a,
+    input.logicalProjectEnvironments[1]!.environmentId,
+  ]);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+  expect(toast).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a base picked before the draft rerenders", async () => {
