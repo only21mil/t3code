@@ -15,10 +15,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { T3UIKit } from "app-t3uikit";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  addPastedImages,
   addPastedTextAttachment,
+  addVoiceRecording,
   clearDraftAttachments,
   draftImportsPending,
   readDraftAttachments,
@@ -33,6 +36,7 @@ import {
   setNewChatTarget,
 } from "./composerDrafts.ts";
 
+const ids = vi.hoisted(() => ({ last: 0 }));
 const { registry, phaseAtoms, configAtoms, runAttachmentUploadCycle, uploadCacheFile } = vi.hoisted(
   () => ({
     registry: { current: undefined as unknown },
@@ -49,10 +53,11 @@ vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ resizeImageAttachments: true }),
 }));
 vi.mock("../platform/native.ts", () => ({
-  randomUUID: () => "id",
+  randomUUID: () => `id-${++ids.last}`,
   t3Platform: () => ({
     readCacheFile: async () => undefined,
     writeCacheFile: async () => {},
+    writeCacheFileBytes: async () => {},
     uploadCacheFile,
     cancelUpload: () => {},
     removeCacheFiles: async () => {},
@@ -186,6 +191,45 @@ it("sends a folded paste as pasted text, and a picked file without a source", as
   expect(readDraftAttachments("queued-edit").map(({ name }) => name)).toEqual([
     "pasted-text-2.txt",
   ]);
+});
+
+it("keeps attachments in the order they were added, whichever is ready first", async () => {
+  const { environmentId } = environment("added-order", "reconnecting", {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
+  });
+  const copies = new Map<string, () => void>();
+  vi.mocked(T3UIKit).mockImplementation(function () {
+    return {
+      importAttachmentFiles: ([name = ""]: ReadonlyArray<string>) =>
+        new Promise((resolve) => {
+          const picked = { kind: "image", path: name, name, mimeType: "image/png", sizeBytes: 1 };
+          copies.set(name, () => resolve({ attachments: [picked], failedNames: [] }));
+        }),
+    } as unknown as T3UIKit;
+  });
+  const draft = { key: "added-order", environmentId, existingCount: 0, maxBytes: 1_000_000 };
+  const paste = (name: string) =>
+    addPastedImages({ ...draft, fileURLs: [name], providerFailed: false, onFailure: () => {} });
+  const names = () => readDraftAttachments(draft.key).map(({ name }) => name.split("-")[0]);
+  const photo = paste("photo.png");
+  const shot = paste("shot.png");
+  await addPastedTextAttachment({ ...draft, text: "a long paste" });
+  await addVoiceRecording({
+    ...draft,
+    path: "",
+    driver: undefined,
+    durationMillis: undefined,
+    capabilities: undefined,
+    selectableModels: [],
+    decode: async () => new ArrayBuffer(2),
+    signal: new AbortController().signal,
+  });
+  copies.get("shot.png")!();
+  await shot;
+  expect(names()).toEqual(["shot.png", "pasted", "recording"]);
+  copies.get("photo.png")!();
+  await photo;
+  expect(names()).toEqual(["photo.png", "shot.png", "pasted", "recording"]);
 });
 
 it("keeps a new chat queued when its upload hits a temporary server error", async () => {
