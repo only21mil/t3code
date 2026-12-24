@@ -135,18 +135,28 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the auto-advance timer when the question changes, input is disabled, or the panel unmounts
   useEffect(() => {
-    const clearAutoAdvance = () => {
-      if (autoAdvanceTimerRef.current !== null) {
-        window.clearTimeout(autoAdvanceTimerRef.current);
-        autoAdvanceTimerRef.current = null;
-      }
-    };
-    if (disabled || activeQuestion?.id === undefined) clearAutoAdvance();
-    return clearAutoAdvance;
+    if (disabled || activeQuestion?.id === undefined) clearAutoAdvanceTimer(autoAdvanceTimerRef);
+    return () => clearAutoAdvanceTimer(autoAdvanceTimerRef);
   }, [activeQuestion?.id, disabled]);
+
+  // Typing replaces the selected option with a draft answer. Once that starts, the option's
+  // delayed advance must leave the draft in the composer for an explicit send.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the delayed auto-advance timer synchronized with typed draft state
+  useEffect(() => {
+    if (progress.customAnswer.length > 0) clearAutoAdvanceTimer(autoAdvanceTimerRef);
+  }, [progress.customAnswer]);
 
   // The panel's own window: a thread pop-out has its own keys and focus.
   const ownerDocument = useOwnerWindow().document;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the timer synchronized with input events from this window's composer editor
+  useEffect(() => {
+    const handleInput = (event: Event) => {
+      if (isComposerEditorElement(event.target)) clearAutoAdvanceTimer(autoAdvanceTimerRef);
+    };
+    ownerDocument.addEventListener("input", handleInput, true);
+    return () => ownerDocument.removeEventListener("input", handleInput, true);
+  }, [ownerDocument]);
 
   const handleOptionSelection = (questionId: string, optionValue: string) => {
     if (disabled || isResponding) return;
@@ -156,9 +166,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     }
     if (!onToggleOption(questionId, optionValue)) return;
     setOptimisticSingleSelect({ questionId, optionValue });
-    if (autoAdvanceTimerRef.current !== null) {
-      window.clearTimeout(autoAdvanceTimerRef.current);
-    }
+    clearAutoAdvanceTimer(autoAdvanceTimerRef);
     autoAdvanceTimerRef.current = window.setTimeout(() => {
       autoAdvanceTimerRef.current = null;
       const hadFocus = optionsRef.current?.contains(ownerDocument.activeElement) ?? false;
@@ -246,6 +254,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       open={!isCollapsed}
       data-pending-user-input-options={shortcutOptionCount > 0 ? shortcutOptionCount : undefined}
       onOpenChange={(open) => {
+        if (!open) clearAutoAdvanceTimer(autoAdvanceTimerRef);
         setCollapsedQuestionId(open ? null : activeQuestion.id);
       }}
     >
@@ -298,12 +307,14 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
+                clearAutoAdvanceTimer(autoAdvanceTimerRef);
                 onDismiss(prompt.requestId);
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
                 event.preventDefault();
                 event.stopPropagation();
+                clearAutoAdvanceTimer(autoAdvanceTimerRef);
                 onDismiss(prompt.requestId);
               }}
             />
@@ -432,6 +443,13 @@ function isComposerEditorElement(target: EventTarget | null): boolean {
     !isInSideChatPane(target) &&
     target.closest('[data-testid="composer-editor"]') !== null
   );
+}
+
+function clearAutoAdvanceTimer(ref: { current: number | null }) {
+  if (ref.current !== null) {
+    window.clearTimeout(ref.current);
+    ref.current = null;
+  }
 }
 
 function subscribeToDocumentFocus(doc: Document, onChange: () => void) {
