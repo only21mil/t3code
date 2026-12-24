@@ -654,6 +654,16 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         prompt: current.draft.prompt,
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
+                        threadMode: current.draft.threadMode,
+                        workspace: current.draft.workspace,
+                        startFromOrigin: current.draft.startFromOrigin,
+                        runtimeMode:
+                          clampManagedRuntimeMode(
+                            target.serverConfig.managedPolicy,
+                            current.draft.runtimeMode,
+                          ) ?? "approval-required",
+                        sendMode: current.draft.sendMode,
+                        gateScript: current.draft.gateScript,
                       },
                     },
               );

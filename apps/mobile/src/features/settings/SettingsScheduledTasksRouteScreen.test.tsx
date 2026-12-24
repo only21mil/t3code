@@ -53,15 +53,21 @@ vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     actions,
     onPressAction,
+    children,
   }: {
     actions: readonly { id: string; title: string }[];
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
-  }) =>
-    actions.map(({ id, title }) => (
-      <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
-        Select {title}
-      </button>
-    )),
+    children?: ReactNode;
+  }) => (
+    <>
+      {children}
+      {actions.map(({ id, title }) => (
+        <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
+          Select {title}
+        </button>
+      ))}
+    </>
+  ),
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
@@ -119,8 +125,22 @@ vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     selectedTargets: [{ environmentId: "environment", label: "Environment" }],
     availableTargets: [
-      { environmentId: "environment", label: "Environment" },
-      { environmentId: "target", label: "Target" },
+      {
+        environmentId: "environment",
+        label: "Environment",
+        serverConfig: { environment: { platform: "linux" } },
+      },
+      {
+        environmentId: "target",
+        label: "Target",
+        serverConfig: {
+          environment: { platform: "linux" },
+          managedPolicy: {
+            organization: "Target",
+            limits: { maxRuntimeMode: "approval-required" },
+          },
+        },
+      },
     ],
     selectedProjectKey: null,
     projectGroups: [],
@@ -290,5 +310,52 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+
+  it("keeps task settings when a new task changes environments", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          schedule: { ...editor.draft.schedule, mode: "interval" },
+          threadMode: "continue",
+          workspace: "existing_worktree",
+          startFromOrigin: false,
+          runtimeMode: "full-access",
+          sendMode: "auto",
+          gateScript: 'test -n "$(git status --porcelain)"',
+        },
+      }),
+    );
+
+    act(() => button("Select Target").click());
+
+    const switched = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!switched) throw new Error("Missing switched editor");
+    expect(switched).toMatchObject({
+      environmentId: "target",
+      draft: {
+        title: "Task",
+        prompt: "Prompt",
+        projectId: "target-project",
+        threadId: null,
+        modelSelection: null,
+        modelSelectionIsExplicit: false,
+        schedule: { mode: "interval", intervalMinutes: "60" },
+        enabled: true,
+        threadMode: "continue",
+        workspace: "existing_worktree",
+        baseRef: "",
+        checkoutPath: "",
+        startFromOrigin: false,
+        runtimeMode: "approval-required",
+        sendMode: "auto",
+        gateScript: 'test -n "$(git status --porcelain)"',
+      },
+    });
   });
 });
