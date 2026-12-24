@@ -28,7 +28,13 @@ import "~/index.css";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { act, fakeTimers, render } from "../../test/render";
 
-import { serializeEditorDoc } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
+import {
+  flatToMarkdown,
+  flatToPm,
+  markdownToFlat,
+  pmToFlat,
+  serializeEditorDoc,
+} from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 import { isMacPlatform } from "~/lib/utils";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { useDictationShortcut } from "~/speech/useDictationShortcut";
@@ -1171,6 +1177,53 @@ it.each([
     expect(serializeEditorDoc(editor.state.doc).value).toBe(result);
   },
 );
+
+// `|` marks the caret, or both ends of the selection before the paste.
+it.each([
+  ["- a|", "```ts\nx\n```", "- a\n```ts\nx\n```\n|"],
+  ["- a|\n- b", "```ts\nx", "- a\n```ts\nx\n```\n- |b"],
+  ["- a\n- |\n- b", "```ts\nx\n```", "- a\n```ts\nx\n```\n- |b"],
+  ["- a\n  - b|\n  - c\n- d", "```ts\nx\n```", "- a\n  - b\n```ts\nx\n```\n  - |c\n- d"],
+  ["- one| two", "```ts\nx\n```", "- one\n```ts\nx\n```\n-  |two"],
+  ["1. a| b\n2. c", "```ts\nx\n```", "1. a\n```ts\nx\n```\n2.  |b\n3. c"],
+  ["1. a\n2. |\n3. b", "```ts\nx\n```", "1. a\n```ts\nx\n```\n2. |b"],
+  ["- [x] a|\n- [ ] b", "```ts\nx\n```", "- [x] a\n```ts\nx\n```\n- [ ] |b"],
+  ["- o|ne\n- tw|o", "```ts\nx\n```", "- o\n```ts\nx\n```\n- |o"],
+  ["- |one\n- two|", "```ts\nx\n```", "```ts\nx\n```\n|"],
+  ["- a|\n- b", "# h\ntext", "- a\n# h\ntext|\n- b"],
+  ["- a|\n- b", "see\n> q", "- asee\n> q\n- |b"],
+  ["- |\n- a", "1. x\n2. y", "1. x\n2. y|\n- a"],
+  ["- a\n  - b|\n  - c", "1. x\n2. y", "- a\n  - b\n  1. x\n  2. y|\n  - c"],
+  ["1. a|\n2. b", "1. x\n2. y", "1. a\n2. x\n3. y|\n4. b"],
+  ["> a|\n> b", "```ts\nx\n```", "> a\n```ts\nx\n```\n> |b"],
+  ["> a|\n> b", "- x\n- y", "> a- x\n> - y|\n> b"],
+  ["- a|\n- b", "# h", "- a# h|\n- b"],
+  ["- a|\n- b", "- x", "- a- x|\n- b"],
+])("pastes into %j the text %j", async (marked, pasted, expected) => {
+  const initial = marked.replaceAll("|", "");
+  await using screen = await mountEditor(initial);
+  const { editor } = screen;
+  const read = () => {
+    const map = serializeEditorDoc(editor.state.doc);
+    const caret = flatToMarkdown(map, pmToFlat(map, editor.state.selection.from));
+    return `${map.value.slice(0, caret)}|${map.value.slice(caret)}`;
+  };
+  await act(async () => {
+    const map = serializeEditorDoc(editor.state.doc);
+    const position = (offset: number) => flatToPm(map, markdownToFlat(map, offset));
+    const from = marked.indexOf("|");
+    const to = Math.max(from, marked.lastIndexOf("|") - 1);
+    editor.commands.setTextSelection({ from: position(from), to: position(to) });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(read()).toBe(expected);
+  await act(async () => {
+    editor.commands.undo();
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(initial);
+});
 
 it("detects visual start and end edges for prompt history in a thread pop-out", async () => {
   const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");

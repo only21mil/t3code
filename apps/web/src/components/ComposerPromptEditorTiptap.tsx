@@ -1655,6 +1655,15 @@ function ComposerPromptEditorTiptapInner(
               $paste.node(-1),
             )
           : undefined;
+      // One line stays an inline edit, and a quote keeps pasted list lines as its own text.
+      const pastedBlocks: JSONContent[] =
+        nested && !onNewLine && !pastedList && text.includes("\n")
+          ? buildTiptapContent(text, skillLabelFor, options)
+          : [];
+      const goesBetweenLines = pastedBlocks.some(
+        ({ type }) =>
+          type !== "paragraph" && !(type?.endsWith("List") && hasAncestor($paste, "blockquote")),
+      );
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
@@ -1684,6 +1693,12 @@ function ComposerPromptEditorTiptapInner(
                   const marker = String($at.node(-1).attrs.marker);
                   renumberFollowingItems(tr, listPos, $at.index(-2), marker);
                 }
+                return true;
+              }
+              if (goesBetweenLines) {
+                pasteBetweenLines(tr, text, pastedBlocks, (source) =>
+                  buildDocJson(source, skillLabelFor, { isKnownModel }),
+                );
                 return true;
               }
               const nodes = Array.isArray(content)
@@ -2816,6 +2831,60 @@ function listToPaste(
     ...pasted,
     content: [{ ...head, attrs: { ...head?.attrs, marker: item.attrs.marker } }, ...rest],
   };
+}
+
+/**
+ * Lists and quotes hold only their own lines, so a pasted code block, heading, quote or other list
+ * goes between those lines in their Markdown source. Text after the caret becomes the next item.
+ */
+function pasteBetweenLines(
+  tr: Transaction,
+  text: string,
+  blocks: readonly JSONContent[],
+  parse: (source: string) => JSONContent,
+): void {
+  tr.deleteSelection();
+  const { $from } = tr.selection;
+  const { type, attrs } = $from.node(-1);
+  const joinsLine = blocks[0]?.type === "paragraph";
+  const keepsHead = joinsLine || $from.parentOffset > 0;
+  const hasTail = $from.parentOffset < $from.parent.content.size;
+  if (keepsHead && hasTail) tr.split($from.pos, type.name.endsWith("Item") ? 2 : 1);
+  const marker = String(attrs.marker);
+  const numbered = /^\d/.test(marker);
+  // A split adds an item to the numbering and replacing an empty item removes one.
+  if (numbered && keepsHead === hasTail) {
+    const previous = keepsHead ? marker : marker.replace(/\d+/, (n) => String(Number(n) - 1));
+    renumberFollowingItems(tr, $from.before(-2), $from.index(-2), previous);
+  }
+  const start = $from.before(1);
+  const container = tr.doc.nodeAt(start)!;
+  const map = serializeEditorDoc(tr.doc.type.create(null, container));
+  const caret = flatToMarkdown(map, pmToFlat(map, $from.pos - start));
+  const lineStart = map.value.lastIndexOf("\n", caret - 1) + 1;
+  const before = map.value.slice(0, keepsHead ? caret : Math.max(0, lineStart - 1));
+  const after = map.value.slice(keepsHead || !hasTail ? caret + 1 : lineStart);
+  const isBlock = ({ type }: JSONContent) => type !== "paragraph" && !type?.endsWith("List");
+  const indent = joinsLine || blocks.some(isBlock) ? "" : String(attrs.indent ?? "");
+  const last = blocks.at(-1)!;
+  // An open fence would take in the lines after the paste.
+  const close = last.type === "codeBlock" && !last.attrs?.close ? `\n${last.attrs?.fence}` : "";
+  const lines = text.replace(/^(?=.)/gm, indent) + close;
+  const pasted = `${before}${before && !joinsLine ? "\n" : ""}${lines}`;
+  // Typing goes on below a block, but on the last line of pasted text or a pasted list.
+  const below = isBlock(last) ? 1 : 0;
+  const source = after || below ? `${pasted}\n${after}` : pasted;
+  const doc = tr.doc.type.schema.nodeFromJSON(parse(source));
+  const next = serializeEditorDoc(doc);
+  const posAt = (offset: number) =>
+    start +
+    flatToPm(next, markdownToFlat(next, serializedMarkdownOffset(source, next.value, offset)));
+  tr.replaceWith(start, start + container.nodeSize, doc.content);
+  tr.setSelection(TextSelection.create(tr.doc, posAt(pasted.length + below)));
+  const $head = tr.doc.resolve(posAt(lineStart));
+  if (numbered && keepsHead && $head.depth > 2) {
+    renumberFollowingItems(tr, $head.before(-2), $head.index(-2), marker);
+  }
 }
 
 /** Item indents are absolute source whitespace, so items pasted into a nested list take its indent. */
