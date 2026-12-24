@@ -10,9 +10,35 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import { mergeUsage, type EnvironmentUsage, usageCacheHitRate } from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
+
+describe("usageCacheHitRate", () => {
+  it("counts cache writes as processed input", () => {
+    expect(
+      usageCacheHitRate({
+        uncachedInputTokens: 20,
+        cachedInputTokens: 80_000,
+        cacheCreationTokens: 20_004,
+        outputTokens: 10,
+        reasoningTokens: 0,
+      }),
+    ).toBeCloseTo(0.8);
+  });
+
+  it("returns null when there is no input", () => {
+    expect(
+      usageCacheHitRate({
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 10,
+        reasoningTokens: 0,
+      }),
+    ).toBeNull();
+  });
+});
 
 function bucket(overrides: Partial<UsageBucket> = {}): UsageBucket {
   return {

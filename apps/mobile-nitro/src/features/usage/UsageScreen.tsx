@@ -20,6 +20,7 @@ import { collectExternalUsageLinks } from "@t3tools/shared/usageLimitsCopy";
 import {
   isModelCostUnknown,
   splitOutputTokens,
+  usageCacheHitRate,
   type DailyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
@@ -747,8 +748,7 @@ function TotalsSection(props: { readonly merged: MergedUsage; readonly isPast24H
     (period) => period.totalTokens > 0,
   ).length;
   const periodAverage = activePeriods === 0 ? 0 : merged.totalTokens / activePeriods;
-  const observedInput = merged.uncachedInputTokens + merged.cachedInputTokens;
-  const cachedShare = observedInput === 0 ? 0 : merged.cachedInputTokens / observedInput;
+  const cachedShare = usageCacheHitRate(merged) ?? 0;
   const { thinking } = splitOutputTokens(merged);
   const cells = [
     {

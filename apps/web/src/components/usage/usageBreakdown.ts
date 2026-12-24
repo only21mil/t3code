@@ -4,6 +4,7 @@ import {
   splitOutputTokens,
   type CategoryCost,
   type ModelTotals,
+  usageCacheHitRate,
   type SpeedCost,
 } from "@t3tools/shared/usageMerge";
 import { formatDateTimeShort, formatHourShort } from "@t3tools/shared/usageFormat";
@@ -42,10 +43,9 @@ export function modelShare(model: ModelTotals, metric: "cost" | "tokens"): numbe
   return isModelCostUnknown(model) ? null : model.costShare;
 }
 
-/** Returns null without input; cache writes count as misses because input was fully processed. */
+/** Returns the cache hit rate for a model's input tokens. */
 export function cacheHitRate({ tokens }: ModelTotals): number | null {
-  const input = tokens.uncachedInputTokens + tokens.cachedInputTokens + tokens.cacheCreationTokens;
-  return input === 0 ? null : tokens.cachedInputTokens / input;
+  return usageCacheHitRate(tokens);
 }
 
 /** Effective USD per million priced tokens, or `null` when none were priced. */
