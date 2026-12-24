@@ -13,6 +13,7 @@ import {
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { composerDraftContentChanged } from "./composerSend.logic";
+import { hasPendingKeys } from "./pendingKeys";
 
 export interface PreparingComposerImage {
   readonly id: string;
@@ -99,6 +100,18 @@ export function getPreparingComposerImages(
 
 export function countPreparingComposerImages(targetKey: string): number {
   return getPreparingComposerImages(targetKey).length;
+}
+
+/** Whether a draft holds the user's work, counting keys and images not in its content yet. */
+export function composerDraftHoldsWork(
+  targetKey: string,
+  draft: ComposerThreadDraftState | null | undefined,
+): boolean {
+  return (
+    composerDraftHasUserContent(draft) ||
+    hasPendingKeys(targetKey) ||
+    countPreparingComposerImages(targetKey) > 0
+  );
 }
 
 export function addPreparingComposerImages(

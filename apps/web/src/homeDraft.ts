@@ -10,9 +10,9 @@ import type {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { AnyRouter } from "@tanstack/react-router";
 
-import { hasPendingKeys } from "./components/chat/pendingKeys";
+import { composerDraftHoldsWork } from "./components/chat/preparingComposerImages";
 import { sortScopedProjectsForSidebar } from "./components/Sidebar.logic";
-import { composerDraftHasUserContent, useComposerDraftStore } from "./composerDraftStore";
+import { useComposerDraftStore } from "./composerDraftStore";
 import { getClientSettings } from "./hooks/useSettings";
 import { readNewThreadProject } from "./lib/newThreadProject";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -75,7 +75,6 @@ export function isHomeDraftOpen(router: AnyRouter): boolean {
     draft.projectId === project.id &&
     draft.promotedTo == null &&
     readThreadShell(scopeThreadRef(draft.environmentId, draft.threadId)) === null &&
-    !hasPendingKeys(target.draftId) &&
-    !composerDraftHasUserContent(getComposerDraft(target.draftId))
+    !composerDraftHoldsWork(target.draftId, getComposerDraft(target.draftId))
   );
 }

@@ -280,6 +280,10 @@ vi.mock("../uiStateStore", () => ({
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
 
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
+import {
+  addPreparingComposerImages,
+  cancelPreparingComposerImages,
+} from "../components/chat/preparingComposerImages";
 import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
 
 describe.each([
@@ -340,6 +344,36 @@ describe("useNewThreadHandler", () => {
       "draft-open",
       "Read the playbook. ",
     );
+  });
+
+  it.each(["open", "stored"])("leaves the %s draft alone while its image loads", async (where) => {
+    const draftId = "draft-image";
+    testState.reset(
+      where === "stored"
+        ? {
+            draftId,
+            environmentId: "environment-other",
+            promotedTo: null,
+            threadId: "thread-image",
+          }
+        : null,
+    );
+    if (where === "open") testState.openEmptyDraft(draftId);
+    const file = new File(["image"], "screenshot.png", { type: "image/png" });
+    addPreparingComposerImages(draftId, [{ id: "image", name: file.name, file, hidden: false }]);
+    try {
+      const opened = await useNewThreadHandler()(
+        { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+        { prompt: "Read the playbook. " },
+      );
+
+      expect(opened?.draftId).toBe("draft-delayed");
+      const { setDraftThreadContext, setPrompt } = testState.draftStore;
+      expect(setDraftThreadContext).not.toHaveBeenCalledWith(draftId, expect.anything());
+      expect(setPrompt).not.toHaveBeenCalledWith(draftId, expect.anything());
+    } finally {
+      cancelPreparingComposerImages(draftId);
+    }
   });
 });
 

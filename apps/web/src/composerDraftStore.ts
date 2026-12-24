@@ -8,12 +8,8 @@ import {
   clearComposerDraftHistoryWhere,
   forgetComposerDraftEditorState,
 } from "@t3tools/client-runtime/composer-editor/draft-history-cache";
-import {
-  clearPendingKeysWhere,
-  hasPendingKeys,
-  movePendingKeys,
-} from "./components/chat/pendingKeys";
-import { countPreparingComposerImages } from "./components/chat/preparingComposerImages";
+import { clearPendingKeysWhere, movePendingKeys } from "./components/chat/pendingKeys";
+import { composerDraftHoldsWork } from "./components/chat/preparingComposerImages";
 import { base64Bytes } from "./lib/base64";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -3222,9 +3218,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 previousThreadKeyForLogicalProject,
               ) &&
               !isDraftThreadPromoting(previousDraftThread) &&
-              !hasPendingKeys(previousThreadKeyForLogicalProject) &&
-              countPreparingComposerImages(previousThreadKeyForLogicalProject) === 0 &&
-              !composerDraftHasUserContent(
+              !composerDraftHoldsWork(
+                previousThreadKeyForLogicalProject,
                 state.draftsByThreadKey[previousThreadKeyForLogicalProject],
               ) &&
               !draftThreadHasOpenPreview(previousDraftThread)
