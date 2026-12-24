@@ -466,6 +466,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   useAtomMount(threadStreamHaptics(threadRef));
 
   const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
+  const threadDeleted = useAtomValue(
+    environmentThreadDetails.statusAtom(threadRef),
+    (status) => status === "deleted",
+  );
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const titleMenu = useThreadTitleMenu(environmentId, inspectorPreview ? null : shell);
@@ -1395,6 +1399,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           guestShare={guestShare}
           shellPreparing={shell?.runtime?.status === "preparing"}
           hasWorktree={shell?.worktreePath != null}
+          threadDeleted={threadDeleted}
           syncingMessages={syncingMessages}
           latestRun={latestRun}
           runlessWorkStartedAt={runlessWorkStartedAt}
@@ -1475,6 +1480,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           <Composer
             threadRef={threadRef}
             bottomInset={bottomInset}
+            threadDeleted={threadDeleted}
             workspaceMissing={missingWorkspace !== null}
             run={composerRun}
             accessory={composerAccessory}
@@ -1490,6 +1496,7 @@ interface ThreadTimelinePaneProps {
   readonly guestShare: ReturnType<typeof useThreadGuestShare>;
   readonly shellPreparing: boolean;
   readonly hasWorktree: boolean;
+  readonly threadDeleted: boolean;
   readonly syncingMessages: boolean;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly runlessWorkStartedAt: string | null;
@@ -1514,6 +1521,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     guestShare,
     shellPreparing,
     hasWorktree,
+    threadDeleted,
     syncingMessages,
     latestRun,
     runlessWorkStartedAt,
@@ -2079,15 +2087,23 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   return (
     <TimelineContext.Provider value={actions}>
       {timeline}
-      {showEmptyPlaceholder ? (
-        <EmptyThreadPlaceholder left={contentSidesLeft} right={contentSidesRight} />
+      {threadDeleted || showEmptyPlaceholder ? (
+        <EmptyThreadPlaceholder
+          deleted={threadDeleted}
+          left={contentSidesLeft}
+          right={contentSidesRight}
+        />
       ) : null}
     </TimelineContext.Provider>
   );
 });
 
-/** Mounted only when the thread is empty, so reading top safe area never runs during timeline scroll. */
-function EmptyThreadPlaceholder(props: { readonly left: number; readonly right: number }) {
+/** Mounted only when the thread is empty or deleted, so reading top safe area never runs during timeline scroll. */
+function EmptyThreadPlaceholder(props: {
+  readonly deleted: boolean;
+  readonly left: number;
+  readonly right: number;
+}) {
   const theme = useTheme();
   const m = useMessages();
   const vertical = useSafeArea("top");
@@ -2112,17 +2128,21 @@ function EmptyThreadPlaceholder(props: { readonly left: number; readonly right: 
         textAlign="center"
         numberOfLines={0}
       >
-        {m(msg("No conversation yet"))}
+        {props.deleted ? m(msg("This thread was deleted.")) : m(msg("No conversation yet"))}
       </Text>
-      <Text
-        fontSize={14}
-        color={theme.secondary}
-        textAlign="center"
-        numberOfLines={0}
-        layout={{ maxWidth: 320 }}
-      >
-        {m(msg("Ask the agent to inspect the repo, run a command, or continue the active thread."))}
-      </Text>
+      {props.deleted ? null : (
+        <Text
+          fontSize={14}
+          color={theme.secondary}
+          textAlign="center"
+          numberOfLines={0}
+          layout={{ maxWidth: 320 }}
+        >
+          {m(
+            msg("Ask the agent to inspect the repo, run a command, or continue the active thread."),
+          )}
+        </Text>
+      )}
     </View>
   );
 }
