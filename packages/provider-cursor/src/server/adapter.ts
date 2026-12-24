@@ -2524,13 +2524,18 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               });
               return;
             case "updateTodos":
-              yield* emitTodoArtifacts({
-                context,
-                callId: update.callId,
-                toolCall,
-                completed,
-                failed: completed && cursorToolFailed(toolCall),
-              });
+              // Cursor streams half-written todo arguments. Only a successful completion is a
+              // complete snapshot, so an interrupted or failed update cannot replace the last
+              // list shown to the user.
+              if (completed && !cursorToolFailed(toolCall)) {
+                yield* emitTodoArtifacts({
+                  context,
+                  callId: update.callId,
+                  toolCall,
+                  completed,
+                  failed: false,
+                });
+              }
               return;
             case "task":
               if (update.type === "partial-tool-call") {
