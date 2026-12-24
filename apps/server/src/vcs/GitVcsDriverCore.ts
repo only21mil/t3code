@@ -11873,6 +11873,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  // Git calls a worktree prunable when it is gone and not locked. If its parent folder is gone too,
+  // it may be on an unplugged drive. `%(worktreepath)` names one holder and can hide a live one.
+  const isHeldOnlyByDeletedWorktrees = Effect.fnUntraced(
+    function* (cwd: string, branch: string) {
+      const { stdout } = yield* executeWorktreeList("GitVcsDriver.switchRef.holders", cwd, []);
+      let deleted = false;
+      for (const record of stdout.split("\0\0")) {
+        const [header = "", ...fields] = record.split("\0");
+        const worktree = header.slice("worktree ".length);
+        const holdsBranch = fields.includes("detached")
+          ? (yield* readOperationBranch(worktree)) === branch
+          : fields.includes(`branch refs/heads/${branch}`);
+        if (!holdsBranch) continue;
+        deleted =
+          fields.some((field) => field.startsWith("prunable")) &&
+          !(yield* fileSystem.exists(worktree)) &&
+          (yield* fileSystem.exists(path.dirname(worktree)));
+        if (!deleted) return false;
+      }
+      return deleted;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const switchRef: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
     function* (input) {
       const [localInputExists, remoteExists] = yield* Effect.all(
@@ -12002,7 +12026,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
 
       // A stale ref must not turn into a path checkout that discards local edits.
-      const checkoutResult = yield* executeGitWithStableDiagnostics(
+      let checkoutResult = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.switchRef.checkout",
         input.cwd,
         [...checkoutArgs, "--"],
@@ -12014,6 +12038,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           writesSharedConfig: checkoutArgs[1] === "--track" || (!localInputExists && !remoteExists),
         },
       );
+      const branch = checkoutArgs[1] ?? input.refName;
+      if (
+        checkoutResult.exitCode !== 0 &&
+        classifyGitFailure(checkoutResult.stderr) === "branch_checked_out_in_worktree" &&
+        (yield* isHeldOnlyByDeletedWorktrees(input.cwd, branch))
+      ) {
+        // The entry stays, because a renamed worktree still needs it.
+        checkoutResult = yield* executeGitWithStableDiagnostics(
+          "GitVcsDriver.switchRef.checkout",
+          input.cwd,
+          ["checkout", "--ignore-other-worktrees", "--no-guess", branch, "--"],
+          { timeoutMs: null, allowNonZeroExit: true },
+        );
+      }
       if (checkoutResult.exitCode !== 0) {
         const reason = classifyGitFailure(checkoutResult.stderr);
         return yield* new GitCommandError({

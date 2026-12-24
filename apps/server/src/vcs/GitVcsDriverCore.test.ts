@@ -8401,6 +8401,49 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("switches to a branch only deleted worktree folders still hold", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const root = yield* makeTmpDir("git-worktrees-");
+        const at = (name: string) => path.join(root, name);
+        const folders = ["deleted", "renamed", "live", "locked", "drive/unplugged", "shared"];
+        for (const folder of folders) {
+          yield* git(cwd, ["worktree", "add", "-b", path.basename(folder), at(folder)]);
+        }
+        yield* git(cwd, ["worktree", "add", "--force", at("bisecting"), "shared"]);
+        yield* git(at("bisecting"), ["bisect", "start"]);
+        yield* git(at("bisecting"), ["checkout", "--detach"]);
+        yield* git(cwd, ["worktree", "lock", at("locked")]);
+        yield* fileSystem.writeFileString(at("renamed/staged.txt"), "staged");
+        yield* git(at("renamed"), ["add", "staged.txt"]);
+        for (const folder of ["deleted", "locked", "shared"]) {
+          yield* fileSystem.remove(at(folder), { recursive: true });
+        }
+        yield* fileSystem.rename(at("renamed"), at("new-name"));
+        yield* fileSystem.rename(at("drive"), at("away"));
+        const registered = git(cwd, ["worktree", "list", "--porcelain"]).pipe(
+          Effect.map((list) => list.match(/^worktree .*/gm)),
+        );
+        const before = yield* registered;
+
+        for (const branch of ["live", "locked", "unplugged", "shared"]) {
+          const error = yield* driver.switchRef({ cwd, refName: branch }).pipe(Effect.flip);
+          assert.equal(error.reason, "branch_checked_out_in_worktree", branch);
+        }
+        for (const branch of ["deleted", "renamed", "deleted"]) {
+          const commit = yield* git(cwd, ["rev-parse", branch]);
+          assert.equal((yield* driver.switchRef({ cwd, refName: branch })).refName, branch);
+          assert.equal(yield* git(cwd, ["rev-parse", branch]), commit);
+        }
+        assert.equal(yield* git(at("new-name"), ["status", "--porcelain"]), "A  staged.txt");
+        assert.deepEqual(yield* registered, before);
+      }),
+    );
+
     it.effect("rejects a missing branch without restoring a matching dirty file", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
