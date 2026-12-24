@@ -13,6 +13,39 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
   return target === "" ? undefined : target;
 };
 
+/**
+ * Records a linked worktree's setup: `running` becomes `done` once the script succeeded. Kept in its
+ * Git admin folder: it outlasts a restart and leaves with the worktree. Null for any other folder.
+ */
+export const setupMarks = (
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  worktreePath: string,
+) =>
+  fileSystem.readFileString(path.join(worktreePath, ".git")).pipe(
+    Effect.map(parseGitfileTarget),
+    Effect.map((dir) => {
+      if (dir === undefined) return null;
+      const adminDir = path.resolve(worktreePath, dir);
+      return {
+        running: path.join(adminDir, "t3-setup-running"),
+        done: path.join(adminDir, "t3-setup-done"),
+      };
+    }),
+    Effect.orElseSucceed(() => null),
+  );
+
+/** The next thread runs setup again, also when a setup that is still running succeeds. */
+export const clearSetupMarks = (...args: Parameters<typeof setupMarks>) =>
+  setupMarks(...args).pipe(
+    Effect.flatMap((marks) =>
+      Effect.forEach(marks ? [marks.running, marks.done] : [], (mark) =>
+        args[0].remove(mark, { force: true }),
+      ),
+    ),
+    Effect.ignore({ log: true }),
+  );
+
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
 
 /**

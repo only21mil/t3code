@@ -626,6 +626,82 @@ it.live("a plain worktree checkout skips project setup scripts for links below f
   }),
 );
 
+it.live("a worktree's setup script runs once per checkout, and again until it succeeded", () =>
+  withGitRepo("launch-setup-once-", ({ repo, git }) =>
+    Effect.gen(function* () {
+      const firstExit = yield* Deferred.make<number>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: ({ worktreePath }) =>
+          Effect.succeed({
+            status: "started" as const,
+            scriptId: "install",
+            scriptName: "Install",
+            scriptCommand: "npm install",
+            terminalId: "setup-install",
+            cwd: worktreePath,
+            async: true,
+            completion: (fixture.setupCalls.length === 1
+              ? Deferred.await(firstExit)
+              : Effect.succeed(0)
+            ).pipe(Effect.map((exitCode) => ({ exitCode, durationMs: 0 }))),
+          }),
+      });
+      const start = Effect.fnUntraced(function* (
+        name: string,
+        workspace: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"],
+      ) {
+        const { threadId } = yield* (yield* ThreadLaunch.ThreadLaunchService).launch(
+          launchInput({ command: name, thread: name, message: "Start", workspace }),
+        );
+        const { runs, thread } = yield* preparationSettled(threadId);
+        assert.equal(runs[0]?.status, "starting");
+        return { threadId, worktreePath: thread.worktreePath! };
+      });
+      const startIn = (name: string, worktreePath: string) =>
+        start(name, { type: "existing_worktree", worktreePath });
+      const setupFinished = (threadId: ThreadId) =>
+        Effect.flatMap(WorktreeSetupTracker.WorktreeSetupTracker, (tracker) =>
+          tracker.stream({ threadId }).pipe(
+            Stream.filter((snapshot) => snapshot !== null && snapshot.phase !== "running"),
+            Stream.runHead,
+          ),
+        );
+      const worktree = (...args: ReadonlyArray<string>) =>
+        git.execute({ operation: "launch-test", cwd: repo, args: ["worktree", ...args] });
+      const newSetups = () => fixture.setupCalls.splice(1).map((call) => call.worktreePath);
+
+      yield* Effect.gen(function* () {
+        const first = yield* start("first", { type: "worktree", baseRef: "main" });
+        yield* startIn("while-it-runs", first.worktreePath);
+        yield* Deferred.succeed(firstExit, 1);
+        yield* setupFinished(first.threadId);
+
+        yield* Effect.gen(function* () {
+          yield* startIn("after-it-failed", first.worktreePath);
+          yield* startIn("after-it-succeeded", first.worktreePath);
+          assert.deepEqual(newSetups(), [first.worktreePath]);
+
+          const removed = yield* start("removed", { type: "worktree", baseRef: "main" });
+          yield* setupFinished(removed.threadId);
+          yield* worktree("remove", "--force", removed.worktreePath);
+          yield* worktree("add", "-b", "made-again", removed.worktreePath);
+          const together = ["made-again-1", "made-again-2"];
+          yield* Effect.forEach(together, (name) => startIn(name, removed.worktreePath), {
+            concurrency: 2,
+          });
+          assert.deepEqual(newSetups(), [removed.worktreePath, removed.worktreePath]);
+          // The project's main checkout keeps no record.
+          yield* startIn("main-1", repo);
+          yield* startIn("main-2", repo);
+          assert.deepEqual(newSetups(), [repo, repo]);
+          // A new service stands for a restarted server.
+        }).pipe(Effect.provide(Layer.fresh(ThreadLaunch.layer)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 it.live(
   "cancels tracked worktree setup before provider work is released and cleans up the worktree",
   () =>
