@@ -5058,6 +5058,17 @@ export function clearBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef):
   });
 }
 
+/** Whether `clearComposerDraftsEnvironment` would delete something the user wrote. */
+export function environmentHasUnsentDraft(environmentId: EnvironmentId): boolean {
+  const { draftsByThreadKey, draftThreadsByThreadKey } = useComposerDraftStore.getState();
+  return Object.entries(draftsByThreadKey).some(
+    ([threadKey, draft]) =>
+      composerDraftHasUserContent(draft) &&
+      (draftKeyBelongsToEnvironment(threadKey, environmentId) ||
+        draftThreadsByThreadKey[threadKey]?.environmentId === environmentId),
+  );
+}
+
 export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
   const removedThreadKeys = new Set<string>();
   useComposerDraftStore.setState((state) => {

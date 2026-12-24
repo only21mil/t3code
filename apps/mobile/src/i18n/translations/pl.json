@@ -1376,6 +1376,7 @@
   "f340e3b7ed882d90": ["Pozostaje na Twoim koncie ", ["connect"], " i zachowuje swoje miejsce na hoście. Wyrejestruj je w ", ["account"], " → ", ["connect"], ", aby je zwolnić."],
   "69d9229628160937": ["Nie ma go już na Twoim koncie ", ["connect"], "."],
   "bc2ca92986f086c5": ["To nie zmienia Twojego konta ", ["connect"], ". Aby wyrejestrować je tam, użyj ", ["account"], " → ", ["connect"], "."],
+  "6aa34afc65027ebb": "Niewysłane wiadomości dla tego środowiska również zostaną usunięte.",
   "819a868b666b7c22": "Usunąć z tego urządzenia?",
   "76f6f402837b10f8": ["Zapomnij ", ["name"], " i jego wątki zapisane w pamięci podręcznej na tym urządzeniu."],
   "c90db88f9421b5ae": ["Otwórz ", ["account"]],

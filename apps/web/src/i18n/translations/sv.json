@@ -5596,6 +5596,7 @@
   "3260726e13a6882b": "Installera T3 Code på telefonen och logga in på T3 Connect för att få push-aviseringar och liveaktiviteter.",
   "de111af2fe5653a6": "Kunde inte läsa in mobilklienter",
   "789f6d23627d33da": "T3 Connect-inställningar",
+  "6aa34afc65027ebb": "Ej skickade meddelanden för den här miljön tas också bort.",
   "095fd3460c161958": "Den finns inte längre på ditt T3 Connect-konto.",
   "fba00de8e861f8c1": "T3 Connect-inställningar",
   "9bcc27e193d36027": ["Ta bort ", { "i": 1, "v": "v" }, " från den här enheten?"],

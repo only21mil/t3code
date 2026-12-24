@@ -29,12 +29,16 @@ import {
   connectRelayEnvironment,
   relayEnvironmentDiscovery,
 } from "../../state/cloud.ts";
+import { draftAttachmentKeysAtom } from "../../state/composerAttachments.ts";
+import { composerDraftsAtom, isEmptyComposerDraft } from "../../state/composerDrafts.ts";
 import {
   environmentCatalog,
   environmentPresentations,
   updateBearerConnection,
 } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { reviewCommentThreadKeysAtom } from "../../state/reviewComments.ts";
+import { threadOutboxAtom } from "../../state/threadOutbox.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -97,6 +101,19 @@ const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration,
   unknown: msg`This doesn't change your ${{ connect: "T3 Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }}.`,
 };
 
+/** apps/mobile's unsentMessagesLine: "" unless removal also deletes text the user wrote. */
+function unsentMessagesLine(environmentId: EnvironmentId): string {
+  const owned = (key: string) => key.startsWith(`${environmentId}:`);
+  return Object.entries(appAtomRegistry.get(composerDraftsAtom)).some(
+    ([key, draft]) => owned(key) && !isEmptyComposerDraft(draft),
+  ) ||
+    appAtomRegistry.get(draftAttachmentKeysAtom).some(owned) ||
+    appAtomRegistry.get(reviewCommentThreadKeysAtom).some(owned) ||
+    appAtomRegistry.get(threadOutboxAtom).some((chat) => chat.environmentId === environmentId)
+    ? `\n\n${mNow(msg("Unsent messages for it are also deleted."))}`
+    : "";
+}
+
 /** apps/mobile's onRemoveEnvironmentPress: confirms, and resolves whether it removed. */
 export async function removeEnvironment(environmentId: EnvironmentId): Promise<boolean> {
   const presentation = appAtomRegistry.get(
@@ -115,7 +132,7 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
     removeIndex = withAccount ? 2 : 1;
     choice = await showAlert(
       mNow(msg("Remove from this device?")),
-      `${mNow(msg`Forget ${{ name }} and its cached threads on this device.`)}\n\n${mNow(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+      `${mNow(msg`Forget ${{ name }} and its cached threads on this device.`)}${unsentMessagesLine(environmentId)}\n\n${mNow(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
       [
         { title: mNow(msg("Cancel")), style: "cancel" },
         ...(withAccount ? [{ title: mNow(msg`Open ${{ account: "T3 Account" }}`) }] : []),
@@ -131,7 +148,7 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
       mNow(msg("Remove from this device?")),
       mNow(
         msg`Forget ${{ name }} and its cached threads on this device. Switch it off instead to keep it saved.`,
-      ),
+      ) + unsentMessagesLine(environmentId),
       [
         { title: mNow(msg("Cancel")), style: "cancel" },
         { title: mNow(msg("Remove")), style: "destructive" },

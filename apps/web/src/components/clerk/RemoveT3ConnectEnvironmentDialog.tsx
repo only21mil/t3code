@@ -3,6 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
+import { environmentHasUnsentDraft } from "../../composerDraftStore";
 import { useRelayEnvironmentDiscovery } from "../../state/environments";
 import {
   AlertDialog,
@@ -33,12 +34,15 @@ export function RemoveT3ConnectEnvironmentDialog({
   const registration = environmentId
     ? Discovery.relayEnvironmentRegistration(discovery, environmentId)
     : "unknown";
-  const [shown, setShown] = useState({ label: environmentLabel, registration });
+  const unsent = environmentId !== null && environmentHasUnsentDraft(environmentId);
+  const [shown, setShown] = useState({ label: environmentLabel, registration, unsent });
   if (
     environmentLabel !== null &&
-    (environmentLabel !== shown.label || registration !== shown.registration)
+    (environmentLabel !== shown.label ||
+      registration !== shown.registration ||
+      unsent !== shown.unsent)
   ) {
-    setShown({ label: environmentLabel, registration });
+    setShown({ label: environmentLabel, registration, unsent });
   }
   const openAccountPage = accountPage.open;
   const accountPageLink = openAccountPage ? (
@@ -72,6 +76,9 @@ export function RemoveT3ConnectEnvironmentDialog({
             <AlertDialogDescription>
               <T>This forgets its pairing, credentials, and cached threads here.</T>
             </AlertDialogDescription>
+            {shown.unsent ? (
+              <AlertDialogDescription>{gt`Unsent messages for it are also deleted.`}</AlertDialogDescription>
+            ) : null}
             <AlertDialogDescription>
               {shown.registration === "registered" ? (
                 <T>

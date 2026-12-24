@@ -1376,6 +1376,7 @@
   "f340e3b7ed882d90": ["It stays on your ", ["connect"], " account and keeps its host space. Deregister it under ", ["account"], " → ", ["connect"], " to free it."],
   "69d9229628160937": ["It's no longer on your ", ["connect"], " account."],
   "bc2ca92986f086c5": ["This doesn't change your ", ["connect"], " account. To deregister it there, use ", ["account"], " → ", ["connect"], "."],
+  "6aa34afc65027ebb": "Unsent messages for it are also deleted.",
   "819a868b666b7c22": "Remove from this device?",
   "76f6f402837b10f8": ["Forget ", ["name"], " and its cached threads on this device."],
   "c90db88f9421b5ae": ["Open ", ["account"]],

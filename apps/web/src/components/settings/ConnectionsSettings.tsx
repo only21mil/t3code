@@ -116,6 +116,7 @@ import {
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { environmentHasUnsentDraft } from "../../composerDraftStore";
 import { RemoveT3ConnectEnvironmentDialog } from "../clerk/RemoveT3ConnectEnvironmentDialog";
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
@@ -766,9 +767,12 @@ function ConnectionsSettingsContent({
       setPendingT3ConnectRemoval(environment);
       return;
     }
+    const question = gt`Remove ${{ environment: environment.label }} from this device?
+This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`;
     const confirmed = await requestConfirmDialog(
-      gt`Remove ${{ environment: environment.label }} from this device?
-This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`,
+      environmentHasUnsentDraft(environment.environmentId)
+        ? `${question}\n${gt`Unsent messages for it are also deleted.`}`
+        : question,
       { variant: "destructive" },
     );
     if (confirmed === true) await removeSavedBackend(environment);

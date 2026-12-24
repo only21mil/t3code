@@ -1376,6 +1376,7 @@
   "f340e3b7ed882d90": ["Il reste sur votre compte ", ["connect"], " et conserve son emplacement d’hôte. Désinscrivez-le dans ", ["account"], " → ", ["connect"], " pour le libérer."],
   "69d9229628160937": ["Il n’est plus sur votre compte ", ["connect"], "."],
   "bc2ca92986f086c5": ["Cela ne modifie pas votre compte ", ["connect"], ". Pour l’y désinscrire, utilisez ", ["account"], " → ", ["connect"], "."],
+  "6aa34afc65027ebb": "Les messages non envoyés de cet environnement sont aussi supprimés.",
   "819a868b666b7c22": "Retirer de cet appareil ?",
   "76f6f402837b10f8": ["Oublier ", ["name"], " et ses fils en cache sur cet appareil."],
   "c90db88f9421b5ae": ["Ouvrir ", ["account"]],

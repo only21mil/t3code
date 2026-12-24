@@ -25,6 +25,12 @@ import {
   createSavedEnvironmentLabelsAtom,
 } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
+import { threadOutboxManager } from "./thread-outbox";
+import {
+  composerDraftsAtom,
+  removeComposerDraftsForEnvironment,
+  unsentComposerDraftKeysAtom,
+} from "./use-composer-drafts";
 import { relayEnvironmentDiscovery } from "./relay";
 import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
 import { openAccount as openAccountSheet } from "../features/layout/account-presentation";
@@ -34,6 +40,17 @@ const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration,
   unregistered: msg`It's no longer on your ${{ connect: "T3 Connect" }} account.`,
   unknown: msg`This doesn't change your ${{ connect: "T3 Connect" }} account. To deregister it there, use ${{ account: "T3 Account" }} → ${{ connect: "T3 Connect" }}.`,
 };
+
+/** What removing the environment also deletes, on its own line; "" without unsent messages. */
+function unsentMessagesLine(environmentId: EnvironmentId, m: M): string {
+  const drafts = appAtomRegistry.get(composerDraftsAtom);
+  const kept = removeComposerDraftsForEnvironment(drafts, environmentId);
+  const queues = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  return appAtomRegistry.get(unsentComposerDraftKeysAtom).some((key) => !(key in kept)) ||
+    Object.values(queues).some((queue) => queue[0]?.environmentId === environmentId)
+    ? `\n\n${m(msg("Unsent messages for it are also deleted."))}`
+    : "";
+}
 
 const connectionPairingUrlAtom = Atom.make("").pipe(
   Atom.keepAlive,
@@ -222,7 +239,7 @@ export function useRemoteConnections() {
         m(msg("Remove from this device?")),
         `${m(
           msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
-        )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+        )}${unsentMessagesLine(environmentId, m)}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
         registration === "unregistered" || !hasCloudPublicConfig()
           ? [cancel, remove]
           : [cancel, openAccount, remove],
@@ -233,7 +250,7 @@ export function useRemoteConnections() {
       m(msg("Remove from this device?")),
       m(
         msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
-      ),
+      ) + unsentMessagesLine(environmentId, m),
       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );
   };
