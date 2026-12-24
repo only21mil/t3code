@@ -78,6 +78,7 @@ describe("splitMarkdownBlocks", () => {
     "- item\n\n  ```html\n  <p>\n<details>\n\nbody\n\n</details>",
     "★ Insight ───\n```html\n<details>\n\nbody\n```\n───\n\nafter",
     "## Review\n\nIntro\n\n- one\n- two\n-  \n\n- three\n-\n---",
+    "Note[^1] and `/[^a-z]/`\n\nMore[^1]\n\n> - [^1]: Text\n\nAfter[^1]",
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);

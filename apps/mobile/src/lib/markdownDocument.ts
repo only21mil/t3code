@@ -1,4 +1,4 @@
-import type { Root, RootContent } from "mdast";
+import type { FootnoteDefinition, Root, RootContent } from "mdast";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
@@ -779,9 +779,51 @@ function markdownWithImageParagraphs(markdown: string): string {
   );
 }
 
+const FOOTNOTE_DEFINITION = /^[ \t>]*\[\^[^\]\s]+\]:/m;
+
+/** md4c has no footnotes, so references become raised numbers and the notes a list at the end. */
+function markdownWithFootnotes(markdown: string): string {
+  if (!FOOTNOTE_DEFINITION.test(markdown)) return markdown;
+  const [bom, source] = splitLeadingBom(markdown);
+  const definitions = new Map<string, FootnoteDefinition>();
+  const numbers = new Map<string, number>();
+  const numbered = (parent: Root | FootnoteDefinition, from: number, to: number): string => {
+    const edits: MarkdownEdit[] = [];
+    const visit = (node: MarkdownNode) => {
+      if (node.type === "footnoteDefinition" || node.type === "footnoteReference") {
+        let content = "";
+        if (node.type === "footnoteReference") {
+          const number = numbers.get(node.identifier) ?? numbers.size + 1;
+          numbers.set(node.identifier, number);
+          content = String(number).replace(/\d/g, (digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(digit)]!);
+        } else if (!definitions.has(node.identifier)) definitions.set(node.identifier, node);
+        const { start, end } = node.position!;
+        edits.push({ start: start.offset! - from, end: end.offset! - from, content });
+      } else if ("children" in node) node.children.forEach(visit);
+    };
+    parent.children.forEach(visit);
+    return applyMarkdownEdits(source.slice(from, to), edits);
+  };
+  const text = numbered(parse(markdown), 0, source.length).trimEnd();
+  const notes: string[] = [];
+  // A note can add the notes it refers to while this runs; each is listed once.
+  for (const [identifier, number] of numbers) {
+    const definition = definitions.get(identifier);
+    if (!definition) continue;
+    const { start, end } = definition.position!;
+    const label = /^\[\^[^\]]+\]:[ \t]*/.exec(source.slice(start.offset))![0];
+    const lineStart = source.lastIndexOf("\n", start.offset! - 1) + 1;
+    const quote = source.slice(lineStart, start.offset).trimEnd();
+    const note = numbered(definition, start.offset! + label.length, end.offset!);
+    notes.push(`${number}. ${note.replaceAll(`\n${quote}`, "\n")}`);
+  }
+  // The rule keeps a list at the end of the text from taking the notes as its own items.
+  return bom + (notes.length > 0 ? `${text}\n\n---\n\n${notes.join("\n")}` : text);
+}
+
 // HTML wrappers can expose Markdown that wasn't in the first AST, so normalize them first.
 function normalizedMarkdown(markdown: string): string {
-  return markdownWithWindowsPathDestinations(markdownWithHtml(markdown));
+  return markdownWithFootnotes(markdownWithWindowsPathDestinations(markdownWithHtml(markdown)));
 }
 
 export function markdownForNativeParsing(markdown: string): string {

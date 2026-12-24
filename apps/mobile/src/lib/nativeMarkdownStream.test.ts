@@ -59,6 +59,8 @@ const replies = {
     "And /tmp/b.ts too.",
   ].join("\n\n"),
   "CRLF line endings": "One `src/a.ts`\r\n\r\ntwo https://example.com\r\n",
+  "footnotes that arrive after their reference":
+    "The API is stable[^1].\n\nMore.\n\n[^1]: See the changelog.\n\nAfter.",
 };
 
 const cases = Object.entries(replies).flatMap(([name, reply]) =>
@@ -91,7 +93,7 @@ describe("nativeMarkdown", () => {
         return href;
       },
     };
-    const reply = "![shot](/tmp/shot.png)\n\nThe next paragraph is still being written";
+    const reply = "![shot](/tmp/shot.png) `/[^a-z]/`\n\nThe next paragraph is still being written";
     for (let end = reply.indexOf("The") + 1; end <= reply.length; end += 1) {
       nativeMarkdown(reply.slice(0, end), options);
     }

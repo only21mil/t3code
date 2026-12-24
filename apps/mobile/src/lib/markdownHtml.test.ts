@@ -140,6 +140,40 @@ describe("HTML in native Markdown", () => {
   });
 });
 
+describe("footnotes in native Markdown", () => {
+  it.each([
+    [
+      "numbers by first use and drops unused notes",
+      "A[^b] b[^a] c[^b] d[^missing]\n\n[^a]: One\n[^b]: Two\n\n    More\n[^unused]: Never",
+      "A¹ b² c¹ d[^missing]\n\n---\n\n1. Two\n\n    More\n2. One",
+    ],
+    [
+      "takes a note out of its quote",
+      "> Quoted[^q]\n>\n> [^q]: Note\n>     goes on\n\n`[^q]`",
+      "> Quoted¹\n>\n> \n\n`[^q]`\n\n---\n\n1. Note\n     goes on",
+    ],
+    [
+      "numbers notes that refer to each other",
+      "Text[^a]\n\n[^a]: See[^b]\n[^b]: See[^a]",
+      "Text¹\n\n---\n\n1. See²\n2. See¹",
+    ],
+    ["leaves text without a definition alone", "`/[^a-z]/` and [^1]", "`/[^a-z]/` and [^1]"],
+  ])("%s", (_, markdown, expected) => {
+    expect(markdownForNativeParsing(markdown)).toBe(expected);
+  });
+
+  it.each([
+    ["1. a\n2. b\n3. c[^n]", "OrderedList"],
+    ["- a\n- b[^n]", "UnorderedList"],
+    ["> a[^n]", "Blockquote"],
+    ["| A | B |\n| - | - |\n| a[^n] | b |", "Table"],
+  ])("starts a new list for the notes after %j", async (text, last) => {
+    const { children } = await parseMarkdown(markdownForNativeParsing(`${text}\n\n[^n]: Note`));
+    expect(children?.map(({ type }) => type)).toEqual([last, "ThematicBreak", "OrderedList"]);
+    expect(children?.at(-1)?.children).toHaveLength(1);
+  });
+});
+
 describe("file embeds in native thread and file Markdown", () => {
   const input = {
     environmentId: EnvironmentId.make("environment-1"),
