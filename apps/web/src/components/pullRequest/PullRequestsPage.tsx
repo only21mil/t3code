@@ -100,7 +100,7 @@ import {
   type PullRequestsSearch,
 } from "./usePullRequestListView";
 import { pullRequestGroups, pullRequestListEntryId } from "./pullRequestListGroups.logic";
-import { PullRequestListEmptyState } from "./PullRequestListEmptyState";
+import { PullRequestListEmptyState, PullRequestListErrorText } from "./PullRequestListEmptyState";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
@@ -1369,6 +1369,11 @@ export function PullRequestsPage() {
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody = (
     <>
+      {answered !== null && answered.errors.length > 0 && shownCount > 0 ? (
+        <p className="px-3 text-xs text-destructive">
+          <PullRequestListErrorText errors={answered.errors} />
+        </p>
+      ) : null}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : !pullRequestsSupported ? (
@@ -1401,7 +1406,7 @@ export function PullRequestsPage() {
             search.host !== undefined
           }
           searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          searchErrors={answered?.errors ?? []}
+          errors={answered?.errors ?? []}
           canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
           loadingMore={loadingMore}
           onClearQuery={() => updateListScope({ q: undefined })}

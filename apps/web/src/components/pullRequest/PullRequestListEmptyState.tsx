@@ -51,11 +51,31 @@ function BranchMark({ joined }: { joined: boolean }) {
   );
 }
 
+/** The first project that could not be read, with its reason, and how many more there are. */
+export function PullRequestListErrorText({
+  errors,
+}: {
+  errors: ReadonlyArray<{ readonly message: string }>;
+}) {
+  const gt = useGT();
+  const [first] = errors;
+  if (first === undefined) return null;
+  const otherErrorCount = errors.length - 1;
+  if (otherErrorCount === 0) return first.message;
+  return gt`${{ error: first.message }} ${plural(
+    { count: otherErrorCount },
+    {
+      one: part`${{ count: otherErrorCount }} more project could not be searched.`,
+      other: part`${{ count: otherErrorCount }} more projects could not be searched.`,
+    },
+  )}`;
+}
+
 export function PullRequestListEmptyState({
   query,
   filtered,
   searching,
-  searchErrors,
+  errors,
   hasProjects,
   canLoadMore,
   loadingMore,
@@ -67,7 +87,7 @@ export function PullRequestListEmptyState({
   query: string;
   filtered: boolean;
   searching: boolean;
-  searchErrors: ReadonlyArray<{ readonly message: string }>;
+  errors: ReadonlyArray<{ readonly message: string }>;
   hasProjects: boolean;
   canLoadMore: boolean;
   loadingMore: boolean;
@@ -110,14 +130,12 @@ export function PullRequestListEmptyState({
   }
 
   if (query.length > 0) {
-    const searchError = searchErrors[0];
-    const otherErrorCount = searchErrors.length - 1;
     return (
       <Empty>
         <BranchMark joined={false} />
         <EmptyHeader>
           <EmptyTitle>
-            {searchError ? (
+            {errors.length > 0 ? (
               <T>
                 Could not finish searching for “<Var>{shownQuery}</Var>”
               </T>
@@ -128,21 +146,13 @@ export function PullRequestListEmptyState({
             )}
           </EmptyTitle>
           <EmptyDescription>
-            {searchError === undefined ? (
+            {errors.length === 0 ? (
               <T>
                 The hosts were searched for it. Try fewer words, or search by number, author or
                 branch.
               </T>
-            ) : otherErrorCount === 0 ? (
-              searchError.message
             ) : (
-              gt`${{ error: searchError.message }} ${plural(
-                { count: otherErrorCount },
-                {
-                  one: part`${{ count: otherErrorCount }} more project could not be searched.`,
-                  other: part`${{ count: otherErrorCount }} more projects could not be searched.`,
-                },
-              )}`
+              <PullRequestListErrorText errors={errors} />
             )}
           </EmptyDescription>
         </EmptyHeader>
@@ -164,11 +174,21 @@ export function PullRequestListEmptyState({
     <Empty>
       <BranchMark joined={false} />
       <EmptyHeader>
-        <EmptyTitle>{filtered ? gt`Nothing under these filters` : gt`No pull requests`}</EmptyTitle>
+        <EmptyTitle>
+          {errors.length > 0
+            ? gt`Could not load pull requests`
+            : filtered
+              ? gt`Nothing under these filters`
+              : gt`No pull requests`}
+        </EmptyTitle>
         <EmptyDescription>
-          {filtered
-            ? gt`Widen the state, involvement or project filter to see more.`
-            : gt`Pull requests from every project in this workspace appear here.`}
+          {errors.length > 0 ? (
+            <PullRequestListErrorText errors={errors} />
+          ) : filtered ? (
+            gt`Widen the state, involvement or project filter to see more.`
+          ) : (
+            gt`Pull requests from every project in this workspace appear here.`
+          )}
         </EmptyDescription>
       </EmptyHeader>
       <div className="flex flex-wrap justify-center gap-2">

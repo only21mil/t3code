@@ -6,6 +6,7 @@ import {
   type HeldIssuePage,
   holdIssuePages,
   issueFilterScopes,
+  issueListIncomplete,
   issueOrder,
   issueProjectChoiceKey,
   issueProjectChoices,
@@ -231,11 +232,14 @@ function issueListModel(input: {
         detail: error,
       }
     : scopedReachable.length > 0
-      ? {
-          icon: "git.issue",
-          title: query ? m(msg("No results")) : m(msg("No matching issues")),
-          detail: m(msg("Issues from your environments' projects appear here.")),
-        }
+      ? // The notices already say which projects could not be read.
+        issueListIncomplete(groups)
+        ? null
+        : {
+            icon: "git.issue",
+            title: query ? m(msg("No results")) : m(msg("No matching issues")),
+            detail: m(msg("Issues from your environments' projects appear here.")),
+          }
       : scopedCapable.length > 0
         ? {
             icon: "wifi.slash",
@@ -634,7 +638,9 @@ export function IssuesScreen() {
           }))
         : model.loadingFirst
           ? FORGE_LIST_SKELETON_ROWS
-          : [{ type: "message" as const, key: "message", data: model.emptyMessage }]),
+          : model.emptyMessage === null
+            ? []
+            : [{ type: "message" as const, key: "message", data: model.emptyMessage }]),
       ...(model.continuable && model.entries.length > 0
         ? [
             {
