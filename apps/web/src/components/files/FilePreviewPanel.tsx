@@ -81,6 +81,7 @@ import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
 import { useRemoteOpenState } from "~/remoteOpen";
+import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -209,7 +210,8 @@ interface FilePreviewPanelProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
-  openInShortcutEnabled: boolean;
+  /** The panel is on screen: a hidden one stays mounted, but reads nothing and takes no shortcut. */
+  visible: boolean;
   revealLine: number | null;
   revealRequestId: number;
   onSettleReveal?: ((relativePath: string, revealRequestId: number) => void) | undefined;
@@ -1587,7 +1589,7 @@ function FilePreviewPanelContent({
   composerDraftTarget,
   keybindings,
   availableEditors,
-  openInShortcutEnabled,
+  visible,
   revealLine,
   revealRequestId,
   onSettleReveal,
@@ -1596,8 +1598,16 @@ function FilePreviewPanelContent({
   folderTrail,
   onPendingChange,
   selectedFilePending,
-  workspaceMutationId,
+  workspaceMutationId: latestMutationId,
 }: FilePreviewPanelProps) {
+  // Edits made in another app bump no mutation id. Coming back to the window counts as one, so the
+  // tree and the open file re-read as they do after an agent's edit.
+  const [returns, setReturns] = useState(0);
+  const workspaceMutationId = withRefreshRevision(latestMutationId, returns);
+  useLiveRefresh(() => setReturns((count) => count + 1), {
+    enabled: visible && attachment === undefined,
+    intervalMs: null,
+  });
   const handlePendingChange = useStableCallback((path: string, pending: boolean) => {
     if (pending) useRightPanelStore.getState().keepFile(threadRef, path);
     onPendingChange(path, pending);
@@ -1605,6 +1615,8 @@ function FilePreviewPanelContent({
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
+  // A draft's document reloads on every new id, changed or not, so a return must not mint one.
+  const documentMutationId = draft ? latestMutationId : workspaceMutationId;
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
     addReviewComment(
@@ -1892,6 +1904,9 @@ function FilePreviewPanelContent({
       : null;
   const positionKey = useContext(PreviewPositionKey);
   const fileLineReveal = useFileLineReveal(relativePath, positionKey, revealLine, revealRequestId);
+  // Kept out of the JSX so a re-read that changes nothing hands the editor the same callback: a new
+  // one makes it draw every row again.
+  const onEditorPostRender = fileLineReveal("virtualizer");
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
     canReadFiles &&
@@ -2031,7 +2046,7 @@ function FilePreviewPanelContent({
                 "editor.openFavorite",
               )}
               availableEditors={availableEditors}
-              enableShortcut={openInShortcutEnabled}
+              enableShortcut={visible}
               openInCwd={absolutePath}
               openInCwdIsFile={file.isFile}
               compact
@@ -2201,7 +2216,7 @@ function FilePreviewPanelContent({
               <KeptWorkspaceDocument
                 key={path}
                 shown={shown}
-                workspaceMutationId={workspaceMutationId}
+                workspaceMutationId={documentMutationId}
                 refreshRevision={fileRefreshRevision}
               >
                 {(revision) => (
@@ -2330,7 +2345,7 @@ function FilePreviewPanelContent({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={documentMutationId}
               refreshRevision={fileRefreshRevision}
               actionsTarget={showsHeader ? documentActionsSlot : undefined}
             />
@@ -2424,7 +2439,7 @@ function FilePreviewPanelContent({
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}
-                  onPostRender={fileLineReveal("virtualizer")}
+                  onPostRender={onEditorPostRender}
                   onPendingChange={handlePendingChange}
                   onEditorChange={handleEditorChangeStable}
                 />
