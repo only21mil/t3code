@@ -1178,7 +1178,7 @@ export function CloudVoiceScreen() {
     }
     if (commit) await commitGrant(commit);
     reloadKeys();
-    navigation.goBack();
+    if (navigation.isFocused()) navigation.goBack();
   };
 
   if (!AsyncResult.isSuccess(keysResult) || !keysResult.value || !connection) {

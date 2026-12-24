@@ -467,6 +467,7 @@ function ScheduledTaskEditor(props: {
   const locale = useLocale();
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
+  const { key: routeKey } = useRoute();
   const targets = useAtomValue(settingsTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
   const sessionKey = `${props.initialEnvironmentId}:${props.task?.id ?? props.template?.id ?? "new"}`;
@@ -761,7 +762,8 @@ function ScheduledTaskEditor(props: {
       alertFailure(m(msg("Could not save task")), result);
       return;
     }
-    navigation.goBack();
+    // Not isFocused(): the save can finish while another tab is shown.
+    if (navigation.getState().routes.at(-1)?.key === routeKey) navigation.goBack();
   };
 
   const scheduleOptions = [
