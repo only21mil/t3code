@@ -592,6 +592,7 @@ export function PullRequestDetailPanel({
     void loadCodeTab();
     selectTab("code");
   };
+  const [movingCommentId, setMovingCommentId] = useState<string | null>(null);
   // Cached activity can predate a linked comment, so a miss waits for one host read. `after` is
   // when that read's invalidation finished; null while it runs.
   const revealHostRead = useRef<{ readonly url: string; readonly after: number | null } | null>(
@@ -2542,6 +2543,9 @@ export function PullRequestDetailPanel({
                     threadRef={threadRef}
                     reference={reference}
                     detail={detail}
+                    headSha={shownHeadSha}
+                    movingCommentId={movingCommentId}
+                    onMoveEnd={() => setMovingCommentId(null)}
                     selectedCommitOid={selectedCodeCommitOid}
                     onSelectedCommitChange={selectCodeCommit}
                     pendingFinding={handoff}
@@ -2580,6 +2584,10 @@ export function PullRequestDetailPanel({
             onCommentAction={performCommentAction}
             onCommented={refreshDetail}
             onReviewSubmitted={refreshDetail}
+            onChooseLine={(comment) => {
+              setMovingCommentId(comment.id);
+              openFileInCode(comment.path);
+            }}
             openReviewRequest={openReviewRequest}
           />
         </div>

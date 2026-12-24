@@ -7410,6 +7410,7 @@
   "c6f9bb1c747cc0f0": "Zeilen umbrechen",
   "cc988b75573bfe24": "Untereinander",
   "1ca9279177fc7377": "Nebeneinander",
+  "ea4c5dfc0f3a3e2a": "Der Branch hat sich geändert, seit du einen Kommentar geschrieben hast. Wähle vor dem Absenden die aktuelle Zeile.",
   "17767b6a57f72117": ["Zeile ", { "i": 1, "v": "v" }],
   "4f6e53e33e923a3f": "Vollständigen Kommentar anzeigen",
   "909ecbe2bc11a886": "Der Kommentar konnte nicht veröffentlicht werden",

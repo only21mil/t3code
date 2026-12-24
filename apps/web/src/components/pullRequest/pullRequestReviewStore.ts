@@ -7,7 +7,11 @@ import { subscribeLocalStorageKey } from "../../hooks/useLocalStorage";
 import { resolveStorage } from "../../lib/storage";
 import { randomUUID } from "../../lib/utils";
 
-export type PendingReviewComment = PullRequestReviewCommentDraft & { readonly id: string };
+export type PendingReviewComment = PullRequestReviewCommentDraft & {
+  readonly id: string;
+  /** The commit its line was chosen on. Comments saved by older versions have none. */
+  readonly headSha?: string | undefined;
+};
 
 // Content-derived ids can collide across comments, and a counter restarts below persisted ids.
 export function nextPendingReviewCommentId(): string {
@@ -27,6 +31,7 @@ interface PullRequestReviewStoreState {
   readonly drafts: Readonly<Record<string, ReadonlyArray<PendingReviewComment>>>;
   readonly commentBodies: Readonly<Record<string, string>>;
   readonly summaries: Readonly<Record<string, string>>;
+  /** A comment whose id is already waiting takes that one's place. */
   readonly addComment: (key: string, comment: PendingReviewComment) => void;
   readonly removeComment: (key: string, commentId: string) => void;
   readonly removeComments: (key: string, commentIds: ReadonlyArray<string>) => void;
@@ -170,7 +175,13 @@ export const usePullRequestReviewStore = create<PullRequestReviewStoreState>()(
       summaries: {},
       addComment: (key, comment) =>
         set((state) => ({
-          drafts: { ...state.drafts, [key]: [...(state.drafts[key] ?? EMPTY), comment] },
+          drafts: {
+            ...state.drafts,
+            [key]: [
+              ...(state.drafts[key] ?? EMPTY).filter((entry) => entry.id !== comment.id),
+              comment,
+            ],
+          },
         })),
       removeComment: (key, commentId) =>
         set((state) => {

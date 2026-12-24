@@ -6710,6 +6710,7 @@
   "c6f9bb1c747cc0f0": "Wrap lines",
   "cc988b75573bfe24": "Stacked",
   "1ca9279177fc7377": "Split",
+  "ea4c5dfc0f3a3e2a": "The branch changed since you wrote a comment. Choose its current line before submitting.",
   "17767b6a57f72117": ["Line ", { "i": 1, "v": "v" }],
   "4f6e53e33e923a3f": "Show full comment",
   "909ecbe2bc11a886": "Could not post the comment",

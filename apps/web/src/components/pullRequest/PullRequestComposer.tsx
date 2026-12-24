@@ -15,6 +15,7 @@ import {
   pullRequestReviewKey,
   usePendingReviewComments,
   usePullRequestReviewStore,
+  type PendingReviewComment,
 } from "./pullRequestReviewStore";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 
@@ -29,6 +30,7 @@ export function PullRequestComposer({
   onCommentAction,
   onCommented,
   onReviewSubmitted,
+  onChooseLine,
   openReviewRequest,
 }: {
   environmentId: EnvironmentId;
@@ -43,6 +45,8 @@ export function PullRequestComposer({
   ) => Promise<{ readonly commentPosted: boolean }>;
   onCommented: () => void;
   onReviewSubmitted: () => void;
+  /** Opens the code so the reader can choose a new line for a waiting comment. */
+  onChooseLine: (comment: PendingReviewComment) => void;
   openReviewRequest?: number | undefined;
 }) {
   const gt = useGT();
@@ -239,6 +243,10 @@ export function PullRequestComposer({
               }}
               // A refusal usually means new commits, so show what the host has now.
               onRefused={onReviewSubmitted}
+              onChooseLine={(comment) => {
+                setOpen(false);
+                onChooseLine(comment);
+              }}
             />
           </div>
         ) : null}

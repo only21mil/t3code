@@ -183,6 +183,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
 });
 import { render } from "../../../test/render";
 import PullRequestCodeTab from "./PullRequestCodeTab";
+import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),
@@ -456,8 +457,12 @@ it("keeps an unfinished inline comment when a background refresh changes another
     },
     viewerPermissions: { ...detail.viewerPermissions, comment: true },
   };
-  const reviewTab = (backgroundRefreshToken: number) => (
+  const reviewTab = (
+    backgroundRefreshToken: number,
+    move?: { readonly headSha: string; readonly movingCommentId: string },
+  ) => (
     <PullRequestCodeTab
+      {...move}
       scrollerRef={() => {}}
       environmentId={environmentId}
       reference={reviewable}
@@ -473,8 +478,11 @@ it("keeps an unfinished inline comment when a background refresh changes another
   await using screen = await render(reviewTab(0), { container });
   const header = screen.getByText("early-0.ts", { exact: true }).first();
   await expect.element(header).toBeVisible();
-  const root = header.element().getRootNode() as ShadowRoot;
-  await userEvent.click(root.querySelector<HTMLElement>('[data-column-number="1"]')!);
+  const clickLine = (line: number) => {
+    const root = header.element().getRootNode() as ShadowRoot;
+    return userEvent.click(root.querySelector(`[data-column-number="${line}"]`)!);
+  };
+  await clickLine(1);
   const input = () => screen.getByRole("textbox", { name: "Comment on lines early-0.ts:1" });
   await input().fill("Unsent review note");
 
@@ -483,6 +491,36 @@ it("keeps an unfinished inline comment when a background refresh changes another
 
   await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
   await expect.element(input()).toHaveValue("Unsent review note");
+
+  // A waiting comment from an older commit is not drawn on this one. It moves with its text.
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  const reviewKey = pullRequestReviewKey(reviewable);
+  const waiting = (id: string, headSha?: string) => ({
+    id,
+    headSha,
+    path: "early-0.ts",
+    position: { kind: "added" as const, newLine: 1 },
+    body: `Note ${id}`,
+  });
+  usePullRequestReviewStore.setState({
+    drafts: { [reviewKey]: [waiting("moved"), waiting("other", "old"), waiting("current", "new")] },
+  });
+  await screen.rerender(reviewTab(1, { headSha: "new", movingCommentId: "moved" }));
+  await expect.element(screen.getByText("Note current")).toBeVisible();
+  await expect.element(screen.getByText("Note other")).not.toBeInTheDocument();
+  await expect.element(screen.getByText(/^The branch changed since/)).toBeVisible();
+  await clickLine(2);
+  await expect
+    .element(screen.getByRole("textbox", { name: "Comment on lines early-0.ts:2" }))
+    .toHaveValue("Note moved");
+  expect(usePullRequestReviewStore.getState().drafts[reviewKey]).toHaveLength(3);
+  await screen.getByRole("button", { name: "Add to review" }).click();
+  expect(usePullRequestReviewStore.getState().drafts[reviewKey]).toEqual([
+    waiting("other", "old"),
+    waiting("current", "new"),
+    { ...waiting("moved", "new"), position: expect.objectContaining({ newLine: 2 }) },
+  ]);
+  await expect.element(screen.getByText(/^The branch changed since/)).not.toBeInTheDocument();
 });
 
 // An agent's push re-keys every file, which remounts the conversations drawn on their lines.

@@ -7218,6 +7218,7 @@
   "c6f9bb1c747cc0f0": "Ajustar líneas",
   "cc988b75573bfe24": "Apilado",
   "1ca9279177fc7377": "Dividido",
+  "ea4c5dfc0f3a3e2a": "La rama cambió desde que escribiste un comentario. Elige su línea actual antes de enviar.",
   "17767b6a57f72117": ["Línea ", { "i": 1, "v": "v" }],
   "4f6e53e33e923a3f": "Mostrar el comentario completo",
   "909ecbe2bc11a886": "No se pudo publicar el comentario",

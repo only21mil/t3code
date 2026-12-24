@@ -16,6 +16,14 @@ export type ReviewDraft = {
 };
 export const EMPTY_REVIEW_DRAFT: ReviewDraft = { summary: "", comment: "", comments: [] };
 
+/** A comment's line belongs to one commit. One saved without a commit has to be placed again. */
+export function isReviewCommentOutdated(
+  comment: { readonly headSha?: string | undefined },
+  headSha: string | undefined,
+) {
+  return headSha !== undefined && comment.headSha !== headSha;
+}
+
 export function reviewDraftReplacement(draft: ReviewDraft, headSha: string | null, id?: string) {
   if (!id || headSha === null) return {};
   return draft.comments.some((comment) => comment.id === id && comment.headSha !== headSha)

@@ -82,6 +82,7 @@ import {
   canEditPullRequestComment,
   canResolvePullRequestThread,
 } from "@t3tools/client-runtime/pull-request-editing";
+import { isReviewCommentOutdated } from "@t3tools/client-runtime/pull-request-review-drafts";
 import { fileDiffRows } from "@t3tools/client-runtime/review-guide-tour";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
@@ -125,6 +126,7 @@ import { useCodeViewScrollRestore } from "../diffs/useCodeViewScrollRestore";
 import { useHideTestFiles } from "../diffs/useHideTestFiles";
 import { diffFileTreeEntries } from "../diffs/diffFileTree.logic";
 import { StyledDiffCodeView } from "../diffs/StyledDiffCodeView";
+import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -434,6 +436,9 @@ interface DraftAnchor {
   readonly position: PullRequestReviewPosition;
   readonly startPosition?: PullRequestReviewPosition;
   readonly range: SelectedLineRange;
+  readonly headSha: string | undefined;
+  /** The waiting comment this draft moves here. It keeps its old place until then. */
+  readonly moved: PendingReviewComment | undefined;
 }
 
 // The viewer remounts a file's annotations when a refresh re-keys it, so draft text lives outside.
@@ -445,7 +450,7 @@ function PullRequestDraftCommentAnnotation({
 }: Omit<ComponentProps<typeof DiffCommentAnnotation>, "text" | "onTextChange"> & {
   readonly draft: DraftAnchor;
 }) {
-  const [text, setText] = useState(() => draftCommentTexts.get(draft) ?? "");
+  const [text, setText] = useState(() => draftCommentTexts.get(draft) ?? draft.moved?.body ?? "");
   return (
     <DiffCommentAnnotation
       {...props}
@@ -489,6 +494,9 @@ function PullRequestCodeTab({
   threadRef = null,
   reference,
   detail,
+  headSha,
+  movingCommentId = null,
+  onMoveEnd,
   selectedCommitOid,
   onSelectedCommitChange,
   pendingFinding,
@@ -508,6 +516,11 @@ function PullRequestCodeTab({
   threadRef?: ScopedThreadRef | null;
   reference: PullRequestRef;
   detail: PullRequestDetailView;
+  /** The head on screen, which line comments are written on. */
+  headSha?: string | undefined;
+  /** The waiting comment to choose a new line for, until onMoveEnd. */
+  movingCommentId?: string | null;
+  onMoveEnd?: () => void;
   selectedCommitOid: string | null;
   onSelectedCommitChange: (oid: string | null) => void;
   pendingFinding?: string | null;
@@ -760,6 +773,11 @@ function PullRequestCodeTab({
   };
   const canCommentOnLines = review.inlineComment && commit === null;
   const rangeComments = hostReview.rangeComment === true;
+  const movingComment = canCommentOnLines
+    ? pendingComments.find(
+        (comment) => comment.id === movingCommentId && isReviewCommentOutdated(comment, headSha),
+      )
+    : undefined;
   // Agent context is local, so it does not require host comment permission.
   const canSelectLines =
     commit === null && (review.inlineComment || onAddToAgentSelection !== undefined);
@@ -956,7 +974,7 @@ function PullRequestCodeTab({
     }
     if (commit === null) {
       for (const comment of pendingComments) {
-        if (comment.path !== path) continue;
+        if (comment.path !== path || isReviewCommentOutdated(comment, headSha)) continue;
         const anchor = getReviewPositionAnchor(comment.position);
         groupAt(anchor.side, anchor.line).pending.push(comment);
       }
@@ -1224,6 +1242,8 @@ function PullRequestCodeTab({
       oldPath: previousPath === path ? null : previousPath,
       ...anchor,
       range,
+      headSha,
+      moved: movingComment,
     });
   };
 
@@ -1503,7 +1523,8 @@ function PullRequestCodeTab({
                 return;
               }
               addComment(reviewKey, {
-                id: nextPendingReviewCommentId(),
+                id: draft.moved?.id ?? nextPendingReviewCommentId(),
+                headSha: draft.headSha,
                 path: draft.path,
                 ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
                 ...(draft.startPosition === undefined
@@ -1512,6 +1533,7 @@ function PullRequestCodeTab({
                 position: draft.position,
                 body,
               });
+              if (draft.moved) onMoveEnd?.();
               setDraft(null);
               setSelectedLines(null);
             }}
@@ -2094,6 +2116,37 @@ function PullRequestCodeTab({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
+      {movingComment ? (
+        <div className="shrink-0 border-b border-border/60 px-4 py-2">
+          <Alert variant="warning">
+            <TriangleAlertIcon />
+            <AlertDescription>
+              <T>
+                The branch changed since you wrote a comment. Choose its current line before
+                submitting.
+              </T>
+              <p className="line-clamp-2" dir="auto">
+                {movingComment.body}
+              </p>
+            </AlertDescription>
+            <AlertAction>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  onMoveEnd?.();
+                  if (draft?.moved) {
+                    setDraft(null);
+                    setSelectedLines(null);
+                  }
+                }}
+              >
+                <T>Cancel</T>
+              </Button>
+            </AlertAction>
+          </Alert>
+        </div>
+      ) : null}
       {orphanFiles.size > 0 ? (
         <div className="shrink-0 border-b border-border/60">
           <Collapsible open={orphansOpen} onOpenChange={setOrphansOpen}>

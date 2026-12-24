@@ -1,3 +1,4 @@
+import { isReviewCommentOutdated } from "@t3tools/client-runtime/pull-request-review-drafts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type { PullRequestReviewGuideStop } from "@t3tools/contracts/pullRequestReviewGuide";
@@ -64,7 +65,10 @@ export function PullRequestGuideTab({
     title,
   });
   const reviewKey = pullRequestReviewKey(reference);
-  const pending = usePendingReviewComments(reference);
+  const guide = data?.guide ?? null;
+  const pending = usePendingReviewComments(reference).filter(
+    (comment) => !isReviewCommentOutdated(comment, guide?.headSha),
+  );
   const addComment = usePullRequestReviewStore((store) => store.addComment);
   const removeComment = usePullRequestReviewStore((store) => store.removeComment);
   const commenting: ExcerptCommenting | null =
@@ -78,6 +82,7 @@ export function PullRequestGuideTab({
           onComment: ({ path, oldPath, position, startPosition, body }) =>
             addComment(reviewKey, {
               id: nextPendingReviewCommentId(),
+              headSha: guide?.headSha,
               path,
               ...(oldPath === null ? {} : { oldPath }),
               ...(startPosition === undefined ? {} : { startPosition }),
@@ -87,7 +92,6 @@ export function PullRequestGuideTab({
           onRemove: (commentId) => removeComment(reviewKey, commentId),
           onAskAgent: onAskAboutLines,
         };
-  const guide = data?.guide ?? null;
   const tourShown = active && guide !== null;
   const reportTourShown = useEffectEvent(() => onTourShown?.());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the parent once the loaded guide tour is on screen, which data arrival can cause

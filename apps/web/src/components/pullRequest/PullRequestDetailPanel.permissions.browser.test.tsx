@@ -95,6 +95,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useGuideRunStore } from "./guide/guideRunStore";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
+import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),
@@ -261,6 +262,29 @@ it("keeps a merge and a review on the head the reader was shown until they load 
   await vi.waitFor(() =>
     expect(sent("action")).toEqual(["shown-head", "shown-head", "pushed-head"]),
   );
+
+  // Line numbers from the old commit, or from no known one, mean other lines on this one.
+  const reviewKey = pullRequestReviewKey(detail);
+  const position = { kind: "added" as const, newLine: 3 };
+  const waiting = { path: "a.ts", position, body: "Divides by zero" };
+  usePullRequestReviewStore.setState({
+    drafts: {
+      [reviewKey]: [
+        { ...waiting, id: "old", headSha: "shown-head" },
+        { ...waiting, id: "unknown" },
+        { ...waiting, id: "current", headSha: "pushed-head" },
+      ],
+    },
+  });
+  await screen.getByRole("button", { name: /^Review pull request/ }).click();
+  const submit = page.getByRole("button", { name: "Submit review" });
+  const discard = page.getByRole("button", { name: "Discard this comment" });
+  await expect.element(submit).toBeDisabled();
+  await discard.first().click();
+  await expect.element(submit).toBeDisabled();
+  await discard.click();
+  await submit.click();
+  await vi.waitFor(() => expect(sent("verdict")).toEqual(["shown-head", "pushed-head"]));
 });
 
 it("stops a detail-panel checkout handoff when its loading toast is dismissed", async () => {

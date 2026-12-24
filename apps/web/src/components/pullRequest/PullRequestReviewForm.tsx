@@ -1,8 +1,15 @@
 import { useAtomCommand } from "~/state/use-atom-command";
+import { isReviewCommentOutdated } from "@t3tools/client-runtime/pull-request-review-drafts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts/pullRequest";
-import { CheckIcon, MessageSquareIcon, XCircleIcon } from "lucide-react";
-import { getMessages, msg, useGT, useMessages, type Msg } from "gt-react";
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  MessageSquareIcon,
+  Trash2Icon,
+  XCircleIcon,
+} from "lucide-react";
+import { getMessages, msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import {
@@ -22,6 +29,7 @@ import {
   pullRequestReviewKey,
   usePendingReviewComments,
   usePullRequestReviewStore,
+  type PendingReviewComment,
 } from "./pullRequestReviewStore";
 import {
   PullRequestMarkdownTextarea,
@@ -70,6 +78,7 @@ export function PullRequestReviewForm({
   onPendingChange,
   onSubmitted,
   onRefused,
+  onChooseLine,
 }: {
   environmentId: EnvironmentId;
   /** False while the form stays mounted but hidden; dictation is cancelled then. */
@@ -86,13 +95,16 @@ export function PullRequestReviewForm({
   onPendingChange: (pending: boolean) => void;
   onSubmitted: () => void;
   onRefused: () => void;
+  onChooseLine: (comment: PendingReviewComment) => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
   const [requestedVerdict, setRequestedVerdict] = useState<PullRequestReviewVerdict>("comment");
   const comments = usePendingReviewComments(reference);
+  const outdatedComments = comments.filter((comment) => isReviewCommentOutdated(comment, headSha));
   const reviewKey = pullRequestReviewKey(reference);
   const body = usePullRequestReviewStore((store) => store.summaries[reviewKey] ?? "");
+  const removeComment = usePullRequestReviewStore((store) => store.removeComment);
   const removeComments = usePullRequestReviewStore((store) => store.removeComments);
   const setSummary = usePullRequestReviewStore((store) => store.setSummary);
   const speech = useTextFieldSpeech({
@@ -120,7 +132,12 @@ export function PullRequestReviewForm({
 
   const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
     const submittedComments = usePullRequestReviewStore.getState().drafts[reviewKey] ?? [];
-    if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    if (
+      pending ||
+      submittedComments.some((comment) => isReviewCommentOutdated(comment, headSha)) ||
+      !canSubmit(verdict.value, text, submittedComments.length)
+    )
+      return;
     const submittedBody = text;
     onPendingChange(true);
     const result = await submitReview({
@@ -199,6 +216,48 @@ export function PullRequestReviewForm({
           <ApprovalNote />
         </p>
       ) : null}
+      {outdatedComments.length > 0 ? (
+        <div className="mt-2 text-xs">
+          <p role="status" className="text-warning-foreground">
+            <T>
+              The branch changed since you wrote a comment. Choose its current line before
+              submitting.
+            </T>
+          </p>
+          <ul className="mt-1 max-h-40 overflow-y-auto">
+            {outdatedComments.map((comment) => (
+              <li key={comment.id} className="flex items-start gap-1 py-1">
+                <div className="min-w-0 flex-1">
+                  <p dir="ltr" className="truncate font-mono text-muted-foreground">
+                    {comment.path}
+                  </p>
+                  <p className="line-clamp-2" dir="auto">
+                    {comment.body}
+                  </p>
+                </div>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Open ${{ path: comment.path }} in Code`}
+                  disabled={pending}
+                  onClick={() => onChooseLine(comment)}
+                >
+                  <ArrowUpRightIcon />
+                </Button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Discard this comment`}
+                  disabled={pending}
+                  onClick={() => removeComment(reviewKey, comment.id)}
+                >
+                  <Trash2Icon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <TextFieldSpeechControls speech={speech} disabled={pending} />
         {offered.length > 1 ? (
@@ -233,6 +292,7 @@ export function PullRequestReviewForm({
             speech.preparing ||
             pending ||
             selectedVerdict === undefined ||
+            outdatedComments.length > 0 ||
             (!canSubmit(selectedVerdict.value, body, comments.length) && !speech.blocksSubmission)
           }
           onClick={() => {
