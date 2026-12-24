@@ -3088,6 +3088,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     yield* persistWorker.flushKey(toSessionKey(threadId, terminalId));
   });
 
+  const persistHistoryOnShutdown = Effect.fn("terminal.persistHistoryOnShutdown")(function* (
+    threadId: string,
+    terminalId: string,
+    history: BoundedTerminalHistory,
+  ) {
+    const key = toSessionKey(threadId, terminalId);
+    yield* persistWorker.enqueue(key, { history, immediate: true });
+    yield* persistWorker.drainKey(key).pipe(Effect.timeoutOption("1 second"), Effect.asVoid);
+  });
+
   const readHistoryTail = Effect.fn("terminal.readHistoryTail")(function* (filePath: string) {
     const file = yield* fileSystem.open(filePath, { flag: "r" });
     const info = yield* file.stat;
@@ -4055,9 +4065,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session: TerminalSessionState,
       ) {
         cleanupProcessHandles(session);
-        if (!session.process) return;
-        yield* clearKillFiber(session.process);
-        yield* runKillEscalation(session.process, session.threadId, session.terminalId);
+        if (session.process && session.pid !== null && session.status === "running") {
+          yield* drainProcessEvents(session, session.pid);
+        }
+        if (session.process) {
+          yield* clearKillFiber(session.process);
+          yield* runKillEscalation(session.process, session.threadId, session.terminalId);
+        }
+        finishOutput(session.history);
+        yield* persistHistoryOnShutdown(session.threadId, session.terminalId, session.history);
       });
 
       // Closing workerScope next would interrupt escalations of already stopped terminals.

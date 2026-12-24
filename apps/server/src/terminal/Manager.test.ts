@@ -2538,6 +2538,46 @@ it.layer(
       }),
   );
 
+  it.effect("persists terminal output for every terminal when the manager shuts down", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const fs = yield* FileSystem.FileSystem;
+      const writes: string[] = [];
+      const { manager, ptyAdapter } = yield* createManager(5, { processKillGraceMs: 0 }).pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          writeFileString: (filePath, data, options) =>
+            Effect.sync(() => writes.push(data)).pipe(
+              Effect.andThen(fs.writeFileString(filePath, data, options)),
+            ),
+        }),
+      );
+      const outputSeen = yield* Queue.unbounded<number>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "output" && event.data.startsWith("shutdown output ")
+          ? Queue.offer(outputSeen, 1).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      const terminalCount = 20;
+      for (let index = 0; index < terminalCount; index += 1) {
+        yield* manager.open(openInput({ terminalId: `shutdown-${index}` }));
+        const process = ptyAdapter.processes[index]!;
+        process.onKill = () => process.emitExit({ exitCode: 0, signal: 0 });
+        process.emitData(`shutdown output ${index}\n`);
+      }
+      for (let index = 0; index < terminalCount; index += 1) yield* Queue.take(outputSeen);
+      unsubscribe();
+
+      const shutdown = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
+      yield* Fiber.join(shutdown);
+
+      expect(new Set(writes.filter((write) => write.startsWith("shutdown output ")))).toEqual(
+        new Set(Array.from({ length: terminalCount }, (_, index) => `shutdown output ${index}\n`)),
+      );
+    }),
+  );
+
   it.effect("force-kills a closed terminal that ignores SIGTERM when the manager shuts down", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
