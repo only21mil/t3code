@@ -3668,6 +3668,154 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("does not double count old Codex copies after a new response appears", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      yield* TestClock.setTime(Date.parse("2026-08-02T12:00:00Z"));
+      const sessions = NodePath.join(home, "codex", "sessions");
+      const archived = NodePath.join(home, "codex", "archived_sessions");
+      const legacy = [
+        { type: "session_meta", payload: { id: "mixed-session", model_provider: "openai" } },
+        { type: "turn_context", payload: { model: "gpt-6-astra", turn_id: "turn-1" } },
+        {
+          type: "event_msg",
+          timestamp: "2026-08-01T10:00:00Z",
+          payload: {
+            type: "token_count",
+            info: {
+              last_token_usage: { input_tokens: 100, output_tokens: 20 },
+              total_token_usage: { input_tokens: 100, output_tokens: 20 },
+            },
+          },
+        },
+      ];
+      const current = [
+        { type: "session_meta", payload: { id: "mixed-session", model_provider: "openai" } },
+        { type: "turn_context", payload: { model: "gpt-6-astra", turn_id: "turn-1" } },
+        {
+          type: "token_usage_record",
+          timestamp: "2026-08-01T10:00:00Z",
+          payload: {
+            response_id: "response-1",
+            usage: { input_tokens: 100, output_tokens: 20 },
+          },
+        },
+      ];
+      const encodeRollout = (lines: readonly unknown[]) =>
+        lines.map((line) => encodeUnknownJsonString(line)).join("\n") + "\n";
+      yield* Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(sessions, { recursive: true });
+          await NodeFSP.mkdir(archived, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(sessions, "legacy.jsonl"), encodeRollout(legacy));
+          await NodeFSP.writeFile(
+            NodePath.join(archived, "legacy-copy.jsonl"),
+            encodeRollout(legacy),
+          );
+        });
+        const service = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 20);
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(NodePath.join(archived, "current.jsonl"), encodeRollout(current));
+          await NodeFSP.copyFile(
+            NodePath.join(archived, "current.jsonl"),
+            NodePath.join(sessions, "current-copy.jsonl"),
+          );
+        });
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 20);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-codex-old-before-new", home, settings })),
+      );
+    }),
+  );
+
+  it.effect("deduplicates a legacy Codex record with its response-ID copy", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      yield* TestClock.setTime(Date.parse("2026-08-02T12:00:00Z"));
+      yield* Effect.gen(function* () {
+        const sessions = NodePath.join(home, "codex", "sessions");
+        const archived = NodePath.join(home, "codex", "archived_sessions");
+        const legacy = [
+          { type: "session_meta", payload: { id: "mixed-session", model_provider: "openai" } },
+          { type: "turn_context", payload: { model: "gpt-6-astra", turn_id: "turn-1" } },
+          {
+            type: "event_msg",
+            timestamp: "2026-08-01T10:00:00Z",
+            payload: {
+              type: "token_count",
+              info: {
+                last_token_usage: { input_tokens: 100, output_tokens: 20 },
+                total_token_usage: { input_tokens: 100, output_tokens: 20 },
+              },
+            },
+          },
+          {
+            type: "event_msg",
+            timestamp: "2026-08-01T10:00:00Z",
+            payload: {
+              type: "token_count",
+              info: {
+                last_token_usage: { input_tokens: 100, output_tokens: 20 },
+                total_token_usage: { input_tokens: 200, output_tokens: 40 },
+              },
+            },
+          },
+        ];
+        const current = [
+          { type: "session_meta", payload: { id: "mixed-session", model_provider: "openai" } },
+          { type: "turn_context", payload: { model: "gpt-6-astra", turn_id: "turn-1" } },
+          {
+            type: "token_usage_record",
+            timestamp: "2026-08-01T10:00:00Z",
+            payload: {
+              response_id: "response-1",
+              usage: { input_tokens: 100, output_tokens: 20 },
+            },
+          },
+        ];
+        const distinct = current.map((line) =>
+          typeof line === "object" && line !== null && "payload" in line
+            ? {
+                ...line,
+                payload: {
+                  ...(line.payload as Record<string, unknown>),
+                  response_id: "response-2",
+                },
+              }
+            : line,
+        );
+        const encodeRollout = (lines: readonly unknown[]) =>
+          lines.map((line) => encodeUnknownJsonString(line)).join("\n") + "\n";
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(sessions, { recursive: true });
+          await NodeFSP.mkdir(archived, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(sessions, "legacy.jsonl"), encodeRollout(legacy));
+          await NodeFSP.writeFile(
+            NodePath.join(archived, "legacy-second.jsonl"),
+            encodeRollout(legacy),
+          );
+          await NodeFSP.writeFile(NodePath.join(archived, "current.jsonl"), encodeRollout(current));
+          await NodeFSP.writeFile(
+            NodePath.join(sessions, "distinct.jsonl"),
+            encodeRollout(distinct),
+          );
+          await NodeFSP.copyFile(
+            NodePath.join(archived, "current.jsonl"),
+            NodePath.join(sessions, "current-copy.jsonl"),
+          );
+        });
+        const service = yield* UsageService.make;
+        const summary = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(summary), 40);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-codex-mixed-records", home, settings })),
+      );
+    }),
+  );
+
   it.effect(
     "counts archived Codex rollouts once across active, archived, copied, and moved sessions",
     () =>

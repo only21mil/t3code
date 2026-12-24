@@ -2326,6 +2326,30 @@ export const make = Effect.gen(function* () {
       }
     }
     const crossFileSessions = sharedSessions(allFiles);
+    const codexResponseKeysByEvent = new Map<string, string[]>();
+    for (const file of allFiles) {
+      for (const rawRecord of file.records) {
+        const record = correctedRecord(rawRecord);
+        if (
+          record.provider !== "codex" ||
+          record.dedupeKey === null ||
+          !crossFileSessions.has(record.sessionId) ||
+          !record.dedupeKey.startsWith('["codex",')
+        ) {
+          continue;
+        }
+        const key = encodeUsageRecordKey([
+          record.provider,
+          record.sessionId,
+          record.timestampMs,
+          record.model,
+          record.totals,
+        ]);
+        const responseKeys = codexResponseKeysByEvent.get(key) ?? [];
+        if (!responseKeys.includes(record.dedupeKey)) responseKeys.push(record.dedupeKey);
+        codexResponseKeysByEvent.set(key, responseKeys);
+      }
+    }
 
     const rollupContextKey = isDaily
       ? encodeUsageRecordKey([
@@ -2464,7 +2488,18 @@ export const make = Effect.gen(function* () {
             ]);
             const occurrence = (eventOccurrences.get(key) ?? 0) + 1;
             eventOccurrences.set(key, occurrence);
-            usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
+            if (record.provider === "codex") {
+              if (record.dedupeKey === null) {
+                const pairIndex = occurrence - 1;
+                usageRecord = {
+                  ...record,
+                  dedupeKey:
+                    codexResponseKeysByEvent.get(key)?.[pairIndex] ?? `${key}:${occurrence}`,
+                };
+              }
+            } else {
+              usageRecord = { ...record, dedupeKey: `${key}:${occurrence}` };
+            }
           }
           if (aggregator.add(usageRecord, dir)) {
             counted = true;
