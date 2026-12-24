@@ -42,6 +42,8 @@ export function findAssistantCitationSourceAnchor(
 
 const CONTROL_SELECTOR = "button, input, textarea, select, [role=button], [contenteditable]";
 const EXCLUDED_SELECTOR = `${CONTROL_SELECTOR}, ${MARKDOWN_CHROME_SELECTOR}, [hidden], [aria-hidden=true], script, style, template, noscript, svg`;
+const TEXT_CHIP_SELECTOR = '[data-slot="context-chip"]';
+const TEXT_CHIP_LABEL_SELECTOR = '[data-slot="context-chip-label"]';
 const BLOCK_SELECTOR =
   "address, article, aside, blockquote, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, td, th, tr, ul";
 
@@ -50,7 +52,7 @@ type TextChunk = { node: Text | Element; start: number; end: number };
 
 const isText = (node: Node): node is Text => node.nodeType === 3;
 
-function readAssistantText(root: HTMLElement) {
+function readAssistantText(root: HTMLElement, includeChipLabels = true) {
   const parts: string[] = [];
   const chunks: TextChunk[] = [];
   let length = 0;
@@ -67,7 +69,7 @@ function readAssistantText(root: HTMLElement) {
     length += text.length;
   };
 
-  const visit = (node: Node) => {
+  const visit = (node: Node, insideTextChip = false) => {
     if (node.nodeType === 3) {
       const text = node as Text;
       if (text.length > 0) append(text, text.data);
@@ -75,6 +77,13 @@ function readAssistantText(root: HTMLElement) {
     }
     if (node.nodeType !== 1) return;
     const element = node as Element;
+    if (!insideTextChip && element.matches(TEXT_CHIP_SELECTOR)) {
+      if (includeChipLabels) {
+        const label = element.querySelector(TEXT_CHIP_LABEL_SELECTOR);
+        if (label) visit(label, true);
+      }
+      return;
+    }
     if (element.matches(EXCLUDED_SELECTOR)) return;
     const block = element.matches(BLOCK_SELECTOR);
     if (block || element.tagName === "BR") separator = true;
@@ -91,8 +100,16 @@ function readAssistantText(root: HTMLElement) {
 }
 
 function excludedAncestor(node: Node): Element | null {
-  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
-  return element?.closest(EXCLUDED_SELECTOR) ?? null;
+  let element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  while (element) {
+    if (element.matches(TEXT_CHIP_SELECTOR)) {
+      element = element.parentElement;
+      continue;
+    }
+    if (element.matches(EXCLUDED_SELECTOR)) return element;
+    element = element.parentElement;
+  }
+  return null;
 }
 
 function isUsableRange(root: HTMLElement, range: Range): boolean {
@@ -212,8 +229,14 @@ export function resolveAssistantCitationRange(
   selector: AssistantTextSelector,
 ): Range | null {
   if (excludedAncestor(root) !== null) return null;
-  const stream = readAssistantText(root);
-  const match = findAssistantCitationText(stream.text, selector);
+  let stream = readAssistantText(root);
+  let match = findAssistantCitationText(stream.text, selector);
+  // Citations saved before chips became quote text still point at the text stream that omitted
+  // those chips. Resolve them against that legacy stream while new captures use visible labels.
+  if (match === null) {
+    stream = readAssistantText(root, false);
+    match = findAssistantCitationText(stream.text, selector);
+  }
   if (match === null) return null;
 
   const start = rawTextOffset(stream.text, match.start);

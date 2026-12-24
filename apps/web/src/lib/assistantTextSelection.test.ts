@@ -11,6 +11,7 @@ import {
   captureAssistantTextSelection,
   createAssistantTextSelector,
   findAssistantCitationText,
+  resolveAssistantCitationRange,
 } from "./assistantTextSelection";
 
 function selector(
@@ -53,11 +54,53 @@ class SelectionNode {
     return this.tagName === "#text" ? 3 : 1;
   }
   get ownerDocument() {
+    const owner = this;
     // `user-select: none` inherits, like Chromium's computed style.
     const getComputedStyle = (element: SelectionNode) => ({
       userSelect: element.closest("[data-select-none]") ? "none" : "auto",
     });
-    return { defaultView: { getComputedStyle } };
+    return {
+      defaultView: { getComputedStyle },
+      createRange() {
+        let startContainer: SelectionNode = owner;
+        let startOffset = 0;
+        let endContainer: SelectionNode = owner;
+        let endOffset = 0;
+        return {
+          get collapsed() {
+            return startContainer === endContainer && startOffset === endOffset;
+          },
+          get startContainer() {
+            return startContainer;
+          },
+          get startOffset() {
+            return startOffset;
+          },
+          get endContainer() {
+            return endContainer;
+          },
+          get endOffset() {
+            return endOffset;
+          },
+          setStart(node: SelectionNode, offset: number) {
+            startContainer = node;
+            startOffset = offset;
+          },
+          setEnd(node: SelectionNode, offset: number) {
+            endContainer = node;
+            endOffset = offset;
+          },
+          setStartBefore(node: SelectionNode) {
+            startContainer = node.parentElement!;
+            startOffset = node.parentElement!.childNodes.indexOf(node);
+          },
+          setEndAfter(node: SelectionNode) {
+            endContainer = node.parentElement!;
+            endOffset = node.parentElement!.childNodes.indexOf(node) + 1;
+          },
+        };
+      },
+    };
   }
   get length() {
     return this.data.length;
@@ -91,12 +134,25 @@ class SelectionNode {
       const [attribute, value] = part.slice(1, -1).split("=");
       return (
         Object.hasOwn(this.attributes, attribute!) &&
-        (value === undefined || this.attributes[attribute!] === value)
+        (value === undefined || this.attributes[attribute!] === value.replace(/^['"]|['"]$/g, ""))
       );
     });
   }
   closest(selector: string): SelectionNode | null {
     return this.matches(selector) ? this : (this.parentElement?.closest(selector) ?? null);
+  }
+  querySelector(selector: string): SelectionNode | null {
+    for (const child of this.childNodes) {
+      if (child.matches(selector)) return child;
+      const match = child.querySelector(selector);
+      if (match) return match;
+    }
+    return null;
+  }
+  get textContent(): string {
+    return this.nodeType === 3
+      ? this.data
+      : this.childNodes.map((child) => child.textContent).join("");
   }
 }
 
@@ -266,6 +322,70 @@ describe("captureAssistantTextSelection", () => {
     expect(capture(source, nativeSelection([source, 3], [code, code.length]))?.selector.text).toBe(
       code.data,
     );
+  });
+
+  it("captures visible labels from skill and model chips at every boundary", () => {
+    const before = textNode("I asked ");
+    const skill = new SelectionNode("BUTTON", "", { "data-slot": "context-chip" }).append(
+      new SelectionNode("SPAN", "", { "data-slot": "context-chip-label" }).append(
+        textNode("GPT-6.1"),
+      ),
+    );
+    const middle = textNode(" and used ");
+    const model = new SelectionNode("BUTTON", "", { "data-slot": "context-chip" }).append(
+      new SelectionNode("SPAN", "", { "data-slot": "context-chip-label" }).append(
+        textNode("Design Kit"),
+      ),
+    );
+    const after = textNode(" here.");
+    const source = assistantSource(
+      new SelectionNode("P").append(before, skill, middle, model, after),
+    );
+
+    expect(
+      capture(source, nativeSelection([before, 0], [after, after.length]))?.selector.text,
+    ).toBe("I asked GPT-6.1 and used Design Kit here.");
+    expect(
+      capture(source, nativeSelection([skill.childNodes[0]!, 0], [middle, middle.length]))?.selector
+        .text,
+    ).toBe("GPT-6.1 and used ");
+    expect(
+      capture(source, nativeSelection([middle, 0], [model.childNodes[0]!, 1]))?.selector.text,
+    ).toBe(" and used Design Kit");
+    expect(
+      capture(
+        source,
+        nativeSelection(
+          [skill.childNodes[0]!.childNodes[0]!, 0],
+          [skill.childNodes[0]!.childNodes[0]!, 7],
+        ),
+      )?.selector.text,
+    ).toBe("GPT-6.1");
+  });
+
+  it("keeps old citations that omitted chip labels resolvable", () => {
+    const before = textNode("I asked ");
+    const chip = new SelectionNode("BUTTON", "", { "data-slot": "context-chip" }).append(
+      new SelectionNode("SPAN", "", { "data-slot": "context-chip-label" }).append(
+        textNode("GPT-6.1"),
+      ),
+    );
+    const after = textNode(" here.");
+    const source = assistantSource(new SelectionNode("P").append(before, chip, after));
+    const visible = resolveAssistantCitationRange(
+      source as unknown as HTMLElement,
+      selector("I asked GPT-6.1 here."),
+    );
+    expect(visible).not.toBeNull();
+    expect(visible?.startContainer).toBe(before);
+    expect(visible?.endContainer).toBe(after);
+
+    const citation = selector("I asked  here.");
+    const resolved = resolveAssistantCitationRange(source as unknown as HTMLElement, citation);
+    // The old stream is used only by lookup, and the resulting range covers the chip in place.
+    expect(resolved).not.toBeNull();
+    expect(resolved?.startContainer).toBe(before);
+    expect(resolved?.endContainer).toBe(after);
   });
 });
 
