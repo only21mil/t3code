@@ -467,7 +467,7 @@ export function resolveQuickAction(
     if (!hasPrimaryRemote) {
       return openPublishAction();
     }
-    if (hasOpenPr || isDefaultRef) {
+    if (hasOpenPr || isDefaultRef || !hasDefaultBranchDelta) {
       return {
         label: resolve(msg({ context: "verb, git action" })`Push`),
         disabled: false,

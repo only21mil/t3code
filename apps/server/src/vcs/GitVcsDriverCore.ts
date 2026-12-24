@@ -126,6 +126,12 @@ export const isAliasOfUpstreamHead = (
 ) =>
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
+// The first push records such an upstream as the branch's base, so its pull request goes there.
+const tracksItsBase = (branch: string | null, upstreamRef: string | null, remoteName?: string) =>
+  branch !== null &&
+  remoteName !== undefined &&
+  upstreamRef?.startsWith(`${remoteName}/`) === true &&
+  !isAliasOfUpstreamHead(branch, upstreamRef.slice(remoteName.length + 1), upstreamRef);
 const gitProcesses = Semaphore.makeUnsafe(8);
 const reviewDiffGitProcesses = Semaphore.makeUnsafe(4);
 const ReviewDiffGitWork = Context.Reference<boolean>("t3/vcs/ReviewDiffGitWork", {
@@ -3972,7 +3978,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     refName: string,
     options?: { readonly allowRemoteOfCurrent?: boolean },
     trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean },
-  ) {
+  ): Effect.fn.Return<
+    /** `defaultOf`: no base is set, so this is the default branch of that remote. */
+    { baseRef: string; comparisonRef: string; defaultOf?: string } | null,
+    GitCommandError
+  > {
     const configuredBaseRef = yield* readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`);
     if (
       configuredBaseRef?.startsWith("refs/heads/") ||
@@ -4071,6 +4081,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return {
           baseRef: `${primaryRemoteName}/${normalizedCandidate}`,
           comparisonRef: `refs/remotes/${primaryRemoteName}/${normalizedCandidate}`,
+          ...(candidate === configuredBaseBranch ? {} : { defaultOf: primaryRemoteName }),
         };
       }
 
@@ -4270,6 +4281,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   });
 
+  // The ahead count is the pull request's own delta then, which saves counting against a base.
+  const upstreamIsPrBase = (cwd: string, branch: string | null, upstreamRef: string | null) =>
+    branch === null || upstreamRef === null || upstreamRef.endsWith(`/${branch}`)
+      ? Effect.succeed(false)
+      : resolveBaseBranchForNoUpstream(cwd, branch).pipe(
+          Effect.map((base) => tracksItsBase(branch, upstreamRef, base?.defaultOf)),
+          Effect.orElseSucceed(() => false),
+        );
+
   const readStatusDetailsRemote = Effect.fn("readStatusDetailsRemote")(function* (
     cwd: string,
     options: GitVcsDriver.GitRemoteStatusOptions = {},
@@ -4406,7 +4426,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       branch && !isDefaultBranch && includeAheadOfDefault
         ? upstreamRef === null
           ? aheadCount
-          : yield* computeAheadCountAgainstBase(cwd, branch).pipe(Effect.orElseSucceed(() => 0))
+          : (yield* upstreamIsPrBase(cwd, branch, upstreamRef))
+            ? aheadCount
+            : yield* computeAheadCountAgainstBase(cwd, branch).pipe(Effect.orElseSucceed(() => 0))
         : 0;
 
     return {
@@ -4694,10 +4716,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (trace.degraded || (selected !== null && selectedOid === null)) return null;
         localBase =
           selected && selectedOid ? [selected.comparisonRef, selectedOid, selected.baseRef] : null;
-        remoteBase = needsRemoteBase ? (remote?.comparisonRef ?? null) : null;
+        remoteBase =
+          !needsRemoteBase || !remote
+            ? null
+            : tracksItsBase(branch, upstreamRef, remote.defaultOf)
+              ? upstreamName
+              : remote.comparisonRef;
       } else {
         localBase = yield* baseFor(true);
-        remoteBase = needsRemoteBase ? ((yield* baseFor(false))?.[0] ?? null) : null;
+        const defaultBase = needsRemoteBase ? ((yield* baseFor(false))?.[0] ?? null) : null;
+        remoteBase =
+          primaryRemote !== null &&
+          defaultBase?.startsWith(`refs/remotes/${primaryRemote}/`) &&
+          tracksItsBase(branch, upstreamRef, primaryRemote)
+            ? upstreamName
+            : defaultBase;
       }
       const stamp = yield* encodeStatusInputs([
         gitDir,
@@ -5512,7 +5545,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     const isDefaultBranch = isDefaultRefName(refName, defaultBranch);
     const needsFallbackAhead = includeDivergence && !upstreamRef && refName !== null;
-    const needsAheadOfDefault = includeDivergence && refName !== null && !isDefaultBranch;
+    const countsUpstream =
+      includeDivergence && !isDefaultBranch && (yield* upstreamIsPrBase(cwd, refName, upstreamRef));
+    if (countsUpstream) aheadOfDefaultCount = aheadCount;
+    const needsAheadOfDefault =
+      includeDivergence && refName !== null && !isDefaultBranch && !countsUpstream;
     const currentFailedTotals = options?.includeBranchChanges
       ? untrackedTotalsFailures.get(totalsCwd)
       : undefined;

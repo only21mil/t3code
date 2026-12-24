@@ -7206,6 +7206,23 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(status.aheadCount, 0);
         assert.equal(status.behindCount, 0);
         assert.equal(status.aheadOfDefaultCount, 1);
+
+        // A branch cut from another remote branch is compared with that one until a base is set.
+        yield* git(cwd, ["push", "origin", `${initialBranch}:release`, `HEAD:${initialBranch}`]);
+        yield* git(cwd, ["checkout", "-b", "promote", "origin/release"]);
+        yield* git(cwd, ["merge", "--ff-only", "feature/synced"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const deltas = Effect.gen(function* () {
+          const poll = yield* driver.readStatusPoll(cwd, "promote", false);
+          return [
+            (yield* driver.statusDetails(cwd)).aheadOfDefaultCount,
+            (yield* driver.statusDetailsRemote(cwd)).aheadOfDefaultCount,
+            poll?.details.aheadOfDefaultCount,
+          ];
+        });
+        assert.deepEqual(yield* deltas, [1, 1, 1]);
+        yield* git(cwd, ["config", "branch.promote.t3-merge-base", initialBranch]);
+        assert.deepEqual(yield* deltas, [0, 0, 0]);
       }),
     );
 

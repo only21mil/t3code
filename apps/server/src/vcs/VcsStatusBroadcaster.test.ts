@@ -1052,7 +1052,7 @@ describe("VcsStatusBroadcaster", () => {
       assert.equal(state.remoteStatusCalls, 1);
 
       state.backgroundWorkEnabled = false;
-      state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 7 };
+      state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 7, aheadOfDefaultCount: 0 };
       yield* broadcaster.refreshBranchStatus({ cwd: "/repo" });
       const refreshed = yield* broadcaster.refreshPullRequestStatus("/repo");
       assert.deepStrictEqual(refreshed, state.currentRemoteStatus);
@@ -1062,6 +1062,14 @@ describe("VcsStatusBroadcaster", () => {
       assert.equal(state.remoteStatusRefreshUpstreamValues?.at(-1), false);
       assert.equal(state.remoteStatusCalls, 2);
       assert.equal(state.remoteInvalidationCalls, 2);
+
+      // A merged pull request zeroes the delta, and only a new commit brings it back.
+      yield* broadcaster.refreshLocalStatus("/repo");
+      assert.equal((yield* broadcaster.getStatus({ cwd: "/repo" })).aheadOfDefaultCount, 0);
+      state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 8 };
+      yield* broadcaster.refreshLocalStatus("/repo");
+      assert.equal((yield* broadcaster.getStatus({ cwd: "/repo" })).aheadOfDefaultCount, 8);
+      assert.equal(state.remoteStatusCalls, 2);
 
       state.currentLocalStatus = { ...baseLocalStatus, refName: "feature/next" };
       state.currentRemoteStatus = baseRemoteStatus;

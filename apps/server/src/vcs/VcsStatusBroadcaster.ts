@@ -59,6 +59,12 @@ const MAX_FAILURE_DIAGNOSTIC_VALUE_LENGTH = 128;
 const GIT_INIT_PROBE_INTERVAL = Duration.millis(100);
 const GIT_INIT_PROBE_RETRY = 50;
 
+/** An unchanged ahead count keeps the lookup's delta: a merged pull request zeroes it. */
+const movedDelta = (
+  current: VcsStatusRemoteResult,
+  { aheadCount, aheadOfDefaultCount }: GitVcsDriver.GitRemoteStatusDetails,
+) => (aheadCount === current.aheadCount ? {} : { aheadOfDefaultCount });
+
 function boundedDiagnosticValue(value: string): string {
   return value.slice(0, MAX_FAILURE_DIAGNOSTIC_VALUE_LENGTH);
 }
@@ -734,6 +740,7 @@ export const make = Effect.gen(function* () {
       if (divergence && latest?.remote?.value && latest.remote.branch === divergence.refName) {
         const value = {
           ...latest.remote.value,
+          ...movedDelta(latest.remote.value, divergence.details),
           aheadCount: divergence.aheadCount,
           behindCount: divergence.behindCount,
         };
@@ -799,7 +806,11 @@ export const make = Effect.gen(function* () {
         : {
             ...remote,
             ...(refreshed?.refName === branch
-              ? { aheadCount: refreshed.aheadCount, behindCount: refreshed.behindCount }
+              ? {
+                  ...movedDelta(remote, refreshed.details),
+                  aheadCount: refreshed.aheadCount,
+                  behindCount: refreshed.behindCount,
+                }
               : {}),
             ...(refsRevision === undefined ? {} : { refsRevision }),
           };

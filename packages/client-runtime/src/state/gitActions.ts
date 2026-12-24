@@ -270,7 +270,7 @@ export function resolveQuickAction(
     if (!hasOriginRemote) {
       return noRemotePushAction();
     }
-    if (hasOpenPr || isDefaultBranch) {
+    if (hasOpenPr || isDefaultBranch || !hasDefaultBranchDelta) {
       return {
         label: resolve(msg({ context: "verb, git action" })`Push`),
         disabled: false,
