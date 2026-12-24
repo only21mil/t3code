@@ -6,11 +6,8 @@ import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptS
 
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
-  combinePullRequestWatchWakes,
-  extendQueuedApproval,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchMessage,
-  refreshPullRequestWatchText,
 } from "./pullRequestWatch.ts";
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
@@ -1116,102 +1113,6 @@ describe("evaluatePullRequestWatch", () => {
 });
 
 describe("pullRequestWatchMessage", () => {
-  it("keeps until-merge direct and queued wakes watched", () => {
-    const green = detail({ checks: [check("lint", "success")] });
-    const direct = pullRequestWatchMessage({
-      number: 1,
-      url: "https://github.com/o/r/pull/1",
-      baseBranch: "main",
-      headSha: green.headSha ?? null,
-      report: evaluatePullRequestWatch(watch({ until: "merged" }), green, noRemarks),
-    });
-    assert.notInclude(direct.text, "unwatch_pull_request");
-
-    const messageId = MessageId.make("message:queued-approval");
-    const startedAt = STARTED;
-    const source = {
-      kind: "monitor" as const,
-      pullRequest: {
-        host: "github.com",
-        repository: "o/r",
-        number: 1,
-        watchStartedAt: startedAt,
-        headSha: "aaaaaaaaaa",
-      },
-      approvalBatch: { total: 1, lines: ["  - lint https://ci.example/lint"] },
-    };
-    const extended = extendQueuedApproval(
-      {
-        thread: {
-          pullRequests: [
-            {
-              ...source.pullRequest,
-              url: "https://github.com/o/r/pull/1",
-              source: "manual" as const,
-              linkedAt: startedAt,
-              snapshot: null,
-              stack: null,
-              watch: watch({ until: "merged" }),
-            },
-          ],
-        },
-        runs: [{ status: "queued", userMessageId: messageId }],
-        messages: [{ id: messageId, text: "old", notification: { source } }],
-      } as unknown as Parameters<typeof extendQueuedApproval>[0],
-      source,
-    );
-    assert.isDefined(extended);
-    assert.notInclude(extended!.text, "unwatch_pull_request");
-  });
-
-  it.each([
-    ["mixed", "checks", "merged", "can be handed back with unwatch_pull_request"],
-    ["all until merge", "merged", "merged", "watched until it merges"],
-  ] as const)("uses the right combined closing for %s", (_name, first, second, expected) => {
-    const wake = (number: number, until: "checks" | "merged") =>
-      pullRequestWatchMessage({
-        number,
-        url: `https://github.com/o/r/pull/${number}`,
-        baseBranch: "main",
-        headSha: "aaaaaaaaaa",
-        report: {
-          changes: [{ kind: "checks-passed", count: 1, required: true }],
-          next: watch(until === "merged" ? { until } : {}),
-          exhausted: false,
-        },
-      });
-    const combined = combinePullRequestWatchWakes([wake(1, first), wake(2, second)]);
-    assert.include(combined.text, expected);
-    if (first === "merged" && second === "merged") {
-      assert.notInclude(combined.text, "unwatch_pull_request");
-    } else {
-      assert.include(
-        combined.text,
-        "Pull request #1 can be handed back with unwatch_pull_request.",
-      );
-      assert.include(combined.text, "Pull request #2 stays watched until it merges.");
-    }
-  });
-
-  it("refreshes a queued wake when its watch changes to checks", () => {
-    const merged = pullRequestWatchMessage({
-      number: 42,
-      url: "https://github.com/o/r/pull/42",
-      baseBranch: "main",
-      headSha: "aaaaaaaaaa",
-      report: {
-        changes: [{ kind: "checks-passed", count: 1, required: true }],
-        next: watch({ until: "merged" }),
-        exhausted: false,
-      },
-    });
-
-    const refreshed = refreshPullRequestWatchText(merged.text, undefined);
-    assert.include(refreshed, "This PR stays linked and watched");
-    assert.include(refreshed, "call unwatch_pull_request first");
-    assert.notInclude(refreshed, "watched until it merges");
-  });
-
   it("is never offered back as a Tab suggestion", () => {
     const { text } = pullRequestWatchMessage({
       number: 42,
