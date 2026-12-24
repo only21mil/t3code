@@ -679,6 +679,13 @@ export function releaseDraftAttachment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,
 ): void {
   if (attachment.type === "file") forgetVoiceRecording(attachment.name);
+  releaseDraftAttachmentUpload(attachment);
+}
+
+/** For a draft that lives on without the upload: a recording's saved bytes stay to upload again. */
+export function releaseDraftAttachmentUpload(
+  attachment: ComposerImageAttachment | ComposerFileAttachment,
+): void {
   if (
     attachment.type === "file" &&
     attachment.uploadedAttachmentId !== undefined &&
