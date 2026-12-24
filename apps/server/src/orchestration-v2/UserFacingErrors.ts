@@ -145,3 +145,13 @@ export function userFacingDispatchErrorMessage(cause: unknown): string | undefin
   );
   return messages.at(-1);
 }
+
+/** The reason a launch failed. The launch error's own message only names a command id and a step. */
+export function userFacingLaunchErrorMessage(error: {
+  readonly cause: unknown;
+}): string | undefined {
+  const reason = error.cause;
+  // Its cause is a file system error that names a path on the server.
+  if (Predicate.isTagged(reason, "ScratchFolderError")) return messageFrom(reason);
+  return userFacingDispatchErrorMessage(reason);
+}

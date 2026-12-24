@@ -253,7 +253,10 @@ import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodi
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
+import {
+  userFacingDispatchErrorMessage,
+  userFacingLaunchErrorMessage,
+} from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -3957,21 +3960,24 @@ const layerWsRpc = (
                           message: cause.message,
                           cause,
                         }),
-                      ThreadLaunchError: (cause) =>
-                        new OrchestrationV2ThreadLaunchError({
+                      ThreadLaunchError: (cause) => {
+                        // Clients pick a new id themselves, so its reason would not help a person.
+                        const threadIdTaken = isOrchestratorThreadAlreadyExistsError(cause.cause);
+                        return new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message:
+                            (threadIdTaken ? undefined : userFacingLaunchErrorMessage(cause)) ??
+                            "Failed to launch thread",
                           cause,
-                          ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
-                            ? { threadIdTaken: true as const }
-                            : {}),
-                        }),
+                          ...(threadIdTaken ? { threadIdTaken } : {}),
+                        });
+                      },
                       ServerRuntimeStartupError: (cause) =>
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message: userFacingLaunchErrorMessage(cause) ?? "Failed to launch thread",
                           cause,
                         }),
                       ThreadManagementProviderInstanceDisabledError: (cause) =>
