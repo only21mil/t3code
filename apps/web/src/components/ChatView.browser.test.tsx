@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { SecretRequestError } from "@t3tools/contracts/secretRequest";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -49,6 +50,7 @@ import {
   readVoiceRecording,
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   addPreparingComposerImages,
@@ -570,6 +572,83 @@ it("Escape in the empty composer shows Stop as Stopping, like a click", async ()
   await expect
     .element(page.getByRole("button", { name: "Stopping" }), { timeout: 2_000 })
     .toBeDisabled();
+});
+
+it("a secret typed again after a failed save stays out of the chat", async () => {
+  const history = threadWithHistory("secret", 1);
+  const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
+  const request = {
+    id: TurnItemId.make("secret-request"),
+    threadId: history.id,
+    runId: run.id,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 20,
+    title: null,
+    startedAt: run.startedAt,
+    updatedAt: run.requestedAt,
+    type: "secret_request" as const,
+    label: "Demo login",
+    reason: "To sign in",
+    fields: [
+      { name: "username", label: "Username", secret: false },
+      { name: "password", label: "Password" },
+    ],
+    secretStatus: "pending" as const,
+    status: "waiting" as const,
+    completedAt: null,
+  };
+  const thread = { ...history, runs: [run], items: [...history.items, request] };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using stack = new AsyncDisposableStack();
+  stack.use(
+    await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, (router) => {
+      stack.defer(startWorkspaceFocus(router));
+    }),
+  );
+  const username = page.getByLabelText("Username", { exact: true });
+  const password = page.getByLabelText("Password", { exact: true });
+  const save = page.getByRole("button", { name: "Save securely" });
+  const composer = page.getByTestId("composer-editor");
+  const holdSave = () =>
+    holdRpc(
+      WS_METHODS.secretsAnswerRequest,
+      Effect.fail(new SecretRequestError({ reason: "store_failed" })),
+    );
+  await userEvent.fill(username, "tester");
+  await userEvent.fill(password, "not-a-real-secret");
+
+  // Enter in either field, or on the button, leaves focus there and the fields locked.
+  for (const control of [username, password, save]) {
+    using answer = holdSave();
+    control.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(answer.calls).toHaveLength(1));
+    await userEvent.keyboard("x{Enter}");
+    await expect.element(control).toHaveFocus();
+    await expect.element(password).toHaveAttribute("readonly");
+    await expect.element(password).toHaveValue("");
+    answer.release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Could not store the secret.");
+    await expect.element(control).toHaveFocus();
+    await expect.element(username).toHaveValue("tester");
+    await expect.element(password).toHaveValue("not-a-real-secret");
+    expect(answer.calls).toHaveLength(1);
+  }
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+
+  // Someone who moved on to the composer during the save stays there.
+  using answer = holdSave();
+  password.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(answer.calls).toHaveLength(1));
+  await userEvent.click(composer);
+  answer.release();
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expect.element(composer).toHaveFocus();
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
