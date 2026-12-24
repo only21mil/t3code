@@ -402,6 +402,7 @@ function ThreadFilesBrowser(props: {
 
   const handlers: FileTreeHandlers = {
     onToggleDirectory: (path, expand) => {
+      if (search !== "") return;
       if (expand) loadDirectory(path);
       setTreeState((current) => {
         const next = new Set(current.expandedPaths);
