@@ -92,6 +92,7 @@ import {
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import { clearSetupMarks } from "../project/worktreeContainer.ts";
 import type { ProviderChangeRequestActivity } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
@@ -4448,7 +4449,8 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     const maybeRunSetupScript = (worktreePath: string) => {
       if (!input.threadId) {
-        return Effect.void;
+        // Left to the launch that follows, which skips a checkout marked as set up.
+        return clearSetupMarks(fileSystem, path, worktreePath);
       }
       return projectSetupScriptRunner
         .runForThread({
