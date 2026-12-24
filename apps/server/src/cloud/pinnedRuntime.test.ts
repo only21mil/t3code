@@ -679,6 +679,11 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       name: "a launcher that mentions its runtime",
       launcher: (target: string) => `#!/bin/sh\nprintf '%s\\n' '${target}'\n`,
     },
+    {
+      name: "a launcher using $HOME",
+      launcher: (target: string) =>
+        `#!/bin/sh\nexec "$HOME${target.slice(target.indexOf("/runtime/versions"))}" "$@"\n`,
+    },
   ])("keeps $name", ({ launcher: makeLauncher }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

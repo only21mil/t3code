@@ -1004,11 +1004,12 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
     const launcherContents = platform === "win32" ? undefined : yield* readSmallLauncher(launcher);
     const launcherTarget =
       launcherContents === undefined ? undefined : posixLauncherTarget(launcherContents);
-    const mentionsVersionsDir =
-      launcherContents !== undefined &&
-      [versionsDir, realVersionsDir].some((directory) =>
-        launcherContents.includes(`${directory}${path.sep}`),
-      );
+    const launcherVersions =
+      launcherContents === undefined
+        ? []
+        : [...launcherContents.matchAll(/\/runtime\/versions\/([^/\\\s'"]+)/g)].flatMap((match) =>
+            match[1] === undefined ? [] : [match[1]],
+          );
     const resolved =
       platform === "win32"
         ? yield* fs.readFileString(launcher).pipe(
@@ -1025,7 +1026,6 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
             ? fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined))
             : fs.realPath(launcherTarget).pipe(Effect.orElseSucceed(() => launcherTarget));
     if (resolved === undefined) continue;
-    const target = resolved;
     // A runtime's own entry, on the macOS service PATH or recorded by an earlier prune, is no launcher.
     // It is named as `versions/<version>/t3`, and neither it nor its directory is a link.
     const entryDir = path.dirname(path.resolve(launcher));
@@ -1034,14 +1034,16 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
       platform !== "win32" &&
       launcherTarget === undefined &&
       (parent === versionsDir || parent === realVersionsDir) &&
-      target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
+      resolved === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
     ) {
       continue;
     }
-    targets.push(target);
-    if (mentionsVersionsDir && launcherContents !== undefined) targets.push(launcherContents);
+    targets.push(
+      resolved,
+      ...launcherVersions.map((version) => path.join(versionsDir, version, launcherName)),
+    );
     if (
-      (mentionsVersionsDir || inVersionsDir(target)) &&
+      (launcherVersions.length > 0 || inVersionsDir(resolved)) &&
       !recorded.includes(launcher) &&
       !unrecorded.includes(launcher)
     ) {
