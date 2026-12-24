@@ -489,11 +489,22 @@ const ComposerListItemExtension = ListItem.extend({
       // Tiptap's Cmd/Option/Shift+Backspace join backward, which would nest an item under the one above.
       joinBackward:
         () =>
-        ({ state, dispatch }) =>
-          ((listItemTypeAt(state.selection.$from) !== null ||
-            startsBelowList(state.selection.$from)) &&
-            joinTextblockBackward(state, dispatch)) ||
-          joinBackward(state, dispatch),
+        ({ state, dispatch }) => {
+          return (
+            ((listItemTypeAt(state.selection.$from) !== null ||
+              startsBelowList(state.selection.$from)) &&
+              joinTextblockBackward(
+                state,
+                dispatch
+                  ? (tr) => {
+                      renumberOrderedListsAfterJoin(tr);
+                      dispatch(tr);
+                    }
+                  : undefined,
+              )) ||
+            joinBackward(state, dispatch)
+          );
+        },
       // Cmd/Option+Delete join forward, which would nest the next item under this one.
       joinForward:
         () =>
@@ -506,8 +517,15 @@ const ComposerListItemExtension = ListItem.extend({
     return {
       ...withoutBlockChords(this.parent?.(), LIST_NESTING_KEYS),
       // Replacing Tiptap's Backspace drops its undoInputRule, which keeps a just-typed "+ " literal.
-      Backspace: () => this.editor.commands.undoInputRule() || backspaceAcrossList(this.editor),
-      Delete: () => deleteAcrossList(this.editor.state, this.editor.view.dispatch),
+      Backspace: () =>
+        (this.editor.state.selection.empty && this.editor.commands.undoInputRule()) ||
+        deleteSelectionAcrossList(this.editor) ||
+        this.editor.commands.deleteSelection() ||
+        backspaceAcrossList(this.editor),
+      Delete: () =>
+        deleteAcrossList(this.editor.state, this.editor.view.dispatch) ||
+        deleteSelectionAcrossList(this.editor) ||
+        this.editor.commands.deleteSelection(),
     };
   },
   // ProseMirror can reuse the parent list when only an item's marker changes.
@@ -1731,9 +1749,21 @@ function backspaceAcrossList(editor: Editor): boolean {
     };
     // can() skips the schema check and can accept tasks with no parent list to lift into.
     // Those join the line above; joinBackward would re-nest them or select the parent line.
-    return editor.chain().command(lift).run() || joinTextblockBackward(state, editor.view.dispatch);
+    return (
+      editor.chain().command(lift).run() ||
+      joinTextblockBackward(state, (tr) => {
+        renumberOrderedListsAfterJoin(tr);
+        editor.view.dispatch(tr);
+      })
+    );
   }
-  return startsBelowList($from) && joinTextblockBackward(state, editor.view.dispatch);
+  return (
+    startsBelowList($from) &&
+    joinTextblockBackward(state, (tr) => {
+      renumberOrderedListsAfterJoin(tr);
+      editor.view.dispatch(tr);
+    })
+  );
 }
 
 function startsBelowList($from: ResolvedPos): boolean {
@@ -1757,7 +1787,48 @@ function deleteAcrossList(state: EditorState, dispatch?: (tr: Transaction) => vo
   if (!next) return false;
   if (next.$from.parent.type.name === "codeBlock") return $from.parent.type.name !== "codeBlock";
   if (!listItemTypeAt($from) && !listItemTypeAt(next.$from)) return false;
-  return joinTextblockForward(state, dispatch);
+  return joinTextblockForward(state, (tr) => {
+    renumberOrderedListsAfterJoin(tr);
+    dispatch?.(tr);
+  });
+}
+
+function renumberOrderedListsAfterJoin(tr: Transaction): void {
+  const affected = tr.selection.$from;
+  let affectedPos: number | null = null;
+  for (let depth = affected.depth; depth > 0; depth -= 1) {
+    if (affected.node(depth).type.name === "orderedList") {
+      affectedPos = affected.before(depth);
+      break;
+    }
+  }
+  if (affectedPos === null) return;
+  const current = tr.doc.nodeAt(affectedPos);
+  if (!current || current.type.name !== "orderedList" || current.childCount === 0) return;
+  const marker = String(current.firstChild?.attrs.marker ?? "");
+  if (!/^\d+[.)]$/.test(marker)) return;
+  renumberFollowingItems(tr, affectedPos, 0, marker);
+  const nextPos = affectedPos + current.nodeSize;
+  const next = tr.doc.nodeAt(nextPos);
+  if (!next || next.type.name !== "orderedList" || next.childCount === 0) return;
+  const nextFirstMarker = String(next.firstChild?.attrs.marker ?? "");
+  const delimiter = marker.slice(-1);
+  if (nextFirstMarker.slice(-1) !== delimiter) return;
+  const nextMarker = nextOrderedMarkerText(String(current.lastChild?.attrs.marker ?? marker));
+  if (next.firstChild?.attrs.marker !== nextMarker) {
+    tr.setNodeMarkup(nextPos + 1, undefined, { ...next.firstChild!.attrs, marker: nextMarker });
+  }
+  renumberFollowingItems(tr, nextPos, 0, nextMarker);
+}
+
+function deleteSelectionAcrossList(editor: Editor): boolean {
+  const { state } = editor;
+  if (state.selection.empty) return false;
+  if (state.selection.$from.node(-1) === state.selection.$to.node(-1)) return false;
+  const tr = state.tr.deleteSelection();
+  renumberOrderedListsAfterJoin(tr);
+  editor.view.dispatch(tr);
+  return true;
 }
 
 function listItemPrefix(item: ProseMirrorNode, empty: boolean): string {

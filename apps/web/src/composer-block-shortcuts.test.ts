@@ -90,11 +90,117 @@ function press(value: string, spec: string, caret?: number) {
   };
 }
 
+function pressAtText(value: string, spec: string, text: string, offset: number) {
+  const editor = createEditor(value);
+  let caret = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (caret < 0 && node.isText && node.text?.includes(text)) {
+      caret = pos + node.text.indexOf(text) + offset;
+    }
+  });
+  return pressWithEditor(editor, spec, TextSelection.create(editor.state.doc, caret));
+}
+
+function pressWithEditor(
+  editor: ReturnType<typeof createEditor>,
+  spec: string,
+  selection: TextSelection,
+) {
+  editor.view.dispatch(editor.state.tr.setSelection(selection));
+  const event = chord(spec);
+  const before = editor.state.doc;
+  const handled = editor.extensionManager.plugins.some((plugin) =>
+    plugin.props.handleKeyDown?.call(plugin, editor.view, event),
+  );
+  return {
+    handled,
+    changed: !editor.state.doc.eq(before),
+    value: serializeEditorDoc(editor.state.doc).value,
+  };
+}
+
+function pressSequence(value: string, text: string, offset: number, spec: string, count: number) {
+  const editor = createEditor(value);
+  let caret = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (caret < 0 && node.isText && node.text?.includes(text)) {
+      caret = pos + node.text.indexOf(text) + offset;
+    }
+  });
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)));
+  for (let index = 0; index < count; index += 1) {
+    const event = chord(spec);
+    editor.extensionManager.plugins.some((plugin) =>
+      plugin.props.handleKeyDown?.call(plugin, editor.view, event),
+    );
+  }
+  return serializeEditorDoc(editor.state.doc).value;
+}
+
+function pressSelection(
+  value: string,
+  spec: string,
+  fromText: string,
+  fromOffset: number,
+  toText: string,
+  toOffset: number,
+) {
+  const editor = createEditor(value);
+  let from = -1;
+  let to = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (!node.isText || node.text === undefined) return;
+    if (from < 0 && node.text.includes(fromText)) {
+      from = pos + node.text.indexOf(fromText) + fromOffset;
+    }
+    if (to < 0 && node.text.includes(toText)) {
+      to = pos + node.text.indexOf(toText) + toOffset;
+    }
+  });
+  return pressWithEditor(editor, spec, TextSelection.create(editor.state.doc, from, to));
+}
+
 describe("modified Backspace in a list", () => {
   it("joins a line after a numbered list into its last item, like Backspace", () => {
     // Position 8 is the start of "b", below the list.
     expect(press("1. a\n\nb", "Backspace", 8).value).toBe("1. ab");
     expect(press("1. a\n\nb", "Mod-Backspace", 8).value).toBe("1. ab");
+  });
+});
+
+describe("joining numbered list items", () => {
+  it.each(["Delete", "Backspace", "Mod-Backspace", "Mod-Delete"])(
+    "%s renumbers the items that remain in the list",
+    (key) => {
+      const result =
+        key === "Delete" || key === "Mod-Delete"
+          ? pressAtText("1. a\n2. b\n3. c\n4. d", key, "a", 1)
+          : pressAtText("1. a\n2. b\n3. c\n4. d", key, "b", 0);
+      const value =
+        key === "Backspace" || key === "Mod-Backspace"
+          ? pressSequence("1. a\n2. b\n3. c\n4. d", "b", 0, key, 2)
+          : result.value;
+      expect(value).toBe("1. ab\n2. c\n3. d");
+    },
+  );
+
+  it("renumbers after deleting a selection across two items", () => {
+    expect(pressSelection("1. a\n2. b\n3. c\n4. d", "Backspace", "a", 1, "b", 0).value).toBe(
+      "1. ab\n2. c\n3. d",
+    );
+  });
+
+  it("does not renumber unrelated or intentionally gapped lists", () => {
+    expect(pressAtText("1. a\n2. b\n\n1. x\n3. y", "Delete", "a", 1).value).toBe(
+      "1. ab\n\n1. x\n3. y",
+    );
+    expect(pressAtText("1. a\n2. b\n1) x\n2) y", "Delete", "a", 1).value).toBe("1. ab\n1) x\n2) y");
+  });
+
+  it("leaves a selection inside one item to the ordinary editor path", () => {
+    expect(pressSelection("1. abc\n2. def", "Backspace", "b", 0, "b", 1).value).toBe(
+      "1. ac\n2. def",
+    );
   });
 });
 
