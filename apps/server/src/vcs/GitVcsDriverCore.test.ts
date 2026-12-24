@@ -10429,6 +10429,56 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("commits only the selected files when a folder replaced a file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const replaceWithFolder = Effect.fnUntraced(function* (name: string) {
+          yield* fileSystem.remove(NodePath.join(cwd, name));
+          yield* writeTextFile(cwd, `${name}/base.ini`, "a=1\n");
+        });
+        const commit = (...filePaths: ReadonlyArray<string>) =>
+          driver.commit(cwd, "Commit selection", "", { stage: { filePaths } });
+        const committed = git(cwd, ["show", "--no-renames", "--name-status", "--format=", "HEAD"]);
+        yield* writeTextFile(cwd, "config", "a=1\n");
+        yield* writeTextFile(cwd, "settings", "b=1\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "add files"]);
+        yield* writeTextFile(cwd, "README.md", "staged for later\n");
+        yield* git(cwd, ["add", "README.md"]);
+
+        // Status lists the untracked folder under the old name alone.
+        yield* replaceWithFolder("config");
+        const status = yield* driver.statusDetailsLocal(cwd, { includeDivergence: false });
+        assert.deepEqual(
+          status.workingTree.files.map((file) => file.path),
+          ["config", "README.md"],
+        );
+        yield* commit("config");
+        assert.equal(yield* committed, "D\tconfig\nA\tconfig/base.ini");
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "M  README.md");
+
+        // With a file inside staged, the old name no longer stands for the others.
+        yield* replaceWithFolder("settings");
+        yield* writeTextFile(cwd, "settings/later.ini", "later\n");
+        yield* git(cwd, ["add", "settings"]);
+        yield* writeTextFile(cwd, "settings/private.ini", "secret\n");
+        const index = yield* git(cwd, ["ls-files", "--stage"]);
+        const refused = yield* commit("settings").pipe(Effect.flip);
+        assert.include(refused.detail, "Cannot commit the removal of settings alone");
+        assert.equal(yield* git(cwd, ["ls-files", "--stage"]), index);
+
+        yield* commit("settings", "settings/base.ini");
+        assert.equal(yield* committed, "D\tsettings\nA\tsettings/base.ini");
+        assert.equal(
+          yield* git(cwd, ["status", "--porcelain"]),
+          "M  README.md\nA  settings/later.ini\n?? settings/private.ini",
+        );
+      }),
+    );
+
     it.effect("treats selected file paths literally", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
