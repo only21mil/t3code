@@ -262,6 +262,7 @@ export interface QueuedRunEdit {
   readonly context?: OrchestrationMessageContext | undefined;
   readonly modelSelection: ModelSelection;
   readonly followsThreadSelection: boolean;
+  readonly removedExistingAttachment?: true;
 }
 
 const queuedRunEdits = makeQueuedRunEditStore<QueuedRunEdit>({
@@ -275,6 +276,9 @@ const editAtomFamily = Atom.family((key: string) =>
 );
 const savingAtomFamily = Atom.family((key: string) =>
   Atom.make((get) => key in get(queuedRunEdits.savingAtom)),
+);
+export const queuedEditExitNoticeAtom = Atom.family((_threadKey: string) =>
+  Atom.make<string | null>(null).pipe(Atom.keepAlive),
 );
 
 export function useQueuedRunEdit(ref: ThreadRef | null): QueuedRunEdit | null {
@@ -370,13 +374,24 @@ function exitQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
   // The started message keeps its own attachments, so their chips must not follow the edit back.
   const recoveredText = withoutAttachmentChips(draft.text, edit);
   const exit = resolveQueuedEditExit({
-    editChanged: draft.text !== edit.originalText || attachments.length > 0,
+    editChanged:
+      draft.text !== edit.originalText ||
+      attachments.length > 0 ||
+      edit.removedExistingAttachment === true,
     // A cleared edit has nothing to put back, so it can only be discarded.
     threadDraftEmpty:
       (recoveredText.trim() !== "" || attachments.length > 0) &&
       isEmptyComposerDraft(threadDraft) &&
       readDraftAttachments(key).length === 0,
   });
+  if (exit !== "clean") {
+    appAtomRegistry.set(
+      queuedEditExitNoticeAtom(key),
+      exit === "kept"
+        ? msg("That message already started. Your edit is back in the composer.")
+        : msg("That message already started, so the edit was discarded."),
+    );
+  }
   if (exit !== "kept") {
     discardEditDraft(ref, edit.runId);
     return;
@@ -488,6 +503,7 @@ export function removeQueuedRunEditAttachment(ref: ThreadRef, attachmentId: stri
   );
   queuedRunEdits.update(threadKey(ref), (edit) => ({
     ...edit,
+    removedExistingAttachment: true,
     existingAttachments: edit.existingAttachments.filter(
       (attachment) => attachment.id !== attachmentId,
     ),

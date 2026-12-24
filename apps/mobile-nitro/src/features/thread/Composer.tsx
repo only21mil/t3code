@@ -146,6 +146,7 @@ import {
   keptQueuedEditAttachments,
   readQueuedEditAttachmentCount,
   removeQueuedRunEditAttachment,
+  queuedEditExitNoticeAtom,
   saveQueuedRunEdit,
   type ThreadRunControls,
   useQueuedRunEdit,
@@ -686,6 +687,8 @@ export const Composer = memo(function Composer(props: {
   // Changes only when the `/`, `$` or `@` word under the caret does, not on every keystroke.
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const editExitNoticeAtom = queuedEditExitNoticeAtom(composerKey);
+  const editExitNotice = useAtomValue(editExitNoticeAtom);
   const [usageOpenedAt, setUsageOpenedAt] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1209,6 +1212,7 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
+    appAtomRegistry.set(editExitNoticeAtom, null);
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1976,6 +1980,14 @@ export const Composer = memo(function Composer(props: {
           onDismiss={() => setFreshSessionPending(composerKey, false)}
         />
       ) : null}
+      {editExitNotice === null ? null : (
+        <ComposerNotice
+          icon="exclamationmark.circle"
+          text={m(editExitNotice)}
+          tone="danger"
+          onDismiss={() => appAtomRegistry.set(editExitNoticeAtom, null)}
+        />
+      )}
       {usageOpenedAt === null ? null : (
         <ComposerUsageLimits
           threadRef={props.threadRef}

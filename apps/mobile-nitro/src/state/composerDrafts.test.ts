@@ -5,6 +5,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   formatComposerContextReference,
@@ -247,8 +248,13 @@ const detail = Atom.make({ projection: { runs: [{ id: runId, status: "queued" }]
 
 // Loading these inside a test would count their whole module graph against its timeout.
 const { appAtomRegistry } = await import("./registry.ts");
-const { beginQueuedRunEdit, composerDraftKey, installMovedThreadDrafts } =
-  await import("./threadRun.ts");
+const {
+  beginQueuedRunEdit,
+  composerDraftKey,
+  installMovedThreadDrafts,
+  queuedEditExitNoticeAtom,
+  removeQueuedRunEditAttachment,
+} = await import("./threadRun.ts");
 const {
   addReviewComment,
   pendingReviewCommentsAtom,
@@ -278,6 +284,52 @@ it("keeps a queued message's existing mention when the run starts during the edi
   expect(readComposerDraft(threadKey).text).toBe(revised);
   expect(composerDraftContext(threadKey, revised)).toEqual([record]);
 });
+
+it.each([
+  { change: "none", threadDraft: "", left: "", notice: null },
+  {
+    change: "attachment",
+    threadDraft: "",
+    left: "Deploy the app",
+    notice: "That message already started. Your edit is back in the composer.",
+  },
+  {
+    change: "text",
+    threadDraft: "Unsent note",
+    left: "Unsent note",
+    notice: "That message already started, so the edit was discarded.",
+  },
+])(
+  "says what became of an edit when its message starts, changed: $change",
+  ({ change, threadDraft, left, notice }) => {
+    appAtomRegistry.set(detail, { projection: { runs: [{ id: runId, status: "queued" }] } });
+    const target = { ...ref, threadId: ThreadId.make(`exit-${change}`) };
+    const threadKey = composerDraftKey(target);
+    setComposerDraftText(threadKey, threadDraft);
+    const attachment = {
+      type: "image",
+      id: ChatAttachmentId.make("screenshot"),
+      name: "screenshot.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    } as const;
+    beginQueuedRunEdit(target, {
+      runId,
+      messageId: MessageId.make("message"),
+      originalText: "Deploy the app",
+      existingAttachments: [attachment],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      followsThreadSelection: true,
+    });
+    if (change === "text") setComposerDraftText(composerDraftKey(target), "Deploy to staging");
+    if (change === "attachment") removeQueuedRunEditAttachment(target, attachment.id);
+    appAtomRegistry.set(detail, { projection: { runs: [{ id: runId, status: "running" }] } });
+
+    expect(composerDraftKey(target)).toBe(threadKey);
+    expect(readComposerDraft(threadKey).text).toBe(left);
+    expect(appAtomRegistry.get(queuedEditExitNoticeAtom(threadKey))).toBe(notice);
+  },
+);
 
 const shell = Atom.make<{ handoff: (typeof ref & { state: "departed" }) | null }>({
   handoff: null,
