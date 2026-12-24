@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
+import { markdownText } from "@t3tools/client-runtime/markdown-text";
 import {
   isAtomCommandInterrupted,
   atomCommandFailureMessage,
@@ -61,9 +62,6 @@ export function workflowQueryError(cause: Cause.Cause<unknown>, resolve: Message
     ? error.message
     : resolve(msg("The environment request failed."));
 }
-
-/** Markdown's emphasis marks, which plain text would show as asterisks and backticks. */
-export const plain = (text: string) => text.replace(/\*\*|__|`/g, "");
 
 /** apps/mobile's WORKFLOW_TONE_CLASS. */
 export function workflowToneColor(theme: Theme, tone: WorkflowRunTone): string {
@@ -280,7 +278,7 @@ export function BeatCard(props: {
       )}
       {summary.said === null ? null : (
         <Text fontSize={14} color={theme.foreground}>
-          {plain(summary.said)}
+          {markdownText(summary.said)}
         </Text>
       )}
       {beat.status === "failed" && beat.detail !== null ? (

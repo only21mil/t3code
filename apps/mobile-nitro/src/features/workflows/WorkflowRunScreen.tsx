@@ -5,6 +5,7 @@ import {
   workflowStartedAgo,
 } from "@t3tools/client-runtime/relative-time";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { markdownText } from "@t3tools/client-runtime/markdown-text";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -40,7 +41,6 @@ import { showAlert } from "../../ui/uikit.ts";
 import {
   Card,
   Facts,
-  plain,
   reportFailure,
   useWorkflowSessionId,
   useWorkflowThreadTarget,
@@ -123,7 +123,7 @@ function QuestionCard(props: {
       </Text>
       {view.body === null ? null : (
         <Text fontSize={14} color={theme.secondary}>
-          {plain(view.body)}
+          {markdownText(view.body)}
         </Text>
       )}
       {view.links.map((link) => (
