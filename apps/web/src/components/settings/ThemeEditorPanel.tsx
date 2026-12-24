@@ -16,6 +16,7 @@ import {
   THEME_FILE_VERSION,
   createVividThemeColors,
   getCustomThemes,
+  getThemeDefinition,
   getStandardThemeColors,
   getThemeColorsForMode,
   getThemeModes,
@@ -333,6 +334,16 @@ function retireMergedTheme(retired: ThemeDefinition, mergeTarget: ThemeDefinitio
   }
 }
 
+function getAvailableThemeId(name: string): string {
+  const baseId = themeIdFromName(name);
+  if (getThemeDefinition(baseId) === null) return baseId;
+  for (let suffix = 2; ; suffix += 1) {
+    const suffixText = `-${suffix}`;
+    const candidate = `${baseId.slice(0, 48 - suffixText.length)}${suffixText}`;
+    if (getThemeDefinition(candidate) === null) return candidate;
+  }
+}
+
 export function ThemeEditorPanel({
   open,
   onOpenChange,
@@ -434,7 +445,6 @@ export function ThemeEditorPanel({
     }
   }
 
-  const nameTargetId = themeIdFromName(name);
   const normalizedName = name.trim().normalize("NFC").toLowerCase();
   const mergeTarget =
     normalizedName === ""
@@ -442,8 +452,7 @@ export function ThemeEditorPanel({
       : (getCustomThemes().find(
           (theme) =>
             theme.id !== editingTheme?.id &&
-            (theme.id === nameTargetId ||
-              theme.label.trim().normalize("NFC").toLowerCase() === normalizedName),
+            theme.label.trim().normalize("NFC").toLowerCase() === normalizedName,
         ) ?? null);
   const takenAppearances = mergeTarget ? getThemeModes(mergeTarget) : [];
   // A merge keeps the target's CSS when this draft has none.
@@ -924,6 +933,7 @@ export function ThemeEditorPanel({
           parseThemeFile(
             {
               version: THEME_FILE_VERSION,
+              id: getAvailableThemeId(name),
               name,
               appearance: activeAppearance,
               colors: colorsForSave[activeAppearance],
