@@ -5,6 +5,10 @@ import {
   isInsideMarkdownCode,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import {
+  collectComposerInlineTokens,
+  restoreTrailingTokenSpace,
+} from "@t3tools/shared/composerInlineTokens";
 import { flanksPunctuation, inlineMarkdownUnitMarks } from "./richText.ts";
 
 export interface ComposerContextReference {
@@ -130,7 +134,13 @@ export function removeInlineContextReference(
     cursor = start;
   }
   if (cursor >= result.length) {
-    result = result.trimEnd();
+    const trimmed = result.trimEnd();
+    const endsInChip = collectComposerContextReferences(trimmed).some(
+      (occurrence) => occurrence.end === trimmed.length,
+    );
+    result = endsInChip
+      ? `${trimmed} `
+      : restoreTrailingTokenSpace(trimmed, collectComposerInlineTokens);
     cursor = result.length;
   }
   return { prompt: result, cursor };

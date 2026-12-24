@@ -113,11 +113,12 @@ describe("promptStashStore", () => {
     const store = usePromptStashStore.getState();
     const kept = "![shot.png](t3-context://v1/image/image_img-finalized)";
     const dropped = "![shot.png](t3-context://v1/image/image_img-dropped)";
+    const file = "[a.ts](t3-context://v1/file/file_a)";
     const unreadable = "![unreadable.png](t3-context://v1/image/image_img-unreadable)";
     store.stashEntry({
       ...makeEntry({
         id: "pending-restore",
-        prompt: `Compare ${kept} ${dropped} ${unreadable} here`,
+        prompt: `Compare ${kept} ${file} ${dropped} ${unreadable}`,
       }),
       pendingImageCount: 3,
     });
@@ -147,7 +148,7 @@ describe("promptStashStore", () => {
     const { entry: taken } = store.takeEntry("pending-restore");
     expect(taken).not.toBe(menuSnapshot);
     expect(taken).toMatchObject({
-      prompt: `Compare ${kept} here`,
+      prompt: `Compare ${kept} ${file} `,
       attachments: [
         {
           id: "img-finalized",

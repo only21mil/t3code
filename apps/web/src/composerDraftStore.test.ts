@@ -36,7 +36,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { createModelSelection } from "@t3tools/shared/model";
+import { createModelSelection, trimMessageText } from "@t3tools/shared/model";
 
 const CODEX_INSTANCE = ProviderInstanceId.make("codex");
 const CLAUDE_AGENT_INSTANCE = ProviderInstanceId.make("claudeAgent");
@@ -87,6 +87,7 @@ import {
 } from "./composerDraftStore";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { insertInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { removeInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { buildMessageContext, terminalContextReference } from "./lib/composerContextRecords";
 import {
   environmentContextRecord,
@@ -2097,6 +2098,38 @@ describe("composerDraftStore attachment references", () => {
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe(`see and ${fileLink} ok`);
     store.removeFile(threadRef, "file-1");
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("see and ok");
+  });
+
+  it.each([
+    ["file", fileLink],
+    ["skill", "$review"],
+    ["mention", "@AGENTS.md"],
+    ["thread", "[A thread](t3-context://v1/thread/thread_a)"],
+  ] as const)(
+    "keeps a trailing %s chip parseable after removing a later attachment",
+    (_kind, chip) => {
+      const image = "![photo.png](t3-context://v1/image/image_a)";
+      expect(removeInlineContextReference(`Check ${chip} ${image} `, "image_a").prompt).toBe(
+        `Check ${chip} `,
+      );
+    },
+  );
+
+  it("trims plain text and middle-chip removals as before", () => {
+    expect(removeInlineContextReference(`Check ${fileLink} `, "file_file-1").prompt).toBe("Check");
+    expect(
+      removeInlineContextReference(`Check ${fileLink} ${imageLink} later`, "file_file-1").prompt,
+    ).toBe(`Check ${imageLink} later`);
+  });
+
+  it("keeps the draft-only space out of sent text", () => {
+    const withSpace = removeInlineContextReference(
+      `Check ${fileLink} ${imageLink} `,
+      "image_img-1",
+    ).prompt;
+
+    expect(withSpace.endsWith(" ")).toBe(true);
+    expect(trimMessageText(withSpace)).toBe(trimMessageText(withSpace.trimEnd()));
   });
 });
 
