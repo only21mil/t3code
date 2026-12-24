@@ -75,6 +75,7 @@ const stopBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(
 // later registers after it. Tests mount the chat first and add the launcher by rerendering.
 function Chat(props: {
   disabled?: boolean;
+  canInsertComposerText?: boolean;
   composerKeys: string[];
   launcher?: { keys: string; received: string[] };
   finds?: string[];
@@ -123,6 +124,11 @@ function Chat(props: {
     composerRef: {
       current: {
         insertTextAtEnd: (key: string) => {
+          props.composerKeys.push(key);
+          return true;
+        },
+        insertTypedTextAtEnd: (key: string) => {
+          if (props.canInsertComposerText === false) return false;
           props.composerKeys.push(key);
           return true;
         },
@@ -175,6 +181,18 @@ it("still types other letters into the composer while the launcher is open", asy
 it("does not hijack typing into the composer while the preview panel has focus", async () => {
   const composerKeys: string[] = [];
   await using _screen = await render(<Chat composerKeys={composerKeys} previewFocus />, options);
+
+  await userEvent.keyboard("a");
+
+  expect(composerKeys).toEqual([]);
+});
+
+it("does not type into a composer that cannot accept text", async () => {
+  const composerKeys: string[] = [];
+  await using _screen = await render(
+    <Chat composerKeys={composerKeys} canInsertComposerText={false} />,
+    options,
+  );
 
   await userEvent.keyboard("a");
 
@@ -393,6 +411,10 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
     composerRef: {
       current: {
         insertTextAtEnd: (key: string) => {
+          props.ran.push(`typed ${key}`);
+          return true;
+        },
+        insertTypedTextAtEnd: (key: string) => {
           props.ran.push(`typed ${key}`);
           return true;
         },

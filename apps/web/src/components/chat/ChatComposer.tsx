@@ -454,6 +454,7 @@ export interface ChatComposerHandle {
   ) => Promise<boolean> | null;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
+  insertTypedTextAtEnd: (text: string) => boolean;
   insertTextAtEnd: (
     text: string,
     options?: { ensureLeadingBoundary?: boolean; clipboardPaste?: PastedComposerClipboard },
@@ -3947,6 +3948,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return inserted;
   };
   const insertComposerTextAtEndStable = useStableCallback(insertComposerTextAtEnd);
+  const insertTypedComposerTextAtEnd = (text: string) => {
+    if (!canInsertComposerText) return false;
+    if (composerEditorRef.current?.pasteAtCodeBlockEnd(text, "typing")) {
+      if (isComposerCollapsedMobile) expandMobileComposer();
+      return true;
+    }
+    return insertComposerTextAtEnd(text);
+  };
+  const insertTypedComposerTextAtEndStable = useStableCallback(insertTypedComposerTextAtEnd);
 
   const insertComposerFolders = async (
     folders: readonly { readonly name: string; readonly path: string | null }[],
@@ -4646,6 +4656,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
+      insertTypedTextAtEnd: insertTypedComposerTextAtEndStable,
       insertTextAtEnd: insertComposerTextAtEndStable,
       pasteTextAtEnd: (clipboardData, options) => {
         if (!canInsertComposerText) return false;
@@ -4914,6 +4925,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setComposerDraftReplyTo,
       insertComposerTextStable,
       insertComposerTextAtEndStable,
+      insertTypedComposerTextAtEndStable,
       promptRef,
       composerImagesRef,
       composerFilesRef,
