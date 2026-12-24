@@ -10429,27 +10429,49 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    it.effect("commits a selected folder that replaced a tracked file", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const path = yield* Path.Path;
-        const fileSystem = yield* FileSystem.FileSystem;
-        yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
+    it.effect.each(["nested", "empty", "ignored"] as const)(
+      "commits selected paths when a tracked file becomes a $ replacement",
+      (replacement) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const path = yield* Path.Path;
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
 
-        yield* writeTextFile(cwd, "cfg", "before\n");
-        yield* git(cwd, ["add", "cfg"]);
-        yield* git(cwd, ["commit", "-m", "add cfg"]);
-        yield* fileSystem.remove(path.join(cwd, "cfg"));
-        yield* fileSystem.makeDirectory(path.join(cwd, "cfg"));
-        yield* writeTextFile(cwd, "cfg/nested.txt", "after\n");
-        yield* writeTextFile(cwd, "README.md", "left out\n");
+          yield* writeTextFile(cwd, "cfg", "before\n");
+          yield* git(cwd, ["add", "cfg"]);
+          yield* git(cwd, ["commit", "-m", "add cfg"]);
+          yield* fileSystem.remove(path.join(cwd, "cfg"));
+          yield* fileSystem.makeDirectory(path.join(cwd, "cfg"));
+          if (replacement === "nested") {
+            yield* writeTextFile(cwd, "cfg/nested.txt", "after\n");
+          } else if (replacement === "ignored") {
+            yield* writeTextFile(cwd, "cfg/ignored.txt", "ignored\n");
+            yield* writeTextFile(cwd, ".gitignore", "cfg/ignored.txt\n");
+          }
+          yield* writeTextFile(cwd, "README.md", "left out\n");
+          yield* writeTextFile(cwd, "unrelated.txt", "staged separately\n");
+          yield* git(cwd, ["add", "unrelated.txt"]);
 
-        yield* driver.commit(cwd, "Replace cfg", "", { stage: { filePaths: ["cfg"] } });
-        assert.equal(yield* git(cwd, ["show", "HEAD:cfg/nested.txt"]), "after");
-        assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "# test");
-        assert.include(yield* git(cwd, ["status", "--porcelain"]), "M README.md");
-      }),
+          yield* driver.commit(cwd, "Replace cfg", "", {
+            stage: { filePaths: ["cfg", "README.md"] },
+          });
+          assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "left out");
+          if (replacement === "nested") {
+            assert.equal(yield* git(cwd, ["show", "HEAD:cfg/nested.txt"]), "after");
+          }
+          assert.notInclude(
+            yield* git(cwd, ["show", "--pretty=", "--name-only", "HEAD"]),
+            "unrelated",
+          );
+          assert.include(yield* git(cwd, ["status", "--porcelain"]), "A  unrelated.txt");
+          if (replacement === "nested") {
+            assert.notInclude(yield* git(cwd, ["status", "--porcelain"]), "cfg");
+          } else {
+            assert.include(yield* git(cwd, ["status", "--porcelain"]), "cfg");
+          }
+        }),
     );
 
     it.effect("treats selected file paths literally", () =>

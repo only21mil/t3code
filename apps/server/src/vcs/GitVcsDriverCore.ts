@@ -5892,13 +5892,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env, stdin: addSelection.stdin },
         );
       }
+      const stagedPaths = (yield* runGitStdoutWithOptions(
+        "GitVcsDriver.commit.stagedPaths",
+        cwd,
+        ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+        { ...(env ? { env } : {}), maxOutputBytes: Number.POSITIVE_INFINITY },
+      ))
+        .split("\0")
+        .filter(Boolean);
+      const changedFilePaths = filePaths.filter((filePath) =>
+        stagedPaths.some(
+          (stagedPath) => stagedPath === filePath || stagedPath.startsWith(`${filePath}/`),
+        ),
+      );
+      const pathsToCommit = changedFilePaths.length > 0 ? changedFilePaths : filePaths;
       const root = (yield* runGitStdout("GitVcsDriver.commit.root", cwd, [
         "rev-parse",
         "--show-toplevel",
       ])).replace(/\n$/, "");
       // `commit --only` treats a folder replacing a tracked file as a submodule unless it ends in `/`.
-      const committedPaths = yield* Effect.forEach(
-        filePaths,
+      const normalizedPaths = yield* Effect.forEach(
+        pathsToCommit,
         (filePath) =>
           fileSystem.lstat(path.join(root, filePath)).pipe(
             Effect.map(({ type }) =>
@@ -5908,7 +5922,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ),
         { concurrency: 16 },
       );
-      return { ...commitPathspecs(committedPaths, fromStdin), filePaths, fromStdin };
+      const committedPaths = normalizedPaths.filter(
+        (filePath) =>
+          !filePath.endsWith("/") ||
+          stagedPaths.some((stagedPath) => stagedPath.startsWith(filePath)),
+      );
+      // An empty or ignored-only replacement has no matching `commit --only` pathspec. Keep the
+      // normalized path for a no-op check while letting other selected paths commit normally.
+      const pathspec =
+        committedPaths.length > 0
+          ? commitPathspecs(committedPaths, fromStdin)
+          : commitPathspecs(normalizedPaths, fromStdin);
+      return {
+        ...pathspec,
+        filePaths: committedPaths,
+        fromStdin,
+      };
     } else {
       // add -A marks unmerged paths resolved, so refuse while one still has conflict markers.
       const unmergedPaths = (yield* runGitStdoutWithOptions(
