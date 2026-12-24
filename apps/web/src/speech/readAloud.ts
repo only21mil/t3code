@@ -13,14 +13,16 @@ import { readPreparedConnection } from "../state/session";
 import { canCapturePlayback, playbackLevels } from "./playbackLevels";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 
-function systemPlayback(
+async function systemPlayback(
   text: string,
   voice: string,
   speed: number,
   language: string,
-): SpeechPlayback {
+  signal: AbortSignal,
+): Promise<SpeechPlayback> {
   if (!("speechSynthesis" in window))
     throw new Error("System voices are not available in this browser.");
+  await waitForSystemVoice(voice, signal);
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.rate = isAppleWebKit(navigator.userAgent) ? appleSystemSpeechRate(speed) : speed;
   if (language !== "auto") utterance.lang = language;
@@ -66,6 +68,37 @@ function systemPlayback(
   };
 }
 
+const SYSTEM_VOICE_WAIT_MS = 250;
+
+async function waitForSystemVoice(voice: string, signal: AbortSignal): Promise<void> {
+  if (!voice) return;
+  const voices = speechSynthesis.getVoices();
+  if (voices.length > 0) return;
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      speechSynthesis.removeEventListener("voiceschanged", onVoicesChanged);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const onVoicesChanged = () => {
+      if (speechSynthesis.getVoices().length > 0) finish();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    speechSynthesis.addEventListener("voiceschanged", onVoicesChanged);
+    signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(finish, SYSTEM_VOICE_WAIT_MS);
+  });
+}
+
 // Each one moves the media clock or starts or stops it.
 const CLOCK_EVENTS = ["play", "playing", "pause", "seeked", "ratechange", "waiting"] as const;
 
@@ -92,7 +125,7 @@ function primeAudio() {
 export const readAloudController = createReadAloudController(
   async (text, settings, signal, from) => {
     if (settings.provider === "system")
-      return systemPlayback(text, settings.voice, settings.speed, settings.language);
+      return systemPlayback(text, settings.voice, settings.speed, settings.language, signal);
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     signal.throwIfAborted();
     const audio = (speechAudio ??= new Audio());
