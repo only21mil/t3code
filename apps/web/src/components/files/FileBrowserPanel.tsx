@@ -151,9 +151,15 @@ function buildTreeEntries(
   searchEntries: readonly ProjectEntry[],
   searchPending: boolean,
   query: string,
+  serverSearchEnabled: boolean,
 ) {
-  const result = new Map(directoryEntries.map((entry) => [entry.path, entry]));
-  if (query.trim() && !searchPending) {
+  const serverSearch = serverSearchEnabled && query.trim().length > 0;
+  const result = new Map(
+    serverSearch && !searchPending
+      ? []
+      : directoryEntries.map((entry) => [entry.path, entry] as const),
+  );
+  if (serverSearch) {
     for (const entry of searchEntries) {
       if (!result.has(entry.path)) result.set(entry.path, entry);
       const segments = entry.path.split("/");
@@ -161,6 +167,21 @@ function buildTreeEntries(
         const path = segments.slice(0, index).join("/");
         if (!result.has(path)) result.set(path, { path, kind: "directory" });
       }
+    }
+  }
+  if (serverSearch && searchPending) {
+    const normalizedQuery = query.trim().toLowerCase();
+    const matchingPaths = new Set(
+      [...result.keys()].filter((path) => path.toLowerCase().includes(normalizedQuery)),
+    );
+    for (const path of matchingPaths) {
+      const segments = path.split("/");
+      for (let index = 1; index < segments.length; index++) {
+        matchingPaths.add(segments.slice(0, index).join("/"));
+      }
+    }
+    for (const path of result.keys()) {
+      if (!matchingPaths.has(path)) result.delete(path);
     }
   }
   const entries = [...result.values()];
@@ -224,7 +245,13 @@ export default function FileBrowserPanel({
     messages,
   );
   const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =
-    buildTreeEntries(directoryEntries, pathSearch.entries, pathSearch.isPending, query);
+    buildTreeEntries(
+      directoryEntries,
+      pathSearch.entries,
+      pathSearch.isPending,
+      query,
+      !hostFolder,
+    );
   const entryKindsRef = useRef(entryKinds);
   const previousTreePathsRef = useRef<readonly string[] | null>(null);
   const syncingSelectionRef = useRef(false);
@@ -370,7 +397,7 @@ export default function FileBrowserPanel({
     },
     dragAndDrop: { canDrop: () => false },
     density: "compact",
-    fileTreeSearchMode: "hide-non-matches",
+    fileTreeSearchMode: hostFolder ? "hide-non-matches" : "collapse-non-matches",
     flattenEmptyDirectories: true,
     initialExpansion: "closed",
     icons: T3_PIERRE_ICONS,
@@ -411,8 +438,10 @@ export default function FileBrowserPanel({
     model.setComposition(model.getComposition());
   }, [loadingDirectories, model]);
   const search = useFileTreeSearch(model);
-  // Pierre restores the unfiltered tree when a search has no matches.
-  const hasNoSearchMatches = search.value.trim().length > 0 && search.matchingPaths.length === 0;
+  // Server search owns the settled result set. Host folders still use the literal tree search.
+  const hasNoSearchMatches = hostFolder
+    ? search.value.trim().length > 0 && search.matchingPaths.length === 0
+    : query.trim().length > 0 && !pathSearch.isPending && pathSearch.entries.length === 0;
   const allDirectoriesExpanded = useFileTreeSelector(model, (currentModel) =>
     areAllDirectoriesExpanded(currentModel, expandableDirectoryPaths),
   );
@@ -568,7 +597,8 @@ export default function FileBrowserPanel({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies tree path changes to the imperative Pierre tree model as a reset or batch update
   useEffect(() => {
     if (!ready) return;
-    if (previousTreePathsRef.current === treePaths) return;
+    const treePathsChanged = previousTreePathsRef.current !== treePaths;
+    if (!treePathsChanged) return;
     entryKindsRef.current = entryKinds;
     const previousTreePaths = previousTreePathsRef.current;
     previousTreePathsRef.current = treePaths;
@@ -593,7 +623,16 @@ export default function FileBrowserPanel({
     if (followedRevealRef.current !== null) {
       model.scrollToPath(followedRevealRef.current, { focus: false, offset: "center" });
     }
-  }, [ready, entryKinds, model, treePaths]);
+  }, [entryKinds, model, ready, treePaths]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the imperative tree model aligned with settled server search rows
+  useEffect(() => {
+    if (hostFolder || query.trim().length === 0 || pathSearch.isPending) return;
+    if (model.isSearchOpen() && model.getSearchValue().length > 0) model.setSearch("");
+    queueMicrotask(() => {
+      setAllDirectoriesExpanded(model, directoryPaths, true);
+    });
+  }, [directoryPaths, hostFolder, model, pathSearch.isPending, query]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands every directory in the Pierre tree model while expand-all is on and no search is active
   useEffect(() => {

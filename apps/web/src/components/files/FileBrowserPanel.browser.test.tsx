@@ -32,9 +32,15 @@ const directory: {
   isPending: false,
   loadingDirectories,
 };
-const pathSearch = {
+const pathSearch: {
+  entries: readonly ProjectEntry[];
+  isPending: boolean;
+  error: null;
+  truncated: boolean;
+  refresh: () => void;
+} = {
   entries: [],
-  isPending: false,
+  isPending: true,
   error: null,
   truncated: false,
   refresh: () => {},
@@ -74,6 +80,17 @@ function withDirectoryListing(listing: readonly ProjectEntry[]): Disposable {
     [Symbol.dispose]: () => {
       directory.entries = entries;
       directory.ready = true;
+    },
+  };
+}
+
+function withPathSearch(searchEntries: readonly ProjectEntry[], isPending = false): Disposable {
+  pathSearch.entries = searchEntries;
+  pathSearch.isPending = isPending;
+  return {
+    [Symbol.dispose]: () => {
+      pathSearch.entries = [];
+      pathSearch.isPending = false;
     },
   };
 }
@@ -139,6 +156,7 @@ describe("FileBrowserPanel", () => {
       { path: "~", kind: "directory" },
       { path: "~/notes.txt", kind: "file" },
     ]);
+    using _search = withPathSearch([{ path: "~/notes.txt", kind: "file" }]);
     const onOpenFile = vi.fn();
     await using _screen = await render(
       <FileBrowserPanel
@@ -197,6 +215,10 @@ describe("FileBrowserPanel", () => {
       { path: "~/notes.txt", kind: "file" },
       { path: "README.md", kind: "file" },
     ]);
+    using _search = withPathSearch([
+      { path: "~/notes.txt", kind: "file" },
+      { path: "README.md", kind: "file" },
+    ]);
     using _choice = chooseContextMenuItem("download");
     downloadFile.mockClear();
     await using _screen = await render(
@@ -226,6 +248,7 @@ describe("FileBrowserPanel", () => {
 
   it("search keeps typed spaces and casing while filtering", async () => {
     using _listing = withDirectoryListing([...entries, { path: "my notes.md", kind: "file" }]);
+    using _search = withPathSearch([{ path: "my notes.md", kind: "file" }]);
     await using _screen = await render(
       <FileBrowserPanel
         environmentId={EnvironmentId.make("env-files")}
@@ -247,6 +270,48 @@ describe("FileBrowserPanel", () => {
     });
   });
 
+  it("shows every server match even when its path does not contain the typed text", async () => {
+    using _listing = withDirectoryListing([]);
+    using _search = withPathSearch([{ path: "docs/browser-panel.md", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-server-search")}
+        cwd="/repo-server-search"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+
+    await userEvent.type(page.getByRole("searchbox", { name: "Search repo files" }), "fbp");
+    await vi.waitFor(() => expect(findTreeRow("docs/browser-panel.md")).not.toBeNull());
+  });
+
+  it("keeps the previous server rows while a narrower answer is pending", async () => {
+    using _listing = withDirectoryListing([]);
+    using _search = withPathSearch([{ path: "hidden/alpha/match.txt", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-search-pending")}
+        cwd="/repo-search-pending"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "alpha");
+    await vi.waitFor(() => expect(findTreeRow("hidden/alpha/match.txt")).not.toBeNull());
+
+    pathSearch.isPending = true;
+    await userEvent.type(search, "/");
+    await vi.waitFor(() => expect(findTreeRow("hidden/alpha/match.txt")).not.toBeNull());
+  });
+
   it("keeps an open search accurate when a very large folder listing arrives", async () => {
     const renderPanel = () => (
       <FileBrowserPanel
@@ -264,6 +329,7 @@ describe("FileBrowserPanel", () => {
       { path: "lib", kind: "directory" },
       { path: "lib/generated-existing.ts", kind: "file" },
     ]);
+    using _search = withPathSearch([{ path: "lib/generated-existing.ts", kind: "file" }]);
     await using screen = await render(renderPanel());
     const search = page.getByRole("searchbox", { name: "Search repo files" });
     await userEvent.fill(search, "generated-");
@@ -275,6 +341,10 @@ describe("FileBrowserPanel", () => {
         const name = String((index * 7_919) % 2_000).padStart(4, "0");
         return { path: `src/generated-${name}.ts`, kind: "file" };
       }),
+    ];
+    pathSearch.entries = [
+      ...pathSearch.entries,
+      ...directory.entries.filter((entry) => entry.path.startsWith("src/generated-")),
     ];
     await screen.rerender(renderPanel());
 
