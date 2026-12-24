@@ -63,13 +63,17 @@ export function projectPendingUserInputAnswer(
 ) {
   if (typeof answer !== "string" || records.length === 0) return answer;
   const recordsById = new Map(records.map((record) => [record.contextId, record]));
-  return replaceComposerContextReferences(answer, (reference) => {
-    const record = recordsById.get(reference.contextId);
-    if (record?.kind !== reference.kind) return reference.source;
-    return record.kind === "thread"
-      ? formatThreadLink(record, reference.label)
-      : projectComposerContextForProvider({ text: reference.source, records: [record] });
-  });
+  return replaceComposerContextReferences(
+    answer,
+    (reference) => {
+      const record = recordsById.get(reference.contextId);
+      if (record?.kind !== reference.kind) return reference.source;
+      return record.kind === "thread"
+        ? formatThreadLink(record, reference.label)
+        : projectComposerContextForProvider({ text: reference.source, records: [record] });
+    },
+    recordsById,
+  );
 }
 
 // Question drafts retain deleted chip records for undo; only transfer referenced records.

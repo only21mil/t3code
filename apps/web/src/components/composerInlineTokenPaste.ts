@@ -7,7 +7,7 @@ import {
   decodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
 import {
-  collectComposerContextReferences,
+  collectComposerContextIds,
   formatComposerContextReference,
   replaceComposerContextReferences,
   threadLinkContextReferences,
@@ -43,9 +43,7 @@ export function readPastedComposerClipboard(
     copied?.source ??
     (threads.records[0] ? { environmentId: threads.records[0].environmentId } : null);
   if (source === null) return { text, context: null, hasCopiedContext: false };
-  const pastedIds = new Set<string>(
-    collectComposerContextReferences(threads.text).map((occurrence) => occurrence.contextId),
-  );
+  const pastedIds = collectComposerContextIds(threads.text);
   const records = new Map<string, ComposerContextRecord>();
   for (const record of [...(copied?.records ?? []), ...threads.records]) {
     if (
@@ -83,16 +81,20 @@ export function importPastedComposerText(
     const id = rewrittenIds.get(contextId);
     return id ? ComposerContextId.make(id) : undefined;
   };
-  const text = replaceComposerContextReferences(pastedText, (occurrence) => {
-    const contextId = nextId(occurrence.contextId);
-    return contextId
-      ? formatComposerContextReference({
-          ...occurrence,
-          contextId,
-          kind: occurrence.kind === "element" ? "preview-annotation" : occurrence.kind,
-        })
-      : occurrence.source;
-  });
+  const text = replaceComposerContextReferences(
+    pastedText,
+    (occurrence) => {
+      const contextId = nextId(occurrence.contextId);
+      return contextId
+        ? formatComposerContextReference({
+            ...occurrence,
+            contextId,
+            kind: occurrence.kind === "element" ? "preview-annotation" : occurrence.kind,
+          })
+        : occurrence.source;
+    },
+    rewrittenIds,
+  );
   // A thread the import refused, on a machine this agent cannot read, stays the link it was.
   return threadLinkContextReferences(text, fragment?.records ?? [], threadTitle, (record) =>
     nextId(record.contextId),

@@ -737,6 +737,7 @@ function UserTimelineRow({
   const isAnnotationScreenshot = (image: { readonly id: string }) =>
     annotationScreenshotIds.has(image.id);
   const revertTurnCount = row.revertTurnCount;
+  // Without record ids: a code block draws no chip, so its attachment keeps the card that opens it.
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
     (occurrence) => {
       const record = asKnownContextRecord(resolvedContext.recordsById.get(occurrence.contextId));
@@ -888,13 +889,24 @@ function UserTimelineRow({
     if (!selection || selection.isCollapsed) return;
     const copiedMarkdown: string[] = [];
     for (let index = 0; index < selection.rangeCount; index += 1) {
+      const range = selection.getRangeAt(index);
       const container = ownerDocument.createElement("div");
-      container.appendChild(selection.getRangeAt(index).cloneContents());
+      container.appendChild(range.cloneContents());
       // Diagram source is copied text, not authority to export context records.
       for (const element of container.querySelectorAll(
         "[data-markdown-copy]:not([data-markdown-mermaid])",
       )) {
         copiedMarkdown.push(element.getAttribute("data-markdown-copy") ?? "");
+      }
+      // A code block shows a chip's link as text, and a range inside one clones no `pre`.
+      const ancestor = range.commonAncestorContainer;
+      const ancestorElement =
+        ancestor.nodeType === Node.ELEMENT_NODE ? (ancestor as Element) : ancestor.parentElement;
+      if (ancestorElement?.closest("pre") && !ancestorElement.closest("[data-markdown-mermaid]")) {
+        copiedMarkdown.push(range.toString());
+      }
+      for (const block of container.querySelectorAll("pre:not([data-markdown-mermaid] pre)")) {
+        copiedMarkdown.push(block.textContent);
       }
     }
     const fragment = selectedMessageContextFragment({

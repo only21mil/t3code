@@ -684,7 +684,10 @@ export function selectedMessageContextFragment(input: {
   readonly messageId: MessageId;
 }): string | null {
   const selectedIds = new Set(
-    collectComposerContextReferences(input.markdown).map((occurrence) => occurrence.contextId),
+    collectComposerContextReferences(
+      input.markdown,
+      new Set(input.records.map((record) => record.contextId)),
+    ).map((occurrence) => occurrence.contextId),
   );
   const retainedIds = new Set(selectedIds);
   for (const record of input.records) {

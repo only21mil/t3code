@@ -459,8 +459,9 @@ function withContextSources(
 ): OrchestrationV2TurnItem {
   if (item.type !== "user_message" || (!item.context && item.attachments.length === 0)) return item;
 
+  const recordIds = new Set(item.context?.records.map((record) => record.contextId));
   const referenced = new Set(
-    collectComposerContextReferences(item.text)
+    collectComposerContextReferences(item.text, recordIds)
       .filter((ref) => ref.kind === "response" || ref.kind === "thread")
       .map((ref) => `${ref.kind}:${ref.contextId}`),
   );

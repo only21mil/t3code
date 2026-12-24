@@ -413,9 +413,9 @@ describe("promptStashStore", () => {
         ...makeEntry({
           id: "pending-image",
           prompt:
-            "Compare ![shot.png](t3-context://v1/image/image_img-1) with [Terminal 1](t3-context://v1/terminal/ctx-1) here",
+            "Compare ![shot.png](t3-context://v1/image/image_img-1) with [Terminal 1](t3-context://v1/terminal/ctx-1) here\n```\n![log.png](t3-context://v1/image/image_img-2)\n```",
         }),
-        pendingImageCount: 1,
+        pendingImageCount: 2,
       });
       // The page that was encoding is gone, so nothing answers the reloaded one.
       TabChannel.open.clear();
@@ -424,7 +424,9 @@ describe("promptStashStore", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       const { entry } = afterReload.usePromptStashStore.getState().takeEntry("pending-image");
       expect(entry?.pendingImageCount).toBe(0);
-      expect(entry?.prompt).toBe("Compare with [Terminal 1](t3-context://v1/terminal/ctx-1) here");
+      expect(entry?.prompt).toBe(
+        "Compare with [Terminal 1](t3-context://v1/terminal/ctx-1) here\n```\n\n```",
+      );
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();

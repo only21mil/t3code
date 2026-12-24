@@ -317,10 +317,13 @@ export function useComposerContextImport(input: {
       const prompt = getComposerDraft(composerDraftTarget)?.prompt ?? "";
       useComposerDraftStore.getState().setPrompt(
         composerDraftTarget,
-        replaceComposerContextReferences(prompt, (occurrence) =>
-          occurrence.contextId === pasted
-            ? formatInlineContextReference({ ...occurrence, contextId })
-            : occurrence.source,
+        replaceComposerContextReferences(
+          prompt,
+          (occurrence) =>
+            occurrence.contextId === pasted
+              ? formatInlineContextReference({ ...occurrence, contextId })
+              : occurrence.source,
+          new Set([pasted]),
         ),
       );
       return;

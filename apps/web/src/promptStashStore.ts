@@ -48,7 +48,9 @@ const decodePersistedPromptStashState = Schema.decodeUnknownSync(PersistedPrompt
 function clearOrphanedPendingImages(entry: PromptStashEntry): PromptStashEntry {
   if (!entry.pendingImageCount) return entry;
   let prompt = entry.prompt;
-  for (const { kind, contextId } of collectComposerContextReferences(entry.prompt)) {
+  // A pending image has no record to match, so a code block's image links go too.
+  const references = collectComposerContextReferences(entry.prompt, { has: () => true });
+  for (const { kind, contextId } of references) {
     if (kind === "image") prompt = removeInlineContextReference(prompt, contextId).prompt;
   }
   return {

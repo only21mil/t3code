@@ -25,6 +25,7 @@ import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  collectComposerContextIds,
   collectComposerContextReferences,
   isImageReferencesOnly,
   sanitizeComposerContextLabel,
@@ -170,8 +171,12 @@ export function composerContextEditorTokens(
   tokens: readonly ComposerInlineToken[],
   knownSkills: { has(name: string): boolean },
   modelTokens: ReadonlyArray<ComposerModelMentionOccurrence> = [],
+  context?: OrchestrationMessageContext,
 ) {
-  const references = collectComposerContextReferences(text);
+  const references = collectComposerContextReferences(
+    text,
+    new Set(context?.records.map((record) => record.contextId)),
+  );
   const citations = collectAssistantCitations(text);
   const secrets = pastedSecretReferenceFiles(text);
   const links = [...references, ...citations, ...secrets];
@@ -211,7 +216,7 @@ export function composerContextEditorTokens(
 
 export function referencedComposerContext(text: string, context?: OrchestrationMessageContext) {
   if (!context) return undefined;
-  const ids = new Set(collectComposerContextReferences(text).map((ref) => ref.contextId));
+  const ids = collectComposerContextIds(text);
   for (const record of context.records) {
     if (
       ids.has(record.contextId) &&

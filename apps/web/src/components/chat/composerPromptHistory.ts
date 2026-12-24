@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/composerContext";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  collectComposerContextIds,
   collectComposerContextReferences,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
@@ -122,6 +123,7 @@ function stripInlineTerminalLabels(prompt: string, headers: ReadonlyArray<string
 export function recallableComposerPrompt(
   messageText: string,
   keptContextIds: ReadonlySet<string> = new Set(),
+  recordIds: ReadonlySet<string> = keptContextIds,
 ): string {
   let prompt = trimMessageText(messageText);
   if (prompt.startsWith(CLAUDE_ULTRATHINK_PREFIX)) {
@@ -155,7 +157,7 @@ export function recallableComposerPrompt(
   prompt = stripInlineTerminalLabels(prompt.slice(0, end), terminalHeaders);
 
   // Chips without a record the draft can hold would render as unavailable.
-  for (const reference of collectComposerContextReferences(prompt).toReversed()) {
+  for (const reference of collectComposerContextReferences(prompt, recordIds).toReversed()) {
     if (keptContextIds.has(reference.contextId)) continue;
     let { start, end } = reference;
     if (prompt[end] === " ") end += 1;
@@ -192,15 +194,15 @@ export function recallComposerMessage(
           ...[...threadRecords, ...environmentRecords].map((record) => record.contextId),
           ...attachmentChips.keys(),
         ]),
+        new Set(records.map((record) => record.contextId)),
       ),
       (occurrence) => attachmentChips.get(occurrence.contextId) ?? occurrence.source,
+      attachmentChips,
     ),
     collectComposerPromptInlineTokens,
   );
   // A record whose chip is gone from the text would put the chip back when written to the draft.
-  const referenced = new Set<string>(
-    collectComposerContextReferences(prompt).map((reference) => reference.contextId),
-  );
+  const referenced = collectComposerContextIds(prompt);
   return {
     prompt,
     mentions: {

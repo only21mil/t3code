@@ -174,7 +174,10 @@ export function composerChips(input: ComposerChipInputs): {
   const { text, theme } = input;
   // Parsing for formulas costs a Markdown pass; only `$` can open one.
   const findMath = text.includes("$") ? markdownMathRanges : undefined;
-  const references = collectComposerContextReferences(text);
+  const references = collectComposerContextReferences(
+    text,
+    new Set(input.records.map((record) => record.contextId)),
+  );
   const inlineTokens = collectComposerInlineTokens(text, {
     preserveTrailingFrom: input.previous,
     // The formula scan needs the references too; hand them over instead of a second parse.
