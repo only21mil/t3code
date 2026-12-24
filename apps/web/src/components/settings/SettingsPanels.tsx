@@ -2222,7 +2222,7 @@ export function ThreadsSettingsPanel() {
               size="sm"
               className="w-full sm:w-72"
               dir="ltr"
-              value={mixedAddProjectBaseDirectory ? "" : settings.addProjectBaseDirectory}
+              value={mixedAddProjectBaseDirectory ? null : settings.addProjectBaseDirectory}
               onCommit={(next) => updateSettings({ addProjectBaseDirectory: next })}
               normalizeDraft={resolvePastedPath}
               placeholder={mixedAddProjectBaseDirectory ? gt`Mixed` : "~/"}

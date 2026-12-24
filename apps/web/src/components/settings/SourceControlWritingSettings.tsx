@@ -34,6 +34,7 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { DraftTextarea } from "../ui/draft-input";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Button } from "../ui/button";
@@ -102,7 +103,6 @@ export function SourceControlWritingSettingsSection() {
   const mixedWriterModel = useScopedSettingsMixed(["sourceControlWriterModelSelection"]);
   const mixedReviewGuideModel = useScopedSettingsMixed(["reviewGuideModelSelection"]);
   const mixedReviewGuideInstructions = useScopedSettingsMixed(["reviewGuideInstructions"]);
-  const reviewGuideInstructionsEdited = useRef(false);
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
   const customInstructionsRef = useRef<HTMLTextAreaElement>(null);
   const [editingAllInstructions, setEditingAllInstructions] = useState(false);
@@ -315,16 +315,13 @@ export function SourceControlWritingSettingsSection() {
           </div>
         ) : style.mode === "custom" ? (
           <div className="mt-3 max-w-2xl pb-3.5">
-            <Textarea
-              key={style.customInstructions}
+            <DraftTextarea
+              key={scopeKey}
               ref={customInstructionsRef}
-              defaultValue={style.customInstructions}
-              onBlur={(event) => {
-                const customInstructions = event.target.value.trim();
-                if (customInstructions !== style.customInstructions) {
-                  updateSettings({ sourceControlWritingStyle: { customInstructions } });
-                }
-              }}
+              value={style.customInstructions}
+              onCommit={(customInstructions) =>
+                updateSettings({ sourceControlWritingStyle: { customInstructions } })
+              }
               rows={4}
               placeholder={gt`Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.`}
               aria-label={gt`Custom commit and pull request instructions`}
@@ -480,28 +477,17 @@ export function SourceControlWritingSettingsSection() {
             }
           >
             <div className="mt-3 max-w-2xl pb-3.5">
-              <Textarea
-                key={`${scopeKey}:${mixedReviewGuideInstructions}:${settings.reviewGuideInstructions}`}
+              <DraftTextarea
+                key={scopeKey}
                 aria-label={gt`Review guide instructions`}
-                onChange={() => {
-                  reviewGuideInstructionsEdited.current = true;
-                }}
                 rows={4}
-                defaultValue={mixedReviewGuideInstructions ? "" : settings.reviewGuideInstructions}
+                value={mixedReviewGuideInstructions ? null : settings.reviewGuideInstructions}
                 placeholder={
                   mixedReviewGuideInstructions
                     ? gt`Mixed. Enter instructions to apply to all selected targets.`
                     : gt`Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences.`
                 }
-                onBlur={(event) => {
-                  const value = event.target.value.trim();
-                  if (
-                    reviewGuideInstructionsEdited.current &&
-                    (mixedReviewGuideInstructions || value !== settings.reviewGuideInstructions)
-                  )
-                    updateSettings({ reviewGuideInstructions: value });
-                  reviewGuideInstructionsEdited.current = false;
-                }}
+                onCommit={(value) => updateSettings({ reviewGuideInstructions: value })}
               />
             </div>
           </SettingsRow>

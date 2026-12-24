@@ -49,6 +49,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
             storageCleanup: true,
             storageCleanupRun: true,
             settledWorktreeCleanup: true,
+            worktreesDirectory: true,
           },
         },
       },
@@ -99,7 +100,7 @@ vi.mock(import("../ui/toast"), async (original) => {
 vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 
 import { AppRouteModal } from "../AppRouteModal";
-import { StorageCleanupSections } from "./StorageSettings";
+import { StorageCleanupSections, WorktreesDirectoryRow } from "./StorageSettings";
 
 function setup() {
   state.settings = {
@@ -260,4 +261,40 @@ it("saves a stepped first age only once it is committed", async () => {
   expect(state.update).not.toHaveBeenCalled();
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 10 }]);
+});
+
+it("keeps typing in the same place after a switch to another window saved the text", async () => {
+  setup();
+  state.update.mockImplementation((patch) => {
+    state.settings = { ...state.settings, ...patch };
+  });
+  await using screen = await render(<WorktreesDirectoryRow />);
+  const box = () => screen.getByLabelText("Worktree location").element() as HTMLInputElement;
+  // The browser blurs the box with its window, but the box stays the active element.
+  const windowFocus = (type: "focusout" | "focusin") =>
+    act(() => void document.activeElement!.dispatchEvent(new FocusEvent(type, { bubbles: true })));
+
+  // Without an edit, a change from another device shows while the window is still away.
+  box().focus();
+  await windowFocus("focusout");
+  state.settings = { ...state.settings, worktreesDirectory: "/old" };
+  await screen.rerender(<WorktreesDirectoryRow />);
+  expect(box().value).toBe("/old");
+  await windowFocus("focusin");
+
+  await userEvent.fill(box(), "/my ");
+  await windowFocus("focusout");
+  expect(state.settings.worktreesDirectory).toBe("/my");
+  await screen.rerender(<WorktreesDirectoryRow />);
+  await windowFocus("focusin");
+  await userEvent.keyboard("trees");
+  expect(box().value).toBe("/my trees");
+
+  // A save that failed while the window was away leaves the text to save again.
+  await windowFocus("focusout");
+  state.settings = { ...state.settings, worktreesDirectory: "/my" };
+  await screen.rerender(<WorktreesDirectoryRow />);
+  await windowFocus("focusin");
+  await userEvent.tab();
+  expect(state.settings.worktreesDirectory).toBe("/my trees");
 });

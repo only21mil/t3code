@@ -1,10 +1,8 @@
 import { msg, useGT, useMessages } from "gt-react";
-import { useRef } from "react";
 import { BranchNamingMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
-import { Input } from "../ui/input";
+import { DraftInput, DraftTextarea } from "../ui/draft-input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Textarea } from "../ui/textarea";
 import { SettingsRow, SettingResetButton } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
@@ -27,8 +25,6 @@ export function BranchNamingSettings() {
   const settings = useScopedSettings();
   const { targets } = useSettingsScope();
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
-  const prefixEdited = useRef(false);
-  const instructionsEdited = useRef(false);
   const updateSettings = useUpdateScopedSettings();
   const modeMixed = useScopedSettingsMixed(["branchNamingMode"]);
   const prefixMixed = useScopedSettingsMixed(["branchNamePrefix"]);
@@ -102,25 +98,18 @@ export function BranchNamingSettings() {
             ) : null
           }
           control={
-            <Input
+            <DraftInput
               dir="ltr"
-              key={`${scopeKey}:${prefixMixed}:${settings.branchNamePrefix}`}
+              key={scopeKey}
               aria-label={gt`Branch prefix`}
               autoCapitalize="none"
               spellCheck={false}
-              onChange={() => {
-                prefixEdited.current = true;
-              }}
               placeholder={
                 prefixMixed ? gt({ context: "values differ across targets" })`Mixed` : gt`No prefix`
               }
-              defaultValue={prefixMixed ? "" : settings.branchNamePrefix}
-              onBlur={(event) => {
-                const value = event.target.value.trim();
-                if (prefixEdited.current && (prefixMixed || value !== settings.branchNamePrefix))
-                  updateSettings({ branchNamePrefix: value });
-                prefixEdited.current = false;
-              }}
+              value={prefixMixed ? null : settings.branchNamePrefix}
+              onCommit={(value) => updateSettings({ branchNamePrefix: value })}
+              trim
             />
           }
         />
@@ -141,28 +130,17 @@ export function BranchNamingSettings() {
           }
         >
           <div className="mt-3 max-w-2xl pb-3.5">
-            <Textarea
-              key={`${scopeKey}:${instructionsMixed}:${settings.branchNameInstructions}`}
+            <DraftTextarea
+              key={scopeKey}
               aria-label={gt`Branch naming instructions`}
-              onChange={() => {
-                instructionsEdited.current = true;
-              }}
               rows={4}
-              defaultValue={instructionsMixed ? "" : settings.branchNameInstructions}
+              value={instructionsMixed ? null : settings.branchNameInstructions}
               placeholder={
                 instructionsMixed
                   ? gt`Mixed. Enter instructions to apply to all selected targets.`
                   : gt`Use julius/ followed by the issue ID and a short description.`
               }
-              onBlur={(event) => {
-                const value = event.target.value.trim();
-                if (
-                  instructionsEdited.current &&
-                  (instructionsMixed || value !== settings.branchNameInstructions)
-                )
-                  updateSettings({ branchNameInstructions: value });
-                instructionsEdited.current = false;
-              }}
+              onCommit={(value) => updateSettings({ branchNameInstructions: value })}
             />
           </div>
         </SettingsRow>
