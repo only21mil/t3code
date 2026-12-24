@@ -2294,6 +2294,29 @@ it.layer(
     }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
   );
 
+  it.effect("gives Linux shells C.UTF-8 only when it is installed and no locale is set", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      for (const [installed, env, expected] of [
+        ["/usr/lib/locale/C.utf8/LC_CTYPE", {}, "C.UTF-8"],
+        ["/usr/lib/locale/C.utf8/LC_CTYPE", { LANG: "C" }, undefined],
+        [null, {}, undefined],
+      ] as const) {
+        const { manager, ptyAdapter } = yield* createManager(5, { env }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            exists: (path) =>
+              path.startsWith("/usr/lib/locale/")
+                ? Effect.succeed(path === installed)
+                : fs.exists(path),
+          }),
+        );
+        yield* manager.open(openInput());
+        expect(ptyAdapter.spawnInputs[0]?.env.LC_CTYPE).toBe(expected);
+      }
+    }).pipe(Effect.provide(layerWithHostPlatform("linux"))),
+  );
+
   it.effect("strips AppImage runtime env from terminal sessions", () =>
     Effect.gen(function* () {
       const appDir = "/tmp/.mount_T3Codeabc123";

@@ -2055,6 +2055,26 @@ function normalizedRuntimeUnsetEnv(
   return [...new Set(names)].toSorted();
 }
 
+// Where glibc distributions install C.UTF-8. musl has neither and is already UTF-8 without a locale.
+const LINUX_UTF8_LOCALE_FILES = [
+  "/usr/lib/locale/C.utf8/LC_CTYPE",
+  "/usr/lib/locale/C.UTF-8/LC_CTYPE",
+] as const;
+
+// Programs such as perl and man warn on every start about a locale that is not installed.
+const resolveFallbackCharacterLocale = Effect.fn("terminal.resolveFallbackCharacterLocale")(
+  function* (platform: NodeJS.Platform) {
+    if (platform === "darwin") return "en_US.UTF-8";
+    if (platform !== "linux") return undefined;
+    const fileSystem = yield* FileSystem.FileSystem;
+    for (const file of LINUX_UTF8_LOCALE_FILES) {
+      const exists = yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
+      if (exists) return "C.UTF-8";
+    }
+    return undefined;
+  },
+);
+
 function createTerminalSpawnEnv(
   baseEnv: NodeJS.ProcessEnv,
   runtimeEnv: Record<string, string> | null | undefined,
@@ -2063,6 +2083,7 @@ function createTerminalSpawnEnv(
   home: string,
   threadId: string,
   browserCommand: string | undefined,
+  fallbackCharacterLocale: string | undefined,
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
@@ -2104,9 +2125,9 @@ function createTerminalSpawnEnv(
   ) {
     spawnEnv.BROWSER = browserCommand;
   }
-  // launchd starts the background service with no locale; shells in the C locale mismeasure non-ASCII prompts.
-  if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
-    spawnEnv.LC_CTYPE = "en_US.UTF-8";
+  // launchd and plain container images set no locale; programs in the C locale garble non-ASCII text.
+  if (fallbackCharacterLocale && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
+    spawnEnv.LC_CTYPE = fallbackCharacterLocale;
   }
   if (!spawnEnv.COLORTERM && runtimeEnv?.COLORTERM === undefined) {
     spawnEnv.COLORTERM = "truecolor";
@@ -2331,6 +2352,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   // Inherit the full environment minus createTerminalSpawnEnv's blocklist; allowlists silently drop user tooling variables.
   const baseEnv = options.env ?? process.env;
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
+  const fallbackCharacterLocale = yield* resolveFallbackCharacterLocale(platform);
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const resolveLaunchInputEnvironment = Effect.fn("terminal.resolveLaunchInputEnvironment")(
     function* <Input extends TerminalOpenInput | TerminalAttachInput>(
@@ -3667,6 +3689,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               yield* HostProcess.HomeDirectory,
               session.threadId,
               options.browserCommand,
+              fallbackCharacterLocale,
             );
             // Append managed install directories so agent commands resolve without shadowing user/system tools.
             if (
