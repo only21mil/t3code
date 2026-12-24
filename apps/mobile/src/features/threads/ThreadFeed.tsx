@@ -8,6 +8,7 @@ import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import { readAloudController } from "../read-aloud/playback";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
@@ -1824,6 +1825,7 @@ const selectShellTitle = (shell: { readonly title: string } | null) =>
 /** Messages from other agents fold to one line so the user's own messages stay easy to find. */
 function AgentMessageFoldHeader(props: {
   readonly environmentId: EnvironmentId;
+  readonly modelEnvironmentId: EnvironmentId;
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
   readonly senderTitle?: string;
@@ -1838,10 +1840,15 @@ function AgentMessageFoldHeader(props: {
   );
   const gt = useGT();
   const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const models = useModelMentions(props.modelEnvironmentId, props.summary);
+  const summary = composerModelMentionsToPlainText(
+    props.summary,
+    (source) => models.find((model) => model.source === source)?.label,
+  );
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt`${{ label }}: ${{ summary: props.summary }}`}
+      accessibilityLabel={gt`${{ label }}: ${{ summary }}`}
       accessibilityHint={
         props.expanded ? gt`Double tap to hide the message.` : gt`Double tap to show the message.`
       }
@@ -1867,7 +1874,7 @@ function AgentMessageFoldHeader(props: {
         {label}
       </Text>
       <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
-        {props.summary}
+        {summary}
       </Text>
       <ThreadDisclosureChevron
         expanded={props.expanded}
@@ -2967,6 +2974,7 @@ function renderFeedEntry(
               {foldRowId !== null ? (
                 <AgentMessageFoldHeader
                   environmentId={senderRef?.environmentId ?? props.environmentId}
+                  modelEnvironmentId={props.environmentId}
                   senderThreadId={senderRef?.threadId}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
                   summary={composerFileLinksToPlainText(

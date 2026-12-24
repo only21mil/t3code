@@ -1,3 +1,4 @@
+import { RegistryProvider } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Profiler, type DragEvent as ReactDragEvent } from "react";
@@ -6,6 +7,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { modelMentionKey, modelMentionKeysAtom } from "../chat/ModelMentionChip";
 import { SidebarDraftBlock, useSidebarDrafts } from "./SidebarDraftBlock";
 import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "./sidebarRowLayout";
 
@@ -53,11 +55,19 @@ it("keeps draft previews current through edits, promotion and removal", async ()
   const threadId = ThreadId.make("draft-preview-thread");
   const onRender = vi.fn();
   await using screen = await render(
-    <Profiler id="draft-block" onRender={onRender}>
-      <ul>
-        <DraftBlock />
-      </ul>
-    </Profiler>,
+    <RegistryProvider
+      // Keeps the models until the first row reads them.
+      defaultIdleTTL={60_000}
+      initialValues={[
+        [modelMentionKeysAtom(environmentId), new Set([modelMentionKey("codex", "gpt-6.1")])],
+      ]}
+    >
+      <Profiler id="draft-block" onRender={onRender}>
+        <ul>
+          <DraftBlock />
+        </ul>
+      </Profiler>
+    </RegistryProvider>,
   );
   const row = screen.getByTestId("sidebar-draft-row");
   await expect.element(row).not.toBeInTheDocument();
@@ -90,6 +100,9 @@ it("keeps draft previews current through edits, promotion and removal", async ()
   });
   await act(() => initial.setPrompt(draftId, `${citation}Why per worktree?`));
   await expect.element(row).toHaveAccessibleName(`${quote} Why per worktree?, Unsent draft`);
+
+  await act(() => initial.setPrompt(draftId, "Compare model:codex/gpt-6.1 on data model:a/b"));
+  await expect.element(row).toHaveAccessibleName("Compare gpt-6.1 on data model:a/b, Unsent draft");
 
   await act(() => initial.markDraftThreadPromoting(draftId));
   await expect.element(row).not.toBeInTheDocument();

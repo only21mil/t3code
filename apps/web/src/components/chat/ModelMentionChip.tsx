@@ -1,5 +1,6 @@
 import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Option from "effect/Option";
@@ -80,6 +81,13 @@ export const modelMentionKeysAtom = Atom.family((environmentId: string) =>
       : next;
   }).pipe(Atom.withLabel("model-mention-keys")),
 );
+
+/** Only a model the composer draws as a chip reads as its slug, as in the thread's title. */
+export function modelMentionsToPlainText(text: string, modelKeys: ReadonlySet<string>): string {
+  return composerModelMentionsToPlainText(text, (_source, { instanceId, model }) =>
+    modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
+  );
+}
 
 function logoAccent(driverKind: ProviderDriverKind): string | undefined {
   const color = providerLogoColor(driverKind);

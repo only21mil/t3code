@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -72,6 +73,7 @@ import {
 } from "./SnapShotAttachmentDetails";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { modelMentionKeysAtom, modelMentionsToPlainText } from "./ModelMentionChip";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { formatBytes } from "../../lib/formatBytes";
@@ -708,6 +710,7 @@ function UserTimelineRow({
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
+  const modelKeys = useAtomValue(modelMentionKeysAtom(folded ? ctx.activeThreadEnvironmentId : ""));
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const canOpenThreads = use(SideThreadsOpenContext);
@@ -830,11 +833,14 @@ function UserTimelineRow({
   );
   const promptLink = promptLinkFor(plainText);
   const foldSummary = folded
-    ? composerFileLinksToPlainText(
-        plainText
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? "",
+    ? modelMentionsToPlainText(
+        composerFileLinksToPlainText(
+          plainText
+            .split(/\r?\n/)
+            .find((line) => line.trim().length > 0)
+            ?.trim() ?? "",
+        ),
+        modelKeys,
       ).trim()
     : "";
   const mediaCopyRecords = mediaOnly

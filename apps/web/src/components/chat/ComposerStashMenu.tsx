@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
@@ -16,7 +15,7 @@ import { cn } from "~/lib/utils";
 import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
-import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
+import { modelMentionKeysAtom, modelMentionsToPlainText } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
@@ -70,14 +69,12 @@ export function stashEntrySnippet(
   resolve: MessageResolver = mSource,
   modelKeys: ReadonlySet<string> = NO_MODEL_KEYS,
 ): { readonly text: string; readonly direction: TextDirection | undefined } {
-  // Only a model the composer draws as a chip reads as its slug, as in the thread's title.
   const lines = assistantCitationsToPlainText(
-    composerModelMentionsToPlainText(
+    modelMentionsToPlainText(
       composerFileLinksToPlainText(
         replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
       ),
-      (_source, { instanceId, model }) =>
-        modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
+      modelKeys,
     ),
   )
     .trim()
