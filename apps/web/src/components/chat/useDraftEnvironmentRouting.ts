@@ -248,7 +248,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     )
       return null;
     const composerDraft = useComposerDraftStore.getState().getComposerDraft(draftId);
-    const readCurrentRouting = () => {
+    const readCurrentRouting = (pickedId?: EnvironmentId) => {
       const current = readRouting();
       const latestDraft = getDraftSession(draftId);
       const draftMatches =
@@ -279,7 +279,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             !current.input.composerHasAttachments &&
             current.input.loadBalancingSettings.loadBalancingWeights ===
               loadBalancingSettings.loadBalancingWeights &&
-            current.loadBalancingCandidates.join("\n") === loadBalancingCandidates.join("\n") &&
+            // Once a machine is picked, the others may come and go.
+            (pickedId
+              ? current.loadBalancingCandidates.includes(pickedId)
+              : current.loadBalancingCandidates.join("\n") ===
+                loadBalancingCandidates.join("\n")) &&
             useComposerDraftStore.getState().getComposerDraft(draftId) === composerDraft))
         ? current
         : null;
@@ -340,12 +344,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             ? null
             : originalDraft.branch;
       if (
-        !readCurrentRouting()?.input.logicalProjectEnvironments.some(
+        !readCurrentRouting(target.environmentId)?.input.logicalProjectEnvironments.some(
           (candidate) =>
             candidate.environmentId === environmentId && candidate.projectId === target.projectId,
         )
       )
-        return false;
+        return "changed";
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.

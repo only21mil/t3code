@@ -383,14 +383,21 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
   const workspace = { envMode: "local", startFromOrigin: false } as const;
   const store = useComposerDraftStore.getState();
   const changedNotice = page.getByText(/^Draft changed while preparing this message/);
-  for (const during of ["auto-balance", "workspace-default", "second-send"] as const) {
-    const balances = during === "auto-balance";
+  for (const during of [
+    "auto-balance",
+    "base-lookup",
+    "workspace-default",
+    "second-send",
+  ] as const) {
+    const looksUpBase = during === "base-lookup";
+    const balances = looksUpBase || during === "auto-balance";
     const sendsAgain = during === "second-send";
     const switched = DraftId.make(`draft-project-switch-${during}`);
     const loaded = Promise.withResolvers<typeof workspace>();
     store.setProjectDraftThreadId(projectRef, switched, {
       threadId: ThreadId.make(`thread-project-switch-${during}`),
-      envMode: "local",
+      envMode: looksUpBase ? "worktree" : "local",
+      workspaceExplicit: looksUpBase,
       environmentSelection: balances ? "auto" : "manual",
       loadBalancedEnvironmentId: balances ? ENVIRONMENT_ID : null,
     });
@@ -400,14 +407,29 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
       { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
       { explicit: true },
     );
-    if (balances) reading = loaded.promise;
-    else trackPendingWorkspaceDefault(switched, projectRef, workspace, loaded.promise);
+    const listRefs = vi.fn((_input: never, _environmentId: EnvironmentId) =>
+      Effect.promise(() => loaded.promise).pipe(
+        Effect.as({
+          refs: [],
+          isRepo: true,
+          hasPrimaryRemote: false,
+          nextCursor: null,
+          totalCount: 0,
+        }),
+      ),
+    );
+    using _refs = answerRpc(WS_METHODS.vcsListRefs, listRefs);
+    if (during === "auto-balance") reading = loaded.promise;
+    else if (!balances)
+      trackPendingWorkspaceDefault(switched, projectRef, workspace, loaded.promise);
     const firstWait = readPendingWorkspaceDefault(switched);
     await app.router.navigate({ to: "/draft/$draftId", params: { draftId: switched } });
     await expect.element(editor).toHaveTextContent("");
     await userEvent.click(editor);
     await insertText("start in the right place");
     await userEvent.keyboard("{Enter}");
+    if (looksUpBase)
+      await vi.waitFor(() => expect(listRefs).toHaveBeenCalledWith(expect.anything(), other));
     await userEvent.click(page.getByRole("combobox", { name: "render" }));
     await userEvent.click(page.getByRole("option", { name: /docs\s*On / }));
     await vi.waitFor(() => expect(store.getDraftSession(switched)?.environmentId).toBe(other));
