@@ -281,7 +281,7 @@ function RetentionControl({
                 }
                 // Blurring lets NumberField parse the visible text and commit it once. It skips an
                 // unedited value, so the row's blur saves an untouched draft.
-                commitNumberFieldOnEnter(event);
+                if (event.key === "Enter") commitNumberFieldOnEnter(event);
               }}
             />
             <span aria-hidden="true" className="self-center pr-2 text-xs">
