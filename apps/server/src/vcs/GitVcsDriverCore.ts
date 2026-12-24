@@ -5483,32 +5483,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       pinnedHead !== undefined && pinnedHead !== headOid
         ? yield* withPrivateLfs((env) => readWorkingTree("HEAD", env))
         : yield* Effect.fromResult(numstatResult);
-    const fileStatMap = new Map<string, { insertions: number; deletions: number }>();
-    for (const entry of numstatEntries) {
-      // A skipped index refresh can leave a touched-but-unchanged binary file stat-dirty,
-      // making `diff-index --numstat` emit `-\t-` (0/0) for a path `git status` proved clean.
-      if (
-        skippedRefresh &&
-        entry.additions === 0 &&
-        entry.deletions === 0 &&
-        !changedFilesWithoutNumstat.has(entry.path)
-      ) {
-        refreshOnNextRead();
-        continue;
+    // Status lists a new folder or nested repository as one path ending in a slash.
+    const statusPath = (filePath: string) => {
+      if (changedFilesWithoutNumstat.has(filePath)) return filePath;
+      for (let end = filePath.length; end > 0; end = filePath.lastIndexOf("/", end - 1)) {
+        const folder = `${filePath.slice(0, end)}/`;
+        if (changedFilesWithoutNumstat.has(folder)) return folder;
       }
-      const stat = fileStatMap.get(entry.path) ?? { insertions: 0, deletions: 0 };
-      stat.insertions += entry.additions;
-      stat.deletions += entry.deletions;
-      fileStatMap.set(entry.path, stat);
-    }
-
-    let insertions = 0;
-    let deletions = 0;
-    const files = Array.from(fileStatMap.entries()).map(([filePath, stat]) => {
-      insertions += stat.insertions;
-      deletions += stat.deletions;
-      return { path: filePath, insertions: stat.insertions, deletions: stat.deletions };
-    });
+      return filePath;
+    };
+    const sumByStatusPath = (entries: ReadonlyArray<ReviewDiffFileStat>) => {
+      const byPath = new Map<string, { insertions: number; deletions: number }>();
+      const totals = { insertions: 0, deletions: 0 };
+      for (const entry of entries) {
+        const filePath = statusPath(entry.path);
+        // A skipped index refresh can leave a touched-but-unchanged binary file stat-dirty,
+        // making `diff-index --numstat` emit `-\t-` (0/0) for a path `git status` proved clean.
+        if (
+          skippedRefresh &&
+          entry.additions === 0 &&
+          entry.deletions === 0 &&
+          !changedFilesWithoutNumstat.has(filePath)
+        ) {
+          refreshOnNextRead();
+          continue;
+        }
+        const stat = byPath.get(filePath) ?? { insertions: 0, deletions: 0 };
+        stat.insertions += entry.additions;
+        stat.deletions += entry.deletions;
+        byPath.set(filePath, stat);
+        totals.insertions += entry.additions;
+        totals.deletions += entry.deletions;
+      }
+      return { byPath, totals };
+    };
+    const tracked = sumByStatusPath(numstatEntries);
 
     const isDefaultBranch = isDefaultRefName(refName, defaultBranch);
     const needsFallbackAhead = includeDivergence && !upstreamRef && refName !== null;
@@ -5530,7 +5539,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
             Effect.orElseSucceed(() => WORKSPACE_GIT_HARDENED_CONFIG_ARGS),
           );
-    const [baseAheadCount, branchChanges] = yield* Effect.all(
+    const [baseAheadCount, branchTotals] = yield* Effect.all(
       [
         refName !== null && (needsFallbackAhead || needsAheadOfDefault)
           ? computeAheadCountAgainstBase(cwd, refName).pipe(Effect.orElseSucceed(() => 0))
@@ -5542,7 +5551,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 untrackedRootsGeneration: rootsGeneration.generation,
                 headOid,
                 ...(cwd === repositoryPaths?.worktreeRoot && pinnedHead === headOid
-                  ? { workingTreeTotals: { insertions, deletions } }
+                  ? { workingTreeTotals: tracked.totals }
                   : {}),
                 ...(index ? { indexPath: index } : {}),
                 ...(env ? { env } : {}),
@@ -5563,8 +5572,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       aheadOfDefaultCount = baseAheadCount;
     }
 
+    // Without totals, such as past the new file limit, new files keep 0/0.
+    const { byPath, totals } = branchTotals?.workingTreeFiles
+      ? sumByStatusPath(branchTotals.workingTreeFiles)
+      : tracked;
+    const files = Array.from(byPath, ([filePath, stat]) => ({ path: filePath, ...stat }));
     for (const filePath of changedFilesWithoutNumstat) {
-      if (fileStatMap.has(filePath)) continue;
+      if (byPath.has(filePath)) continue;
       files.push({ path: filePath, insertions: 0, deletions: 0 });
     }
     files.sort((a, b) => a.path.localeCompare(b.path));
@@ -5580,10 +5594,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       workingTree: {
         ...(repositoryPaths?.worktreeRoot ? { rootPath: repositoryPaths.worktreeRoot } : {}),
         files,
-        insertions,
-        deletions,
+        ...totals,
       },
-      ...(branchChanges ? { branchChanges } : {}),
+      ...(branchTotals ? { branchChanges: branchTotals.branchChanges } : {}),
       hasUpstream: upstreamRef !== null,
       aheadCount,
       behindCount,
@@ -7838,13 +7851,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       branch === null || (yield* branchExists(cwd, branch))
         ? resolved
         : { baseRef: null, mergeBase: "HEAD" };
+    const comparesHead = mergeBase === "HEAD" || mergeBase === options?.headOid;
     // Untracked files need a temporary index. Otherwise the same base gives the same totals.
-    if (
-      options?.workingTreeTotals &&
-      options.untrackedRoots.length === 0 &&
-      (mergeBase === "HEAD" || mergeBase === options.headOid)
-    ) {
-      return { baseRef, ...options.workingTreeTotals };
+    if (options?.workingTreeTotals && options.untrackedRoots.length === 0 && comparesHead) {
+      return { branchChanges: { baseRef, ...options.workingTreeTotals } };
     }
     // A moved HEAD or merge base skips the backoff and diffs again.
     const diffKey = options?.headOid ? `${options.headOid}\0${mergeBase}` : null;
@@ -7948,6 +7958,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           env: { ...options?.env, ...untracked.env },
         },
       );
+    // Uncommitted counts of new files need the temporary index too. Once the branch has commits
+    // they differ from the branch totals, so read them beside those.
+    const headRead =
+      roots.length === 0 || comparesHead
+        ? undefined
+        : yield* readNumstat(options?.headOid ?? "HEAD").pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.forkScoped({ startImmediately: true }),
+          );
     let result = yield* readNumstat(mergeBase).pipe(
       Effect.tapError((error) =>
         Effect.gen(function* () {
@@ -7985,14 +8004,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         exitCode: result.exitCode,
       });
     }
+    const { files } = parseReviewNumstatWithMeta(result.stdout);
     let insertions = 0;
     let deletions = 0;
-    for (const file of parseReviewNumstatWithMeta(result.stdout).files) {
+    for (const file of files) {
       insertions += file.additions;
       deletions += file.deletions;
     }
+    const head = headRead && (yield* Fiber.join(headRead));
     if ("refresh" in untracked && untracked.refresh) yield* Fiber.await(untracked.refresh);
-    return { baseRef, insertions, deletions };
+    const workingTreeFiles =
+      head?.exitCode === 0
+        ? parseReviewNumstatWithMeta(head.stdout).files
+        : roots.length > 0 && comparesHead
+          ? files
+          : undefined;
+    return { branchChanges: { baseRef, insertions, deletions }, workingTreeFiles };
   }, Effect.scoped);
 
   const reviewCommitError = (cwd: string, detail: string) =>

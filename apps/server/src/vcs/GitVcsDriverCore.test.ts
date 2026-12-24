@@ -6922,6 +6922,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           insertions: 4,
           deletions: 0,
         });
+        assert.deepStrictEqual(status.workingTree.files, [
+          { path: "nested/", insertions: 2, deletions: 0 },
+          { path: "new [1].txt", insertions: 1, deletions: 0 },
+        ]);
+        assert.strictEqual(status.workingTree.insertions, 3);
         yield* driver.ensureRemote({ cwd: alias, preferredName: "origin", url: cwd });
         assert.isTrue((yield* driver.statusDetailsLocal(alias)).hasOriginRemote);
         assert.isUndefined((yield* driver.statusDetailsLocal(cwd)).branchChanges);
@@ -7165,10 +7170,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const nestedCwd = path.join(cwd, "nested");
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
-        const status = yield* driver.statusDetails(nestedCwd);
+        const status = yield* driver.statusDetailsLocal(nestedCwd, {
+          includeBranchChanges: true,
+        });
 
         assert.deepEqual(status.workingTree.files, [
-          { path: "nested/new.txt", insertions: 0, deletions: 0 },
+          { path: "nested/new.txt", insertions: 1, deletions: 0 },
           { path: "nested/tracked.txt", insertions: 1, deletions: 0 },
           { path: "README.md", insertions: 1, deletions: 0 },
         ]);
