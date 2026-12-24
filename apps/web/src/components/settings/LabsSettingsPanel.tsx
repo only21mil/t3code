@@ -20,9 +20,8 @@ import {
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
-import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { Switch } from "../ui/switch";
-import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+import { SettingsNumberField } from "./SettingsNumberField";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
   SettingResetButton,
@@ -347,25 +346,18 @@ function WorkflowSkippedRunsRow() {
       }
       control={
         <div className="w-24">
-          <NumberField
+          <SettingsNumberField
+            labels={{ input: gt`Skipped runs kept` }}
+            placeholder={mixed ? gt`Mixed` : undefined}
             value={mixed ? null : kept}
             min={0}
             max={MAX_WORKFLOW_SKIPPED_RUNS_KEPT}
             format={NO_GROUPING}
-            size="sm"
-            onValueCommitted={(value) => {
+            onCommit={(value) => {
               if (value === null || !Number.isInteger(value) || (!mixed && value === kept)) return;
               updateSettings({ workflowSkippedRunsKept: value });
             }}
-          >
-            <NumberFieldGroup>
-              <NumberFieldInput
-                aria-label={gt`Skipped runs kept`}
-                placeholder={mixed ? gt`Mixed` : undefined}
-                onKeyDown={commitNumberFieldOnEnter}
-              />
-            </NumberFieldGroup>
-          </NumberField>
+          />
         </div>
       }
     />

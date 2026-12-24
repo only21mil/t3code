@@ -94,7 +94,6 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
-import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import {
   Select,
   SelectGroup,
@@ -122,7 +121,7 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
-import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+import { SettingsNumberField } from "./SettingsNumberField";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { BrowserImportWizard, type WizardTarget } from "./BrowserImportWizard";
 import type { ImportOutcome } from "./browserImportWizard.logic";
@@ -438,41 +437,27 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
 
           {sized ? (
             <div className="flex min-w-0 items-center gap-1">
-              <NumberField
+              <SettingsNumberField
+                labels={{ input: gt`Default viewport width` }}
                 value={presentedSize.width}
                 min={PREVIEW_VIEWPORT_MIN_DIMENSION}
                 max={PREVIEW_VIEWPORT_MAX_DIMENSION}
                 disabled={disabled}
                 format={NO_GROUPING}
-                size="sm"
                 className="w-20"
-                onValueCommitted={(value) => commitDimension("width", value)}
-              >
-                <NumberFieldGroup>
-                  <NumberFieldInput
-                    aria-label={gt`Default viewport width`}
-                    onKeyDown={commitNumberFieldOnEnter}
-                  />
-                </NumberFieldGroup>
-              </NumberField>
+                onCommit={(value) => commitDimension("width", value)}
+              />
               <span className="text-xs text-muted-foreground">×</span>
-              <NumberField
+              <SettingsNumberField
+                labels={{ input: gt`Default viewport height` }}
                 value={presentedSize.height}
                 min={PREVIEW_VIEWPORT_MIN_DIMENSION}
                 max={PREVIEW_VIEWPORT_MAX_DIMENSION}
                 disabled={disabled}
                 format={NO_GROUPING}
-                size="sm"
                 className="w-20"
-                onValueCommitted={(value) => commitDimension("height", value)}
-              >
-                <NumberFieldGroup>
-                  <NumberFieldInput
-                    aria-label={gt`Default viewport height`}
-                    onKeyDown={commitNumberFieldOnEnter}
-                  />
-                </NumberFieldGroup>
-              </NumberField>
+                onCommit={(value) => commitDimension("height", value)}
+              />
               <SharedTooltipTrigger
                 render={
                   <Button

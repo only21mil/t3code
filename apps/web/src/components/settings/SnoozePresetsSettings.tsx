@@ -26,15 +26,8 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import {
-  NumberField,
-  NumberFieldDecrement,
-  NumberFieldGroup,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+import { SettingsNumberField } from "./SettingsNumberField";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import {
@@ -454,15 +447,15 @@ function DurationFields(props: { minutes: number; onChange: (minutes: number) =>
   }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <NumberField
-        size="sm"
+      <SettingsNumberField
+        labels={{ input: gt`Amount`, decrease: gt`Decrease`, increase: gt`Increase` }}
         className="w-32"
         min={1}
         max={maxAmount}
         step={1}
         value={draft}
         onValueChange={setDraft}
-        onValueCommitted={(value) => {
+        onCommit={(value) => {
           if (value === null) {
             setDraft(amount);
             return;
@@ -471,13 +464,7 @@ function DurationFields(props: { minutes: number; onChange: (minutes: number) =>
           setDraft(next);
           if (next !== amount) props.onChange(next * UNIT_MINUTES[unit]);
         }}
-      >
-        <NumberFieldGroup>
-          <NumberFieldDecrement aria-label={gt`Decrease`} />
-          <NumberFieldInput aria-label={gt`Amount`} onKeyDown={commitNumberFieldOnEnter} />
-          <NumberFieldIncrement aria-label={gt`Increase`} />
-        </NumberFieldGroup>
-      </NumberField>
+      />
       <Select
         value={unit}
         items={Object.fromEntries(

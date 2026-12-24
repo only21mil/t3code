@@ -1,12 +1,5 @@
 import { useState } from "react";
-import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
-import {
-  NumberField,
-  NumberFieldDecrement,
-  NumberFieldGroup,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from "../ui/number-field";
+import { SettingsNumberField } from "./SettingsNumberField";
 import { normalizeIntervalSeconds } from "./SettingsPanels.logic";
 
 export function IntervalSecondsField({
@@ -33,14 +26,14 @@ export function IntervalSecondsField({
   }
 
   return (
-    <NumberField
+    <SettingsNumberField
+      labels={labels}
       value={field.draft}
       min={min}
       step={step}
-      size="sm"
       className="w-32"
       onValueChange={(draft) => setField((current) => ({ ...current, draft }))}
-      onValueCommitted={(next) => {
+      onCommit={(next) => {
         if (next === null) {
           setField((current) => ({ ...current, draft: current.saved }));
           return;
@@ -65,12 +58,6 @@ export function IntervalSecondsField({
             ),
         });
       }}
-    >
-      <NumberFieldGroup>
-        <NumberFieldDecrement aria-label={labels.decrease} />
-        <NumberFieldInput aria-label={labels.input} onKeyDown={commitNumberFieldOnEnter} />
-        <NumberFieldIncrement aria-label={labels.increase} />
-      </NumberFieldGroup>
-    </NumberField>
+    />
   );
 }
