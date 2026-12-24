@@ -14,6 +14,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2ProviderTurn,
@@ -2208,6 +2209,59 @@ describe("CursorAdapter", () => {
         yield* turn.interrupt();
         assert.equal(cancelled, 1);
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("invokes a skill from the new message, not one named in handoff history", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sent: Array<string> = [];
+      const { workspace, thread } = yield* openCursorHarness({
+        agentId: "native-cursor-handoff",
+        onSend: ({ agentId, input: { message } }) => {
+          sent.push(typeof message === "string" ? message : message.text);
+          return Effect.succeed({
+            agentId,
+            runId: `run-${sent.length}`,
+            wait: Effect.succeed(cursorRunResult("finished", { id: `run-${sent.length}` })),
+            cancel: Effect.void,
+          });
+        },
+      });
+      for (const name of ["ship-it", "grill-me"]) {
+        const dir = path.join(workspace, ".cursor", "skills", name);
+        yield* fileSystem.makeDirectory(dir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(dir, "SKILL.md"),
+          `---\nname: ${name}\ndisable-model-invocation: true\n---\nBody of ${name}.`,
+        );
+      }
+      const history = "Context handoff\n\n$ship-it now, then /grill-me\n\nUser message:\n";
+      const inlineContextLength = history.length;
+
+      yield* thread.turn(`${history}Only explain it.`, { inlineContextLength });
+      assert.include(sent[0], `${history}Only explain it.`);
+      assert.notInclude(sent[0], "Body of");
+
+      yield* thread.turn(`${history}$ship-it again`, {
+        inlineContextLength,
+        attachments: [
+          {
+            type: "file",
+            id: ChatAttachmentId.make("notes"),
+            name: "notes.txt",
+            mimeType: "text/plain",
+            sizeBytes: 1,
+          },
+        ],
+      });
+      assert.include(sent[1], `${history}/ship-it again`);
+      assert.include(sent[1], "Body of ship-it.");
+      assert.notInclude(sent[1], "Body of grill-me.");
+
+      yield* thread.turn("$ship-it again");
+      assert.include(sent[2], "Body of ship-it.");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
   it.effect("reopens a fresh session when a cached worker session is no longer alive", () =>

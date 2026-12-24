@@ -2373,6 +2373,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("attaches a $skill from the new message, not one named in handoff history", () =>
+    Effect.gen(function* () {
+      const prompts: Array<unknown> = [];
+      const skills = ["greet", "review"].map((id) => ({
+        id,
+        name: id,
+        path: `${WORK}/.opencode/skills/${id}/SKILL.md`,
+        content: "Say hello.",
+      }));
+      const listed = req("skill.list", { "location[directory]": WORK }, dirResp(skills));
+      const history = "Context handoff\n\n$greet, then $review\n\nUser message:\n";
+      const { thread } = yield* openResumed(
+        [
+          ...listed,
+          ...promptSeq(`${history} \n$greet again`),
+          execOk(),
+          ...promptSeq(`${history}Only explain it.`),
+          execOk(),
+        ],
+        { onPrompt: (i) => prompts.push(i) },
+      );
+      const inlineContextLength = history.length;
+      yield* thread.turn(`${history} \n$greet again \n`, { inlineContextLength });
+      assert.deepInclude(prompts[0], { skills: [{ id: "greet" }] });
+      yield* thread.turn(`${history}Only explain it.`, { inlineContextLength });
+      assert.notProperty(prompts[1], "skills");
+    }),
+  );
+
   it.effect("recovers an owned server after more than five HTTP 503 reconciliation replies", () =>
     Effect.gen(function* () {
       const allow = yield* Deferred.make<void>();
