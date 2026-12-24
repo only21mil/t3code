@@ -663,6 +663,35 @@ it("selects the first matching base ref on Enter after searching", async () => {
     expect(useDiffPanelStore.getState().branchBaseRefByThreadKey[key]).toBe("origin/orphan");
   });
 });
+
+it("keeps one ref request's error in view while the other loads and answers", async () => {
+  using context = setup(null);
+  const remoteRefs = context.registry.get(state.remoteRefs);
+  const slowRemoteRefs = Atom.make<typeof remoteRefs>(AsyncResult.initial(true));
+  state.localRefs = Atom.make(AsyncResult.fail(new Error("Git could not list branches.")));
+  state.remoteRefs = slowRemoteRefs;
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison target/ }));
+  const error = page.getByText("Git could not list branches.");
+  await expect.element(page.getByRole("option", { name: "Automatic" })).toBeVisible();
+  await expect.element(error).toBeVisible();
+
+  await userEvent.type(page.getByPlaceholder("Search refs..."), "orphan");
+  await expect.element(page.getByText("Loading refs...")).toBeVisible();
+  await act(() => context.registry.set(slowRemoteRefs, remoteRefs));
+  await expect.element(page.getByRole("option", { name: /origin\/orphan/ })).toBeVisible();
+  await expect.element(error).toBeVisible();
+});
+
 it("skips diff, patch, status, checkpoint, and ref queries while hidden and loads them on show", async () => {
   using context = setup("origin/orphan");
   const path = "changed.ts";

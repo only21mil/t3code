@@ -49,6 +49,18 @@ describe("buildBaseRefChoices", () => {
 });
 
 describe("filterBaseRefChoices", () => {
+  it.each([
+    ["fix login", ["fix-login", "origin/fix-login-page"]],
+    ["fix-login", ["fix-login", "origin/fix-login-page"]],
+    ["login fix", []],
+  ])("finds branches for %j as the branch picker does", (query, labels) => {
+    const choices = buildBaseRefChoices(
+      [makeRef("fix-login"), makeRef("release")],
+      [makeRef("origin/fix-login-page", "origin")],
+    );
+    expect(filterBaseRefChoices(choices, query).map((choice) => choice.label)).toEqual(labels);
+  });
+
   it("finds a Greek branch when the uppercase query prefix ends in sigma", () => {
     const choices = buildBaseRefChoices(
       [
