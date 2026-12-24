@@ -1459,14 +1459,22 @@ export const make = Effect.gen(function* () {
     const window = Option.isSome(existingWindow) ? existingWindow : yield* ensureMain;
     if (Option.isNone(window) || window.value.isDestroyed()) return;
     const targetWindow = window.value;
+    const loading = targetWindow.webContents.isLoadingMainFrame();
     const send = Effect.sync(() => {
-      if (!targetWindow.isDestroyed()) targetWindow.webContents.send(channel, payload);
+      if (targetWindow.isDestroyed()) return;
+      if (loading && channel === MENU_ACTION_CHANNEL && payload === "open-settings") {
+        // The app starts listening only after this load, so its start address carries the request.
+        const url = `${getDesktopUrl(environment.isDevelopment)}#/settings`;
+        void targetWindow.loadURL(url).catch(() => undefined);
+        return;
+      }
+      targetWindow.webContents.send(channel, payload);
     });
     // Send before best-effort reveal; another process may refuse to yield foreground focus.
     const dispatch = reveal
       ? send.pipe(Effect.andThen(revealMain(targetWindow).pipe(Effect.ignoreCause)))
       : send;
-    if (targetWindow.webContents.isLoadingMainFrame()) {
+    if (loading) {
       targetWindow.webContents.once("did-finish-load", () => void runPromise(dispatch));
       return;
     }

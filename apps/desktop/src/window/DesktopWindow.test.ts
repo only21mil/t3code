@@ -659,6 +659,15 @@ describe("DesktopWindow", () => {
         assert.equal(popup.reload.mock.calls.length, 0);
         assert.equal(popup.reloadIgnoringCache.mock.calls.length, 0);
         assert.equal(popup.toggleDevTools.mock.calls.length, 0);
+
+        // A page that is still loading hears no message, so Settings becomes its address.
+        fakeWindow.window.webContents.isLoadingMainFrame = () => true;
+        yield* desktopWindow.dispatchMenuAction("open-settings");
+        fakeWindow.webContentsOnce.mock.calls.findLast(
+          ([name]) => name === "did-finish-load",
+        )?.[1]();
+        assert.equal(fakeWindow.loadURL.mock.lastCall?.[0], "t3code-dev://app/#/settings");
+        assert.equal(fakeWindow.send.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }),
   );
