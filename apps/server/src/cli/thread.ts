@@ -287,7 +287,10 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
+  const config = yield* Effect.provideService(
+    References.LogToStderr,
+    true,
+  )(resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json }));
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
   return yield* Effect.gen(function* () {
     const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
@@ -322,6 +325,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       EnvironmentAuth.layerRuntime.pipe(
         Layer.provide(ServerConfig.layer(config)),
         Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
+        Layer.provide(Layer.succeed(References.LogToStderr, true)),
       ),
     ),
   );

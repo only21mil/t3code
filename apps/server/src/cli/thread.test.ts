@@ -708,6 +708,57 @@ it.effect(
     ),
 );
 
+it.effect("start keeps cleanup logs off stdout", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-stdout-id-" });
+    const attachmentsDir = path.join(baseDir, "userdata", "attachments");
+    const pendingUpload = path.join(
+      attachmentsDir,
+      "pending-00000000-0000-4000-8000-000000000001.png",
+    );
+    yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+    yield* fs.writeFileString(pendingUpload, "expired");
+    yield* Effect.promise(() => NodeFSP.utimes(pendingUpload, 0, 0));
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const projectId = ProjectId.make("project-1");
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    const args = ["start", projectId, "Inspect this project", "--base-dir", baseDir] as const;
+    yield* run([...args, "--log-level", "info"]).pipe(
+      provideToolSession((tool) => {
+        if (tool === "t3_project_list")
+          return Effect.succeed({
+            structuredContent: {
+              projects: [{ id: projectId, title: "Project", workspaceRoot: baseDir }],
+              nextCursor: null,
+            },
+          });
+        if (tool === "t3_thread_launch")
+          return Effect.succeed({ structuredContent: { threadId, projectId, runId: null } });
+        return Effect.die(`unexpected ${tool} call`);
+      }),
+    );
+    assert.deepStrictEqual(yield* TestConsole.logLines, [threadId]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
 /** Answers each tool call with the next scripted response for that tool. */
 const scriptedTools = (script: Record<string, Array<unknown>>) => {
   const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
