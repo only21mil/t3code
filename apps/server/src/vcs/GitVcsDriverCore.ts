@@ -50,7 +50,7 @@ import type {
   ReviewDiffPreviewSource,
 } from "@t3tools/contracts/review";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
-import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
+import { createLegacyTextEncodingDetector, isWesternTextLine } from "@t3tools/shared/filePreview";
 import { isOriginRefShadowedByLocal, refSearchMatcher } from "@t3tools/shared/git";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
@@ -1339,6 +1339,7 @@ const conflictMarkerSize = (attribute: string | undefined) => {
 const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const lenientUtf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const gb18030Decoder = new TextDecoder("gb18030", { ignoreBOM: true });
+const windows1252Decoder = new TextDecoder("windows-1252", { ignoreBOM: true });
 
 // A byte cap can cut the last UTF-8 character; that tail is not evidence of another encoding.
 const decodeStrictUtf8 = (bytes: Uint8Array, truncated: boolean): string => {
@@ -1371,6 +1372,8 @@ const decodeUtf8OrLegacy = (
   try {
     return decodeStrictUtf8(bytes, truncated);
   } catch {
+    // The end of a cut line can be half a Chinese character.
+    if (!truncated && isWesternTextLine(bytes)) return windows1252Decoder.decode(bytes);
     const fallback =
       legacy === "euc-kr"
         ? new TextDecoder("euc-kr", { ignoreBOM: true }).decode(bytes)

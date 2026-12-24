@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   filePreviewKind,
+  isWesternTextLine,
   decodeFilePreviewText,
   epubPreviewRequest,
   epubPreviewUrl,
@@ -406,6 +407,23 @@ describe("attachment preview classification", () => {
     ] as const) {
       expect(decodeFilePreviewText(new Uint8Array(bytes)).text).toBe(text);
     }
+  });
+  // The bytes of each text in Windows-1252, GB18030 or CP949. `üc` and `點` are the same bytes.
+  it.each([
+    ["déjà créé", "64e96ae0206372e9e9", true],
+    ["informação", "696e666f726d61e7e36f", true],
+    ["École", "c9636f6c65", true],
+    ["Über", "dc626572", true],
+    ["Brücke", "4272fc636b65", false],
+    ["中文注释", "d6d0cec4d7a2cacd", false],
+    ["時間 key值", "9572e967206b6579d6b5", false],
+    ["api點hen", "617069fc6368656e", false],
+    ["說hello", "d56668656c6c6f", false],
+    ["躡hello", "dc6268656c6c6f", false],
+    ["駅map", "f16b6d6170", false],
+    ["id값 이름", "6964b0aa20c0ccb8a7", false],
+  ])("knows whether %s is clearly Western text", (_text, hex, western) => {
+    expect(isWesternTextLine(Uint8Array.fromHex(hex))).toBe(western);
   });
   it("keeps ANSI color sequences in UTF-8 logs", () => {
     const log = "\x1b[31mFAIL\x1b[0m\n".repeat(50);
