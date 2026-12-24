@@ -216,6 +216,23 @@ describe("deriveThreadTurnSubagents", () => {
     expect(resolveSubagentPillSegment(turn)?.label).toBe("2 done");
   });
 
+  it("shows idle agents using the Agents sheet's status wording", () => {
+    const idle = deriveThreadTurnSubagents({
+      runs: [finishedRun],
+      subagents: [subagent({ id: "idle", status: "idle" })],
+    });
+    const mixed = deriveThreadTurnSubagents({
+      runs: [finishedRun],
+      subagents: [
+        subagent({ id: "done", status: "completed" }),
+        subagent({ id: "idle", status: "idle" }),
+      ],
+    });
+
+    expect(resolveSubagentPillSegment(idle)?.label).toBe("1 idle");
+    expect(resolveSubagentPillSegment(mixed)?.label).toBe("1 done · 1 idle");
+  });
+
   it("drops finished agents from the pill once a later turn ran without any", () => {
     const turn = deriveThreadTurnSubagents({
       runs: [finishedRun, run("run-2", "completed")],
