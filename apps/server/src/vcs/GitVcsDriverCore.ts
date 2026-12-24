@@ -5707,6 +5707,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // git add takes --pathspec-from-file from Git 2.25; older Git keeps the argument form.
   const supportsPathspecFromFile = (cwd: string) => gitAtLeast(cwd, 25);
 
+  const commitDiff = [
+    "-c",
+    "diff.relative=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+  ];
+  const diffCached = [...commitDiff, "--cached"];
+
   const stageCommitChanges = Effect.fnUntraced(function* (
     cwd: string,
     filePaths?: readonly string[],
@@ -5892,18 +5902,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env, stdin: addSelection.stdin },
         );
       }
-      const stagedPaths = (yield* runGitStdoutWithOptions(
+      const stagedEntries = (yield* runGitStdoutWithOptions(
         "GitVcsDriver.commit.stagedPaths",
         cwd,
-        ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+        [...diffCached, "--name-status", "--no-renames", "-z"],
         { ...(env ? { env } : {}), maxOutputBytes: Number.POSITIVE_INFINITY },
       ))
         .split("\0")
         .filter(Boolean);
+      const stagedPaths: string[] = [];
+      const stagedDeletions = new Set<string>();
+      for (let index = 0; index + 1 < stagedEntries.length; index += 2) {
+        const status = stagedEntries[index]!;
+        const stagedPath = stagedEntries[index + 1]!;
+        stagedPaths.push(stagedPath);
+        if (status === "D") stagedDeletions.add(stagedPath);
+      }
+      const normalizePath = (filePath: string) => filePath.replace(/\/+$/, "");
+      const pathMatches = (stagedPath: string, selectedPath: string) =>
+        stagedPath === selectedPath || stagedPath.startsWith(`${selectedPath}/`);
       const changedFilePaths = filePaths.filter((filePath) =>
-        stagedPaths.some(
-          (stagedPath) => stagedPath === filePath || stagedPath.startsWith(`${filePath}/`),
-        ),
+        stagedPaths.some((stagedPath) => pathMatches(stagedPath, normalizePath(filePath))),
       );
       const pathsToCommit = changedFilePaths.length > 0 ? changedFilePaths : filePaths;
       const root = (yield* runGitStdout("GitVcsDriver.commit.root", cwd, [
@@ -5914,19 +5933,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const normalizedPaths = yield* Effect.forEach(
         pathsToCommit,
         (filePath) =>
-          fileSystem.lstat(path.join(root, filePath)).pipe(
+          fileSystem.lstat(path.join(root, normalizePath(filePath))).pipe(
             Effect.map(({ type }) =>
-              type === "Directory" && !filePath.endsWith("/") ? `${filePath}/` : filePath,
+              type === "Directory" ? `${normalizePath(filePath)}/` : normalizePath(filePath),
             ),
-            Effect.orElseSucceed(() => filePath),
+            Effect.orElseSucceed(() => normalizePath(filePath)),
           ),
         { concurrency: 16 },
       );
-      const committedPaths = normalizedPaths.filter(
-        (filePath) =>
-          !filePath.endsWith("/") ||
-          stagedPaths.some((stagedPath) => stagedPath.startsWith(filePath)),
-      );
+      const committedPaths = normalizedPaths.filter((filePath) => {
+        if (!filePath.endsWith("/")) return true;
+        const selectedPath = normalizePath(filePath);
+        return stagedPaths.some(
+          (stagedPath) =>
+            pathMatches(stagedPath, selectedPath) &&
+            !(stagedPath === selectedPath && stagedDeletions.has(stagedPath)),
+        );
+      });
       // An empty or ignored-only replacement has no matching `commit --only` pathspec. Keep the
       // normalized path for a no-op check while letting other selected paths commit normally.
       const pathspec =
@@ -6029,17 +6052,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
   });
-
-  // Git commits the full index, including staged submodule updates and paths outside cwd.
-  const commitDiff = [
-    "-c",
-    "diff.relative=false",
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=none",
-  ];
-  const diffCached = [...commitDiff, "--cached"];
 
   const prepareCommitContext: GitVcsDriver.GitVcsDriver["Service"]["prepareCommitContext"] =
     Effect.fn("prepareCommitContext")(function* (cwd, filePaths, options) {

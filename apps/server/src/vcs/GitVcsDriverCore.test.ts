@@ -10455,7 +10455,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["add", "unrelated.txt"]);
 
           yield* driver.commit(cwd, "Replace cfg", "", {
-            stage: { filePaths: ["cfg", "README.md"] },
+            stage: { filePaths: ["cfg/", "README.md"] },
           });
           assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "left out");
           if (replacement === "nested") {
@@ -10472,6 +10472,53 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             assert.include(yield* git(cwd, ["status", "--porcelain"]), "cfg");
           }
         }),
+    );
+
+    it.effect("commits a new selected folder alongside an edited file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        yield* fileSystem.makeDirectory(NodePath.join(cwd, "new-folder"));
+        yield* writeTextFile(cwd, "new-folder/nested.txt", "new folder\n");
+        yield* writeTextFile(cwd, "README.md", "edited\n");
+
+        yield* driver.commit(cwd, "Add selected folder", "", {
+          stage: { filePaths: ["new-folder/", "README.md"] },
+        });
+        assert.equal(yield* git(cwd, ["show", "HEAD:new-folder/nested.txt"]), "new folder");
+        assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "edited");
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+      }),
+    );
+
+    it.effect("commits a selected submodule alongside an edited file", () =>
+      withGitFileProtocol(
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const source = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          yield* initRepoWithCommit(source);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          yield* git(cwd, ["submodule", "add", NodeURL.pathToFileURL(source).href, "lib"]);
+          yield* git(cwd, ["commit", "-m", "Add lib"]);
+          yield* git(source, ["commit", "--allow-empty", "-m", "Update lib"]);
+          const updated = yield* git(source, ["rev-parse", "HEAD"]);
+          yield* git(NodePath.join(cwd, "lib"), ["pull", "--ff-only"]);
+          yield* git(cwd, ["add", "lib"]);
+          yield* writeTextFile(cwd, "README.md", "edited\n");
+
+          yield* driver.commit(cwd, "Update selected paths", "", {
+            stage: { filePaths: ["lib/", "README.md"] },
+          });
+          assert.equal(yield* git(cwd, ["rev-parse", "HEAD:lib"]), updated);
+          assert.equal(yield* git(cwd, ["show", "HEAD:README.md"]), "edited");
+          assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+        }),
+      ),
     );
 
     it.effect("treats selected file paths literally", () =>
