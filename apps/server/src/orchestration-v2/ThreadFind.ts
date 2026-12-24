@@ -500,6 +500,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         FROM orchestration_v2_projection_turn_items
         WHERE thread_id IN (SELECT value FROM json_each(${yield* encodeThreadIds(sourceThreadIds)}))
           AND type = 'dynamic_tool' AND status = 'completed'
+          AND inline_work_output = 1
           AND instr(payload_json, 'sentMessage') > 0
       `
         : [];
