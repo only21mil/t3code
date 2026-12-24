@@ -320,6 +320,24 @@ export function uploadTooLargeMessage(
 }
 
 /**
+ * What could not be attached: the attachment limit when `problems` holds it, then the first five
+ * reasons once each and whether more files failed. The limit leads because a banner cuts the text
+ * after three lines. No count, because pickers can stop at the limit.
+ */
+export function attachmentProblemsText(
+  problems: ReadonlyArray<string>,
+  resolve: M,
+  limitProblem: string | null,
+  separator = "\n\n",
+): string | null {
+  const others = problems.filter((problem) => problem !== limitProblem);
+  const shown = [...new Set(others)].slice(0, 5);
+  if (shown.length < others.length) shown.push(resolve(msg("More files could not be attached.")));
+  if (limitProblem !== null && others.length < problems.length) shown.unshift(limitProblem);
+  return shown.join(separator) || null;
+}
+
+/**
  * The type a previewed file is added to a draft with: what its source reported, except that an
  * image reported as nothing or as a generic type takes the type its first bytes show.
  */

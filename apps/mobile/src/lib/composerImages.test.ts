@@ -246,6 +246,16 @@ describe("native pasted image cleanup", () => {
     };
     expect(context.resize).not.toHaveBeenCalled();
   });
+
+  it("says that a paste did not fit, and what else failed", async () => {
+    const result = await convertPastedImagesToAttachments({
+      uris: ["gone", "over"],
+      existingCount: 99,
+    });
+    expect(result.error).toBe(
+      "You can attach up to 100 attachments per message.\n\nCould not read a pasted image.",
+    );
+  });
 });
 
 describe("composerStripAttachments", () => {

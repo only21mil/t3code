@@ -158,13 +158,13 @@ export function useComposerAttachmentActions(props: {
         const files = await convertPastedFilesToAttachments({
           uris: fileUris,
           maxBytes: maxFileBytes,
+          imageProblems: images.problems,
         });
         const attachments = [...images.attachments, ...files.attachments];
-        const problems = [images.error, files.error].filter((problem) => problem !== null);
         const rejected = await append(key, signal, attachments, insertion);
-        report(failureTitle, problems.join("\n\n"), rejected);
+        report(failureTitle, files.error, rejected);
         if (signal.aborted) return false;
-        if (problems.length > 0) return false;
+        if (files.error !== null) return false;
         if (rejected > 0) return false;
         return attachments.length > 0;
       } catch (error) {
