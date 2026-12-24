@@ -260,6 +260,47 @@ function withOfflineMachine(
   return { ...input, environmentById };
 }
 
+function withThirdMachine(
+  input: Parameters<typeof useDraftEnvironmentRouting>[0],
+  id: EnvironmentId,
+) {
+  const sourceId = input.logicalProjectEnvironments[1]!.environmentId;
+  const machine = input.environmentById.get(sourceId)!;
+  const environmentById = new Map(input.environmentById);
+  environmentById.set(id, {
+    ...machine,
+    environmentId: id,
+    label: id,
+    entry: {
+      ...machine.entry,
+      target: new PrimaryConnectionTarget({
+        environmentId: id,
+        label: id,
+        httpBaseUrl: "http://localhost:3000",
+        wsBaseUrl: "ws://localhost:3000",
+      }),
+    },
+  });
+  return {
+    ...input,
+    logicalProjectEnvironments: [
+      ...input.logicalProjectEnvironments,
+      {
+        environmentId: id,
+        projectId: input.logicalProjectEnvironments[1]!.projectId,
+        label: id,
+        isPrimary: false,
+        machine: "desktop" as const,
+      },
+    ],
+    environmentById,
+    providersByEnvironment: new Map(input.providersByEnvironment).set(
+      id,
+      input.providersByEnvironment.get(sourceId)!,
+    ),
+  };
+}
+
 it("moves an automatic draft off the preferred machine when it goes offline", async () => {
   const { a, b, draftId, input, store } = setup();
   const preferred = { ...input, loadBalancingSettings: { loadBalancingWeights: { [a]: 100 } } };
@@ -272,6 +313,84 @@ it("moves an automatic draft off the preferred machine when it goes offline", as
     loadBalancedEnvironmentId: b,
   });
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+});
+
+it.each([
+  "a third machine connects",
+  "routing settings are recreated",
+  "the draft store rerenders",
+])("still sends when %s during the routing check", async (change) => {
+  const { b, draftId, input, store } = fanoutSetup();
+  let resolveSelection!: (environmentId: EnvironmentId) => void;
+  resources.refreshSelection.mockReturnValue(
+    new Promise<EnvironmentId>((resolve) => {
+      resolveSelection = resolve;
+    }),
+  );
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{ ...input, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
+  if (change === "a third machine connects") {
+    await screen.rerender(
+      <Harness
+        input={{
+          ...withThirdMachine(input, EnvironmentId.make("machine-c")),
+          draftThread: store.getDraftSession(draftId),
+        }}
+        onPrepared={prepared}
+      />,
+    );
+  } else if (change === "routing settings are recreated") {
+    await screen.rerender(
+      <Harness
+        input={{
+          ...input,
+          draftThread: store.getDraftSession(draftId),
+          loadBalancingSettings: { loadBalancingWeights: {} },
+        }}
+        onPrepared={prepared}
+      />,
+    );
+  } else {
+    await act(async () => store.setPrompt(draftId, "Keep this prompt"));
+  }
+  await act(async () => resolveSelection(b));
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(true));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(b);
+});
+
+it("reports a changed draft when the selected machine disconnects", async () => {
+  const { b, draftId, input, store } = fanoutSetup();
+  let resolveSelection!: (environmentId: EnvironmentId) => void;
+  resources.refreshSelection.mockReturnValue(
+    new Promise<EnvironmentId>((resolve) => {
+      resolveSelection = resolve;
+    }),
+  );
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{ ...input, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
+  await screen.rerender(
+    <Harness
+      input={{ ...withOfflineMachine(input, b), draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await act(async () => resolveSelection(b));
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith("changed"));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(input.draftThread!.environmentId);
 });
 
 interface HarnessProps {

@@ -247,12 +247,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         originalDraft.branch !== null)
     )
       return null;
-    const composerDraft = useComposerDraftStore.getState().getComposerDraft(draftId);
-    const readCurrentRouting = () => {
+    const readCurrentRouting = (selectedEnvironmentId?: EnvironmentId) => {
       const current = readRouting();
       const latestDraft = getDraftSession(draftId);
       const draftMatches =
         latestDraft === originalDraft ||
+        (latestDraft !== null &&
+          shallow(latestDraft, {
+            ...originalDraft,
+            loadBalancedEnvironmentId: originalDraft.loadBalancedEnvironmentId ?? null,
+          })) ||
         // The picker may fill an empty base while any of the routing reads are pending.
         // A local pick also switches to manual. Accept that only when staying on this machine.
         (originalDraft.envMode === "worktree" &&
@@ -277,10 +281,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         (!shouldBalance ||
           (current.input.automaticEnvironment &&
             !current.input.composerHasAttachments &&
-            current.input.loadBalancingSettings.loadBalancingWeights ===
-              loadBalancingSettings.loadBalancingWeights &&
-            current.loadBalancingCandidates.join("\n") === loadBalancingCandidates.join("\n") &&
-            useComposerDraftStore.getState().getComposerDraft(draftId) === composerDraft))
+            shallow(
+              current.input.loadBalancingSettings.loadBalancingWeights,
+              loadBalancingSettings.loadBalancingWeights,
+            ) &&
+            (selectedEnvironmentId === undefined ||
+              current.loadBalancingCandidates.includes(selectedEnvironmentId))))
         ? current
         : null;
     };
@@ -309,7 +315,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     }
     return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
       const current = readCurrentRouting();
-      if (!current) return false;
+      if (!current) return "changed";
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
@@ -340,12 +346,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             ? null
             : originalDraft.branch;
       if (
-        !readCurrentRouting()?.input.logicalProjectEnvironments.some(
+        !readCurrentRouting(target.environmentId)?.input.logicalProjectEnvironments.some(
           (candidate) =>
             candidate.environmentId === environmentId && candidate.projectId === target.projectId,
         )
       )
-        return false;
+        return "changed";
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
