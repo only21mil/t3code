@@ -155,7 +155,7 @@ describe("diff comment drafts", () => {
     if (!saved) throw new Error("Expected a saved comment range");
     useComposerDraftStore.getState().setReviewComments(target, [saved]);
 
-    await render(view([original]), { container });
+    await using _screen = await render(view([original]), { container });
     expect(container.querySelectorAll('[data-annotation="additions:1"]')).toHaveLength(1);
     await click("Comment on shared.ts");
     expect(container.querySelectorAll('[data-annotation="additions:1"]')).toHaveLength(1);
@@ -177,7 +177,7 @@ describe("diff comment drafts", () => {
     });
     if (!savedOppositeSide) throw new Error("Expected a saved deletion comment range");
     useComposerDraftStore.getState().setReviewComments(target, [savedOppositeSide]);
-    await render(view([oppositeSideFile]), { container });
+    await using _oppositeScreen = await render(view([oppositeSideFile]), { container });
     await click("Comment on opposite-side.ts");
     expect(container.querySelectorAll('[data-annotation="deletions:1"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-annotation="additions:1"]')).toHaveLength(1);
@@ -201,7 +201,7 @@ describe("diff comment drafts", () => {
     });
     if (!savedMultiline) throw new Error("Expected a saved multi-line comment range");
     useComposerDraftStore.getState().setReviewComments(target, [savedMultiline]);
-    await render(view([multilineFile], "multiline"), { container });
+    await using _multilineScreen = await render(view([multilineFile], "multiline"), { container });
     await click("Comment on multiline.ts");
     expect(container.querySelectorAll('[data-annotation="additions:2"]')).toHaveLength(1);
   });
