@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -1011,7 +1012,7 @@ const RunFold = memo(function RunFold(props: {
   const theme = useTheme();
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
-  const { toggleFold, openAgents } = useActions();
+  const { threadRef, toggleFold, openAgents } = useActions();
   const { entry } = props;
   const active = !entry.expanded && entry.agents?.active;
   const count = !entry.expanded && (active || entry.agents?.total);
@@ -1035,10 +1036,11 @@ const RunFold = memo(function RunFold(props: {
       ? m(msg("Couldn't load work. Tap to retry."))
       : null;
   const loading = !working && entry.expanded && hasDeferredWork && error === null;
+  const serverNowMs = toServerClock(threadRef.environmentId, nowMs);
+  const seconds = working ? Math.floor((serverNowMs - Date.parse(workingSince)) / 1_000) : 0;
+  const duration = seconds > 0 ? formatDuration(seconds * 1_000, m) : m(msg`${{ seconds: 0 }}s`);
   const label = working
-    ? m(
-        msg`Working for ${{ duration: formatDuration(Math.max(0, nowMs - Date.parse(workingSince)), m) }}`,
-      )
+    ? m(msg`Working for ${{ duration }}`)
     : error === null
       ? entry.label
       : `${entry.label} · ${error}`;
