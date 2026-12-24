@@ -22,6 +22,7 @@ import {
   combineTransactionSteps,
   getChangedRanges,
   type Command,
+  commands as coreCommands,
   type Editor,
   InputRule,
   markInputRule,
@@ -486,13 +487,20 @@ const ComposerListItemExtension = ListItem.extend({
   addCommands() {
     return {
       ...this.parent?.(),
+      // Backspace, Delete and Cut all delete a selection through this command.
+      deleteSelection: () => (props) => {
+        const { $from, $to } = props.state.selection;
+        const deleted = coreCommands.deleteSelection()(props);
+        if (deleted && props.dispatch) renumberAfterRemovedItems(props.tr, $from, $to);
+        return deleted;
+      },
       // Tiptap's Cmd/Option/Shift+Backspace join backward, which would nest an item under the one above.
       joinBackward:
         () =>
         ({ state, dispatch }) =>
           ((listItemTypeAt(state.selection.$from) !== null ||
             startsBelowList(state.selection.$from)) &&
-            joinTextblockBackward(state, dispatch)) ||
+            joinListTextblock(state, dispatch, -1)) ||
           joinBackward(state, dispatch),
       // Cmd/Option+Delete join forward, which would nest the next item under this one.
       joinForward:
@@ -1553,6 +1561,7 @@ function alignListItemWithSiblings(tr: Transaction, itemType: string): void {
   }
 }
 
+/** Gives the item at `index` this marker and counts on from there. */
 export function renumberFollowingItems(
   tr: Transaction,
   listPos: number,
@@ -1564,8 +1573,8 @@ export function renumberFollowingItems(
   let pos = listPos + 1;
   let previous = marker;
   list.forEach((child, _, childIndex) => {
-    if (childIndex > index) {
-      previous = nextOrderedMarkerText(previous);
+    if (childIndex >= index) {
+      if (childIndex > index) previous = nextOrderedMarkerText(previous);
       if (child.attrs.marker !== previous) {
         const attrs = { ...child.attrs, marker: previous };
         tr.setNodeMarkup(pos, undefined, attrs);
@@ -1731,9 +1740,9 @@ function backspaceAcrossList(editor: Editor): boolean {
     };
     // can() skips the schema check and can accept tasks with no parent list to lift into.
     // Those join the line above; joinBackward would re-nest them or select the parent line.
-    return editor.chain().command(lift).run() || joinTextblockBackward(state, editor.view.dispatch);
+    return editor.chain().command(lift).run() || joinListTextblock(state, editor.view.dispatch, -1);
   }
-  return startsBelowList($from) && joinTextblockBackward(state, editor.view.dispatch);
+  return startsBelowList($from) && joinListTextblock(state, editor.view.dispatch, -1);
 }
 
 function startsBelowList($from: ResolvedPos): boolean {
@@ -1757,7 +1766,53 @@ function deleteAcrossList(state: EditorState, dispatch?: (tr: Transaction) => vo
   if (!next) return false;
   if (next.$from.parent.type.name === "codeBlock") return $from.parent.type.name !== "codeBlock";
   if (!listItemTypeAt($from) && !listItemTypeAt(next.$from)) return false;
-  return joinTextblockForward(state, dispatch);
+  return joinListTextblock(state, dispatch, 1);
+}
+
+function joinListTextblock(
+  state: EditorState,
+  dispatch: ((tr: Transaction) => void) | undefined,
+  direction: 1 | -1,
+): boolean {
+  const { $from } = state.selection;
+  const edge = state.doc.resolve(direction > 0 ? $from.after() : $from.before());
+  const joined = Selection.findFrom(edge, direction, true)?.$from ?? $from;
+  const join = direction > 0 ? joinTextblockForward : joinTextblockBackward;
+  return join(
+    state,
+    dispatch &&
+      ((tr) => {
+        if (direction > 0) renumberAfterRemovedItems(tr, $from, joined);
+        else renumberAfterRemovedItems(tr, joined, $from);
+        dispatch(tr);
+      }),
+  );
+}
+
+/**
+ * Text up to `$to` joined the line of `$from`. Only a numbered item that this removed changes the
+ * count, and only from the item that took its place, as when Enter adds an item.
+ */
+function renumberAfterRemovedItems(tr: Transaction, $from: ResolvedPos, $to: ResolvedPos): void {
+  const depth = $from.sharedDepth($to.pos);
+  // Backspace first turns an item into a line between two lists, so joining that line removes the
+  // item when the second list starts one number later than it would without the line.
+  const next = depth === 0 && $to.depth === 1 ? $to.doc.maybeChild($to.index(0) + 1) : null;
+  const listDepth = next ? 1 : depth;
+  const list = $from.node(listDepth);
+  if (list.type.name !== "orderedList") return;
+  const listPos = $from.before(listDepth);
+  const kept = tr.doc.nodeAt(listPos);
+  if (kept?.type !== list.type) return;
+  if (next) {
+    const skipped = nextOrderedMarkerText(String(list.lastChild!.attrs.marker));
+    if (next.firstChild?.attrs.marker !== nextOrderedMarkerText(skipped)) return;
+    joinCompatibleLists(tr, listPos + kept.nodeSize);
+  } else if (tr.doc.content.size - kept.nodeSize !== $from.doc.content.size - list.nodeSize) {
+    return; // The whole list went, and another one took its place.
+  }
+  const index = $from.index(listDepth);
+  renumberFollowingItems(tr, listPos, index, String(list.child(index).attrs.marker));
 }
 
 function listItemPrefix(item: ProseMirrorNode, empty: boolean): string {

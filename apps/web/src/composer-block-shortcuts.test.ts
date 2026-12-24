@@ -11,6 +11,8 @@ import {
   ComposerListExtensions,
   ComposerTaskItemExtension,
   ComposerTaskListExtension,
+  flatToPm,
+  markdownToFlat,
   serializeEditorDoc,
 } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 
@@ -95,6 +97,55 @@ describe("modified Backspace in a list", () => {
     // Position 8 is the start of "b", below the list.
     expect(press("1. a\n\nb", "Backspace", 8).value).toBe("1. ab");
     expect(press("1. a\n\nb", "Mod-Backspace", 8).value).toBe("1. ab");
+  });
+});
+
+// `|` marks the caret, or both ends of the selection.
+function createMarkedEditor(marked: string) {
+  const editor = createEditor(marked.replaceAll("|", ""));
+  const map = serializeEditorDoc(editor.state.doc);
+  const position = (offset: number) => flatToPm(map, markdownToFlat(map, offset));
+  const from = marked.indexOf("|");
+  const to = Math.max(from, marked.lastIndexOf("|") - 1);
+  editor.commands.setTextSelection({ from: position(from), to: position(to) });
+  return editor;
+}
+
+describe("removing items from a numbered list", () => {
+  it.each([
+    ["Delete", "1. a|\n2. b\n3. c\n4. d", "1. ab\n2. c\n3. d"],
+    ["Mod-Delete", "1. a|\n2. b\n3. c", "1. ab\n2. c"],
+    ["Backspace Backspace", "1. a\n2. |b\n3. c\n4. d", "1. ab\n2. c\n3. d"],
+    ["Mod-Backspace Mod-Backspace", "1. a\n2. |b\n3. c", "1. ab\n2. c"],
+    ["Backspace", "1. a|a\n2. b\n3. c|c\n4. d", "1. ac\n2. d"],
+    ["Mod-Backspace", "1. |a\n2. |b\n3. c", "1. b\n2. c"],
+    // Only what follows the join counts on, in every list that lost an item.
+    ["Delete", "1. a\n5. b\n6. c|\n7. d\n8. e", "1. a\n5. b\n6. cd\n7. e"],
+    ["Delete", "1. a\n   1. x|\n2. b\n3. c", "1. a\n   1. xb\n2. c"],
+    ["Delete", "9. a|\n9. b\n9. c\n   - n", "9. ab\n10. c\n    - n"],
+    // No numbered item goes away here.
+    ["Backspace", "1. a\n3. c\n|z", "1. a\n3. cz"],
+    ["Backspace", "1. a\n1. b\n1. c\n|z", "1. a\n1. b\n1. cz"],
+    ["Backspace", "9. a\n|text\n1. c\n   - n", "9. atext\n1. c\n   - n"],
+    ["Delete", "1. a\n   - x|\n   - y\n5. b", "1. a\n   - xy\n5. b"],
+  ])("%s in %j", (keys, marked, expected) => {
+    const editor = createMarkedEditor(marked);
+    for (const key of keys.split(" ")) {
+      editor.extensionManager.plugins.some((plugin) =>
+        plugin.props.handleKeyDown?.call(plugin, editor.view, chord(key)),
+      );
+    }
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+  });
+
+  it("leaves the draft alone when only asked whether the items can join", () => {
+    const editor = createMarkedEditor("1. a|\n2. b\n3. c");
+    const before = editor.state.doc;
+    editor
+      .chain()
+      .command(({ can }) => can().joinForward())
+      .run();
+    expect(editor.state.doc.eq(before)).toBe(true);
   });
 });
 
