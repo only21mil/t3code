@@ -83,6 +83,7 @@ function getCachedReviewFile(
       rows: [],
       cacheKey: `${diffHash}:${stat.path}`,
     }),
+    fingerprint: stat.fingerprint,
     id: stat.path,
     path: stat.path,
     previousPath: stat.previousPath,

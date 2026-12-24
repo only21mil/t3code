@@ -1,21 +1,14 @@
 import { useCallback, useMemo } from "react";
 
-import { updateReviewExpandedFileIds, updateReviewViewedFileIds } from "./reviewState";
-import type { ReviewRenderableFile } from "./reviewModel";
+import {
+  isReviewFileViewed,
+  reviewFileKeys,
+  toggleReviewFileViewed,
+  type ReviewViewedFiles,
+} from "@t3tools/client-runtime/review-viewed-files";
 
-// File ids are scoped to one diff text, so a refresh renames every file. Expansion is
-// stored by path, which survives a refresh; the occurrence index keeps apart entries
-// that share a path, such as the deletion and addition when a file becomes a symlink.
-function getReviewFileExpansionKeys(
-  files: ReadonlyArray<ReviewRenderableFile>,
-): ReadonlyArray<string> {
-  const seen = new Map<string, number>();
-  return files.map((file) => {
-    const occurrence = seen.get(file.path) ?? 0;
-    seen.set(file.path, occurrence + 1);
-    return `${occurrence}:${file.path}`;
-  });
-}
+import { updateReviewExpandedFileIds, updateReviewViewedFiles } from "./reviewState";
+import type { ReviewRenderableFile } from "./reviewModel";
 
 function getExpandedReviewFileKeys(
   keys: ReadonlyArray<string>,
@@ -24,29 +17,6 @@ function getExpandedReviewFileKeys(
   if (storedKeys === undefined) return keys;
   const stored = new Set(storedKeys);
   return keys.filter((key) => stored.has(key));
-}
-
-function getValidReviewFileIds(
-  files: ReadonlyArray<ReviewRenderableFile>,
-  fileIds: ReadonlyArray<string> | undefined,
-): ReadonlyArray<string> {
-  if (fileIds === undefined) {
-    return files.map((file) => file.id);
-  }
-
-  const fileIdSet = new Set(files.map((file) => file.id));
-  return fileIds.filter((id) => fileIdSet.has(id));
-}
-
-function getValidExplicitReviewFileIds(
-  files: ReadonlyArray<ReviewRenderableFile>,
-  fileIds: ReadonlyArray<string> | undefined,
-): ReadonlyArray<string> {
-  if (fileIds === undefined) {
-    return [];
-  }
-
-  return getValidReviewFileIds(files, fileIds);
 }
 
 function toggleReviewFileId(fileIds: ReadonlyArray<string>, fileId: string): ReadonlyArray<string> {
@@ -76,17 +46,14 @@ export function useReviewFileVisibility(input: {
   /** Every file of the section; `files` is part of it under a repository filter. */
   readonly sectionFiles: ReadonlyArray<ReviewRenderableFile>;
   readonly cachedExpandedFileIds: ReadonlyArray<string> | undefined;
-  readonly cachedViewedFileIds: ReadonlyArray<string> | undefined;
+  readonly cachedViewedFiles: ReviewViewedFiles | undefined;
 }) {
-  const { cachedExpandedFileIds, cachedViewedFileIds, files, sectionFiles, sectionId, threadKey } =
+  const { cachedExpandedFileIds, cachedViewedFiles, files, sectionFiles, sectionId, threadKey } =
     input;
 
-  const expansionKeys = useMemo(() => getReviewFileExpansionKeys(files), [files]);
+  const expansionKeys = useMemo(() => reviewFileKeys(files), [files]);
   // Nothing stored means every file is expanded, which the first change has to write down.
-  const sectionExpansionKeys = useMemo(
-    () => getReviewFileExpansionKeys(sectionFiles),
-    [sectionFiles],
-  );
+  const sectionExpansionKeys = useMemo(() => reviewFileKeys(sectionFiles), [sectionFiles]);
   const expandedFileIds = useMemo(() => {
     const expandedKeys = new Set(getExpandedReviewFileKeys(expansionKeys, cachedExpandedFileIds));
     return files
@@ -94,8 +61,13 @@ export function useReviewFileVisibility(input: {
       .map((file) => file.id);
   }, [cachedExpandedFileIds, expansionKeys, files]);
   const viewedFileIds = useMemo(
-    () => getValidExplicitReviewFileIds(files, cachedViewedFileIds),
-    [cachedViewedFileIds, files],
+    () =>
+      files
+        .filter((file, index) =>
+          isReviewFileViewed(cachedViewedFiles?.get(expansionKeys[index]!), file),
+        )
+        .map((file) => file.id),
+    [cachedViewedFiles, expansionKeys, files],
   );
   const collapsedFileIds = useMemo(() => {
     const expandedFileIdSet = new Set(expandedFileIds);
@@ -134,17 +106,16 @@ export function useReviewFileVisibility(input: {
         return;
       }
 
+      const index = files.findIndex((file) => file.id === fileId);
+      const file = files[index];
+      const key = expansionKeys[index];
+      if (file === undefined || key === undefined) return;
       const shouldCollapse = !viewedFileIds.includes(fileId);
-      updateReviewViewedFileIds(threadKey, sectionId, (existing) =>
-        withStoredOutsideView(
-          files.map((file) => file.id),
-          existing,
-          toggleReviewFileId(getValidExplicitReviewFileIds(files, existing), fileId),
-        ),
+      updateReviewViewedFiles(threadKey, sectionId, (existing) =>
+        toggleReviewFileViewed(existing, key, file),
       );
 
-      const key = expansionKeys[files.findIndex((file) => file.id === fileId)];
-      if (shouldCollapse && key !== undefined) {
+      if (shouldCollapse) {
         updateReviewExpandedFileIds(threadKey, sectionId, (existing = sectionExpansionKeys) =>
           withStoredOutsideView(
             expansionKeys,
