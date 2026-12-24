@@ -228,6 +228,60 @@ describe("ServerBrowserSurface frames", () => {
     expect(onNoFrames).toHaveBeenCalledOnce();
   });
 
+  it("pauses frame streaming while a PDF covers the canvas and resumes when it closes", async () => {
+    setup();
+    const onNoFrames = vi.fn();
+    const container = document.createElement("div");
+    container.style.cssText = "width: 400px; height: 300px; display: flex;";
+    await using screen = await render(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-pdf")}
+        threadId="thread-pdf"
+        tabId="tab-pdf"
+        visible
+        followSize={false}
+        onNoFrames={onNoFrames}
+        className="flex-1"
+      />,
+      { container },
+    );
+    await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalledTimes(1));
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    await act(() => handlers.onConnectedChange(true));
+    using _timers = fakeTimers();
+
+    await screen.rerender(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-pdf")}
+        threadId="thread-pdf"
+        tabId="tab-pdf"
+        visible
+        followSize={false}
+        onNoFrames={onNoFrames}
+        pdfUrl="blob:http://preview.test/pdf"
+        className="flex-1"
+      />,
+    );
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(true);
+    await act(() => vi.advanceTimersByTime(15_000));
+    expect(onNoFrames).not.toHaveBeenCalled();
+
+    await screen.rerender(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-pdf")}
+        threadId="thread-pdf"
+        tabId="tab-pdf"
+        visible
+        followSize={false}
+        onNoFrames={onNoFrames}
+        className="flex-1"
+      />,
+    );
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(false);
+    await act(() => vi.advanceTimersByTime(10_000));
+    expect(onNoFrames).toHaveBeenCalledOnce();
+  });
+
   it("releases held mouse buttons and keys before pausing when document becomes hidden", async () => {
     setup();
     let hidden = false;

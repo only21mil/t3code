@@ -294,6 +294,7 @@ export function ServerBrowserSurface(props: {
     offerDownload(download, resolve),
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
+  const pdfIsOpen = useEffectEvent(() => pdfUrl !== null);
   const [framesStalled, setFramesStalled] = useState(false);
   const syncNoFrameTimer = useEffectEvent((paused: boolean) => {
     if (noFrameTimerRef.current !== null) clearTimeout(noFrameTimerRef.current);
@@ -540,7 +541,7 @@ export function ServerBrowserSurface(props: {
         tabId,
         maxWidth: cap.width,
         maxHeight: cap.height,
-        paused: getDocumentHidden(),
+        paused: getDocumentHidden() || pdfIsOpen(),
       },
       {
         onFrame: (jpeg) => {
@@ -662,15 +663,16 @@ export function ServerBrowserSurface(props: {
     visible,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses frame streaming while the document is hidden without detaching viewer presence
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses frame streaming while the document or PDF overlay is hidden without detaching viewer presence
   useEffect(() => {
     if (documentHidden) {
       releaseHeldInput();
       clearInput();
     }
-    clientRef.current?.setPaused(documentHidden);
-    syncNoFrameTimer(documentHidden);
-  }, [clearInput, documentHidden, releaseHeldInput]);
+    const paused = documentHidden || pdfUrl !== null;
+    clientRef.current?.setPaused(paused);
+    syncNoFrameTimer(paused);
+  }, [clearInput, documentHidden, pdfUrl, releaseHeldInput]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling
   useEffect(() => {
