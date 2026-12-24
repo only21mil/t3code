@@ -148,4 +148,54 @@ describe("FileSaveCoordinator", () => {
     expect(onPendingChange).toHaveBeenCalledWith(true);
     expect(onPendingChange).not.toHaveBeenCalledWith(false);
   });
+
+  it("discards unwritten drafts and keeps them after a successful write", async () => {
+    vi.useFakeTimers();
+    const persist = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const coordinator = new FileSaveCoordinator({
+      debounceMs: 500,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+
+    coordinator.change("pending");
+    expect(coordinator.discardIfUnwritten()).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(persist).not.toHaveBeenCalled();
+
+    coordinator.change("written");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(coordinator.discardIfUnwritten()).toBe(false);
+    expect(persist).toHaveBeenCalledWith("written");
+  });
+
+  it("discards a failed or blocked draft", async () => {
+    vi.useFakeTimers();
+    const persist = vi
+      .fn()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("changed on disk"))));
+    const coordinator = new FileSaveCoordinator({
+      debounceMs: 500,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+
+    coordinator.change("failed");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(coordinator.discardIfUnwritten()).toBe(true);
+    expect(persist).toHaveBeenCalledWith("failed");
+
+    const blocked = new FileSaveCoordinator({
+      debounceMs: 500,
+      canPersist: () => false,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+    blocked.change("blocked");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(blocked.discardIfUnwritten()).toBe(true);
+  });
 });

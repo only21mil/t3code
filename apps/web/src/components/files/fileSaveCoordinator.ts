@@ -20,6 +20,7 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   private confirmedRevision = 0;
   private lastChangeAt = 0;
   private saving = false;
+  private hasWrittenSuccessfully = false;
   private disposed = false;
   private flushing = false;
   /** Set when the editor flushes or closes during a write, so a failed write of the newest draft is retried once. */
@@ -56,6 +57,12 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     this.clearTimer();
     this.confirmedRevision = this.latestRevision;
     this.options.onPendingChange(false);
+  }
+
+  discardIfUnwritten(): boolean {
+    if (this.saving || this.hasWrittenSuccessfully) return false;
+    this.discard();
+    return true;
   }
 
   dispose(): void {
@@ -96,6 +103,7 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
       succeeded && contents === this.latestContents ? this.latestRevision : sentRevision;
     let confirmed = false;
     if (succeeded) {
+      this.hasWrittenSuccessfully = true;
       this.confirmedRevision = revision;
       confirmed = this.options.onConfirmed(contents) !== false;
     } else {

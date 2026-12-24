@@ -200,6 +200,10 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
     state.optimistic = { relativePath, contents, truncated: false, byteLength: contents.length };
     for (const listener of state.optimisticListeners) listener();
   },
+  clearProjectFileQueryData: () => {
+    state.optimistic = state.file;
+    for (const listener of state.optimisticListeners) listener();
+  },
   confirmProjectFileQueryData: () => true,
 }));
 
@@ -473,6 +477,52 @@ describe("source file focus", () => {
     await vi.waitFor(() =>
       expect(state.optimistic?.contents).toBe("const server = 2;\r\nconst port = 3;\n"),
     );
+  });
+
+  it("cancels an unwritten save when undo returns to the loaded text", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const file = (contents: string) => {
+      state.file = {
+        relativePath: "server.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      return filePreview("server.ts");
+    };
+    const editor = () =>
+      [...document.querySelectorAll("*")]
+        .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+        .find((content) => content != null);
+
+    await using _screen = await render(file("const server = 1;\n"));
+    using _timers = fakeTimers();
+    await vi.waitFor(() => expect(editor()?.textContent).toContain("server = 1"));
+    editor()!.focus();
+    await userEvent.keyboard("{Control>}{Home}{/Control}x");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toContain("xconst server"));
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+    );
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe("const server = 1;\n"));
+    expect(state.writeFile).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("y");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toContain("yconst server"));
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+    );
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe("const server = 1;\n"));
+    expect(state.writeFile).not.toHaveBeenCalled();
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform)
+        ? "{Meta>}{Shift>}z{/Shift}{/Meta}"
+        : "{Control>}{Shift>}z{/Shift}{/Control}",
+    );
+    await vi.waitFor(() => expect(state.optimistic?.contents).toContain("yconst server"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state.writeFile).toHaveBeenCalledTimes(1);
   });
 
   it("drops a comment draft whose line a reload from disk removed, so lines can be commented again", async () => {

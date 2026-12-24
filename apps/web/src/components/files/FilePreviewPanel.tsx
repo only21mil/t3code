@@ -173,6 +173,7 @@ import {
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import {
   changeFileSaveSession,
+  discardFileDraftIfUnwritten,
   dropFileDraft,
   saveOverChangedFile,
   useFileSaveSession,
@@ -1146,6 +1147,10 @@ function EditableFileSurface({
     if (editedContents === null && atBaseline) {
       // A reload is an undoable edit that would autosave the previous file over it.
       editor.getEditState()?.document?.clearHistory();
+      return;
+    }
+    if (atBaseline && discardFileDraftIfUnwritten(saveTarget)) {
+      setEditedContents(null);
       return;
     }
     const nextContents = atBaseline ? externalFile.contents : file.contents;

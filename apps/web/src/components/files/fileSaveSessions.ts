@@ -192,6 +192,14 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       visibleFailures.get(key)?.();
       visibleFailures.delete(key);
     },
+    discardIfUnwritten(target: FileSaveTarget): boolean {
+      const key = fileSaveKey(target);
+      const session = sessions.get(key);
+      if (!session?.coordinator.discardIfUnwritten()) return false;
+      visibleFailures.get(key)?.();
+      visibleFailures.delete(key);
+      return true;
+    },
   };
 }
 
@@ -301,6 +309,15 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+export function discardFileDraftIfUnwritten(target: FileSaveTarget): boolean {
+  if (!fileSaveSessions.discardIfUnwritten(target)) return false;
+  clearProjectFileQueryData(target.environmentId, target.cwd, target.relativePath);
+  appAtomRegistry.refresh(
+    getProjectFileQueryAtom(target.environmentId, target.cwd, target.relativePath),
+  );
+  return true;
 }
 
 /** The person decided that their text wins, whatever the file holds by now. The question stays until the answer. */
