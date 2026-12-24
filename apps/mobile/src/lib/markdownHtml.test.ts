@@ -67,6 +67,19 @@ describe("HTML in native Markdown", () => {
     );
   });
 
+  it.each([
+    ["<summary> Click to expand </summary>", "\n\n**Click to expand**\n\n"],
+    ["<summary>\n  Click to expand\n</summary>", "\n\n**Click to expand**\n\n"],
+    ["<summary></summary>", "\n\n\n\n"],
+    ["<summary>Has **stars**</summary>", "\n\n__Has **stars**__\n\n"],
+    ["<summary>Tight</summary>", "\n\n**Tight**\n\n"],
+    ["<summary>\n\n## Heading\n\n</summary>", "\n\n## Heading\n\n"],
+    ["<summary>Still being writ", "\n\nStill being writ"],
+    ["<summary>Open\n\n<summary>Closed</summary>", "\n\nOpen\n\n\n\n**Closed**\n\n"],
+  ])("makes only a finished collapsible title bold: %j", (source, expected) => {
+    expect(markdownWithHtml(source)).toBe(expected);
+  });
+
   it("collects HTML and Markdown screenshots while leaving inline and fenced code literal", () => {
     const markdown =
       '```html\n<img src="literal.png">\n```\n\nUse `<img src="inline.png">` here.\n\n<img src="one.png">\n\n![Two](two.png)\n\n<img src="one.png">';

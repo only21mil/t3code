@@ -116,6 +116,23 @@ const ANCHOR_TAG = /^<\/?a[\s/>]/i;
 /** One replacement per tag, taken in order; a cursor because `shift` copies a large array. */
 type TagReplacements = { readonly pending: readonly string[]; next: number };
 
+// Noncharacters around a title until its text is known; the closing tag can be in another node.
+const SUMMARY_OPEN = "\uFDD0";
+const SUMMARY_CLOSE = "\uFDD1";
+
+function boldSummaries(markdown: string): string {
+  return markdown.replace(
+    /\uFDD0([^\uFDD0\uFDD1]*)\uFDD1|[\uFDD0\uFDD1]/g,
+    (_, summary: string | undefined) => {
+      const title = summary?.trim() ?? "";
+      // Bold can't hold a heading or a second paragraph.
+      if (!title || /^#+\s|\n[ \t\r]*\n/.test(title)) return title;
+      const bold = title.includes("*") ? "__" : "**";
+      return `${bold}${title}${bold}`;
+    },
+  );
+}
+
 function nextReplacement(replacements: TagReplacements): string {
   return replacements.pending[replacements.next++] ?? "";
 }
@@ -389,8 +406,8 @@ function htmlTagMarkdown(
   const cellBreak = "&#10;";
   // A blank line inside an open link label would end the paragraph before its "]".
   const blockBreak = anchors.open > 0 ? " " : options.inTableCell ? cellBreak : "\n\n";
-  if (/^<summary\b/i.test(tag)) return `${blockBreak}**`;
-  if (/^<\/summary\s*>/i.test(tag)) return `**${blockBreak}`;
+  if (/^<summary\b/i.test(tag)) return `${blockBreak}${SUMMARY_OPEN}`;
+  if (/^<\/summary\s*>/i.test(tag)) return `${SUMMARY_CLOSE}${blockBreak}`;
   // An HTML parser reads `</br>` as `<br>`.
   if (/^<\/?br[\s/>]/i.test(tag))
     return options.inTableCell ? cellBreak : anchors.open > 0 && anchors.lineEnd ? "\\\n" : "  \n";
@@ -470,7 +487,7 @@ export function markdownWithHtml(markdown: string): string {
     }
   };
   visit(parse(markdown), false, false);
-  return applyMarkdownEdits(markdown, edits);
+  return boldSummaries(applyMarkdownEdits(markdown, edits));
 }
 
 /** Reference definitions as authored, one line each, so a Windows destination keeps its backslashes. */
