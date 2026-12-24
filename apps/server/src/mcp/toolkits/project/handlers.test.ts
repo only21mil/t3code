@@ -1075,3 +1075,46 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
     }),
   ),
 );
+
+it.effect("a project tool says why it refused a folder, and hides internal failures", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-refused-folder-" });
+      const missing = path.join(folder, "missing");
+      const file = path.join(folder, "file");
+      yield* fs.writeFileString(file, "");
+      const refusal = Effect.fnUntraced(function* (workspaceRoot: string) {
+        return (yield* call("t3_project_create", { title: "New", workspaceRoot })).at(-1)?.result;
+      });
+
+      expect(yield* refusal(missing)).toMatchObject({
+        code: "invalid_request",
+        message: `Workspace root does not exist: ${missing}`,
+      });
+      expect(yield* refusal(file)).toMatchObject({
+        message: `Workspace root is not a directory: ${file}`,
+      });
+      const updated = yield* call("t3_project_update", { projectId, workspaceRoot: missing });
+      expect(updated.at(-1)?.result).toMatchObject({
+        message: `Workspace root does not exist: ${missing}`,
+      });
+
+      // Creating a folder below a file fails inside the file system, which stays internal.
+      const internal = yield* call("t3_project_create", {
+        title: "New",
+        workspaceRoot: path.join(file, "below"),
+        createWorkspaceRootIfMissing: true,
+      });
+      expect(internal.at(-1)?.result).toMatchObject({
+        code: "orchestration_error",
+        message: "The operation could not be completed.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
