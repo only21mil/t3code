@@ -61,6 +61,107 @@ it.effect("filters listed pull requests by the requested state", () =>
   }),
 );
 
+it.effect("filters authored and reviewing pull requests for the signed-in viewer", () =>
+  Effect.gen(function* () {
+    const row = (
+      number: number,
+      author: string,
+      reviewers: ReadonlyArray<string>,
+      teams: ReadonlyArray<string> = [],
+    ) => ({
+      number,
+      title: `Pull request ${number}`,
+      body: "",
+      html_url: `https://forge.example:3000/maria/project/pulls/${number}`,
+      user: { login: author },
+      state: "open",
+      merged: false,
+      head: { ref: "feature", sha: `head-${number}`, repo: null },
+      base: { ref: "main", sha: "base-sha", repo: null },
+      created_at: "2026-10-12T00:00:00Z",
+      updated_at: "2026-10-12T00:00:00Z",
+      closed_at: null,
+      merged_at: null,
+      labels: [],
+      requested_reviewers: reviewers.map((login) => ({ login })),
+      requested_reviewers_teams: teams.map((name) => ({ name })),
+    });
+    const pages = [
+      [row(1, "Maria", ["other"])],
+      [row(2, "other", ["MARIA"]), row(3, "other", [], ["team-reviewers"])],
+    ];
+    const asked: Array<string> = [];
+    const provider = yield* ForgejoPullRequestProvider.make.pipe(
+      Effect.provide(
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          api: (input) => {
+            const [path, query] = input.path.split("?");
+            assert.strictEqual(path, "repos/maria/project/pulls");
+            const params = new URLSearchParams(query);
+            asked.push(input.path);
+            const page = Number(params.get("page"));
+            const response =
+              params.get("poster") === null
+                ? (pages[page - 1] ?? [])
+                : page === 1
+                  ? [pages[0]![0]]
+                  : [];
+            const output = TestSourceControlHost.processOutput(JSON.stringify(response));
+            return Effect.succeed({ ...output, stderr: page === 2 ? "link: \n" : output.stderr });
+          },
+        }),
+      ),
+    );
+    const base = {
+      cwd: "/forgejo",
+      repository: "maria/project",
+      host: "forge.example:3000",
+      state: "open" as const,
+      viewer: "mArIa",
+      limit: 10,
+    };
+
+    const authored = yield* provider.listChangeRequests({ ...base, involvement: "authored" });
+    assert.deepStrictEqual(
+      authored.items.map((item) => item.number),
+      [1],
+    );
+    assert.strictEqual(new URLSearchParams(asked[0]?.split("?")[1]).get("poster"), "mArIa");
+
+    asked.length = 0;
+    const reviewing = yield* provider.listChangeRequests({ ...base, involvement: "reviewing" });
+    assert.deepStrictEqual(
+      reviewing.items.map((item) => item.number),
+      [2],
+    );
+    assert.deepStrictEqual(
+      asked.map((path) => new URLSearchParams(path.split("?")[1]).get("page")),
+      ["1", "2"],
+    );
+
+    asked.length = 0;
+    const authoredWithAuthorFilter = yield* provider.listChangeRequests({
+      ...base,
+      involvement: "authored",
+      filters: { author: "other" },
+    });
+    assert.deepStrictEqual(
+      authoredWithAuthorFilter.items.map((item) => item.number),
+      [1],
+    );
+    assert.strictEqual(new URLSearchParams(asked[0]?.split("?")[1]).get("poster"), "mArIa");
+
+    asked.length = 0;
+    const unknown = yield* provider.listChangeRequests({
+      ...base,
+      viewer: "",
+      involvement: "reviewing",
+    });
+    assert.deepStrictEqual(unknown.items, []);
+    assert.deepStrictEqual(asked, []);
+  }),
+);
+
 const fastForwardOnly = {
   cwd: "/forgejo",
   repository: "maria/project",

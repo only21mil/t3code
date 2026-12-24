@@ -499,8 +499,16 @@ export const make = Effect.gen(function* () {
           const [id] = ids;
           if (ids.size === 1 && id !== undefined) params.set("labels", String(id));
         }
-        if (filters?.author !== undefined)
+        if (input.involvement === "authored") {
+          // Forgejo has no involvement parameter. Its poster filter is the equivalent of the
+          // authored view, and the service still applies an explicit author filter to the rows.
+          if (input.viewer.trim() === "") return { items: [], truncated: false, continues: false };
+          params.set("poster", input.viewer);
+        } else if (filters?.author !== undefined) {
           params.set("poster", resolvePullRequestAuthorFilter(filters.author, input.viewer));
+        }
+        if (input.involvement === "reviewing" && input.viewer.trim() === "")
+          return { items: [], truncated: false, continues: false };
         const query = { ...input, path: `${repoPath(input)}/pulls?${params}` };
         // Self-hosted servers may cap pages below 50. Establish their actual page size before
         // translating the service's row offset into an API page number.
@@ -535,6 +543,13 @@ export const make = Effect.gen(function* () {
             if (!row) continue;
             const changeRequest = forgejoChangeRequest(row);
             if (input.state !== "all" && changeRequest.state !== input.state) continue;
+            if (
+              input.involvement === "reviewing" &&
+              !changeRequest.reviewRequestLogins.some(
+                (login) => login.toLowerCase() === input.viewer.toLowerCase(),
+              )
+            )
+              continue;
             items.push(changeRequest);
           }
           more = result.more || rows.length - start > consumed - countBefore;
