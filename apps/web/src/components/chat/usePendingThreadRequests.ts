@@ -441,7 +441,13 @@ export function usePendingThreadRequests(input: {
         return { question, target, draft };
       });
       for (const { question, target, draft } of questionDrafts) {
-        if ((useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0) return;
+        if ((useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0) {
+          setThreadError(
+            activeThreadId,
+            m(msg("Wait for attachments to finish uploading, or remove failed uploads.")),
+          );
+          return;
+        }
         // A skipped optional question has no entry and must not gain an undefined one.
         if (Object.hasOwn(answers, question.id)) {
           providerAnswers[question.id] = projectPendingUserInputAnswer(
@@ -496,6 +502,7 @@ export function usePendingThreadRequests(input: {
         return;
       }
       if (questionDrafts.some(({ target }) => notifyIfDraftWorkPending(target, m))) return;
+      setThreadError(activeThreadId, null);
       const result = await respondToThreadUserInput({
         environmentId,
         input: {
@@ -721,6 +728,26 @@ export function usePendingThreadRequests(input: {
       return;
     }
     if (activePendingProgress.isLastQuestion) {
+      if (
+        activeThreadId &&
+        activePendingUserInput.questions.some(
+          (question) =>
+            (useQuestionAttachmentPreparation.getState().counts[
+              questionAttachmentDraftId(
+                environmentId,
+                activeThreadId,
+                activePendingUserInput.requestId,
+                question.id,
+              )
+            ] ?? 0) > 0,
+        )
+      ) {
+        setThreadError(
+          activeThreadId,
+          m(msg("Wait for attachments to finish uploading, or remove failed uploads.")),
+        );
+        return;
+      }
       if (
         activeThreadId &&
         hasActiveVoiceInputForQuestionRequest(

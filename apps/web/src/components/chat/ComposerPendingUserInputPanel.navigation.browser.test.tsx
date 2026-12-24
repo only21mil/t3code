@@ -25,11 +25,19 @@ import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { threadContextReference } from "../../lib/composerContextRecords";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-import { questionAttachmentDraftId } from "../../questionAttachments";
+import {
+  changeQuestionAttachmentPreparation,
+  questionAttachmentDraftId,
+} from "../../questionAttachments";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { usePendingThreadRequests, usePendingUserInputDraft } from "./usePendingThreadRequests";
+
+vi.mock(import("../../state/session"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readEnvironmentScope: () => true,
+}));
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
@@ -47,7 +55,11 @@ const prompt = {
   })),
 };
 
-function questionProjection(threadId: ThreadId, requestIds = ["first", "second"]) {
+function questionProjection(
+  threadId: ThreadId,
+  requestIds = ["first", "second"],
+  questions = prompt.questions,
+) {
   const projection = makeThreadProjectionFixture();
   return {
     ...projection,
@@ -80,7 +92,7 @@ function questionProjection(threadId: ThreadId, requestIds = ["first", "second"]
       updatedAt: projection.updatedAt,
       type: "user_input_request" as const,
       requestId: RuntimeRequestId.make(id),
-      questions: prompt.questions,
+      questions,
     })),
   } satisfies OrchestrationV2ThreadProjection;
 }
@@ -90,9 +102,16 @@ interface ProbeProps {
   projection: OrchestrationV2ThreadProjection;
   loading?: boolean;
   draftTarget?: DraftId;
+  setThreadError?: (threadId: ThreadId, error: string | null) => void;
 }
 
-function useProbeRequests({ environmentId, projection, loading = false, draftTarget }: ProbeProps) {
+function useProbeRequests({
+  environmentId,
+  projection,
+  loading = false,
+  draftTarget,
+  setThreadError,
+}: ProbeProps) {
   const promptRef = useRef("");
   const composerRef = useRef(null);
   const requests = usePendingThreadRequests({
@@ -106,7 +125,7 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
       useComposerDraftStore.getState().setPrompt(target, prompt),
     promptRef,
     composerRef,
-    setThreadError: () => {},
+    setThreadError: setThreadError ?? (() => {}),
   });
   const draft = usePendingUserInputDraft({
     environmentId,
@@ -230,6 +249,44 @@ function PanelProbe(props: ProbeProps) {
     </>
   );
 }
+
+it("explains when an earlier question is still preparing an attachment", async () => {
+  const environmentId = EnvironmentId.make("preparing-attachment-environment");
+  const setThreadError = vi.fn();
+  const questions = prompt.questions.slice(0, 2);
+  await using _screen = await render(
+    <PendingRequestsProbe
+      environmentId={environmentId}
+      projection={questionProjection(threadRef.threadId, ["preparing"], questions)}
+      setThreadError={setThreadError}
+    />,
+  );
+
+  await act(() => requests.onSelectActivePendingUserInputOption("question-0", "Incremental"));
+  await act(() => requests.onAdvanceActivePendingUserInput());
+  await act(() => requests.onSelectActivePendingUserInputOption("question-1", "Incremental"));
+
+  const preparingQuestion = questionAttachmentDraftId(
+    environmentId,
+    threadRef.threadId,
+    "preparing",
+    "question-0",
+  );
+  expect(requests.activePendingQuestionIndex).toBe(1);
+  expect(requests.activePendingResolvedAnswers).not.toBeNull();
+  changeQuestionAttachmentPreparation(preparingQuestion, 1);
+  try {
+    await act(() => requests.onAdvanceActivePendingUserInput());
+    await vi.waitFor(() =>
+      expect(setThreadError).toHaveBeenCalledWith(
+        threadRef.threadId,
+        "Wait for attachments to finish uploading, or remove failed uploads.",
+      ),
+    );
+  } finally {
+    changeQuestionAttachmentPreparation(preparingQuestion, -1);
+  }
+});
 
 it("keeps keyboard focus on the options when an answer moves to the next question", async () => {
   await using screen = await render(
