@@ -90,6 +90,8 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
+  visibleDefaultModelSelection,
+  visibleModels,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -380,27 +382,13 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
 const LISTED_MODEL_LIMIT = 8;
 
-type ModelPreferences =
-  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
-  | undefined;
-
-/** The models the user has not hidden, in their chosen order. */
-function visibleModels(provider: ServerProvider, preferences: ModelPreferences) {
-  const order = preferences?.modelOrder ?? [];
-  const rank = new Map(order.map((slug, index) => [slug, index]));
-  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
-  return provider.models
-    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
-    .toSorted((a, b) => rankOf(a) - rankOf(b));
-}
-
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
  */
 function listCapabilityModels(input: {
   readonly provider: ServerProvider;
-  readonly preferences: ModelPreferences;
+  readonly preferences: Parameters<typeof visibleModels>[1];
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
@@ -1653,7 +1641,12 @@ const make = Effect.gen(function* () {
         "invalid_request",
         `Project ${project.id} has no default model, so this caller cannot pick one for it.`,
       );
-    return selection;
+    const provider = (yield* providerRegistry.getProviders).find(
+      ({ instanceId }) => instanceId === selection.instanceId,
+    );
+    if (!provider) return selection;
+    const preferences = settings.providerModelPreferences?.[selection.instanceId];
+    return visibleDefaultModelSelection(selection, provider, preferences) ?? selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
 

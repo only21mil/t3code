@@ -7,7 +7,11 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled, type ServerSettings } from "@t3tools/contracts/settings";
-import { normalizeSelectionOptions } from "@t3tools/shared/model";
+import {
+  normalizeSelectionOptions,
+  visibleDefaultModelSelection,
+  visibleModels,
+} from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
@@ -54,18 +58,24 @@ export function scheduledTaskDefaultModel(
     if (!provider || !runnable(provider)) continue;
     const model = findModel(provider, selection.model);
     if (model?.isLegacy || (!model && provider.driver === "antigravity")) continue;
-    return normalizeSelectionOptions(selection, provider.driver, model?.capabilities);
+    const visible = visibleDefaultModelSelection(
+      selection,
+      provider,
+      settings.providerModelPreferences?.[provider.instanceId],
+    );
+    if (!visible) continue;
+    return normalizeSelectionOptions(
+      visible,
+      provider.driver,
+      findModel(provider, visible.model)?.capabilities,
+    );
   }
 
-  const listed = providers.filter(runnable).flatMap((provider) => {
-    const preferences = settings.providerModelPreferences?.[provider.instanceId];
-    const hidden = new Set(preferences?.hiddenModels ?? []);
-    const order = new Map((preferences?.modelOrder ?? []).map((slug, index) => [slug, index]));
-    return provider.models
-      .filter((model) => !model.isLegacy && (model.isCustom || !hidden.has(model.slug)))
-      .sort((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity))
-      .map((model) => ({ instanceId: provider.instanceId, model }));
-  });
+  const listed = providers.filter(runnable).flatMap((provider) =>
+    visibleModels(provider, settings.providerModelPreferences?.[provider.instanceId])
+      .filter((model) => !model.isLegacy)
+      .map((model) => ({ instanceId: provider.instanceId, model })),
+  );
   const fallback = listed.find(({ model }) => model.isDefault) ?? listed[0];
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }

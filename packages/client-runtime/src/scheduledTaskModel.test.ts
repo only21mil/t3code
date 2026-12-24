@@ -93,5 +93,17 @@ describe("scheduledTaskDefaultModel", () => {
       instanceId: codex,
       model: "listed",
     });
+    // A hidden default stays with its provider, as in a new thread, whichever is listed first.
+    const hiddenDefault = {
+      settings: {
+        ...drifted.settings,
+        defaultModelSelection: { instanceId: codex, model: "hidden" },
+      },
+      providers: [provider(claude, [{ slug: "opus", isDefault: true }]), drifted.providers[1]],
+    } as unknown as ServerConfig;
+    expect(scheduledTaskDefaultModel(hiddenDefault, null)).toEqual({
+      instanceId: codex,
+      model: "listed",
+    });
   });
 });

@@ -307,6 +307,16 @@ describe("ScheduledTasksSettings", () => {
     },
   );
 
+  it("names a saved task's own model after the user hides it", async () => {
+    const { instanceId, model } = setupEffortTask();
+    state.settings = {
+      ...state.settings,
+      providerModelPreferences: { [instanceId]: { hiddenModels: [model], modelOrder: [] } },
+    };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("button", { name: "GPT-5.4", exact: true })).toBeVisible();
+  });
+
   it("saves a changed effort and drops options when switching models", async () => {
     const selection = setupEffortTask();
     await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);

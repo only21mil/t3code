@@ -1811,6 +1811,8 @@ function ScheduledTaskEditorForm({
     providers,
     shownInstanceId,
     shownModel,
+    // A saved task keeps running on a model the user hid after picking it.
+    { keepHiddenSelection: true },
   );
 
   const reportFailure = (title: string, error: unknown) => {

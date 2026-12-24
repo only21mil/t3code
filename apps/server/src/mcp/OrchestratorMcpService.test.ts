@@ -3966,11 +3966,35 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       defaults: {
         readonly project: ScheduledTask["modelSelection"] | null;
         readonly environment?: ScheduledTask["modelSelection"];
+        readonly hiddenModels?: ReadonlyArray<string>;
       } = { project: existing.modelSelection },
     ) =>
       layerOrchestratorMcp({
-        settings:
-          defaults.environment === undefined ? {} : { defaultModelSelection: defaults.environment },
+        ...(defaults.environment && {
+          settings: {
+            defaultModelSelection: defaults.environment,
+            providerModelPreferences: {
+              [defaults.environment.instanceId]: {
+                hiddenModels: defaults.hiddenModels ?? [],
+                modelOrder: [],
+              },
+            },
+          },
+          providers: [
+            {
+              ...providerSnapshot({
+                instanceId: defaults.environment.instanceId,
+                driver: ProviderDriverKind.make("claudeAgent"),
+              }),
+              models: [defaults.environment.model, "visible-model"].map((slug) => ({
+                slug,
+                name: slug,
+                isCustom: false,
+                capabilities: null,
+              })),
+            },
+          ],
+        }),
         wrapGit: (real) => GitVcsDriver.GitVcsDriver.of({ ...real, ...git }),
         wrapThreads: (real) =>
           ThreadManagementService.ThreadManagementService.of({
@@ -4047,12 +4071,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
 
-    it.effect("uses the environment's default model when the project inherits it", () =>
+    it.effect.each([
+      { name: "the environment's default model when the project inherits it", hidden: false },
+      { name: "a visible model when the environment's default is hidden", hidden: true },
+    ])("uses $name", ({ hidden }) =>
       Effect.gen(function* () {
-        const environmentDefault = {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus-5-5",
-        };
+        const instanceId = ProviderInstanceId.make("claudeAgent");
+        const environment = { instanceId, model: "claude-opus-5-5" };
         const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.provide(
@@ -4060,14 +4085,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               masterRepository,
               yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
               inputs,
-              { project: null, environment: environmentDefault },
+              { project: null, environment, hiddenModels: hidden ? [environment.model] : [] },
             ),
           ),
         );
         yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
         assert.deepEqual(
           (yield* Ref.get(inputs)).map((input) => input.modelSelection),
-          [environmentDefault],
+          [hidden ? { instanceId, model: "visible-model" } : environment],
         );
       }),
     );

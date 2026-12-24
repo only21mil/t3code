@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
@@ -26,6 +27,44 @@ export interface SelectableModelOption {
   slug: string;
   name: string;
   aliases?: ReadonlyArray<string> | undefined;
+}
+
+type ModelPreferences =
+  | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
+  | undefined;
+
+/** The models the user has not hidden, in their chosen order. */
+export function visibleModels(
+  provider: Pick<ServerProvider, "models">,
+  preferences: ModelPreferences,
+) {
+  const hidden = new Set(preferences?.hiddenModels);
+  const order = preferences?.modelOrder ?? [];
+  const rank = new Map(order.map((slug, index) => [slug, index]));
+  const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
+  return copySorted(
+    provider.models.filter((model) => model.isCustom || !hidden.has(model.slug)),
+    (a, b) => rankOf(a) - rankOf(b),
+  );
+}
+
+/**
+ * The model new work starts on for a saved default. One the user hid since gives way to the same
+ * provider's visible default, as in a new thread. Null when the provider has no visible model.
+ */
+export function visibleDefaultModelSelection(
+  saved: ModelSelection,
+  provider: Pick<ServerProvider, "models">,
+  preferences: ModelPreferences,
+): ModelSelection | null {
+  const model =
+    provider.models.find((candidate) => candidate.slug === saved.model) ??
+    provider.models.find((candidate) => candidate.aliases?.includes(saved.model));
+  const visible = visibleModels(provider, preferences);
+  if (!model || visible.includes(model)) return saved;
+  const current = visible.filter((candidate) => !candidate.isLegacy);
+  const next = current.find((candidate) => candidate.isDefault) ?? current[0];
+  return next ? { instanceId: saved.instanceId, model: next.slug } : null;
 }
 
 export function createModelCapabilities(input: {
