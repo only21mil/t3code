@@ -55,7 +55,7 @@ export function PullRequestListEmptyState({
   query,
   filtered,
   searching,
-  searchErrors,
+  errors,
   hasProjects,
   canLoadMore,
   loadingMore,
@@ -67,7 +67,7 @@ export function PullRequestListEmptyState({
   query: string;
   filtered: boolean;
   searching: boolean;
-  searchErrors: ReadonlyArray<{ readonly message: string }>;
+  errors: ReadonlyArray<{ readonly message: string }>;
   hasProjects: boolean;
   canLoadMore: boolean;
   loadingMore: boolean;
@@ -115,8 +115,8 @@ export function PullRequestListEmptyState({
   }
 
   if (query.length > 0) {
-    const searchError = searchErrors[0];
-    const otherErrorCount = searchErrors.length - 1;
+    const searchError = errors[0];
+    const otherErrorCount = errors.length - 1;
     return (
       <Empty>
         <BranchMark joined={false} />
@@ -173,15 +173,24 @@ export function PullRequestListEmptyState({
     );
   }
 
+  // Two machines can report the same repository.
+  const reasons = [...new Set(errors.map((error) => error.message))];
   return (
     <Empty>
       <BranchMark joined={false} />
       <EmptyHeader>
-        <EmptyTitle>{filtered ? gt`Nothing under these filters` : gt`No pull requests`}</EmptyTitle>
+        <EmptyTitle>
+          {reasons[0] ?? (filtered ? gt`Nothing under these filters` : gt`No pull requests`)}
+        </EmptyTitle>
         <EmptyDescription>
+          {reasons.slice(1).map((reason) => (
+            <p key={reason}>{reason}</p>
+          ))}
           {filtered
             ? gt`Widen the state, involvement or project filter to see more.`
-            : gt`Pull requests from every project in this workspace appear here.`}
+            : errors.length === 0
+              ? gt`Pull requests from every project in this workspace appear here.`
+              : null}
         </EmptyDescription>
       </EmptyHeader>
       <div className="flex flex-wrap justify-center gap-2">
