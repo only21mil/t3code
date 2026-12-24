@@ -2101,8 +2101,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           yield* fs.writeFileString(
             config.settingsPath,
             JSON.stringify({
-              mcpServers: { files },
-              eagerMcpServers: ["files"],
+              mcpServers: { files, linear: files },
+              eagerMcpServers: ["files", "other"],
               projectSettingsOverrides: {
                 [projectId]: { mcpServers: { files: { ...files, eager: false } } },
               },
@@ -2114,7 +2114,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           // Removing the environment server leaves its locked startup name in place.
           yield* service.updateSettings({ mcpServers: { files: null } });
           const afterEnvironmentRemoval = JSON.parse(yield* fs.readFileString(config.settingsPath));
-          assert.deepEqual(afterEnvironmentRemoval.eagerMcpServers, ["files"]);
+          assert.deepEqual(afterEnvironmentRemoval.eagerMcpServers, ["files", "other"]);
+
+          // The lock's list can ride along with a removal, but no other list can.
+          for (const refused of [
+            { eagerMcpServers: ["files"], mcpServers: { linear: null } },
+            {
+              setMcpServerEager: { name: "other", eager: false },
+              mcpServers: { linear: null },
+            },
+          ]) {
+            const error = yield* service.updateSettings(refused).pipe(Effect.flip);
+            assert.equal(error.managedSetting, "eagerMcpServers");
+          }
+          const afterEchoedLock = yield* service.updateSettings({
+            eagerMcpServers: ["files", "linear"],
+            mcpServers: { linear: null },
+          });
+          assert.notProperty(afterEchoedLock.mcpServers, "linear");
+          assert.deepEqual(afterEchoedLock.eagerMcpServers, ["files", "linear"]);
+          assert.deepEqual(
+            JSON.parse(yield* fs.readFileString(config.settingsPath)).eagerMcpServers,
+            ["files", "other"],
+          );
 
           // A client changing another project setting sends back the whole entry as it reads it.
           yield* service.updateSettings({
@@ -2143,7 +2165,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             layerServerSettings({
               schemaVersion: 1,
               organization: "Example Corp",
-              settings: { eagerMcpServers: { value: ["files"], locked: true } },
+              settings: { eagerMcpServers: { value: ["files", "linear"], locked: true } },
             }),
           ),
         ),

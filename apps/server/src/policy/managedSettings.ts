@@ -346,7 +346,8 @@ const clearsMcpServerStartupChoice = (patch: unknown, before: unknown, after: un
   }
   const mcpServers = patch.mcpServers;
   if (!isRecord(mcpServers)) return false;
-  const previous = getPath(before, ["eagerMcpServers"]);
+  // The cleanup starts from the list the patch sends, which must equal the lock, or the stored one.
+  const previous = patch.eagerMcpServers ?? getPath(before, ["eagerMcpServers"]);
   const next = getPath(after, ["eagerMcpServers"]);
   if (!Array.isArray(previous) || !Array.isArray(next)) return false;
   return Object.entries(mcpServers).some(([name, server]) => {
