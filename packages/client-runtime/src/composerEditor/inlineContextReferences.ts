@@ -1,5 +1,6 @@
 import type { ComposerContextId, ComposerContextKind } from "@t3tools/contracts/composerContext";
 import {
+  collectComposerContextIds,
   collectComposerContextReferences,
   formatComposerContextReference,
   isInsideMarkdownCode,
@@ -30,9 +31,7 @@ export function formatInlineContextReference(reference: ComposerContextReference
 }
 
 export function collectInlineContextIds(prompt: string): string[] {
-  return Array.from(
-    new Set(collectComposerContextReferences(prompt).map((occurrence) => occurrence.contextId)),
-  );
+  return Array.from(collectComposerContextIds(prompt));
 }
 
 export function stripInlineContextReferences(prompt: string): string {
@@ -116,7 +115,7 @@ export function removeInlineContextReference(
   prompt: string,
   contextId: string,
 ): { prompt: string; cursor: number } {
-  const occurrences = collectComposerContextReferences(prompt).filter(
+  const occurrences = collectComposerContextReferences(prompt, new Set([contextId])).filter(
     (candidate) => candidate.contextId === contextId,
   );
   if (occurrences.length === 0) return { prompt, cursor: prompt.length };

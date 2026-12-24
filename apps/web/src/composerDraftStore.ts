@@ -123,7 +123,7 @@ import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import {
-  replaceComposerContextReferences,
+  replaceEveryComposerContextReference,
   toComposerContextId,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
@@ -4029,7 +4029,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const prompt =
               replacements.size === 0
                 ? existing.prompt
-                : replaceComposerContextReferences(existing.prompt, (occurrence) => {
+                : replaceEveryComposerContextReference(existing.prompt, (occurrence) => {
                     const original = existing.files.find(
                       (file) => fileContextReference(file).contextId === occurrence.contextId,
                     );
@@ -4531,7 +4531,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               }),
             );
             // A comment can move to other lines, so its chip label follows the record.
-            prompt = replaceComposerContextReferences(
+            prompt = replaceEveryComposerContextReference(
               ensureInlineContextReferences(prompt, [...references.values()]),
               (occurrence) => {
                 const reference = references.get(occurrence.contextId);

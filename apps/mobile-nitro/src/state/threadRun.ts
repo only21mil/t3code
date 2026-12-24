@@ -32,8 +32,8 @@ import type {
 } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  collectComposerContextReferences,
-  replaceComposerContextReferences,
+  collectComposerContextIds,
+  replaceEveryComposerContextReference,
   restoreAttachmentOnlyBootstrapPrompt,
 } from "@t3tools/shared/composerContextReferences";
 import { trimMessageText } from "@t3tools/shared/model";
@@ -314,7 +314,7 @@ function withoutAttachmentChips(
       "attachmentId" in record && dropped(record.attachmentId) ? [record.contextId] : [],
     ),
   );
-  return replaceComposerContextReferences(text, (reference) =>
+  return replaceEveryComposerContextReference(text, (reference) =>
     chipIds.has(reference.contextId) ? "" : reference.source,
   );
 }
@@ -450,9 +450,7 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
   globalVoiceSession.cancel(key);
   if (previous !== null) discardEditDraft(ref, previous.runId);
   discardEditDraft(ref, edit.runId);
-  const referenced = new Set(
-    collectComposerContextReferences(edit.originalText).map((reference) => reference.contextId),
-  );
+  const referenced = collectComposerContextIds(edit.originalText);
   // The message keeps its own attachments; its mentions travel with the edit draft.
   restoreComposerDraft(
     queuedEditDraftKey(key, edit.runId),
