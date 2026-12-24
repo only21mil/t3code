@@ -661,6 +661,7 @@ export const make = Effect.gen(function* () {
             ),
             reviewers: reviewThreads.reviewers,
             reactions: reviewThreads.reactions,
+            commitCount: pullRequest.commitCount,
             commits: pullRequest.commits.map((commit) => ({
               ...commit,
               authors: commit.authors?.map(

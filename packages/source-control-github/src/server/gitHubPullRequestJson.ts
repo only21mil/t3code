@@ -469,6 +469,7 @@ export interface GitHubPullRequestActivity {
   readonly author: PullRequestActor | null;
   readonly comments: ReadonlyArray<PullRequestComment>;
   readonly commits: ReadonlyArray<PullRequestCommit>;
+  readonly commitCount: number;
   readonly truncated: boolean;
 }
 
@@ -1422,6 +1423,7 @@ export interface GitHubPullRequestActivityPage {
   readonly nonMergeCommitIds: ReadonlyArray<string>;
   readonly author?: PullRequestActor | null;
   readonly commits?: ReadonlyArray<PullRequestCommit>;
+  readonly commitCount?: number;
   readonly remarks: ReadonlyArray<PullRequestComment>;
   readonly nextCommentsCursor: string | null;
   readonly nextReviewsCursor: string | null;
@@ -1440,6 +1442,7 @@ export function toPullRequestActivityPage(
     ...(pr.commits === undefined
       ? {}
       : {
+          commitCount: pr.commits.totalCount,
           commits: nodesOf(pr.commits).map(({ commit }) => ({
             oid: commit.oid,
             messageHeadline: commit.messageHeadline,

@@ -932,6 +932,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
               comments: { nodes: [], pageInfo: lastPage },
               reviews: { nodes: [], pageInfo: lastPage },
               commits: {
+                totalCount: 312,
                 nodes: oids.map((oid) => ({
                   commit: {
                     // The service is shared, so each case has its own commit.
@@ -969,6 +970,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const activity = yield* cli.getPullRequestActivity(pullRequestInput);
         expect(activity.commits.map((commit) => commit.oid)).toEqual(oids);
+        expect(activity.commitCount).toBe(312);
         expect(activity.commits.find((commit) => commit.oid === "merge")).not.toHaveProperty(
           "additions",
         );

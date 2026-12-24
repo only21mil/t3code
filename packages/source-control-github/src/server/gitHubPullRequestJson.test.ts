@@ -478,6 +478,7 @@ describe("pull request detail decoding", () => {
               ),
             },
             commits: {
+              totalCount: ((raw["commits"] ?? []) as ReadonlyArray<unknown>).length,
               nodes: ((raw["commits"] ?? []) as ReadonlyArray<Record<string, unknown>>).map(
                 ({ authors, ...commit }) => ({
                   commit: {

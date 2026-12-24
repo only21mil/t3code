@@ -779,6 +779,8 @@ export const PullRequestActivity = Schema.Struct({
   // Apart from reviewThreads so clients that require a thread path still decode the activity.
   overviewThreads: Schema.optional(Schema.Array(PullRequestOverviewThread)),
   commits: Schema.Array(PullRequestCommit),
+  /** Every commit on the host, where `commits` can hold only the newest. */
+  commitCount: Schema.optional(NonNegativeInt),
   reactions: Schema.optional(Schema.Array(PullRequestReaction)),
 });
 export type PullRequestActivity = typeof PullRequestActivity.Type;
