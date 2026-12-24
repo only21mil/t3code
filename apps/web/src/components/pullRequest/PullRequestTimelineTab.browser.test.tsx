@@ -258,4 +258,45 @@ it("comes back with an opened conversation still open when remounted, as after a
   await using screen = await render(timeline((node) => (remounted = node ?? remounted)));
   await expect.element(screen.getByText("Note 14", { exact: true })).toBeInTheDocument();
   await vi.waitFor(() => expect(remounted!.scrollTop).toBe(122));
+
+  // An open edit keeps its thread open when that is resolved. Closing the edit folds it.
+  const comment = { author: detail.author, createdAt: "2026-09-02T00:00:00Z", url: null };
+  const thread = (isResolved: boolean) => (
+    <div style={{ height: 600 }}>
+      <PullRequestTimelineTab
+        scrollerRef={() => {}}
+        detail={{
+          ...detail,
+          commits: [],
+          reviewThreads: [
+            {
+              id: "thread",
+              path: "a.ts",
+              line: 3,
+              side: "right",
+              isResolved,
+              isOutdated: false,
+              comments: [{ ...comment, id: "mine", body: "Mine" }],
+            },
+          ],
+          capabilities: { ...detail.capabilities, edit: { changeRequest: false, comment: true } },
+        }}
+        environmentId={EnvironmentId.make("edit-environment")}
+        reference={detail}
+        order="oldest"
+        onOpenCommit={() => {}}
+        onRefresh={() => {}}
+      />
+    </div>
+  );
+  await screen.rerender(thread(false));
+  await screen.getByRole("button", { name: "Edit comment" }).click();
+  const input = screen.getByRole("textbox", { name: "Edit comment" });
+  await input.fill("Mine, with more");
+  await screen.rerender(thread(true));
+  await expect.element(screen.getByText("Resolved", { exact: true })).toBeVisible();
+  await expect.element(input).toHaveValue("Mine, with more");
+
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(screen.getByText("Mine", { exact: true })).not.toBeInTheDocument();
 });

@@ -258,6 +258,7 @@ function ConversationCard({
   showPath = true,
   reply = false,
   resolveButton = null,
+  onEditingChange,
 }: {
   event: PullRequestTimelineEvent;
   editable: PullRequestComment | null;
@@ -268,11 +269,16 @@ function ConversationCard({
   /** A reply goes with its conversation, from the card that heads it. */
   reply?: boolean;
   resolveButton?: ReactNode;
+  onEditingChange?: (commentId: string, editing: boolean) => void;
 }) {
   const m = useMessages();
   const gt = useGT();
   const canReact = reactions.canReact(event);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditingState] = useState(false);
+  const setEditing = (next: boolean) => {
+    setEditingState(next);
+    onEditingChange?.(event.id, next);
+  };
   const [saving, setSaving] = useState(false);
   const updateComment = useAtomCommand(pullRequestEnvironment.updateComment, {
     reportFailure: false,
@@ -535,15 +541,29 @@ function ReviewThreadEvent({
   const gt = useGT();
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const dismissed = pullRequestReviewOutcome(event.reviewState) === "dismissed";
-  const [expanded, setExpanded] = useState(
-    () =>
-      disclosure.saved ??
-      ((revealAnchor != null &&
-        [event, ...thread.replies].some((item) =>
-          pullRequestAnchorMatchesUrl(revealAnchor, item.url),
-        )) ||
-        (!thread.isResolved && !dismissed)),
-  );
+  const startsExpanded = () =>
+    disclosure.saved ??
+    ((revealAnchor != null &&
+      [event, ...thread.replies].some((item) =>
+        pullRequestAnchorMatchesUrl(revealAnchor, item.url),
+      )) ||
+      (!thread.isResolved && !dismissed));
+  const [expanded, setExpanded] = useState(startsExpanded);
+  const [edits, setEdits] = useState<ReadonlySet<string>>(() => new Set());
+  // A resolved or dismissed thread folds, but not over an open edit, whose text the card holds.
+  const threadState = `${thread.isResolved}:${dismissed}`;
+  const [foldedFor, setFoldedFor] = useState(threadState);
+  if (foldedFor !== threadState && edits.size === 0) {
+    setFoldedFor(threadState);
+    setExpanded(startsExpanded());
+  }
+  const onEditingChange = (commentId: string, editing: boolean) =>
+    setEdits((current) => {
+      const next = new Set(current);
+      if (editing) next.add(commentId);
+      else next.delete(commentId);
+      return next;
+    });
   const replyCount = thread.replies.length + thread.moreReplies;
 
   return (
@@ -560,6 +580,8 @@ function ReviewThreadEvent({
         aria-expanded={expanded}
         onClick={() => {
           setExpanded(!expanded);
+          setEdits(new Set());
+          setFoldedFor(threadState);
           disclosure.onChange(!expanded);
         }}
       >
@@ -623,6 +645,7 @@ function ReviewThreadEvent({
             onOpen={onOpen}
             reactions={reactions}
             showPath={false}
+            onEditingChange={onEditingChange}
             resolveButton={
               <PullRequestResolveThreadButton
                 environmentId={reactions.environmentId}
@@ -644,6 +667,7 @@ function ReviewThreadEvent({
                   onOpen={onOpen}
                   reactions={reactions}
                   showPath={false}
+                  onEditingChange={onEditingChange}
                   reply
                 />
               ))}
@@ -1024,14 +1048,15 @@ export function PullRequestTimelineTab({
       return `comments:${oldest?.id ?? "empty"}:${row.events.some(matches) ? (linked?.count ?? "") : ""}`;
     }
     const event = row.event;
-    // A thread's resolution or dismissal remounts it, so its disclosure starts in the new state.
-    return event.thread === undefined
-      ? `${event.id}:${matches(event) ? (linked?.count ?? "") : ""}`
-      : `thread:${event.id}:${matches(event) ? (linked?.count ?? "") : ""}:${event.thread.isResolved}:${pullRequestReviewOutcome(event.reviewState) === "dismissed"}`;
+    return `${event.thread === undefined ? "" : "thread:"}${event.id}:${matches(event) ? (linked?.count ?? "") : ""}`;
   };
   const disclosureKey = `${environmentId}:${detail.url}`;
   const disclosureFor = (row: PullRequestTimelineRow): Disclosure => {
-    const key = rowKey(row);
+    // A thread's resolution or dismissal starts its disclosure anew.
+    const key =
+      row.kind === "comments" || row.event.thread === undefined
+        ? rowKey(row)
+        : `${rowKey(row)}:${row.event.thread.isResolved}:${pullRequestReviewOutcome(row.event.reviewState) === "dismissed"}`;
     return {
       saved: timelineDisclosureByScopeKey.get(disclosureKey)?.get(key),
       onChange: (open) => {

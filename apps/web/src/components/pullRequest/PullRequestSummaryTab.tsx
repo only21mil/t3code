@@ -600,7 +600,30 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     detail.comments,
     pullRequestConversationThreads(detail),
   );
-  const filteredItems = filterPullRequestConversationItems(items, commentFilter, detail.provider);
+  // Hosts can reuse comment ids across pull requests.
+  const [commentScope, setCommentScope] = useState<{
+    readonly pullRequest: string;
+    readonly commentId: string;
+    /** Whether its conversation was drawn folded. It keeps that card, which holds the text. */
+    readonly folded: boolean;
+  } | null>(null);
+  const commentEdit = commentScope?.pullRequest === detail.url ? commentScope : null;
+  const isEditing = (item: PullRequestConversationItem) =>
+    commentEdit !== null &&
+    pullRequestConversationItemComments(item).some(({ id }) => id === commentEdit.commentId);
+  const isDismissed = (comment: PullRequestComment) =>
+    pullRequestReviewOutcome(comment.reviewState) === "dismissed" &&
+    !isGitLabApprovalWithdrawal(comment, detail.provider);
+  const isFolded = (item: PullRequestConversationItem) =>
+    item.kind === "comment"
+      ? isDismissed(item.comment)
+      : item.thread.isResolved || isDismissed(item.root);
+  const filteredItems = filterPullRequestConversationItems(
+    items,
+    commentFilter,
+    detail.provider,
+    isEditing,
+  );
   const commentCount = items.reduce(
     (count, item) => count + pullRequestConversationItemComments(item).length,
     0,
@@ -614,6 +637,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   const { shown: recentItems, hidden: hiddenConversationCount } = pagePullRequestConversationItems(
     filteredItems,
     shownConversations,
+    isEditing,
   );
   const [commentOrder, setCommentOrder] = useLocalStorage(
     PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
@@ -695,13 +719,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   const description = descriptionDraftKept?.body ?? detail.body;
   const descriptionSaving = (descriptionDraftKept?.saves ?? 0) > 0;
   const descriptionSavesRunning = useRef(0);
-  // Hosts can reuse comment ids across pull requests.
-  const [commentScope, setCommentScope] = useState<{
-    readonly pullRequest: string;
-    readonly commentId: string;
-  } | null>(null);
   const [commentSaving, setCommentSaving] = useState(false);
-  const editingCommentId = commentScope?.pullRequest === detail.url ? commentScope.commentId : null;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const location = parsePullRequestAnchor(revealUrl);
@@ -819,10 +837,22 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     completionScope,
     threadRef,
     canEdit: (comment) => canEditPullRequestComment(detail, comment),
-    editingId: editingCommentId,
+    editingId: commentEdit?.commentId ?? null,
     saving: commentSaving,
     onEdit: (comment) =>
-      setCommentScope(comment === null ? null : { pullRequest: detail.url, commentId: comment.id }),
+      setCommentScope(
+        comment === null
+          ? null
+          : {
+              pullRequest: detail.url,
+              commentId: comment.id,
+              folded: items.some(
+                (item) =>
+                  isFolded(item) &&
+                  pullRequestConversationItemComments(item).some(({ id }) => id === comment.id),
+              ),
+            },
+      ),
     onSave: async (comment, body) => {
       if (commentSaving || comment.kind === "review") return;
       setCommentSaving(true);
@@ -948,11 +978,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       item.kind === "thread" && item.hasMoreReplies ? (
         <PullRequestMoreReplies {...item} threadRef={threadRef} />
       ) : null;
-    if (
-      thread?.isResolved ||
-      (pullRequestReviewOutcome(comment.reviewState) === "dismissed" &&
-        !isGitLabApprovalWithdrawal(comment, detail.provider))
-    ) {
+    if (isEditing(item) ? commentEdit?.folded : isFolded(item)) {
       const chat = chatSubject(comment, thread);
       return (
         <CollapsedComment
@@ -964,7 +990,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           label={
             thread?.isResolved
               ? gt({ context: "review thread state" })`Resolved`
-              : gt`Review dismissed`
+              : isDismissed(comment)
+                ? gt`Review dismissed`
+                : gt({ context: "review thread state" })`Open`
           }
           body={visibleBody(comment.body)}
           replyCount={item.kind === "thread" ? item.replies.length + item.moreReplies : 0}

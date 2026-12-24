@@ -636,8 +636,10 @@ export function filterPullRequestConversationItems(
   items: ReadonlyArray<PullRequestConversationItem>,
   filter: { readonly bots: boolean; readonly resolved: boolean },
   provider?: PullRequestDetail["provider"],
+  keep?: (item: PullRequestConversationItem) => boolean,
 ): ReadonlyArray<PullRequestConversationItem> {
   return items.filter((item) => {
+    if (keep?.(item)) return true;
     if (!filter.resolved && item.kind === "thread" && item.thread.isResolved) return false;
     // Matching any member keeps the finding beside a human reply to a bot.
     return pullRequestConversationItemComments(item).some((comment) =>
@@ -649,8 +651,10 @@ export function filterPullRequestConversationItems(
 export function pagePullRequestConversationItems(
   items: ReadonlyArray<PullRequestConversationItem>,
   count: number,
+  keep?: (item: PullRequestConversationItem) => boolean,
 ): { readonly shown: ReadonlyArray<PullRequestConversationItem>; readonly hidden: number } {
-  const shown = items.slice(Math.max(0, items.length - count));
+  const first = items.length - count;
+  const shown = items.filter((item, index) => index >= first || keep?.(item));
   return { shown, hidden: items.length - shown.length };
 }
 

@@ -145,7 +145,7 @@ async function render(value = detail) {
   });
 }
 
-it("keeps an unsaved description when collapsed and reopened, and after a failed save", async () => {
+it("keeps unsaved edits when the description is collapsed or a save fails, and when a conversation moves on", async () => {
   setup();
   state.update.mockResolvedValue({ _tag: "Failure", cause: new Error("offline") });
   await using screen = await render();
@@ -164,6 +164,48 @@ it("keeps an unsaved description when collapsed and reopened, and after a failed
   expect(state.update).toHaveBeenCalledTimes(1);
   await expect.element(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   expect(screen.container.querySelector("textarea")!.value).toBe("Unsaved description");
+
+  // A comment edit stays too, while its conversation is resolved and newer ones arrive.
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  const createdAt = "2026-09-02T00:00:00Z";
+  const comment = { author: detail.author, createdAt, url: null };
+  const talk = (isResolved: boolean, newer: number): PullRequestDetailView => ({
+    ...detail,
+    comments: Array.from({ length: newer }, (_, index) => ({
+      ...comment,
+      id: `${index}`,
+      author: null,
+      body: `Newer ${index}`,
+      kind: "issue-comment",
+      path: null,
+      reviewState: null,
+    })),
+    reviewThreads: [
+      {
+        id: "thread",
+        path: "a.ts",
+        line: 3,
+        side: "right",
+        isResolved,
+        isOutdated: false,
+        comments: [{ ...comment, id: "mine", body: "Mine" }],
+      },
+    ],
+  });
+  await screen.rerender(tab(talk(false, 9)));
+  await screen.getByRole("button", { name: "Edit comment" }).click();
+  const input = screen.getByRole("textbox", { name: "Edit comment" });
+  await input.fill("Mine, with more");
+  const typedIn = input.element();
+  await screen.rerender(tab(talk(true, 12)));
+  await expect.element(screen.getByText("Newer 11")).toBeInTheDocument();
+  expect(input.element()).toBe(typedIn);
+  await expect.element(input).toHaveValue("Mine, with more");
+  await expect.element(screen.getByText("Newer 1", { exact: true })).not.toBeInTheDocument();
+
+  // Without the edit, the resolved conversation is hidden as before.
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(screen.getByText("a.ts:3")).not.toBeInTheDocument();
 });
 
 it("ticks a description checkbox placed after an attachment and edits from the ticked body", async () => {
