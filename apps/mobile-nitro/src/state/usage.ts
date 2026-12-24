@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  hasUsageAnswer,
   refreshUsage,
+  shownUsage,
   usageSummaryInput,
   withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
@@ -17,7 +19,7 @@ import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/sh
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-i18n";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { useMessages } from "../i18n/messages.ts";
 import { environmentPresentations } from "./environments.ts";
@@ -80,6 +82,8 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
 
 export interface UsageView {
   readonly merged: MergedUsage;
+  /** The period `merged` covers. */
+  readonly window: UsageSummaryInput | null;
   readonly environments: readonly EnvironmentUsageStatus[];
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
   readonly isPending: boolean;
@@ -161,6 +165,20 @@ export function useUsage(
     return mergeUsage(answered, USAGE_CONTRACT_VERSION);
   }, [active, selectedEnvironments]);
 
+  const fresh = useMemo(
+    () =>
+      input && {
+        window: input,
+        hidden: hiddenProviders,
+        environments: selectedEnvironments,
+        merged,
+      },
+    [input, hiddenProviders, selectedEnvironments, merged],
+  );
+  const [lastAnswered, setLastAnswered] = useState<typeof fresh>(null);
+  if (fresh && lastAnswered !== fresh && hasUsageAnswer(fresh)) setLastAnswered(fresh);
+  const shown = fresh && shownUsage(lastAnswered, fresh);
+
   const refresh = (nextInput?: UsageSummaryInput) => {
     const resolved = nextInput ?? input;
     if (resolved === null) return Promise.resolve();
@@ -184,10 +202,11 @@ export function useUsage(
     (environment) => environment.summary === null && environment.error === null,
   );
   return {
-    merged,
+    merged: shown?.merged ?? merged,
+    window: shown?.window ?? null,
     environments,
     selectedEnvironments,
-    isPending: !answered && stillReporting,
+    isPending: shown === fresh && !answered && stillReporting,
     refresh,
   };
 }

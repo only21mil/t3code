@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
+import {
+  currentUsageWindow,
+  toggleUsageProvider,
+  usageReadErrors,
+} from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
@@ -38,6 +42,7 @@ import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-r
 
 import { type MessageResolver, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { useUsage } from "../../state/usage.ts";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { filterMenu, NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -115,20 +120,30 @@ export function UsageScreen() {
       ? { days: 30, window: makeWindow(30) }
       : windowSelection;
   const windowDays = resolvedWindowSelection?.days ?? 30;
-  const window = resolvedWindowSelection?.window ?? null;
+  const askedWindow = resolvedWindowSelection?.window ?? null;
   const isPast24Hours = windowDays === 1;
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(),
   );
-  const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
-    window,
+  const { merged, window, environments, selectedEnvironments, isPending, refresh } = useUsage(
+    askedWindow,
     selectedEnvironmentIds,
     hiddenProviders,
     !showingLimits,
   );
   const isFocused = useIsFocused();
+  // The tab stays mounted, so it reads the clock again when it or the app comes back to the front.
+  useEffect(() => {
+    if (!isFocused) return;
+    const moveToNow = () =>
+      setWindowSelection((selection) => selection && currentUsageWindow(selection, new Date()));
+    moveToNow();
+    return onAppStateChange((state) => {
+      if (state === "active") moveToNow();
+    });
+  }, [isFocused]);
   const limits = useRefreshLimits(selectedEnvironmentIds, isFocused && showingLimits);
   const sourceMessages = showingLimits
     ? []
@@ -136,6 +151,7 @@ export function UsageScreen() {
         selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
         m,
       );
+  const notices = [...usageReadErrors(selectedEnvironments), ...sourceMessages];
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
   );
@@ -342,12 +358,12 @@ export function UsageScreen() {
     } else if (
       hiddenProviders.size > 0 &&
       merged.providers.length === 0 &&
-      sourceMessages.length === 0 &&
+      notices.length === 0 &&
       progress.label === null
     ) {
       muted("empty", m(msg("No activity matches these filters.")));
     } else {
-      for (const message of sourceMessages) {
+      for (const message of notices) {
         add(
           `source:${message}`,
           <Text fontSize={14} color={theme.secondary} numberOfLines={0}>

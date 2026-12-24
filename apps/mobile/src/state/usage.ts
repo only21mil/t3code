@@ -8,7 +8,9 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
 import {
+  hasUsageAnswer,
   refreshUsage,
+  shownUsage,
   usageSummaryInput,
   withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
@@ -20,7 +22,7 @@ import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/sh
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, useMessages } from "gt-react-native";
-import { use, useCallback, useMemo } from "react";
+import { use, useCallback, useMemo, useState } from "react";
 
 import { useAtomValueWhileVisible } from "../features/home/home-route-visibility";
 import { NativeWorkspaceTabActivityContext } from "../native/v5-workspace-context";
@@ -117,6 +119,8 @@ const usageEnvironmentsAtom = Atom.make((get): readonly EnvironmentUsageStatus[]
 
 export interface UsageView {
   readonly merged: MergedUsage;
+  /** The period `merged` covers. */
+  readonly window: UsageSummaryInput;
   readonly environments: readonly EnvironmentUsageStatus[];
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
 
@@ -213,6 +217,14 @@ export function useUsage(
     return mergeUsage(answered, USAGE_CONTRACT_VERSION);
   }, [selectedEnvironments]);
 
+  const fresh = useMemo(
+    () => ({ window: input, hidden: hiddenProviders, environments: selectedEnvironments, merged }),
+    [input, hiddenProviders, selectedEnvironments, merged],
+  );
+  const [lastAnswered, setLastAnswered] = useState<typeof fresh | null>(null);
+  if (lastAnswered !== fresh && hasUsageAnswer(fresh)) setLastAnswered(fresh);
+  const shown = shownUsage(lastAnswered, fresh);
+
   const answeredCount = selectedEnvironments.filter(
     (environment) => environment.summary !== null,
   ).length;
@@ -221,10 +233,11 @@ export function useUsage(
   ).length;
 
   return {
-    merged,
+    merged: shown.merged,
+    window: shown.window,
     environments,
     selectedEnvironments,
-    isPending: answeredCount === 0 && stillReporting > 0,
+    isPending: shown === fresh && answeredCount === 0 && stillReporting > 0,
     isPartial: answeredCount > 0 && stillReporting > 0,
     refresh,
   };
