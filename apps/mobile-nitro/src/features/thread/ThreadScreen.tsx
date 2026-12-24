@@ -167,7 +167,7 @@ import {
   ThreadInspectorPreviewContext,
   type ThreadInspectorPreviewTarget,
 } from "./threadInspectorContext.ts";
-import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
+import { BackgroundWorkLines, RunStopLine } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
 import { ThreadHandoffCard } from "./ThreadHandoffCard.tsx";
@@ -1289,6 +1289,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           hasSubagents={hasSubagents}
           onOpenAgents={canUseInspectorColumn ? toggleAgentsInspector : undefined}
         />
+        <RunStopLine threadRef={threadRef} />
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
         {approval ? (
           <PendingApprovalCard

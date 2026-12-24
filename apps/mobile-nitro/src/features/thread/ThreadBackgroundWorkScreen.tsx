@@ -48,6 +48,7 @@ import {
 } from "../../i18n/messages.ts";
 import { useElapsedClock } from "../../lib/useSecondClock.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { useReconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -64,7 +65,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { showAlert } from "../../ui/uikit.ts";
+import { confirm, showAlert } from "../../ui/uikit.ts";
 import {
   pullRequestListChecks,
   pullRequestStatus,
@@ -765,11 +766,63 @@ export function BackgroundWorkLines(props: {
   );
 }
 
+/** A Stop the agent has not finished; Force stop once it no longer answers. */
+export function RunStopLine({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const { environmentId, threadId } = threadRef;
+  const m = useMessages();
+  const runStopAtom = environmentThreadDetails.runStopAtom(threadRef);
+  const runStop = useAtomValue(runStopAtom);
+  const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
+  const phase = useAtomValue(environmentPresentations.connectionPhaseAtom(environmentId));
+  const { forceStopThread } = orchestrationEnvironment;
+  const permitted = useAtomValue(forceStopThread.permissionAtom(environmentId));
+  const config = useAtomValue(environmentServerConfigsAtom).get(environmentId);
+  const [pending, setPending] = useState(false);
+  // A background Stop matters only while that work is still pending.
+  if (runStop === null || (runStop.background && !shell?.pendingBackgroundTasks.length))
+    return null;
+  if (phase !== "connected") return null;
+  const label = m(msg("Force stop"));
+  const forceStop = async () => {
+    const confirmed = await confirm({
+      title: m(msg("Force stop the agent?")),
+      message: m(
+        msg`It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.`,
+      ),
+      confirmText: label,
+      destructive: true,
+    });
+    // The run can end, or another start, while the alert is up.
+    if (!confirmed || appAtomRegistry.get(runStopAtom)?.runId !== runStop.runId) return;
+    setPending(true);
+    const input = { environmentId, input: { threadId, runId: runStop.runId } };
+    const result = await runAtomCommand(appAtomRegistry, forceStopThread, input, {
+      reportFailure: false,
+    });
+    setPending(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+      void showAlert(mNow(msg("Could not force stop the agent")), "");
+  };
+  const unresponsive = runStop.state === "unresponsive";
+  const canForceStop = permitted && config?.environment.capabilities.threadForceStop === true;
+  const stop = { label, pending, canOperate: true, onStop: () => void (pending || forceStop()) };
+  return (
+    <BackgroundWorkLine
+      threadRef={null}
+      icon={unresponsive ? "exclamationmark.triangle" : "stop.fill"}
+      title={unresponsive ? m(msg("Not responding to Stop")) : m(msg("Stopping…"))}
+      stop={unresponsive && canForceStop ? stop : null}
+      onClose={null}
+    />
+  );
+}
+
 function BackgroundWorkLine(props: {
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | null;
   readonly icon: string;
   readonly title: string;
   readonly stop: {
+    readonly label?: string;
     readonly pending: boolean;
     readonly canOperate: boolean;
     readonly onStop: () => void;
@@ -804,7 +857,7 @@ function BackgroundWorkLine(props: {
       <Pressable
         onPress={() => {
           props.onClose?.();
-          navigation.push("ThreadBackgroundWork", props.threadRef);
+          if (props.threadRef) navigation.push("ThreadBackgroundWork", props.threadRef);
         }}
         layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}
       >
@@ -831,7 +884,9 @@ function BackgroundWorkLine(props: {
           }}
         >
           <Text fontSize={13} fontWeight="medium" color={theme.secondaryButtonForeground}>
-            {stop.pending ? m(msg("Stopping...")) : m(msg({ context: "verb, button" })`Stop`)}
+            {stop.pending
+              ? m(msg("Stopping..."))
+              : (stop.label ?? m(msg({ context: "verb, button" })`Stop`))}
           </Text>
         </Pressable>
       )}
