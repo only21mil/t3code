@@ -674,6 +674,43 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect("discovers project skills from the repository root down to cwd", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const repository = path.join(tempDir, "repository");
+      const cwd = path.join(repository, "packages", "app");
+      yield* fs.makeDirectory(cwd, { recursive: true });
+      yield* fs.writeFileString(path.join(repository, ".git"), "gitdir: /tmp/worktree");
+      yield* writeSkill(path.join(repository, ".claude", "skills"), "same", "root");
+      yield* writeSkill(path.join(repository, ".claude", "skills"), "root-only", "root");
+      yield* writeSkill(path.join(repository, "packages", ".claude", "skills"), "same", "middle");
+      yield* writeSkill(
+        path.join(repository, "packages", ".claude", "skills"),
+        "middle-only",
+        "middle",
+      );
+      yield* writeSkill(path.join(cwd, ".claude", "skills"), "same", "leaf");
+      yield* writeSkill(path.join(cwd, ".claude", "skills"), "leaf-only", "leaf");
+
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: path.join(tempDir, "home") }, cwd)).map(
+          (skill) => skill.name,
+        ),
+        ["leaf-only", "middle-only", "root-only", "same"],
+      );
+      const outside = path.join(tempDir, "outside");
+      yield* writeSkill(path.join(outside, ".claude", "skills"), "outside", "outside");
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: path.join(tempDir, "home") }, outside)).map(
+          (skill) => skill.name,
+        ),
+        ["outside"],
+      );
+    }),
+  );
+
   it.effect("prefers managed then user skills on collisions, even with a stray .agents copy", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -224,6 +224,21 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     : commonDirectory;
 });
 
+const projectSkillDirectories = Effect.fnUntraced(function* (cwd: string) {
+  const path = yield* Path.Path;
+  const repositoryRoot = yield* findRepositoryRoot(cwd);
+  const directories: Array<string> = [];
+  let current = path.resolve(cwd);
+  while (true) {
+    directories.push(path.join(current, ".claude", "skills"));
+    if (current === repositoryRoot) break;
+    const parent = path.dirname(current);
+    if (parent === current || repositoryRoot === undefined) break;
+    current = parent;
+  }
+  return directories;
+});
+
 /**
  * The CLI validates the whole map, not each entry: verified against it, one
  * entry with an unknown value (or a boolean) makes it drop every override in
@@ -1100,12 +1115,18 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     managedPluginNames,
   );
 
+  const projectRoots = cwd
+    ? (yield* projectSkillDirectories(cwd)).map((directory) => ({
+        directory,
+        scope: "project" as const,
+      }))
+    : [];
   const roots: ReadonlyArray<ClaudeSkillRoot> = [
     ...(managedDirectory
       ? [{ directory: path.join(managedDirectory, ".claude", "skills"), scope: "user" as const }]
       : []),
     { directory: path.join(configDirPath, "skills"), scope: "user" },
-    ...(cwd ? [{ directory: path.join(cwd, ".claude", "skills"), scope: "project" as const }] : []),
+    ...projectRoots,
     ...claudeLaunchArgDirectories(config.launchArgs)
       .filter((directory) => directory && (cwd || path.isAbsolute(directory)))
       .map((directory) => ({
