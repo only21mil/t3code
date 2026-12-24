@@ -842,6 +842,10 @@ const GIT_FAILURE_REASON_PATTERNS: ReadonlyArray<readonly [RegExp, GitCommandFai
     /^fatal: (?:invalid reference: |not a valid object name|needed a single revision|bad revision |'.+' is not a commit and a branch '.+' cannot be created from it)/im,
     "ref_not_found",
   ],
+  [
+    /^fatal: (?:empty ident name |unable to auto-detect (?:name|email address) |no (?:name|email) was given and auto-detection is disabled|name consists only of disallowed characters)/im,
+    "identity_unknown",
+  ],
   // `[remote rejected]` is only printed for a push. The remote's explanation
   // follows in parentheses; it is server text, so it is never quoted.
   [/^[ \t]*![ \t]+\[remote rejected\]/im, "push_rejected_by_remote"],
@@ -861,6 +865,8 @@ const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string
     "The remote has commits this branch doesn't have. Pull or rebase, then push again.",
   config_locked:
     "Another Git process kept the repository's config locked. Wait for it to finish, then retry.",
+  identity_unknown:
+    "Git has no name or email on this machine. Set user.name and user.email, then commit.",
 };
 
 // Hook output reaches stderr unprefixed or as its own `error:` lines, so only Git's Trace2 exit
@@ -882,7 +888,7 @@ function watchPrePushHook(progress: GitVcsDriver.ExecuteGitProgress | undefined)
   };
 }
 
-function gitFailureDetail(reason: GitCommandFailureReason | null): string {
+export function gitFailureDetail(reason: GitCommandFailureReason | null): string {
   return (
     (reason === null ? undefined : GIT_FAILURE_REASON_DETAILS[reason]) ??
     "Git command exited with a non-zero status."
@@ -900,7 +906,7 @@ const GIT_DIAGNOSTIC_LINE_PATTERN = /^(?:fatal|error):|^!\s|^\s+!\s/;
 const SSH_TRANSPORT_REFUSAL_PATTERN =
   /Permission denied \((?:publickey|password|keyboard-interactive)|Permission denied, please try again|Host key verification failed/i;
 
-function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
+export function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
   const diagnostics = stderr
     // `color.ui`/`color.push` set to always put color codes before Git's diagnostic prefixes.
     .replace(/\u001b\[[0-9;]*m/g, "")
@@ -6430,12 +6436,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     options.progress?.onOutputLine?.({ stream: "stderr", text: line }) ??
                     Effect.void,
                 };
-          const result = yield* executeGit("GitVcsDriver.commit.commit", cwd, args, {
-            maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
-            stdin: selection?.stdin,
-            ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-            ...(progress ? { progress } : {}),
-          });
+          const result = yield* executeGitWithStableDiagnostics(
+            "GitVcsDriver.commit.commit",
+            cwd,
+            args,
+            {
+              maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+              stdin: selection?.stdin,
+              ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+              ...(progress ? { progress } : {}),
+            },
+          );
           return { selection, result };
         }).pipe(Effect.onError(() => snapshot?.restore ?? Effect.void));
       }),

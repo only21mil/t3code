@@ -2957,6 +2957,15 @@ describe("rejected git refs", () => {
       reason: "push_rejected_non_fast_forward" as const,
       detail: "Pull or rebase",
     },
+    {
+      label: "a commit without a name",
+      stderr: [
+        "Author identity unknown",
+        "fatal: empty ident name (for <private-branch>) not allowed",
+      ],
+      reason: "identity_unknown" as const,
+      detail: "Set user.name and user.email",
+    },
   ])("names $label without quoting stderr", ({ stderr, reason, detail }) =>
     Effect.gen(function* () {
       const error = yield* failWith(stderr.join("\n"));
