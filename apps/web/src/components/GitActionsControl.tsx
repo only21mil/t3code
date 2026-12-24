@@ -173,6 +173,8 @@ interface GitActionsControlProps extends GitActionsViewProps {
   owner?: { readonly threadId?: ThreadId; readonly projectId?: ProjectId };
   /** Absent when no thread's branch follows this folder; a new branch then needs no thread. */
   branchFollower?: GitActionsBranchFollower;
+  /** The target is a thread's worktree. Without a repository it is missing, not uninitialized. */
+  isWorktree?: boolean;
   /** Hides the action and changes rows until there is something to commit, push, or review. */
   quietUntilWork?: boolean;
   /** The ref the Changes row compares against, when the viewer picked one. */
@@ -1013,6 +1015,7 @@ function CheckoutGitActionsControl({
   threadRef: activeThreadRef,
   owner,
   branchFollower,
+  isWorktree = false,
   quietUntilWork = false,
   changesBaseRef = null,
   compact = false,
@@ -1643,7 +1646,7 @@ function CheckoutGitActionsControl({
 
   return (
     <>
-      {!showActions ? null : !isRepo ? (
+      {!showActions || (isWorktree && !isRepo) ? null : !isRepo ? (
         <ThreadDetailsControl
           size="xs"
           variant="ghost"
@@ -2229,6 +2232,7 @@ export default function ThreadGitActionsControl({
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
   const isLocalDraftThread = activeDraftThread !== null && activeServerThread === null;
+  const thread = activeServerThread ?? activeDraftThread;
   const changesBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, activeThreadRef),
   );
@@ -2350,6 +2354,8 @@ export default function ThreadGitActionsControl({
             readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope)),
         follow: (branch) => persistThreadBranchSync(branch, true),
       }}
+      // A plain folder picked for the thread is stored as its worktree too, but has no branch.
+      isWorktree={thread != null && thread.worktreePath !== null && thread.branch !== null}
       quietUntilWork={draftId !== undefined || activeServerThreadShell?.latestRun === null}
       changesBaseRef={changesBaseRef}
     />

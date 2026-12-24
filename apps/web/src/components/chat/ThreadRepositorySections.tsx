@@ -73,6 +73,7 @@ const RepositorySection = memo(function RepositorySection(props: {
   name: string;
   cwd: string;
   removable: boolean;
+  isWorktree: boolean;
   expanded: boolean;
   overflow: boolean;
   owner: { readonly threadId?: ThreadId; readonly projectId?: ProjectId };
@@ -89,7 +90,9 @@ const RepositorySection = memo(function RepositorySection(props: {
     }),
   );
   const summary = repositorySectionSummary(status.data);
-  const expandable = props.showActions || props.removable;
+  // A worktree without a repository is missing, and has no actions until a message restores it.
+  const isMissingWorktree = props.isWorktree && summary?.isRepository === false;
+  const expandable = (props.showActions && !isMissingWorktree) || props.removable;
   const expanded = props.expanded && expandable;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   const bodyId = `thread-repository-${props.sectionKey}`;
@@ -342,6 +345,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
       name={section.name}
       cwd={section.cwd}
       removable={section.origin === "pinned"}
+      isWorktree={section.origin === "worktree"}
       expanded={expandedKey === section.key}
       overflow={index >= THREAD_REPOSITORY_SECTIONS_VISIBLE}
       owner={owner}
