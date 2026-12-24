@@ -71,6 +71,7 @@ import {
   isIntermediateCheckpointBaseline,
   repositoryRewindCheckpoint,
   parseGoalCommand,
+  isQueuedProviderThreadPlaceholder,
   orchestrationV2RunWorkStartedAt,
   RUN_STOPPED_BY_USER_REASON,
   WORKSPACE_MISSING_ERROR_CODE,
@@ -118,6 +119,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
+  holdsRolledBackRun,
   isScheduledFreshRun,
   providerThreadsRetiredByCompaction,
   scheduledRunTaskId,
@@ -1818,10 +1820,12 @@ function conversationProviderThread(
   );
   if (active === undefined) return active;
   const boundary = contextBoundaryOrdinal(projection);
-  // A pre-clear session that is still alive (background work) can become active again on its updates.
+  const rewound = holdsRolledBackRun(projection, active);
+  // A pre-clear or rewound session that is still alive (background work) can become active again on its updates.
   if (
     !startedByScheduledFreshRun(projection, active) &&
-    !providerThreadPredatesBoundary(active, boundary)
+    !providerThreadPredatesBoundary(active, boundary) &&
+    !rewound
   ) {
     return active;
   }
@@ -1831,8 +1835,11 @@ function conversationProviderThread(
         (candidate) =>
           candidate.appThreadId === projection.thread.id &&
           candidate.ownerNodeId === null &&
-          candidate.lastRunOrdinal !== null &&
+          // A rewind to the start leaves its session without a run.
+          (candidate.lastRunOrdinal !== null ||
+            (rewound && !isQueuedProviderThreadPlaceholder(candidate))) &&
           !providerThreadPredatesBoundary(candidate, boundary) &&
+          !holdsRolledBackRun(projection, candidate) &&
           !startedByScheduledFreshRun(projection, candidate),
       )
       .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
@@ -1859,7 +1866,7 @@ function askingScheduledSession(
 /**
  * Wakes and fresh starts act on the active session; a message continues the conversation. A
  * delegated task's completion goes back to the session its dispatching run ran on, and a resumed
- * run stays on its own.
+ * run stays on its own, unless that session still holds a turn a rewind removed.
  */
 function dispatchProviderThread(
   projection: Pick<
@@ -1892,7 +1899,8 @@ function dispatchProviderThread(
     (candidate) => candidate.id === parentProviderThreadId,
   );
   return parentProviderThread !== undefined &&
-    !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
+    !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection)) &&
+    !holdsRolledBackRun(projection, parentProviderThread)
     ? parentProviderThread
     : conversationProviderThread(projection);
 }
@@ -1948,6 +1956,7 @@ function rootProviderThreadsForProvider(
         providerThread.ownerNodeId === null &&
         !providerThreadPredatesBoundary(providerThread, boundary) &&
         !retiredByCompaction.has(providerThread.id) &&
+        !holdsRolledBackRun(projection, providerThread) &&
         !startedByScheduledFreshRun(projection, providerThread),
     )
     .toSorted(
@@ -3310,6 +3319,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           storedProviderThread.providerInstanceId !== queuedRun.providerInstanceId ||
           providerThreadPredatesBoundary(storedProviderThread, contextBoundary) ||
           retiredByCompaction.has(storedProviderThread.id) ||
+          holdsRolledBackRun(projection, storedProviderThread) ||
           // A scheduled run took the row this message was bound to, and the conversation is elsewhere.
           (queuedMessage.notification === undefined &&
             activeProviderThread !== undefined &&

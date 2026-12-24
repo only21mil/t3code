@@ -932,6 +932,170 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
   );
 
   it.effect(
+    "a rewind also forgets the removed turns on the provider that was switched away",
+    () => {
+      const t = Thread.ref("switch-back-after-rewind");
+      const turn = (model: typeof codexModel, seen: string | RegExp, text: string) => [
+        Story.turnStarts(t, seen, { provider: model === codexModel ? codex : claude }),
+        Story.emit(Provider.assistantMessage(t, text)),
+        Story.emit(Provider.turnCompleted(t)),
+      ];
+      const switchTo = (model: typeof codexModel, text: string) => [
+        Story.when(Thread.send(t, text, { modelSelection: model })),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.succeed(Provider.unloadThread),
+      ];
+      const rewind = (throughRun: number) => [
+        Story.when(Thread.rollback(t, throughRun, { restoreFiles: false })),
+        Story.call(claude.rollbackThread, { threadId: t }),
+        Story.succeed(claude.rollbackThread),
+      ];
+      return story(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "one")),
+        ...turn(codexModel, "one", "CODEX_ONE"),
+        ...switchTo(claudeModel, "two"),
+        ...turn(claudeModel, /CODEX_ONE[\s\S]*two/, "CLAUDE_TWO"),
+
+        // Only Claude's own turn is removed, so Codex continues its session.
+        Story.when(Thread.send(t, "two and a half")),
+        ...turn(claudeModel, "two and a half", "CLAUDE_REMOVED"),
+        ...rewind(2),
+        ...switchTo(codexModel, "WRONG_IDEA"),
+        ...turn(codexModel, /^(?![\s\S]*CODEX_ONE)[\s\S]*WRONG_IDEA/, "CODEX_WRONG"),
+        Story.when(Thread.send(t, "more of it")),
+        ...turn(codexModel, "more of it", "CODEX_MORE"),
+        ...switchTo(claudeModel, "four"),
+        ...turn(claudeModel, /CODEX_MORE[\s\S]*four/, "CLAUDE_FOUR"),
+
+        ...rewind(2),
+        Story.when(Thread.send(t, "a better idea")),
+        ...turn(claudeModel, "a better idea", "CLAUDE_BETTER"),
+        ...switchTo(codexModel, "back on codex"),
+        ...turn(
+          codexModel,
+          /^(?![\s\S]*(?:WRONG|MORE))[\s\S]*CODEX_ONE[\s\S]*CLAUDE_BETTER[\s\S]*back on codex/,
+          "CODEX_BACK",
+        ),
+        ...switchTo(claudeModel, "claude again"),
+        // The retired Codex session unloads beside the new one.
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(t, /^(?![\s\S]*CLAUDE_BETTER)[\s\S]*claude again/, { provider: claude }),
+        Story.emit(Provider.backgroundTasks(t, [{ taskId: "build", kind: "command" }])),
+        Story.emit(Provider.assistantMessage(t, "CLAUDE_AGAIN")),
+        Story.emit(Provider.turnCompleted(t)),
+        ...switchTo(codexModel, "codex again"),
+        ...turn(codexModel, /^(?![\s\S]*CODEX_ONE)[\s\S]*codex again/, "CODEX_AGAIN"),
+        Story.projection(t, ({ runs }) => {
+          const session = (ordinal: number) =>
+            runs.find((run) => run.ordinal === ordinal)?.providerThreadId;
+          assert.equal(session(4), session(1));
+          assert.notEqual(session(8), session(1));
+          assert.equal(session(9), session(2));
+          assert.equal(session(10), session(8));
+        }),
+
+        // Ending Claude's background work at startup makes its old session active again.
+        Story.when(Thread.rollback(t, 8, { restoreFiles: false })),
+        Story.call(codex.rollbackThread, { threadId: t }),
+        Story.succeed(codex.rollbackThread),
+        Story.reconcile("startup"),
+        Story.when(Thread.send(t, "back on claude", { modelSelection: claudeModel })),
+        ...turn(
+          claudeModel,
+          /^(?![\s\S]*(?:WRONG|AGAIN))[\s\S]*CODEX_BACK[\s\S]*back on claude/,
+          "CLAUDE_BACK",
+        ),
+        Story.projection(t, ({ runs }) => {
+          assert.notEqual(runs.at(-1)?.providerThreadId, runs[8]?.providerThreadId);
+        }),
+      );
+    },
+  );
+
+  it.effect("a queued turn does not reopen a session that holds removed turns", () => {
+    const t = Thread.ref("queued-back-after-rewind");
+    return story(
+      Story.runningTurn(t, "WRONG_IDEA"),
+      Story.emit(Provider.backgroundTasks(t, [{ taskId: "build", kind: "command" }])),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "two", { modelSelection: claudeModel })),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, /two/, { provider: claude }),
+      // Reserved on the Codex session before the rewind discards that session's turn.
+      Story.when(Thread.queue(t, "queued for codex", { modelSelection: codexModel })),
+      Story.when(Thread.stop(t)),
+      Story.call(claude.interruptTurn, { threadId: t }),
+      Story.succeed(claude.interruptTurn),
+      Story.emit(Provider.turnInterrupted(t)),
+      Story.when(Thread.rollback(t, 0, { restoreFiles: false })),
+      Story.call(claude.rollbackThread, { threadId: t }),
+      Story.succeed(claude.rollbackThread),
+      // Ending the background work makes the old Codex session active again.
+      Story.reconcile("startup"),
+      Story.when(Thread.startQueued(t)),
+      Story.turnStarts(t, /^(?![\s\S]*WRONG_IDEA)[\s\S]*queued for codex/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.projection(t, ({ runs }) => {
+        assert.notEqual(runs.at(-1)?.providerThreadId, runs[0]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect.each([
+    { delegating: "removes", throughRun: 0 },
+    { delegating: "keeps", throughRun: 2 },
+  ])(
+    "a helper's result joins the new session when the rewind $delegating the turn that asked for it",
+    ({ delegating, throughRun }) => {
+      const t = Thread.ref(`helper-after-rewind-${delegating}`);
+      const helper = Thread.ref(`helper-of-${delegating}`);
+      const switchTo = (model: typeof codexModel, text: string, reply: string) => {
+        const [from, to] = model === codexModel ? [claude, codex] : [codex, claude];
+        return [
+          Story.when(Thread.send(t, text, { modelSelection: model })),
+          Story.call(from.unloadThread, { threadId: t }),
+          Story.succeed(from.unloadThread),
+          Story.turnStarts(t, new RegExp(text), { provider: to }),
+          Story.emit(Provider.assistantMessage(t, reply)),
+          Story.emit(Provider.turnCompleted(t)),
+        ];
+      };
+      return story(
+        Story.runningTurn(t, "delegate it"),
+        Story.when(Thread.delegate(t, "review the diff", { as: helper })),
+        Story.turnStarts(helper, /review the diff/),
+        Story.emit(Provider.turnCompleted(t)),
+        ...switchTo(claudeModel, "two", "CLAUDE_TWO"),
+        ...(throughRun === 0
+          ? []
+          : [
+              ...switchTo(codexModel, "WRONG_IDEA", "CODEX_WRONG"),
+              ...switchTo(claudeModel, "four", "CLAUDE_FOUR"),
+            ]),
+        Story.when(Thread.rollback(t, throughRun, { restoreFiles: false })),
+        Story.call(claude.rollbackThread, { threadId: t }),
+        Story.succeed(claude.rollbackThread),
+        ...switchTo(codexModel, "back on codex", "CODEX_BACK"),
+
+        Story.emit(Provider.assistantMessage(helper, "HELPER_RESULT")),
+        Story.emit(Provider.turnCompleted(helper)),
+        Story.turnStarts(t, /HELPER_RESULT/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "next")),
+        Story.turnStarts(t, "next", { provider: codex }),
+        Story.projection(t, ({ runs }) => {
+          const [back, result, next] = runs.slice(-3).map((run) => run.providerThreadId);
+          assert.notEqual(back, runs[0]?.providerThreadId);
+          assert.deepEqual([result, next], [back, back]);
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "preserves inherited parent history and side-chat context across provider switches, parent rewinds, dropped prompts, forks, and /clear",
     () => {
       const parent = Thread.ref("side-chat-switch-parent");
