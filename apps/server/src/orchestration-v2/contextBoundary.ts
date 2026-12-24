@@ -133,3 +133,16 @@ export function providerThreadsRetiredByCompaction(
   }
   return retired;
 }
+
+/**
+ * A rewind truncates only the active provider's native session. Another provider that took a
+ * discarded run still remembers it, so a switch back starts a new session from a handoff.
+ */
+export function holdsRolledBackRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  providerThread: Pick<OrchestrationV2ProviderThread, "lastRunOrdinal">,
+): boolean {
+  return projection.runs.some(
+    (run) => run.status === "rolled_back" && run.ordinal === providerThread.lastRunOrdinal,
+  );
+}

@@ -118,6 +118,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
+  holdsRolledBackRun,
   isScheduledFreshRun,
   providerThreadsRetiredByCompaction,
   scheduledRunTaskId,
@@ -1837,6 +1838,7 @@ function conversationProviderThread(
           candidate.ownerNodeId === null &&
           candidate.lastRunOrdinal !== null &&
           !providerThreadPredatesBoundary(candidate, boundary) &&
+          !holdsRolledBackRun(projection, candidate) &&
           !startedByScheduledFreshRun(projection, candidate),
       )
       .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
@@ -1952,6 +1954,7 @@ function rootProviderThreadsForProvider(
         providerThread.ownerNodeId === null &&
         !providerThreadPredatesBoundary(providerThread, boundary) &&
         !retiredByCompaction.has(providerThread.id) &&
+        !holdsRolledBackRun(projection, providerThread) &&
         !startedByScheduledFreshRun(projection, providerThread),
     )
     .toSorted(
@@ -3300,6 +3303,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           storedProviderThread.providerInstanceId !== queuedRun.providerInstanceId ||
           providerThreadPredatesBoundary(storedProviderThread, contextBoundary) ||
           retiredByCompaction.has(storedProviderThread.id) ||
+          holdsRolledBackRun(projection, storedProviderThread) ||
           // A scheduled run took the row this message was bound to, and the conversation is elsewhere.
           (queuedMessage.notification === undefined &&
             activeProviderThread !== undefined &&
