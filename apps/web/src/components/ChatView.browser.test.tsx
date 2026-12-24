@@ -1188,6 +1188,23 @@ it("recovers a saved voice recording from IndexedDB when reloaded mid-upload", a
   await expect.element(page.getByText("Attach again")).not.toBeInTheDocument();
 });
 
+it("a file whose only link is in a code block keeps its card above the composer", async () => {
+  const thread = threadWithHistory("thread-fenced-file", 1);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread]);
+  using _uploads = acceptAttachmentUploads();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(threadRef, "```\n[build.log](t3-context://v1/file/file_log)\n```");
+  const file = new File(["step 1 took 9s\n"], "build.log", { type: "text/plain" });
+  store.addFiles(threadRef, [
+    { type: "file", id: "log", name: file.name, mimeType: file.type, sizeBytes: file.size, file },
+  ]);
+
+  await userEvent.click(page.getByRole("button", { name: "Remove build.log" }));
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).not.toContain("t3-context"));
+});
+
 // regression: #57058 clicking the open thread's sidebar row again left focus on the row
 it("clicking the open thread's sidebar row again keeps the composer ready to type", async () => {
   await page.viewport(1400, 900);

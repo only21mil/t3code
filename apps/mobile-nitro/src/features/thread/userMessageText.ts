@@ -2,7 +2,7 @@ import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-reque
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import {
-  collectComposerContextReferences,
+  collectComposerContextIds,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 
@@ -27,9 +27,7 @@ export function inlineReferencedAttachmentIds(message: {
 }): ReadonlySet<string> {
   const records = message.context?.records ?? [];
   if (records.length === 0) return EMPTY_ATTACHMENT_IDS;
-  const referenced = new Set(
-    collectComposerContextReferences(message.text).map((reference) => reference.contextId),
-  );
+  const referenced = collectComposerContextIds(message.text);
   if (referenced.size === 0) return EMPTY_ATTACHMENT_IDS;
   return new Set(
     records.flatMap((record) =>

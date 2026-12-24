@@ -224,6 +224,7 @@ import {
   type TerminalContextSelection,
 } from "../../lib/terminalContext";
 import {
+  collectComposerContextReferences,
   environmentContextRecord,
   formatComposerContextReference,
   threadContextRecord,
@@ -968,7 +969,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerFiles = attachmentDraft.files;
   const inlineFileIdSet = (() => {
     if (questionAttachmentTarget || composerFiles.length === 0) return new Set<string>();
-    const contextIds = new Set(collectInlineContextIds(prompt));
+    // Without record ids: a code block draws no chip, so its file keeps the card.
+    const contextIds = new Set<string>(
+      collectComposerContextReferences(prompt).map((reference) => reference.contextId),
+    );
     return new Set(
       composerFiles
         .filter((file) => contextIds.has(toKindScopedComposerContextId("file", file.id)))
