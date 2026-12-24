@@ -14,7 +14,6 @@ import {
   type ComposerThreadDraftState,
   type PersistedComposerFileAttachment,
   type PersistedComposerImageAttachment,
-  composerFileDedupKey,
   composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
   composerTargetKey,
@@ -392,16 +391,23 @@ export function useComposerStash(input: {
           file.uploadedAttachmentId ? [file.uploadedAttachmentId] : [],
         ),
       );
-      const existingFileKeys = new Set(composerFilesNow.map(composerFileDedupKey));
       const reattachMarkers = composerFilesNow.filter(composerFileNeedsReattach);
       const restoredMarkerIds = new Set<string>();
       const duplicateFiles: PersistedComposerFileAttachment[] = [];
       const markerReplacements: ComposerFileAttachment[] = [];
       const appendedFiles: ComposerFileAttachment[] = [];
       const unrestoredFileIds: string[] = [];
+      const isPersistedUploadUsed = (attachmentId: string) =>
+        Object.values(useComposerDraftStore.getState().draftsByThreadKey).some((draft) =>
+          draft.files.some((candidate) => candidate.uploadedAttachmentId === attachmentId),
+        ) ||
+        usePromptStashStore
+          .getState()
+          .entries.some((candidate) =>
+            candidate.files?.some((stashed) => stashed.attachmentId === attachmentId),
+          );
       for (const file of stashedFiles) {
         const expired = expiredAttachmentIds.has(file.attachmentId);
-        const key = composerFileDedupKey(file);
         const restored: ComposerFileAttachment = {
           type: "file",
           id: file.id,
@@ -414,7 +420,8 @@ export function useComposerStash(input: {
             ? {}
             : { uploadedAttachmentId: file.attachmentId, uploadEnvironmentId: environmentId }),
         };
-        if (existingFileIds.has(file.id)) {
+        const sameFileId = existingFileIds.has(file.id);
+        if (sameFileId) {
           if (!expired && !retainedUploadIds.has(file.attachmentId)) {
             duplicateFiles.push(file);
           }
@@ -426,7 +433,6 @@ export function useComposerStash(input: {
         );
         if (reattachMarker) {
           restoredMarkerIds.add(reattachMarker.id);
-          existingFileKeys.add(key);
           if (expired) {
             expiredFileNames.push(file.name);
             unrestoredFileIds.push(file.id);
@@ -437,15 +443,11 @@ export function useComposerStash(input: {
           }
           continue;
         }
-        if (existingFileKeys.has(key)) {
-          if (!expired && !retainedUploadIds.has(file.attachmentId)) {
-            duplicateFiles.push(file);
-          }
+        if (retainedUploadIds.has(file.attachmentId)) {
           unrestoredFileIds.push(file.id);
           continue;
         }
         existingFileIds.add(file.id);
-        existingFileKeys.add(key);
         if (expired) {
           expiredFileNames.push(file.name);
         } else {
@@ -480,6 +482,7 @@ export function useComposerStash(input: {
       // deleting these uploads would leave it pointing at nothing.
       if (durable) {
         for (const file of duplicateFiles) {
+          if (isPersistedUploadUsed(file.attachmentId)) continue;
           releasePersistedAttachmentUpload({
             id: file.id,
             environmentId,
@@ -488,7 +491,7 @@ export function useComposerStash(input: {
         }
         for (const file of skippedFiles) {
           forgetVoiceRecording(file.name);
-          if (file.uploadedAttachmentId) {
+          if (file.uploadedAttachmentId && !isPersistedUploadUsed(file.uploadedAttachmentId)) {
             releasePersistedAttachmentUpload({
               id: file.id,
               environmentId,
@@ -497,9 +500,16 @@ export function useComposerStash(input: {
           }
         }
       }
-      const restoredFiles = [...markerReplacements, ...filesToAppend];
-      if (restoredFiles.length > 0) {
-        addComposerDraftFiles(composerDraftTarget, restoredFiles, { appendReference: true });
+      if (markerReplacements.length > 0) {
+        addComposerDraftFiles(composerDraftTarget, markerReplacements, { appendReference: true });
+      }
+      if (filesToAppend.length > 0) {
+        addComposerDraftFiles(composerDraftTarget, filesToAppend, {
+          allowDuplicates: true,
+          appendReference: true,
+        });
+      }
+      if (markerReplacements.length > 0 || filesToAppend.length > 0) {
         const restoredFilePrompt = getComposerDraft(composerDraftTarget)?.prompt;
         if (restoredFilePrompt !== undefined && restoredFilePrompt !== promptRef.current) {
           promptRef.current = restoredFilePrompt;
