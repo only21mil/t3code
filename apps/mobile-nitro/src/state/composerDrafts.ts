@@ -19,7 +19,7 @@ import {
   UnreadableSavedDraft,
 } from "@t3tools/client-runtime/state/saved-drafts";
 import {
-  collectComposerContextReferences,
+  collectComposerContextIds,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
@@ -318,7 +318,7 @@ export function composerDraftContext(
   key: string,
   text: string,
 ): ReadonlyArray<ComposerContextRecord> {
-  const named = new Set(collectComposerContextReferences(text).map((ref) => ref.contextId));
+  const named = collectComposerContextIds(text);
   return readComposerDraft(key).records.filter((record) => named.has(record.contextId));
 }
 

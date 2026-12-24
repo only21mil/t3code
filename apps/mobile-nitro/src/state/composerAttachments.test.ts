@@ -450,10 +450,16 @@ vi.mock("./threads.ts", () => ({
 const runId = RunId.make("queued");
 let saved: EditQueuedRunInput | undefined;
 
-it("saves without the queued file after deleting its last inline chip", async () => {
+const inCodeBlock = (link: string) => `\n\`\`\`\n${link}\n\`\`\``;
+
+it.each([
+  ["drops the queued file after deleting its last inline chip", String, () => "", false],
+  ["keeps the queued file when its link moves into a code block", String, inCodeBlock, true],
+  ["drops the queued file after deleting its code block link", inCodeBlock, () => "", false],
+])("%s", async (name, before, after, kept) => {
   const { beginQueuedRunEdit, composerDraftKey, saveQueuedRunEdit } =
     await import("./threadRun.ts");
-  const { environmentId } = environment("backspace", "connected", {
+  const { environmentId } = environment(name, "connected", {
     environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
   });
   const ref = { environmentId, threadId: ThreadId.make("thread") };
@@ -474,7 +480,8 @@ it("saves without the queued file after deleting its last inline chip", async ()
     mimeType: file.mimeType,
     sizeBytes: file.sizeBytes,
   } as const;
-  const originalText = "Summarize " + formatComposerContextReference(record);
+  const link = formatComposerContextReference(record);
+  const originalText = `Summarize ${before(link)}`;
   beginQueuedRunEdit(ref, {
     runId,
     messageId: MessageId.make("message"),
@@ -486,10 +493,11 @@ it("saves without the queued file after deleting its last inline chip", async ()
   });
   const key = composerDraftKey(ref);
   expect(readComposerDraft(key).text).toBe(originalText);
-  setComposerDraftText(key, "Summarize ");
+  setComposerDraftText(key, `Summarize ${after(link)}`);
   const text = readComposerDraft(key).text.trim();
-  expect(text).toBe("Summarize");
+  expect(text).toBe(`Summarize ${after(link)}`.trim());
   expect(await saveQueuedRunEdit(ref, text, [], composerDraftContext(key, text))).toBeNull();
-  expect(saved?.edit?.attachments).toEqual([]);
-  expect(saved?.edit?.context?.records).toEqual([]);
+  expect(saved?.edit?.attachments).toEqual(kept ? [file] : []);
+  // Without a change the edit leaves the message's own records in place.
+  expect(saved?.edit?.context?.records).toEqual(kept ? undefined : []);
 });
