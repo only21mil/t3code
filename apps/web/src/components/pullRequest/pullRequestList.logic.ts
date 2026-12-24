@@ -25,6 +25,7 @@ import {
 import type { ThreadPullRequestSnapshot } from "@t3tools/contracts/threadPullRequest";
 
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
+import { pullRequestMergeActionAllowedByState } from "@t3tools/client-runtime/pull-request-actions";
 import {
   compareUpdateTimestamps,
   sortPullRequestsByRecency,
@@ -986,7 +987,9 @@ export function pullRequestHostActions(
 }
 
 export function pullRequestQuickActions(
-  entry: Pick<EnvironmentPullRequestEntry, "state" | "isDraft">,
+  entry: Pick<EnvironmentPullRequestEntry, "state" | "isDraft"> & {
+    readonly mergeability?: EnvironmentPullRequestEntry["mergeability"] | undefined;
+  },
   hostActions: ReadonlySet<PullRequestAction>,
 ): ReadonlyArray<PullRequestQuickAction> {
   const forState: ReadonlyArray<PullRequestQuickAction> =
@@ -996,7 +999,7 @@ export function pullRequestQuickActions(
         ? ["reopen"]
         : entry.isDraft
           ? ["close", "ready"]
-          : ["close", "merge"];
+          : ["close", ...(pullRequestMergeActionAllowedByState(entry) ? ["merge" as const] : [])];
   return forState.filter((action) => hostActions.has(action));
 }
 

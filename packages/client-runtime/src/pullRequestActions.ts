@@ -1,4 +1,8 @@
-import type { PullRequestAction, PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import type {
+  PullRequestAction,
+  PullRequestDetail,
+  PullRequestMergeability,
+} from "@t3tools/contracts/pullRequest";
 
 export type PullRequestActionSubject = Pick<
   PullRequestDetail,
@@ -36,6 +40,14 @@ export function allowedPullRequestUpdateMethods(pr: {
   );
 }
 
+/** Whether an open, ready pull request's known mergeability permits a merge action. */
+export function pullRequestMergeActionAllowedByState(pr: {
+  readonly isDraft: boolean;
+  readonly mergeability?: PullRequestMergeability | undefined;
+}): boolean {
+  return !pr.isDraft && pr.mergeability !== "conflicting";
+}
+
 /** Whether the host supports the action, the viewer may run it, and the change request's state allows it. */
 export function canPerformPullRequestAction(
   pr: PullRequestActionSubject,
@@ -64,15 +76,12 @@ export function canPerformPullRequestAction(
       return !pr.isDraft;
     case "merge":
       return (
-        !pr.isDraft &&
-        pr.mergeability !== "conflicting" &&
-        allowedPullRequestMergeMethods(pr).length > 0
+        pullRequestMergeActionAllowedByState(pr) && allowedPullRequestMergeMethods(pr).length > 0
       );
     case "enable-auto-merge":
       return (
-        !pr.isDraft &&
+        pullRequestMergeActionAllowedByState(pr) &&
         pr.autoMergeEnabled === false &&
-        pr.mergeability !== "conflicting" &&
         allowedPullRequestMergeMethods(pr).length > 0
       );
     case "disable-auto-merge":

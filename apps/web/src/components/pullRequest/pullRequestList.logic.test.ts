@@ -616,7 +616,7 @@ describe("pull request quick actions", () => {
     ...(actions === undefined ? {} : { actions }),
   });
 
-  it("offers what each host reports, and the host's own set when a server reports none", () => {
+  it("offers what each host reports, leaves unknown mergeability unchanged, and hides conflicts", () => {
     const actionsOf = pullRequestHostActions([
       summary("bitbucket.org", "bitbucket", ["merge", "close"]),
       summary("github.com", "github"),
@@ -635,6 +635,15 @@ describe("pull request quick actions", () => {
       "close",
       "ready",
     ]);
+    expect(
+      pullRequestQuickActions({ state: "open", isDraft: false, mergeability: "unknown" }, github),
+    ).toEqual(["close", "merge"]);
+    expect(
+      pullRequestQuickActions(
+        { state: "open", isDraft: false, mergeability: "conflicting" },
+        github,
+      ),
+    ).toEqual(["close"]);
     const gitlab = actionsOf({
       host: "gitlab.com",
       provider: SourceControlProviderKind.make("gitlab"),
