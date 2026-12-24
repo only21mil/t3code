@@ -147,6 +147,9 @@ function ComposerVideoFrame({
   );
 }
 
+const COMPOSER_ATTACHMENT_REMOVE_BUTTON_CLASS =
+  "pointer-events-auto pointer-coarse:after:min-h-auto pointer-coarse:after:min-w-auto pointer-coarse:after:size-9 pointer-coarse:after:-top-1 pointer-coarse:after:-right-3";
+
 function SnapShotAttachmentFrame({
   animationId,
   animationSource,
@@ -384,7 +387,7 @@ export function ComposerAttachmentMediaRow({
               )}
               <span
                 className={cn(
-                  "absolute right-1 top-1 flex",
+                  "pointer-events-none absolute right-1 top-1 flex",
                   source?.kind === "snap-shot" &&
                     "opacity-0 transition-opacity pointer-coarse:opacity-100 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100",
                 )}
@@ -392,6 +395,7 @@ export function ComposerAttachmentMediaRow({
                 <Button
                   variant="media-close"
                   size="icon-xs"
+                  className={COMPOSER_ATTACHMENT_REMOVE_BUTTON_CLASS}
                   onClick={() => onRemoveImage(image.id)}
                   aria-label={gt`Remove ${{ name: image.name }}`}
                 >
@@ -490,7 +494,7 @@ export function ComposerAttachmentMediaRow({
             <Button
               variant="media-close"
               size="icon-xs"
-              className="absolute right-1 top-1"
+              className={cn("absolute right-1 top-1", COMPOSER_ATTACHMENT_REMOVE_BUTTON_CLASS)}
               onClick={() => onRemoveFile(file.id)}
               aria-label={gt`Remove ${{ name: file.name }}`}
             >
@@ -810,7 +814,7 @@ export function ComposerQueuedAttachmentRow({
             <Button
               variant="media-close"
               size="icon-xs"
-              className="absolute right-1 top-1"
+              className={cn("absolute right-1 top-1", COMPOSER_ATTACHMENT_REMOVE_BUTTON_CLASS)}
               onClick={() => onRemove(attachment.id)}
               aria-label={gt`Remove ${{ name: attachment.name }}`}
             >
