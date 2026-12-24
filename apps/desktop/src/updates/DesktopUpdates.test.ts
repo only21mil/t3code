@@ -436,6 +436,39 @@ describe("DesktopUpdates", () => {
       }),
   );
 
+  it.effect.each(["poll", "track switch"] as const)(
+    "a menu check waits for a running %s check and returns its result",
+    (running) => {
+      const releaseCheck = Deferred.makeUnsafe<void>();
+      const harness = makeHarness({
+        beforeSetUpdateChannel: Effect.void,
+        checkForUpdates: Deferred.await(releaseCheck).pipe(
+          Effect.andThen(Effect.sync(() => harness.emit("update-not-available"))),
+        ),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          if (running === "poll") yield* TestClock.adjust("15 seconds");
+          else {
+            // This build cannot cross tracks without a guarded switch, so its check ends in "error".
+            yield* updates.setChannel("nightly").pipe(Effect.forkScoped);
+            yield* flushCallbacks;
+          }
+          assert.equal((yield* updates.getState).status, "checking");
+
+          const menu = yield* updates.check("menu", { awaitRunning: true }).pipe(Effect.forkScoped);
+          yield* flushCallbacks;
+          yield* Deferred.succeed(releaseCheck, undefined);
+          const { state } = yield* Fiber.join(menu);
+          assert.equal(state.status, running === "poll" ? "up-to-date" : "error");
+          assert.equal(harness.checkCount(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("preserves a queued installer after a background updater error", () => {
     const harness = makeHarness({
       checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),

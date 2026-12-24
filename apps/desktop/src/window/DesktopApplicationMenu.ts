@@ -1,8 +1,10 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
@@ -83,10 +85,23 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
     ? m(msg({ context: "release track" })`Nightly`)
     : m(msg({ context: "release track" })`Stable`);
 
-const checkForUpdatesFromMenu = Effect.gen(function* () {
+const MENU_CHECK_WAIT = "90 seconds";
+
+const checkForUpdatesFromMenu = Effect.fn("desktop.menu.checkForUpdates")(function* (
+  checkWait: Semaphore.Semaphore,
+) {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
-  let updateState = (yield* updates.check("menu")).state;
+  const waited = yield* updates.check("menu", { awaitRunning: true }).pipe(
+    // Detached, so a stalled check keeps running after the menu stops waiting for it.
+    Effect.forkDetach,
+    Effect.flatMap(Fiber.join),
+    Effect.timeoutOption(MENU_CHECK_WAIT),
+    checkWait.withPermitsIfAvailable(1),
+  );
+  // An earlier click is still waiting, and its dialog answers this one too.
+  if (Option.isNone(waited)) return;
+  let updateState = yield* updates.getState;
   while (updateState.status === "downloaded") {
     const version = updateState.downloadedVersion ?? updateState.availableVersion;
     const { response } = yield* electronDialog.showMessageBox({
@@ -159,7 +174,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
           : m(msg`T3 Code ${{ version: updateState.availableVersion }} is already downloading.`),
       buttons: [m(msg("OK"))],
     });
-  } else if (updateState.status === "error") {
+  } else {
     yield* electronDialog.showMessageBox({
       type: "warning",
       title: m(msg("Update check failed")),
@@ -173,9 +188,11 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       buttons: [m(msg("OK"))],
     });
   }
-}).pipe(Effect.withSpan("desktop.menu.checkForUpdates"));
+});
 
-const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
+const handleCheckForUpdatesClick = Effect.fn("desktop.menu.handleCheckForUpdatesClick")(function* (
+  checkWait: Semaphore.Semaphore,
+) {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const disabledReason = yield* updates.disabledReason;
@@ -196,8 +213,8 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
   // Opening a window before backend confirmation can strand it on failed auth bootstrap.
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   yield* desktopWindow.activate;
-  yield* checkForUpdatesFromMenu;
-}).pipe(Effect.withSpan("desktop.menu.handleCheckForUpdatesClick"));
+  yield* checkForUpdatesFromMenu(checkWait);
+});
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -211,6 +228,7 @@ export const make = Effect.gen(function* () {
   const runPromise = Effect.runPromiseWith(context);
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
+  const checkWait = yield* Semaphore.make(1);
 
   const runMenuEffect = <E>(
     action: string,
@@ -238,7 +256,7 @@ export const make = Effect.gen(function* () {
     );
 
     const checkForUpdatesClick = () => {
-      runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
+      runMenuEffect("check-for-updates", handleCheckForUpdatesClick(checkWait));
     };
     const settingsClick = () => {
       runMenuEffect("open-settings", dispatchMenuAction("open-settings"));

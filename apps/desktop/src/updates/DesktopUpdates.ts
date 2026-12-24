@@ -239,10 +239,13 @@ export class DesktopUpdates extends Context.Service<
       channel: DesktopUpdateChannel,
       options?: { readonly minimumVersion?: string | undefined },
     ) => Effect.Effect<DesktopUpdateState, DesktopUpdateSetChannelError>;
-    /** `allowDowngrade` is for a guarded track switch, which checked that older release. */
+    /**
+     * `allowDowngrade` is for a guarded track switch, which checked that older release.
+     * `awaitRunning` waits for a check that is already running instead of returning at once.
+     */
     readonly check: (
       reason: string,
-      options?: { readonly allowDowngrade?: boolean },
+      options?: { readonly allowDowngrade?: boolean; readonly awaitRunning?: boolean },
     ) => Effect.Effect<DesktopUpdateCheckResult>;
     readonly download: Effect.Effect<DesktopUpdateActionResult>;
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
@@ -1765,7 +1768,7 @@ export const make = Effect.gen(function* () {
     }),
     check: Effect.fn("desktop.updates.check")(function* (
       reason: string,
-      options?: { readonly allowDowngrade?: boolean },
+      options?: { readonly allowDowngrade?: boolean; readonly awaitRunning?: boolean },
     ) {
       yield* Effect.annotateCurrentSpan({ reason });
       if (!(yield* Ref.get(updaterConfiguredRef))) {
@@ -1775,6 +1778,18 @@ export const make = Effect.gen(function* () {
         };
       }
       const checked = yield* checkForUpdates(reason, "acquire", options?.allowDowngrade === true);
+      if (!checked && options?.awaitRunning === true) {
+        yield* Effect.scoped(
+          admitAfterCheck(
+            // A track switch holds its own reservation while it checks the new track.
+            Effect.map(activeUpdateAction, (action) =>
+              Option.isSome(action) && (action.value === "check" || action.value === "channel")
+                ? "wait-for-check"
+                : "admitted",
+            ),
+          ),
+        );
+      }
       return {
         checked,
         state: yield* Ref.get(updateStateRef),
