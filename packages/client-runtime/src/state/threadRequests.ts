@@ -418,17 +418,67 @@ export function pruneResolvedUserInputDrafts<T>(
     : Object.fromEntries(retained);
 }
 
-/** Custom answers typed for `unansweredRequestIds`, which closed unsent. */
+// Mirrors appendUserInputAttachmentPaths in apps/server/src/provider/userInputAttachments.ts.
+const ATTACHMENT_PATHS = /(?:^|\n\n)Attached (?:image|file) "[^]*$/;
+
+function isRecordedAnswer(
+  draft: PendingUserInputDraftAnswer | undefined,
+  recorded: unknown,
+  toSentText: (typed: string) => string,
+): boolean {
+  const recordedValues = (Array.isArray(recorded) ? recorded : [recorded]).filter(
+    (value) => typeof value === "string",
+  );
+  const typed = draft?.customAnswer?.trim();
+  const drafted = typed ? [toSentText(typed)] : (draft?.selectedOptionValues ?? []);
+  // Files outlive a restart that loses the text sent with them.
+  if (drafted.length === 0 && recordedValues.some((value) => ATTACHMENT_PATHS.test(value))) {
+    return true;
+  }
+  const text = (values: ReadonlyArray<string>) =>
+    values
+      .map((value) => value.replace(ATTACHMENT_PATHS, "").trim())
+      .filter((value) => value !== "")
+      .join("\n");
+  return text(drafted) === text(recordedValues);
+}
+
+/**
+ * Closed questions whose recorded answer is the one drafted here. Comparing with the record,
+ * rather than remembering what was sent, also recognizes an answer whose confirmation was late
+ * or whose send looked failed. `toSentText` is the client's own rewrite of typed text on send.
+ */
+export function sentQuestions(
+  draftsByRequestKey: Record<string, Record<string, PendingUserInputDraftAnswer>>,
+  { environmentId, threadId, closedRequests }: ThreadRequestsResolved,
+  toSentText: (typed: string) => string = (typed) => typed,
+): Array<{ readonly requestId: RuntimeRequestId; readonly questionId: string }> {
+  return closedRequests.flatMap(({ id: requestId, answers }) => {
+    const drafts = draftsByRequestKey[userInputDraftKey(environmentId, threadId, requestId)];
+    return Object.entries(answers ?? {}).flatMap(([questionId, recorded]) =>
+      isRecordedAnswer(drafts?.[questionId], recorded, toSentText)
+        ? [{ requestId, questionId }]
+        : [],
+    );
+  });
+}
+
+/** Custom answers typed for questions that closed without them. */
 export function unsentCustomAnswers(
   draftsByRequestKey: Record<string, Record<string, PendingUserInputDraftAnswer>>,
-  environmentId: string,
-  threadId: string,
-  unansweredRequestIds: ReadonlyArray<string>,
+  event: ThreadRequestsResolved,
 ): string[] {
-  return unansweredRequestIds.flatMap((requestId) =>
-    Object.values(draftsByRequestKey[userInputDraftKey(environmentId, threadId, requestId)] ?? {})
-      .map((draft) => draft.customAnswer?.trim() ?? "")
-      .filter((answer) => answer.length > 0),
+  const sent = sentQuestions(draftsByRequestKey, event);
+  return event.closedRequests.flatMap(({ id }) =>
+    Object.entries(
+      draftsByRequestKey[userInputDraftKey(event.environmentId, event.threadId, id)] ?? {},
+    ).flatMap(([questionId, draft]) => {
+      const answer = draft.customAnswer?.trim() ?? "";
+      return answer === "" ||
+        sent.some((question) => question.requestId === id && question.questionId === questionId)
+        ? []
+        : [answer];
+    }),
   );
 }
 
@@ -474,8 +524,8 @@ export interface ThreadRequestsResolved {
   readonly threadId: ThreadId;
   /** Every request the thread still waits on; drafts for any other request are stale. */
   readonly pendingRequestIds: ReadonlyArray<RuntimeRequestId>;
-  /** Requests that closed without an answer (stopped, expired or dismissed), so typed drafts were never sent. */
-  readonly unansweredRequestIds: ReadonlyArray<RuntimeRequestId>;
+  /** Every other request, with the answers recorded for it, which another device may have given. */
+  readonly closedRequests: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "id" | "answers">>;
 }
 
 const threadRequestsResolvedListeners = new Set<(event: ThreadRequestsResolved) => void>();
@@ -532,14 +582,11 @@ export function makeThreadRequestsResolvedAnnouncer(
     const resolvedSome = announced === null || [...announced].some((id) => !pending.has(id));
     announced = pending;
     if (!resolvedSome) return;
-    const unansweredRequestIds = runtimeRequests.flatMap((request) =>
-      request.status !== "pending" && request.answers === undefined ? [request.id] : [],
-    );
     notifyThreadRequestsResolved({
       environmentId,
       threadId,
       pendingRequestIds,
-      unansweredRequestIds,
+      closedRequests: runtimeRequests.filter((request) => request.status !== "pending"),
     });
   };
 }

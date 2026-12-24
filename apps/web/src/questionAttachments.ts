@@ -8,6 +8,8 @@ import {
   onThreadRequestsResolved,
   pruneResolvedUserInputDrafts,
   resolvedQuestionDraftKeys,
+  sentQuestions,
+  type ThreadRequestsResolved,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -31,7 +33,9 @@ import {
 } from "./components/chat/preparingComposerImages";
 import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
 import {
+  answerContextRecords,
   carryDisplacedCustomAnswerIntoPrompt,
+  projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "./pendingUserInput";
 import { hasActiveVoiceInputMatching } from "./speech/voiceInputSession";
@@ -378,31 +382,42 @@ function pruneResolvedQuestionAttachmentDrafts(
 }
 
 /**
- * A question closed by Stop, a provider timeout or a dismissal never sent
- * the typed answers, so they move to the thread's own draft (not a queued-message
+ * A question closed by Stop, a provider timeout, a dismissal or another device's answer never
+ * sent the typed answers, so they move to the thread's own draft (not a queued-message
  * edit the composer may be showing) with the thread chips they reference and
  * every file or image attached to them.
  */
-function returnUnsentAnswersToThreadDraft(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId>,
-): void {
+function returnUnsentAnswersToThreadDraft(event: ThreadRequestsResolved): void {
+  const { environmentId, threadId } = event;
   const answers = usePendingUserInputAnswers.getState();
   const store = useComposerDraftStore.getState();
+  const closedRequestIds = event.closedRequests.map(({ id }) => id);
+  // Chip ids are unique, so any draft may supply a chip's record.
+  const sentKeys = new Set<string>(
+    sentQuestions(answers, event, (typed) =>
+      projectPendingUserInputAnswer(
+        typed,
+        Object.values(store.draftsByThreadKey).flatMap((draft) =>
+          answerContextRecords(draft, draft),
+        ),
+      ),
+    ).map(({ requestId, questionId }) =>
+      questionAttachmentDraftId(environmentId, threadId, requestId, questionId),
+    ),
+  );
   const target = scopeThreadRef(environmentId, threadId);
   const currentPrompt = store.getComposerDraft(target)?.prompt ?? "";
   let prompt = currentPrompt;
   const threadContexts: ThreadContextRecord[] = [];
-  for (const requestId of unansweredRequestIds) {
+  for (const requestId of closedRequestIds) {
     const drafts = answers[userInputDraftKey(environmentId, threadId, requestId)] ?? {};
     for (const [questionId, { customAnswer }] of Object.entries(drafts)) {
+      const key = questionAttachmentDraftId(environmentId, threadId, requestId, questionId);
+      if (sentKeys.has(key)) continue;
       const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(prompt, customAnswer);
       if (nextPrompt === prompt) continue;
       prompt = nextPrompt;
-      const questionDraft = store.getComposerDraft(
-        questionAttachmentDraftId(environmentId, threadId, requestId, questionId),
-      );
+      const questionDraft = store.getComposerDraft(key);
       threadContexts.push(
         ...threadContextsReferencedByAnswer(
           customAnswer ?? "",
@@ -423,17 +438,16 @@ function returnUnsentAnswersToThreadDraft(
     resolvedQuestionDraftKeys(
       [...preparingKeys, ...keyOwners, ...Object.keys(store.draftsByThreadKey)],
       threadPrefix,
-      unansweredRequestIds,
+      closedRequestIds,
     ),
   );
-  const wasUnanswered = (key: string) => key.startsWith(threadPrefix) && !otherRequestKeys.has(key);
-  for (const key of keyOwners.filter(wasUnanswered)) movePendingKeys(key, scopedThreadKey(target));
-  for (const key of preparingKeys.filter(wasUnanswered)) {
+  const wasUnsent = (key: string) =>
+    key.startsWith(threadPrefix) && !otherRequestKeys.has(key) && !sentKeys.has(key);
+  for (const key of keyOwners.filter(wasUnsent)) movePendingKeys(key, scopedThreadKey(target));
+  for (const key of preparingKeys.filter(wasUnsent)) {
     movePreparingComposerImagesToThread(key, target);
   }
-  const questionDrafts = Object.entries(store.draftsByThreadKey).filter(([key]) =>
-    wasUnanswered(key),
-  );
+  const questionDrafts = Object.entries(store.draftsByThreadKey).filter(([key]) => wasUnsent(key));
   const images = questionDrafts.flatMap(([, draft]) => draft.images);
   const files = questionDrafts.flatMap(([, draft]) => draft.files);
   if (images.length === 0 && files.length === 0) return;
@@ -453,9 +467,10 @@ function returnUnsentAnswersToThreadDraft(
 // Resolution can come from anywhere: another device, an interrupt, the turn
 // ending, or a reload over drafts for requests resolved meanwhile. One listener,
 // so unsent answers and their chips are read before their drafts are pruned.
-onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
+onThreadRequestsResolved((event) => {
+  const { environmentId, threadId, pendingRequestIds } = event;
   pruneResolvedTrackedPendingRequests(environmentId, threadId, pendingRequestIds);
-  returnUnsentAnswersToThreadDraft(environmentId, threadId, unansweredRequestIds);
+  returnUnsentAnswersToThreadDraft(event);
   usePendingUserInputAnswers.setState(
     (existing) =>
       pruneResolvedUserInputDrafts(existing, environmentId, threadId, pendingRequestIds),

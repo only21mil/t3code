@@ -2615,7 +2615,7 @@ describe("EnvironmentThreads", () => {
         environmentId: TARGET.environmentId,
         threadId: THREAD_ID,
         pendingRequestIds: [],
-        unansweredRequestIds: [],
+        closedRequests: [expect.objectContaining({ answers: { color: "Red" } })],
       });
       expect(yield* Queue.size(announced)).toBe(0);
     }),

@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   addPreparingComposerImages,
@@ -198,9 +199,16 @@ it("clears attachment drafts for requests the thread resolved, wherever they wer
 });
 
 // Stop cancels an open question; a provider timeout expires it. Neither sends the answer.
-it.each(["cancelled"] as const)(
-  "returns typed answers and their thread chips to the thread draft when a question is %s",
-  (status) => {
+it.each([
+  { closed: "stopped", status: "cancelled" },
+  {
+    closed: "answered on another device",
+    status: "resolved",
+    answers: { first: "ok", second: "", third: "No" },
+  },
+] as const)(
+  "returns typed answers and their thread chips to the thread draft when a question is $closed",
+  ({ status, ...recorded }) => {
     const store = useComposerDraftStore.getState();
     const request = RuntimeRequestId.make("stopped");
     const reference = threadContextRecord(
@@ -247,7 +255,11 @@ it.each(["cancelled"] as const)(
       },
     });
 
-    makeThreadRequestsResolvedAnnouncer(environmentId, threadId)([{ id: request, status }]);
+    const answers = "answers" in recorded ? { answers: recorded.answers } : {};
+    makeThreadRequestsResolvedAnnouncer(
+      environmentId,
+      threadId,
+    )([{ id: request, status, ...answers }]);
 
     expect(store.getComposerDraft({ environmentId, threadId })).toMatchObject({
       prompt: `Earlier draft\n\n${answer}\n\nAlso this`,
@@ -257,6 +269,56 @@ it.each(["cancelled"] as const)(
       persistedAttachments: [savedPhoto],
     });
     expect(usePendingUserInputAnswers.getState()).toEqual({});
+  },
+);
+
+// The record can land long after a send that looked failed, so only its text tells it was ours.
+it.each([
+  { answer: "text, a chip and a file", typed: true, paths: true },
+  { answer: "a file alone", typed: false, paths: true },
+  { answer: "a file alone, sent as a message", typed: false, paths: false },
+])(
+  "returns another question's text but not the answer this device sent: $answer",
+  ({ typed, paths }) => {
+    const store = useComposerDraftStore.getState();
+    const request = RuntimeRequestId.make("sent");
+    const reference = threadContextRecord(
+      { environmentId, threadId: ThreadId.make("reference-thread") },
+      "Reference work",
+    );
+    const questionDraft = questionAttachmentDraftId(environmentId, threadId, request, "first");
+    store.setThreadContexts(questionDraft, [reference]);
+    store.addFiles(questionDraft, [
+      {
+        type: "file",
+        id: "notes",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        file: new File(["notes"], "notes.txt", { type: "text/plain" }),
+      },
+    ]);
+    const chip = formatInlineContextReference(threadContextReference(reference));
+    usePendingUserInputAnswers.setState({
+      [userInputDraftKey(environmentId, threadId, request)]: {
+        ...(typed ? { first: { customAnswer: `Purple, like ${chip}` } } : {}),
+        second: { customAnswer: "Never sent" },
+      },
+    });
+    const sent = [
+      ...(typed ? [`Purple, like ${formatThreadLink(reference, reference.label)}`] : []),
+      ...(paths ? ['Attached file "notes.txt": "/files/notes.txt"'] : []),
+    ];
+    const answers = { first: sent.join("\n\n"), second: "Answered elsewhere" };
+    const announce = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
+    announce([{ id: request, status: "resolved", answers }]);
+
+    expect(store.getComposerDraft({ environmentId, threadId })).toMatchObject({
+      prompt: "Never sent",
+      files: [],
+      threadContexts: [],
+    });
+    expect(store.getComposerDraft(questionDraft)).toBeNull();
   },
 );
 

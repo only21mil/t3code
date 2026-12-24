@@ -57,10 +57,10 @@ export function answerContextRecords(
   ];
 }
 
-export function projectPendingUserInputAnswer(
-  answer: unknown,
+export function projectPendingUserInputAnswer<Answer>(
+  answer: Answer,
   records: ReadonlyArray<AnswerContextRecord>,
-) {
+): Answer | string {
   if (typeof answer !== "string" || records.length === 0) return answer;
   const recordsById = new Map(records.map((record) => [record.contextId, record]));
   return replaceComposerContextReferences(answer, (reference) => {

@@ -154,7 +154,45 @@ describe("returning unsent answers", () => {
       [userInputDraftKey("env", "thread", "answered")]: { color: { customAnswer: "Red" } },
       [userInputDraftKey("env", "thread-2", "stopped")]: { color: { customAnswer: "Blue" } },
     };
-    expect(unsentCustomAnswers(drafts, "env", "thread", ["stopped"])).toEqual(["Deep teal"]);
+    const closed = {
+      environmentId: EnvironmentId.make("env"),
+      threadId: ThreadId.make("thread"),
+      pendingRequestIds: [],
+      closedRequests: [
+        { id: RuntimeRequestId.make("stopped") },
+        { id: RuntimeRequestId.make("answered"), answers: { color: "Red" } },
+      ],
+    };
+    expect(unsentCustomAnswers(drafts, closed)).toEqual(["Deep teal"]);
+  });
+
+  it.each([
+    { from: "another device", answers: { color: "ok", size: "Red" }, unsent: ["Red", "Large"] },
+    { from: "here", answers: { color: "Red", size: "Large", tags: ["a", "b"] }, unsent: [] },
+    {
+      from: "here, with files",
+      answers: { color: 'Red\n\nAttached image "a.png": "/a.png"', size: "Large" },
+      unsent: [],
+    },
+    { from: "here before an edit", answers: { color: "Red", size: "Small" }, unsent: ["Large"] },
+    // The third question is still open to answer here, and a picked option has no text to keep.
+    { from: "elsewhere, partly the same", answers: { color: "Red" }, unsent: ["Large"] },
+  ])("hands back only typed text that was not the answer given $from", ({ answers, unsent }) => {
+    const id = RuntimeRequestId.make("answered");
+    const drafts = {
+      [userInputDraftKey("env", "thread", id)]: {
+        color: { customAnswer: " Red " },
+        size: { customAnswer: "Large" },
+        tags: { customAnswer: "", selectedOptionValues: ["a", "b"] },
+      },
+    };
+    const event = {
+      environmentId: EnvironmentId.make("env"),
+      threadId: ThreadId.make("thread"),
+      pendingRequestIds: [],
+      closedRequests: [{ id, answers }],
+    };
+    expect(unsentCustomAnswers(drafts, event)).toEqual(unsent);
   });
 
   it("puts them after the composer's own text", () => {
@@ -206,20 +244,19 @@ describe("announcing resolved thread requests", () => {
     announce([pending(first)]);
     announce([pending(first), pending(second)]);
     announce([pending(first), pending(second)]);
-    announce([{ id: first, status: "cancelled" }, pending(second)]);
-    announce([
-      { id: first, status: "cancelled" },
-      { id: second, status: "resolved", answers: { color: "Red" } },
-    ]);
+    const cancelled = { id: first, status: "cancelled" as const };
+    const answered = { id: second, status: "resolved" as const, answers: { color: "Red" } };
+    announce([cancelled, pending(second)]);
+    announce([cancelled, answered]);
 
     expect(recorder.events).toEqual([
-      { environmentId, threadId, pendingRequestIds: [first], unansweredRequestIds: [] },
-      { environmentId, threadId, pendingRequestIds: [second], unansweredRequestIds: [first] },
-      { environmentId, threadId, pendingRequestIds: [], unansweredRequestIds: [first] },
+      { environmentId, threadId, pendingRequestIds: [first], closedRequests: [] },
+      { environmentId, threadId, pendingRequestIds: [second], closedRequests: [cancelled] },
+      { environmentId, threadId, pendingRequestIds: [], closedRequests: [cancelled, answered] },
     ]);
   });
 
-  it("counts a question that settles without answers as unanswered", () => {
+  it("tells a question that settles without answers from an answered one", () => {
     using recorder = record();
     const announce = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
     const answered = { id: second, status: "resolved" as const, answers: { color: "Red" } };
@@ -234,7 +271,7 @@ describe("announcing resolved thread requests", () => {
       environmentId,
       threadId,
       pendingRequestIds: [],
-      unansweredRequestIds: [first],
+      closedRequests: [{ id: first, status: "resolved" }, answered],
     });
   });
 });
