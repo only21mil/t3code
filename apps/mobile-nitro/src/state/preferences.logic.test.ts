@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import {
   decodePreferences,
@@ -107,6 +108,8 @@ describe("decodePreferences", () => {
       labsWarningAccepted: true,
       useLastProjectForNewThreads: false,
       lastThreadProject: { environmentId: "env-1", projectId: "proj-1" },
+      lastModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      modelOptionMemory: { codex: { "gpt-5.4": [{ id: "effort", value: "high" }] } },
       navigationTabOrder: ["threads", "issues", "pullRequests", "usage"],
       hiddenNavigationTabs: ["usage"],
       threadSwipes: { full: "pin", secondary: "copy-thread" },

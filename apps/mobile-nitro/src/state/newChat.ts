@@ -2,6 +2,10 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
+  rememberModelOptions,
+  withRememberedModelOptions,
+} from "@t3tools/client-runtime/state/model-option-memory";
+import {
   CommandId,
   EnvironmentId,
   MessageId,
@@ -17,6 +21,7 @@ import {
 } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Atom from "effect/reactivity/Atom";
@@ -279,12 +284,14 @@ export function projectSettingsOf(config: ServerConfig | null, project: Environm
 
 /**
  * The model a new thread starts on when the composer has no pick, as apps/mobile resolves it:
- * the project's default, else the provider default, swapped for the fallback while its limit is
- * spent. The t3.json project file's overrides are not read.
+ * the project's default, else the model picked last, else the provider default. A default is
+ * swapped for the fallback while its limit is spent. The t3.json project file's overrides are not
+ * read.
  */
 export function defaultNewThreadModel(
   config: ServerConfig | null,
   project: EnvironmentProject | null,
+  lastPicked: ModelSelection | null,
 ): ModelSelection | null {
   const settings = projectSettingsOf(config, project);
   const options = buildModelOptions(config, null, project?.id ?? null);
@@ -293,6 +300,7 @@ export function defaultNewThreadModel(
     projectDefault !== null && findModelOption(config, options, projectDefault) !== null
       ? projectDefault
       : null;
+  const lastOption = usableDefault === null ? findModelOption(config, options, lastPicked) : null;
   const defaultSelection =
     usableDefault ??
     options.find((option) => option.isDefault)?.selection ??
@@ -300,12 +308,41 @@ export function defaultNewThreadModel(
     null;
   return resolveNewThreadModelSelection({
     defaultSelection,
+    explicitSelection:
+      lastPicked && lastOption && !lastOption.isLegacy
+        ? normalizeSelectionOptions(lastPicked, lastOption.driver, lastOption.capabilities)
+        : null,
     fallbackSelection: config?.settings.fallbackModelSelection ?? null,
     providers: config?.providers ?? [],
     now: Date.now(),
     ...(config ? { settings: config.settings } : {}),
     projectId: project?.id ?? null,
   }).selection;
+}
+
+/**
+ * Saves a thread's pick for new threads. Another model takes the options last used with it, and
+ * `previous` keeps its own for a switch back. Ultracode stays with the thread that turned it on.
+ */
+export function rememberModelPick(
+  picked: ModelSelection,
+  previous: ModelSelection | null,
+): ModelSelection {
+  const memorable = ({ instanceId, model, options }: ModelSelection) =>
+    createModelSelection(
+      instanceId,
+      model,
+      options?.filter(({ id }) => id !== "ultracode"),
+    );
+  const saved = readPreferences().modelOptionMemory;
+  const memory = previous ? rememberModelOptions(saved, memorable(previous)) : saved;
+  const selection = picked.options ? picked : withRememberedModelOptions(memory, picked);
+  const lastModelSelection = memorable(selection);
+  void savePreferences({
+    lastModelSelection,
+    modelOptionMemory: rememberModelOptions(memory, lastModelSelection),
+  });
+  return selection;
 }
 
 export function defaultNewThreadRuntimeMode(
@@ -357,7 +394,9 @@ export async function startNewChat(input: {
   const settings = appAtomRegistry.get(
     composerSettingsAtom({ environmentId, threadId: draft.threadId }),
   );
-  const modelSelection = settings.modelSelection ?? defaultNewThreadModel(config, project);
+  const modelSelection =
+    settings.modelSelection ??
+    defaultNewThreadModel(config, project, readPreferences().lastModelSelection);
   if (modelSelection === null) {
     return { failure: mNow(msg("No model is available on this environment.")) };
   }

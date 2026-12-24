@@ -15,6 +15,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  normalizeSelectionOptions,
 } from "@t3tools/shared/model";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import {
@@ -53,7 +54,9 @@ import {
   defaultNewThreadModel,
   defaultNewThreadRuntimeMode,
   newChatDraftAtom,
+  rememberModelPick,
 } from "../../state/newChat.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import {
   type ComposerSettings,
@@ -122,6 +125,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
   const config = useAtomValue(serverEnvironment.configValueAtom(ref?.environmentId ?? null));
   // A new-thread draft has no shell yet: its project and defaults stand in.
   const draft = useAtomValue(newChatDraftAtom);
+  const lastPicked = useAtomValue(preferencesAtom, (preferences) => preferences.lastModelSelection);
   const draftProjectId =
     shell === null && draft !== null && draft.threadId === ref?.threadId ? draft.projectId : null;
   const projectId = shell?.projectId ?? draftProjectId;
@@ -134,10 +138,10 @@ export function useThreadPicks(ref: ThreadRef | null) {
     settings.modelSelection ??
     (shell
       ? resolveUnstartedThreadModelSelection(shell, config?.providers ?? [], () =>
-          defaultNewThreadModel(config, project),
+          defaultNewThreadModel(config, project, null),
         )
       : null) ??
-    (draftProjectId ? defaultNewThreadModel(config, project) : null);
+    (draftProjectId ? defaultNewThreadModel(config, project, lastPicked) : null);
   const options = buildModelOptions(config, selection, projectId);
   const current = findModelOption(config, options, selection);
   return {
@@ -738,13 +742,17 @@ function ModelPickerContent() {
     setRuntimeMode: () => {},
   });
   useLayoutEffect(() => {
-    const applySelection = (next: ModelSelection) => {
+    const applySelection = (next: ModelSelection, option?: ModelOption) => {
       if (target === null) return;
       if (isDraftTarget(target)) {
         appAtomRegistry.set(targetAtom, { ...target, selection: next });
         target.onSelectModel(next);
       } else {
-        selectThreadModel(target, next);
+        const picked = rememberModelPick(next, selection);
+        selectThreadModel(
+          target,
+          option ? normalizeSelectionOptions(picked, option.driver, option.capabilities) : picked,
+        );
       }
     };
     actionsRef.current = {
@@ -752,7 +760,7 @@ function ModelPickerContent() {
       selectModel: (key) => {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
-        if (key !== current?.key) applySelection(option.selection);
+        if (key !== current?.key) applySelection(option.selection, option);
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {

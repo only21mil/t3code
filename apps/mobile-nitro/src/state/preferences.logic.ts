@@ -10,8 +10,10 @@ import {
 } from "@t3tools/client-runtime/pull-request-list";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
 import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
+import { ModelOptionMemory } from "@t3tools/client-runtime/state/model-option-memory";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import { SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -270,6 +272,9 @@ const Preferences = Schema.Struct({
   labsWarningAccepted: Schema.Boolean,
   useLastProjectForNewThreads: Schema.Boolean,
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
+  /** The model picked last, on any machine; new threads start on it where it exists. */
+  lastModelSelection: Schema.NullOr(ModelSelection),
+  modelOptionMemory: ModelOptionMemory,
   navigationTabOrder: Schema.Array(NavigationTabSchema),
   hiddenNavigationTabs: Schema.Array(NavigationTabSchema),
   threadSwipes: ThreadSwipePreferences,
@@ -343,6 +348,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   labsWarningAccepted: false,
   useLastProjectForNewThreads: true,
   lastThreadProject: null,
+  lastModelSelection: null,
+  modelOptionMemory: {},
   navigationTabOrder: [],
   hiddenNavigationTabs: [],
   threadSwipes: DEFAULT_THREAD_SWIPES,
@@ -534,6 +541,8 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.useLastProjectForNewThreads,
       DEFAULT_PREFERENCES.useLastProjectForNewThreads,
     ),
+    lastModelSelection: nullableFieldOr(ModelSelection, record.lastModelSelection, null),
+    modelOptionMemory: fieldOr(ModelOptionMemory, record.modelOptionMemory, {}),
     lastThreadProject: nullableFieldOr(
       ThreadProjectRef,
       record.lastThreadProject,

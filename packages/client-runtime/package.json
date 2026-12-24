@@ -186,6 +186,7 @@
     "./state/thread-status": "./src/state/threadStatus.ts",
     "./state/thread-list-environments": "./src/state/threadListEnvironments.ts",
     "./state/saved-drafts": "./src/state/savedDrafts.ts",
+    "./state/model-option-memory": "./src/state/modelOptionMemory.ts",
     "./state/thread-outbox": "./src/state/threadOutbox.ts",
     "./state/home-project-scopes": "./src/state/homeProjectScopes.ts",
     "./state/thread-order-hold": "./src/state/threadOrderHold.ts",

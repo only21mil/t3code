@@ -1,9 +1,21 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const { enqueueNewChat, restoreDraftAttachments } = vi.hoisted(() => ({
+const { enqueueNewChat, restoreDraftAttachments, preferences } = vi.hoisted(() => ({
+  preferences: {
+    useLastProjectForNewThreads: false,
+    lastThreadProject: null,
+    lastModelSelection: null,
+    modelOptionMemory: {},
+  } as Pick<
+    import("./preferences.logic.ts").Preferences,
+    "useLastProjectForNewThreads" | "lastThreadProject" | "lastModelSelection" | "modelOptionMemory"
+  >,
   enqueueNewChat: vi.fn<typeof import("./threadOutbox.ts").enqueueNewChat>(async () => ({
     queued: true,
   })),
@@ -58,15 +70,14 @@ vi.mock("./composerAttachments.ts", () => ({
   readDraftAttachments: () => [],
   restoreDraftAttachments,
 }));
-vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
 }));
 vi.mock("../i18n/messages.ts", () => ({ m: String }));
 vi.mock("./newThreadProject.ts", () => ({ readNewChatSeed: (seed: object) => seed }));
 vi.mock("./preferences.ts", () => ({
-  readPreferences: () => ({ useLastProjectForNewThreads: false, lastThreadProject: null }),
-  savePreferences: async () => {},
+  readPreferences: () => preferences,
+  savePreferences: async (patch: object) => void Object.assign(preferences, patch),
 }));
 vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => Atom.make(null) } }));
 vi.mock("./threadOutbox.ts", () => ({
@@ -93,9 +104,11 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  defaultNewThreadModel,
   newChatDraftAtom,
   newChatSent,
   pendingTasksAtom,
+  rememberModelPick,
   resetNewChat,
   selectNewChatProject,
   restoreUnsentNewChats,
@@ -236,4 +249,75 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   const failing = sendNewChat(sent.threadId, () => Promise.reject(new Error("disk full")));
   await newChatSent(sent.threadId);
   await expect(failing).rejects.toThrow("disk full");
+});
+
+it("starts new threads on the model picked last, where it still exists", () => {
+  const effort = {
+    id: "effort",
+    label: "Effort",
+    type: "select",
+    options: ["medium", "high"].map((id) => ({ id, label: id })),
+  };
+  const machine = (
+    providers: Readonly<Record<string, ReadonlyArray<string>>>,
+    settings: object = {},
+  ) =>
+    ({
+      settings: { ...DEFAULT_SERVER_SETTINGS, ...settings },
+      providers: Object.entries(providers).map(([instanceId, models]) => ({
+        instanceId,
+        driver: instanceId,
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: models.map((slug, index) => ({
+          slug,
+          name: slug,
+          isDefault: index === 0,
+          capabilities: { optionDescriptors: [effort] },
+        })),
+      })),
+    }) as unknown as ServerConfig;
+  const pick = (instanceId: string, model: string, value?: string | boolean, id = "effort") => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    model,
+    ...(value === undefined ? {} : { options: [{ id, value }] }),
+  });
+  const next = (config: ServerConfig) =>
+    defaultNewThreadModel(config, null, preferences.lastModelSelection);
+  const both = { codex: ["gpt-a", "gpt-b"], claudeAgent: ["opus"] };
+  expect(next(machine(both))).toEqual(pick("codex", "gpt-a"));
+
+  const opus = pick("claudeAgent", "opus", "high");
+  Object.assign(preferences, { lastModelSelection: opus });
+  expect(next(machine(both))).toEqual(opus);
+  expect(next(machine(both, { defaultModelSelection: pick("codex", "gpt-b") }))).toEqual(
+    pick("codex", "gpt-b"),
+  );
+  // Another machine without the provider or the model, or with either turned off.
+  for (const other of [
+    machine({ codex: ["gpt-a"] }),
+    machine({ ...both, claudeAgent: ["sonnet"] }),
+    machine(both, {
+      providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: false } },
+    }),
+    machine(both, { providerModelPreferences: { claudeAgent: { hiddenModels: ["opus"] } } }),
+  ]) {
+    expect(next(other)).toEqual(pick("codex", "gpt-a"));
+  }
+
+  rememberModelPick(opus, pick("codex", "gpt-a"));
+  expect(next(machine(both))).toEqual(opus);
+  // The effort left behind returns with its model, also when this phone never set it.
+  expect(rememberModelPick(pick("codex", "gpt-b"), pick("codex", "gpt-a", "medium"))).toEqual(
+    pick("codex", "gpt-b"),
+  );
+  expect(rememberModelPick(pick("codex", "gpt-a"), pick("codex", "gpt-b"))).toEqual(
+    pick("codex", "gpt-a", "medium"),
+  );
+  expect(rememberModelPick(pick("claudeAgent", "opus"), null)).toEqual(opus);
+
+  const ultracode = pick("claudeAgent", "opus", true, "ultracode");
+  expect(rememberModelPick(ultracode, opus)).toEqual(ultracode);
+  expect(preferences.lastModelSelection).toEqual(pick("claudeAgent", "opus"));
 });
