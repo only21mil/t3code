@@ -29,7 +29,13 @@ const fencedHtmlAfterTwoBlocks = [
   '## Edit `file`\n\nIntro\n\n```html\n<div id="edit-file">\n```\n\n[back](#edit-file)',
 ];
 
-const punctuatedHeadings = ["Step 1: Install", "Edit `markdown-stream.ts` and **wordsHast**"];
+const punctuatedHeadings = [
+  "Step 1: Install",
+  "Edit `markdown-stream.ts` and **wordsHast**",
+  "Tests & checks",
+  "Update `read_row()` in `src/file.ts`",
+  "Update `read_r",
+];
 
 describe("splitMarkdownBlocks", () => {
   it.each([
@@ -53,6 +59,9 @@ describe("splitMarkdownBlocks", () => {
     "Look at `foo\nbar` <details><summary>More</summary> `baz`\n\nHidden body</details>",
     "a ` b\nUse `<details>` x\n\nbody</details>",
     "## `foo`\n\ntext\n\n## **foo**\n\n[back](#foo-1)",
+    "## Tests & checks\n\n## Tests &amp; checks\n\n[second](#tests--checks-1)",
+    "## `foo()`\n\n## foo()\n\n[second](#foo-1)",
+    "## ab\n\n## ` a `b`\n\n[second](#ab-1)",
     '## `foo`\n\nSee <a id="foo">x</a>\n\n[foo](#foo)',
     'See <a id="foo">x</a>\n\n## `foo`\n\n[foo](#foo)',
     '## Foo\n\nSee <a id="foo">x</a>\n\n[foo](#foo)',

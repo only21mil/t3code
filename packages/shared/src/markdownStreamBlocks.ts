@@ -187,10 +187,16 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
 
   const needsWholeHeading = (headingText: string | undefined) => {
     if (headingText === undefined) return false;
-    // Simple code and bold identifiers keep the same slug because it drops backticks and stars.
-    const remainingSyntax = headingText.replace(/`[\w.-]+`|\*\*[a-zA-Z0-9.-]+\*\*/g, "x");
+    // Single backticks pair up in order; longer runs are left to the renderer.
+    if (headingText.includes("``")) return true;
+    // Code, bold identifiers, a backtick still waiting for its partner and underscores that cannot
+    // open emphasis keep the same slug. Code padded with spaces does not: the renderer trims it.
+    const remainingSyntax = headingText.replace(
+      /`[^`]+`|`|\*\*[a-zA-Z0-9.-]+\*\*|[a-zA-Z0-9]_+/g,
+      (syntax) => (/^`\s|\s`$/.test(syntax) ? syntax : "x"),
+    );
     if (remainingSyntax !== headingText) hadFormattedHeading = true;
-    if (/[`*_~[\]<&\\!$]|:(?!\s|$)/.test(remainingSyntax)) return true;
+    if (/[`*_~[\]<\\!$]|&[#\w]+;|:(?!\s|$)/.test(remainingSyntax)) return true;
     const key = githubHeadingSlug(headingText);
     if (!key) return false;
     if (headingKeys !== null ? headingKeys.has(key) : base?.headingKeys.has(key) === true) {
