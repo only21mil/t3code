@@ -1415,6 +1415,100 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     }),
   );
 
+  // regression: #24668 a shared account hid every comment and review from the watch
+  it.effect("wakes for remarks from the thread's own account that the thread did not post", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { threadId, watch } = yield* createWatchedThread("shared-account");
+      const at = (seconds: number) =>
+        DateTime.makeUnsafe(Date.parse(watch.remarksThrough) + seconds * 1_000);
+      const calls = [
+        { seconds: 60, input: "gh pr review 7 --comment --body-file review.md" },
+        { seconds: 120, input: `./post.sh "Fixed the \\"rename\\" in the latest push."` },
+        { seconds: 180, input: "vp test run && gh api repos/o/r/pulls/7/comments" },
+      ];
+      for (const [index, { seconds, input }] of calls.entries()) {
+        yield* projections.apply({
+          id: EventId.make(`shared-account-call-${index}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at(seconds),
+          payload: {
+            id: TurnItemId.make(`shared-account-call-${index}`),
+            type: "command_execution",
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: index + 1,
+            status: "completed",
+            title: null,
+            input,
+            startedAt: at(seconds),
+            completedAt: at(seconds + 2),
+            updatedAt: at(seconds + 2),
+          },
+        });
+      }
+      const remark = (id: string, seconds: number, body: string): PullRequestComment => ({
+        id,
+        kind: "issue-comment",
+        author: { login: "agent-user", name: null, avatarUrl: null },
+        body,
+        createdAt: DateTime.formatIso(at(seconds)),
+        url: null,
+        path: null,
+        reviewState: null,
+      });
+      const comments = [
+        remark("own-review", 61, "Body from a file."),
+        remark("own-script", 121, 'Fixed the "rename" in the latest push.'),
+        remark("short", 181, "test"),
+        remark("reviewer", 240, "Please also rename the other one."),
+      ];
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (ref) =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId: ref.projectId,
+                    number: ref.number,
+                    at: watch.startedAt,
+                  }),
+                  checks: [],
+                }),
+              activity: () =>
+                Effect.succeed({
+                  comments,
+                  commentCount: comments.length,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.sweep;
+      yield* reactor.sweep;
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      const wakes = messages.filter((message) => message.notification !== undefined);
+      assert.equal(wakes.length, 1);
+      const text = wakes[0]?.text ?? "";
+      assert.include(text, "2 new comments");
+      assert.include(text, '"test"');
+      assert.include(text, "Please also rename the other one.");
+    }),
+  );
+
   const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make(`pr-wake-${name}`);
