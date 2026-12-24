@@ -607,12 +607,17 @@ export function holdQueuedChat(messageId: MessageId): () => void {
   return () => toggle(heldAtom, messageId, false);
 }
 
-/** Drops an unsent chat and its attachment files; false when it is being sent. */
-export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
+/**
+ * Drops an unsent chat and its attachment files; false when it is being sent. `toDraft` leaves the
+ * files to the draft made from it, and takes only a refused chat: one that waits to retry may have
+ * reached the server, so its draft could start it twice.
+ */
+export async function removeQueuedChat(messageId: MessageId, toDraft = false): Promise<boolean> {
   const removed = await runSerialized(async () => {
     if (inFlight.has(messageId)) return false;
     const current = readOutbox();
     const chat = current.find((entry) => entry.messageId === messageId);
+    if (toDraft && chat?.failure === undefined) return false;
     if (chat === undefined) return true;
     const next = current.filter((entry) => entry.messageId !== messageId);
     await writeOutbox(next);
@@ -621,7 +626,7 @@ export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
     return chat;
   });
   if (typeof removed === "boolean") return removed;
-  discardAttachmentFiles(removed.attachments);
+  if (!toDraft) discardAttachmentFiles(removed.attachments);
   return true;
 }
 

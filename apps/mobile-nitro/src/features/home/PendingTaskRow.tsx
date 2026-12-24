@@ -3,13 +3,14 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { openNewChatWithDraft } from "../../navigation/rootNavigation.ts";
 import { clearDraftAttachments } from "../../state/composerAttachments.ts";
 import { clearComposerDraft, forgetNewChatTarget } from "../../state/composerDrafts.ts";
-import { newChatDraftAtom, type PendingTask } from "../../state/newChat.ts";
+import { editRefusedChat, newChatDraftAtom, type PendingTask } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { clearReviewComments } from "../../state/reviewComments.ts";
 import { holdQueuedChat, removeQueuedChat, retryQueuedChat } from "../../state/threadOutbox.ts";
@@ -70,6 +71,12 @@ async function confirmDelete(task: PendingTask): Promise<boolean> {
   }
 }
 
+async function editTask(task: Exclude<PendingTask, { readonly draft: unknown }>) {
+  const edited = await editRefusedChat(task);
+  if (edited) openNewChatWithDraft();
+  return edited;
+}
+
 export async function openPendingTask(task: PendingTask, environmentLabel: string | null) {
   if ("draft" in task) {
     appAtomRegistry.set(newChatDraftAtom, task.draft);
@@ -77,16 +84,23 @@ export async function openPendingTask(task: PendingTask, environmentLabel: strin
     return;
   }
   if (task.failure !== undefined) {
+    // Android's dialog fits three buttons; Delete is also in the row's swipe and menu.
     const index = await showAlert(mNow(msg("Could not start thread")), task.failure, [
       { title: mNow(msg("Cancel")), style: "cancel" },
-      {
-        title: mNow(msg({ context: "verb, deletes a pending task" })`Delete`),
-        style: "destructive",
-      },
+      { title: mNow(msg("Edit task")) },
       { title: mNow(msg("Retry")) },
+      ...(Platform.OS === "android"
+        ? []
+        : [
+            {
+              title: mNow(msg({ context: "verb, deletes a pending task" })`Delete`),
+              style: "destructive" as const,
+            },
+          ]),
     ]);
-    if (index === 1) await confirmDelete(task);
+    if (index === 1) await editTask(task);
     if (index === 2) await retryQueuedChat(task.messageId);
+    if (index === 3) await confirmDelete(task);
     return;
   }
   const index = await showAlert(
@@ -170,7 +184,12 @@ export function PendingTaskRow(props: {
     ? m(msg({ context: "verb, thread action" })`Discard`)
     : m(msg({ context: "verb, thread action" })`Delete`);
   const menu: MenuEntry[] = [
-    ...(failed ? [{ id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" }] : []),
+    ...(failed
+      ? [
+          { id: "edit", title: m(msg("Edit task")), systemImage: "pencil" },
+          { id: "retry", title: m(msg("Retry")), systemImage: "arrow.clockwise" },
+        ]
+      : []),
     {
       id: "delete",
       title: deleteLabel,
@@ -179,7 +198,11 @@ export function PendingTaskRow(props: {
     },
   ];
   const handleAction = (id: string): Promise<boolean> =>
-    id === "retry" && failed ? retryQueuedChat(task.messageId) : confirmDelete(task);
+    failed && id === "edit"
+      ? editTask(task)
+      : failed && id === "retry"
+        ? retryQueuedChat(task.messageId)
+        : confirmDelete(task);
 
   const titleInset = project === null ? 0 : PROJECT_ICON_SIZE + 8;
   const row = (

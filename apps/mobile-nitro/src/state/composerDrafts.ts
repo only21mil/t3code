@@ -122,7 +122,7 @@ const unsentMessages = new Set<{
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<void> | undefined;
-let writes: Promise<void> = Promise.resolve();
+let writes: Promise<boolean> = Promise.resolve(true);
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function mergeNewChatPicks(
@@ -229,7 +229,10 @@ function save() {
       );
     })
     // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    .then(
+      () => true,
+      () => false,
+    );
 }
 
 function scheduleSave() {
@@ -240,8 +243,11 @@ function scheduleSave() {
   }, SAVE_DELAY_MS);
 }
 
-/** Writes a pending save now, before the OS can suspend the app ahead of its timer. */
-export function flushComposerDrafts(): Promise<void> {
+/**
+ * Writes a pending save now, before the OS can suspend the app ahead of its timer. Resolves
+ * whether the last write reached the file.
+ */
+export function flushComposerDrafts(): Promise<boolean> {
   if (timer !== undefined) {
     clearTimeout(timer);
     timer = undefined;

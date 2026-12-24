@@ -1,13 +1,29 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const { enqueueNewChat, restoreDraftAttachments } = vi.hoisted(() => ({
+const {
+  enqueueNewChat,
+  removeQueuedChat,
+  restoreDraftAttachments,
+  takeDraftAttachments,
+  writeCacheFile,
+} = vi.hoisted(() => ({
   enqueueNewChat: vi.fn<typeof import("./threadOutbox.ts").enqueueNewChat>(async () => ({
     queued: true,
   })),
+  removeQueuedChat: vi.fn<typeof import("./threadOutbox.ts").removeQueuedChat>(async () => true),
   restoreDraftAttachments: vi.fn(),
+  takeDraftAttachments: vi.fn(() => () => {}),
+  writeCacheFile: vi.fn(async (_file: string, _contents: string) => {}),
 }));
 
 const photo = {
@@ -50,14 +66,16 @@ vi.mock("../platform/native.ts", () => ({
         },
       });
     },
-    writeCacheFile: async () => {},
+    writeCacheFile,
   }),
 }));
 vi.mock("./composerAttachments.ts", () => ({
   draftAttachmentsAtom: () => Atom.make([]),
   readDraftAttachments: () => [],
   restoreDraftAttachments,
+  takeDraftAttachments,
 }));
+vi.mock("../ui/uikit.ts", () => ({ alert: () => {} }));
 vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
@@ -71,6 +89,8 @@ vi.mock("./preferences.ts", () => ({
 vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => Atom.make(null) } }));
 vi.mock("./threadOutbox.ts", () => ({
   enqueueNewChat,
+  removeQueuedChat,
+  threadOutboxAtom: Atom.make([{ messageId: "refused" }]),
   pendingTasksAtom: Atom.make([]),
   startThreadOutbox: vi.fn(async () => true).mockImplementationOnce(() => outboxReady.promise),
   threadPendingMessageAtom: (key: string) => (key === "env:queued" ? queued : Atom.make(null)),
@@ -93,6 +113,7 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  editRefusedChat,
   newChatDraftAtom,
   newChatSent,
   pendingTasksAtom,
@@ -237,3 +258,71 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   await newChatSent(sent.threadId);
   await expect(failing).rejects.toThrow("disk full");
 });
+
+const refused = {
+  environmentId: EnvironmentId.make("env"),
+  threadId: ThreadId.make("refused"),
+  messageId: MessageId.make("refused"),
+  commandId: CommandId.make("refused"),
+  text: "Show the discount",
+  attachments: [{ ...photo, kind: "image" as const }],
+  title: "Show the discount",
+  modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
+  runtimeMode: "approval-required" as const,
+  interactionMode: "default" as const,
+  projectId: ProjectId.make("project"),
+  projectTitle: "Project",
+  projectCwd: "/repo",
+  workspaceMode: "worktree" as const,
+  branch: "gone",
+  startFromOrigin: true,
+  createdAt: "2026-12-24T06:00:00.000Z",
+  failure: "The base branch is gone.",
+};
+
+it("saves a refused chat as a draft before it leaves the outbox, once however often Edit is pressed", async () => {
+  removeQueuedChat.mockImplementationOnce(async () => {
+    expect(writeCacheFile.mock.lastCall?.[1]).toContain("Show the discount");
+    return true;
+  });
+  expect(await Promise.all([editRefusedChat(refused), editRefusedChat(refused)])).toEqual([
+    true,
+    false,
+  ]);
+  expect(removeQueuedChat.mock.calls).toEqual([["refused", true]]);
+  expect(appAtomRegistry.get(newChatDraftAtom)).toMatchObject({
+    threadId: "thread",
+    projectId: "project",
+    workspaceMode: "worktree",
+    baseBranch: "gone",
+    startFromOrigin: true,
+  });
+  expect(drafts.readComposerDraft("env:thread")).toMatchObject({
+    text: "Show the discount",
+    newChatPicks: {
+      modelSelection: refused.modelSelection,
+      runtimeMode: "approval-required",
+      attachments: [photo],
+    },
+  });
+  drafts.forgetNewChatTarget("env:thread");
+  drafts.clearComposerDraft("env:thread");
+});
+
+it.each(["the draft cannot be saved", "the chat is being sent again"])(
+  "leaves a refused chat and its files in the outbox when %s",
+  async (reason) => {
+    const before = appAtomRegistry.get(newChatDraftAtom);
+    removeQueuedChat.mockClear();
+    if (reason === "the draft cannot be saved") {
+      writeCacheFile.mockRejectedValueOnce(new Error("disk full"));
+    } else {
+      removeQueuedChat.mockResolvedValueOnce(false);
+    }
+    expect(await editRefusedChat(refused)).toBe(false);
+    expect(removeQueuedChat).toHaveBeenCalledTimes(reason === "the draft cannot be saved" ? 0 : 1);
+    expect(takeDraftAttachments).toHaveBeenLastCalledWith("env:thread", "env", [photo]);
+    expect(drafts.readComposerDraft("env:thread")).toEqual({ text: "", records: [] });
+    expect(appAtomRegistry.get(newChatDraftAtom)).toBe(before);
+  },
+);
