@@ -144,6 +144,91 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
 });
 
 describe("CursorAdapter", () => {
+  it.effect("publishes only completed todo snapshots", () =>
+    Effect.gen(function* () {
+      const initial = {
+        todos: [
+          { content: "Inspect package.json", status: "inProgress" },
+          { content: "Inspect tsconfig.json", status: "pending" },
+        ],
+      };
+      const partial = { todos: [{ content: "Inspect package.json", status: "completed" }] };
+      const completed = {
+        todos: [
+          { content: "Inspect package.json", status: "completed" },
+          { content: "Inspect tsconfig.json", status: "inProgress" },
+        ],
+      };
+      const empty = { todos: [] };
+      const { harness, thread } = yield* openCursorHarness({
+        onSend: Effect.fn("CursorTodoSnapshots.onSend")(function* ({ emitDelta, agentId, runId }) {
+          yield* emitDelta(
+            toolDelta("partial-tool-call", "todo-1", {
+              type: "updateTodos",
+              args: initial,
+            } as ToolCallPayload),
+          );
+          yield* emitDelta(
+            toolDelta("tool-call-started", "todo-1", {
+              type: "updateTodos",
+              args: initial,
+            } as ToolCallPayload),
+          );
+          yield* emitDelta(toolOk("todo-1", "updateTodos", initial, { ...initial, totalCount: 2 }));
+          yield* emitDelta(
+            toolDelta("partial-tool-call", "todo-2", {
+              type: "updateTodos",
+              args: partial,
+            } as ToolCallPayload),
+          );
+          yield* emitDelta(
+            toolDelta("tool-call-started", "todo-2", {
+              type: "updateTodos",
+              args: partial,
+            } as ToolCallPayload),
+          );
+          yield* emitDelta(toolErr("todo-2", "updateTodos", partial, "todo store unavailable"));
+          yield* emitDelta(
+            toolDelta("partial-tool-call", "todo-3", {
+              type: "updateTodos",
+              args: completed,
+            } as ToolCallPayload),
+          );
+          yield* emitDelta(
+            toolOk("todo-3", "updateTodos", completed, { ...completed, totalCount: 2 }),
+          );
+          yield* emitDelta(toolOk("todo-4", "updateTodos", empty, { ...empty, totalCount: 0 }));
+          return {
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          };
+        }),
+      });
+
+      const { terminal } = yield* thread.turn("Track the work.");
+      assert.equal(terminal.status, "completed");
+      const plans = harness
+        .eventsOf("plan.updated")
+        .map((event) => event.plan)
+        .filter((plan) => plan.kind === "todo_list");
+      assert.equal(plans.length, 3);
+      assert.deepEqual(
+        plans.map((plan) => plan.steps.map((step) => step.text)),
+        [
+          ["Inspect package.json", "Inspect tsconfig.json"],
+          ["Inspect package.json", "Inspect tsconfig.json"],
+          [],
+        ],
+      );
+      assert.deepEqual(
+        plans[1]?.steps.map((step) => step.status),
+        ["completed", "running"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect.each([
     { status: "finished", model: undefined },
     { status: "cancelled", model: "claude-opus-4-6" },
