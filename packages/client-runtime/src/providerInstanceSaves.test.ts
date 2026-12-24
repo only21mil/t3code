@@ -1,12 +1,15 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ProviderDriverKind,
   type ProviderInstanceConfig,
+  ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   finishProviderInstanceSave,
   observeProviderInstance,
+  queueProviderInstanceWrite,
   savedProviderInstanceRow,
   startProviderInstanceSave,
   trackProviderInstance,
@@ -49,5 +52,20 @@ describe("provider instance saves", () => {
     saves = observeProviderInstance(saves, version("A"));
     saves = finishProviderInstanceSave(saves, { instance: version("B") });
     expect(shown(observeProviderInstance(saves, version("A")))).toBe("A");
+  });
+
+  it("runs the next write after a write or a settings read throws", async () => {
+    const id = ProviderInstanceId.make("codex");
+    const broken = new Error("Broken");
+    const fail = () => {
+      throw broken;
+    };
+    const read = () => ({ providerInstances: {} });
+    const save = async () => ({ saved: true, instance: version("A") }) as const;
+    const queue = (from: typeof read, write: typeof save) =>
+      queueProviderInstanceWrite(EnvironmentId.make("host"), id, from, write);
+    const writes = [queue(read, fail), queue(fail, save), queue(read, save)];
+    const results = await Promise.allSettled(writes);
+    expect(results).toMatchObject([{ reason: broken }, { reason: broken }, { value: true }]);
   });
 });

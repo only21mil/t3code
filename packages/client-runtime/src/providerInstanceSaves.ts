@@ -1,4 +1,9 @@
-import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 
 import type { ProviderInstanceRow } from "./providerInstanceSettings.ts";
@@ -75,6 +80,45 @@ export function finishProviderInstanceSave(
   return behind || (unmoved && older.length > 0)
     ? { streamed, reply: saved, older, inFlight: null }
     : { streamed, reply: null, older: [], inFlight: null };
+}
+
+type StreamedSettings = Pick<ServerSettings, "providerInstances">;
+
+const queues = new Map<
+  string,
+  { tail: Promise<unknown>; saves: ProviderInstanceSaves; settings: StreamedSettings | null }
+>();
+
+/** Runs one instance's writes in order, each on the newest state. The queue outlives its editor. */
+export function queueProviderInstanceWrite(
+  environmentId: EnvironmentId,
+  instanceId: ProviderInstanceId,
+  readSettings: () => StreamedSettings,
+  write: (current: Version) => Promise<{ saved: true; instance: Version } | { saved: false }>,
+): Promise<boolean> {
+  const key = `${environmentId}:${instanceId}`;
+  const idle = { tail: Promise.resolve(), saves: trackProviderInstance(undefined), settings: null };
+  const queue = queues.get(key) ?? idle;
+  queues.set(key, queue);
+  const done = queue.tail.then(async () => {
+    const settings = readSettings();
+    // Settings pushed since the last reply include it, or a newer change from another client.
+    if (settings !== queue.settings) {
+      queue.saves = trackProviderInstance(settings.providerInstances?.[instanceId]);
+    }
+    const { reply, streamed } = queue.saves;
+    const started = startProviderInstanceSave(queue.saves);
+    const result = await write(reply ? reply.instance : streamed);
+    queue.settings = readSettings();
+    queue.saves = finishProviderInstanceSave(
+      observeProviderInstance(started, queue.settings.providerInstances?.[instanceId]),
+      result.saved ? result : null,
+    );
+    return result.saved;
+  });
+  // A write that throws reaches its own caller; the ones waiting behind it still run.
+  queue.tail = done.catch(() => undefined);
+  return done;
 }
 
 /** The row to show and edit, or undefined once a custom instance is deleted. */

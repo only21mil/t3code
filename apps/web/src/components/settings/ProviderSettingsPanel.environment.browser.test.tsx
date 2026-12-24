@@ -1,9 +1,15 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  type ProviderInstanceConfig,
+  ProviderInstanceId,
+  type ProviderInstanceMutation,
+} from "@t3tools/contracts/providerInstance";
 import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type { ReactNode } from "react";
@@ -17,7 +23,7 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
-  settings: null as unknown as UnifiedSettings,
+  settingsAtom: null as unknown as Atom.Writable<UnifiedSettings>,
   canManageProviders: true,
   canWriteSettings: true,
   searchTargetId: null as string | null,
@@ -40,6 +46,8 @@ vi.mock(import("../../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
   state.providers = providers;
+  const { DEFAULT_UNIFIED_SETTINGS } = await import("@t3tools/contracts/settings");
+  state.settingsAtom = Atom.make(DEFAULT_UNIFIED_SETTINGS).pipe(Atom.keepAlive);
   const config = Atom.make(null);
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
@@ -64,6 +72,7 @@ vi.mock(import("../../state/server"), async (original) => {
       configValueAtom: (() => config) as never,
       providerAuthState: (() => providerAuth) as never,
       providersValueAtom: (() => providers) as never,
+      settingsValueAtom: (() => state.settingsAtom) as never,
     } as never,
   };
 });
@@ -98,7 +107,7 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
   useEnvironmentSettings: ((environmentId: string) => {
     state.readEnvironmentIds.push(environmentId);
-    return state.settings;
+    return useAtomValue(state.settingsAtom);
   }) as never,
   useUpdateEnvironmentSettings: ((environmentId: string) => {
     state.updateEnvironmentIds.push(environmentId);
@@ -167,6 +176,7 @@ vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { providerManualRefreshStampAtom } from "../../state/server";
+import { toastManager } from "../ui/toast";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
 
 const environmentId = EnvironmentId.make("remote-device");
@@ -198,6 +208,8 @@ function provider(): ServerProvider {
   };
 }
 
+const setSettings = (next: UnifiedSettings) => appAtomRegistry.set(state.settingsAtom, next);
+
 const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
   act(async () => appAtomRegistry.set(state.providers, providers));
 
@@ -225,7 +237,7 @@ function panel(options?: {
 
 async function setup() {
   await page.viewport(1280, 900);
-  state.settings = DEFAULT_UNIFIED_SETTINGS;
+  setSettings(DEFAULT_UNIFIED_SETTINGS);
   state.canManageProviders = true;
   state.canWriteSettings = true;
   state.searchTargetId = null;
@@ -258,7 +270,7 @@ describe("EnvironmentProviderSettings routing", () => {
 
   it("updates one provider instance without sending a stale whole map", async () => {
     await setup();
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [customId]: {
@@ -267,7 +279,7 @@ describe("EnvironmentProviderSettings routing", () => {
           displayName: "Work",
         },
       },
-    };
+    });
     await using _screen = await render(panel());
     await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
 
@@ -289,7 +301,7 @@ describe("EnvironmentProviderSettings routing", () => {
       url: "https://accounts.google.com/login",
       message: "Continue with Google",
     };
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [instanceId]: {
@@ -298,7 +310,7 @@ describe("EnvironmentProviderSettings routing", () => {
           config: { agentId: "antigravity" },
         },
       },
-    };
+    });
     await setProviders([
       {
         ...provider(),
@@ -321,7 +333,7 @@ describe("EnvironmentProviderSettings routing", () => {
   it("lists an ACP instance once when its id is a built-in driver's default id", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("antigravity");
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [instanceId]: {
@@ -331,7 +343,7 @@ describe("EnvironmentProviderSettings routing", () => {
           config: { source: "local", commandPath: "/path/to/acp-agent", commandArgs: ["acp"] },
         },
       },
-    };
+    });
     await setProviders([
       {
         ...provider(),
@@ -351,7 +363,7 @@ describe("EnvironmentProviderSettings routing", () => {
   it("lets a signed-out managed Codex account switch to the existing CLI", async () => {
     await setup();
     const codex = ProviderDriverKind.make("codex");
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [codexId]: {
@@ -360,7 +372,7 @@ describe("EnvironmentProviderSettings routing", () => {
           config: { enabled: true, setupMode: "managed" },
         },
       },
-    };
+    });
     state.providerAuth = {
       instanceId: codexId,
       phase: "idle",
@@ -400,7 +412,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
   it("offers delete for an ACP instance whose id is a built-in driver's default id", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("antigravity");
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [instanceId]: {
@@ -410,7 +422,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
           config: { source: "local", commandPath: "/path/to/acp-agent", commandArgs: ["acp"] },
         },
       },
-    };
+    });
     await using _screen = await render(panel({ targetInstanceId: instanceId }));
 
     await expect
@@ -420,12 +432,12 @@ describe("EnvironmentProviderSettings instance removal", () => {
 
   it("deletes a custom instance only once the user confirms", async () => {
     await setup();
-    state.settings = {
+    setSettings({
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
         [customId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
       },
-    };
+    });
     await using _screen = await render(panel({ targetInstanceId: customId }));
     const remove = page.getByRole("button", { name: `Delete instance ${customId}` });
     await userEvent.click(remove);
@@ -480,5 +492,124 @@ describe("EnvironmentProviderSettings instance removal", () => {
         () => appAtomRegistry.get(providerManualRefreshStampAtom(environmentId))?.serverCheckedAt,
       )
       .toBe(concurrentCheckedAt);
+  });
+});
+
+describe("EnvironmentProviderSettings edits made before the settings echo", () => {
+  const work = { driver: ProviderDriverKind.make("codex"), enabled: true, displayName: "Work" };
+  const enabled = page.getByRole("switch", { name: "Enable Work" });
+  const rename = async () => {
+    await userEvent.fill(page.getByRole("textbox", { name: "Display name" }), "Personal");
+    await userEvent.tab();
+  };
+
+  /** A server that saves at once but replies, and pushes its settings, only when told to. */
+  async function heldServer(instanceId = customId) {
+    await setup();
+    let saved: ProviderInstanceConfig | undefined = work;
+    const replies: Array<() => void> = [];
+    const hold = (result: unknown) => new Promise((resolve) => replies.push(() => resolve(result)));
+    const providerInstances = () => (saved === undefined ? {} : { [instanceId]: saved });
+    state.mutateProviderInstance.mockImplementation((mutation: ProviderInstanceMutation) => {
+      saved = mutation.operation === "remove" ? undefined : mutation.instance;
+      return hold(AsyncResult.success({ providerInstances: providerInstances() }));
+    });
+    const offline = AsyncResult.failure(Cause.fail(new Error("Offline")));
+    const push = (instance = saved) => {
+      saved = instance;
+      const settings = { ...DEFAULT_UNIFIED_SETTINGS, providerInstances: providerInstances() };
+      return act(async () => setSettings(settings));
+    };
+    await push();
+    return {
+      saved: () => saved,
+      push,
+      reply: async () => {
+        await vi.waitFor(() => expect(replies).not.toHaveLength(0));
+        await act(async () => replies.shift()!());
+      },
+      failNext: () => state.mutateProviderInstance.mockImplementationOnce(() => hold(offline)),
+    };
+  }
+
+  it("keeps every edit made while an earlier one is being saved, even once closed", async () => {
+    const server = await heldServer();
+    {
+      await using _screen = await render(panel({ targetInstanceId: customId }));
+      await rename();
+      await userEvent.click(enabled);
+      await userEvent.fill(page.getByLabelText("CODEX_HOME path", { exact: true }), "/work");
+      await userEvent.fill(page.getByLabelText("Shadow home path", { exact: true }), "/shadow");
+      await userEvent.tab();
+      for (const [index, variable] of ["FIRST", "SECOND"].entries()) {
+        await userEvent.click(page.getByRole("button", { name: "Add variable" }));
+        const label = `Environment variable name ${index + 1}`;
+        await userEvent.fill(page.getByLabelText(label, { exact: true }), variable);
+        await userEvent.tab();
+      }
+    }
+    for (let edit = 0; edit < 6; edit++) await server.reply();
+
+    expect(server.saved()).toMatchObject({
+      displayName: "Personal",
+      enabled: false,
+      config: { homePath: "/work", shadowHomePath: "/shadow" },
+      environment: [{ name: "FIRST" }, { name: "SECOND" }],
+    });
+  });
+
+  it("reports a failed edit once and saves the next one without it", async () => {
+    const server = await heldServer();
+    using notify = vi.spyOn(toastManager, "add").mockReturnValue("toast");
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    server.failNext();
+    await rename();
+    await userEvent.click(enabled);
+    await server.reply();
+    await server.reply();
+
+    expect(server.saved()).toEqual({ ...work, enabled: false });
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("keeps what another device changes between two edits", async () => {
+    const server = await heldServer();
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+    await userEvent.click(enabled);
+    await rename();
+    // Another device's change lands before the first reply does.
+    const colored = { ...work, enabled: false, accentColor: "#ff0000" };
+    await server.push(colored);
+    await server.reply();
+    await server.reply();
+    expect(server.saved()).toEqual({ ...colored, displayName: "Personal" });
+
+    // Back to exactly what the first edit replaced: neither saved edit may return.
+    await server.push();
+    await server.push(work);
+    await userEvent.click(page.getByRole("switch", { name: "Usage access for Work" }));
+    await server.reply();
+    expect(server.saved()).toEqual({ ...work, usageAccess: "allowed" });
+  });
+
+  it.each([
+    { instanceId: customId, button: "Delete instance codex_work", left: undefined },
+    {
+      instanceId: codexId,
+      button: "Reset Codex provider settings to default",
+      left: { driver: work.driver, enabled: false },
+    },
+  ])("runs in turn between two edits: $button", async ({ instanceId, button, left }) => {
+    const server = await heldServer(instanceId);
+    state.confirm.mockResolvedValue(true);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    await rename();
+    await userEvent.click(page.getByRole("button", { name: button }));
+    await userEvent.click(enabled);
+    await server.reply();
+    await server.reply();
+    if (left !== undefined) await server.reply();
+    expect(server.saved()).toEqual(left);
   });
 });
