@@ -5,6 +5,7 @@ import { useTheme } from "../../hooks/useTheme";
 
 import {
   getThemeDefinition,
+  singleAppearanceOf,
   subscribeToCustomThemes,
   type ThemeAppearance,
   type ThemeDefinition,
@@ -28,7 +29,7 @@ export function ThemeEditorHost() {
   const m = useMessages();
   const session = useThemeEditorStore((store) => store.session);
   const closeThemeEditor = useThemeEditorStore((store) => store.closeThemeEditor);
-  const { theme, setTheme, themeHalves, refreshTheme } = useTheme();
+  const { theme, setTheme, setThemeHalf, themeHalves, refreshTheme } = useTheme();
   const editingTheme = useThemeDefinition(session?.editingThemeId);
   const seedTheme = useThemeDefinition(session?.seedThemeId);
 
@@ -59,7 +60,11 @@ export function ThemeEditorHost() {
       return true;
     }
 
-    if (!setTheme(savedTheme.id)) {
+    const singleAppearance = singleAppearanceOf(savedTheme);
+    const saved = singleAppearance
+      ? setThemeHalf(singleAppearance, savedTheme.id)
+      : setTheme(savedTheme.id);
+    if (!saved) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -68,6 +73,21 @@ export function ThemeEditorHost() {
         }),
       );
       return false;
+    }
+    if (singleAppearance) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: m(msg`${{ label: savedTheme.label }} added`),
+          description: m(
+            msg(
+              singleAppearance === "light"
+                ? "It’s now your light theme."
+                : "It’s now your dark theme.",
+            ),
+          ),
+        }),
+      );
     }
     return true;
   };
