@@ -3,10 +3,11 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const { enqueueNewChat, restoreDraftAttachments } = vi.hoisted(() => ({
+const { enqueueNewChat, moveDraftAttachments, restoreDraftAttachments } = vi.hoisted(() => ({
   enqueueNewChat: vi.fn<typeof import("./threadOutbox.ts").enqueueNewChat>(async () => ({
     queued: true,
   })),
+  moveDraftAttachments: vi.fn(),
   restoreDraftAttachments: vi.fn(),
 }));
 
@@ -55,6 +56,7 @@ vi.mock("../platform/native.ts", () => ({
 }));
 vi.mock("./composerAttachments.ts", () => ({
   draftAttachmentsAtom: () => Atom.make([]),
+  moveDraftAttachments,
   readDraftAttachments: () => [],
   restoreDraftAttachments,
 }));
@@ -80,10 +82,12 @@ vi.mock("./threads.ts", () => ({
     threadShellAtom: ({ threadId }: { threadId: string }) =>
       Atom.make(threadId === "sent" ? {} : null),
   },
-  composerSettingsAtom: ({ threadId }: { readonly threadId: string }) =>
+  composerSettingsAtom: ({ environmentId, threadId }: Record<string, string>) =>
     threadId === "unsent"
       ? unsentSettings
-      : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
+      : environmentId === "kept"
+        ? keptSettings
+        : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
   environmentProjects: {
     projectAtom: () =>
       Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
@@ -93,6 +97,7 @@ vi.mock("./threads.ts", () => ({
 import * as drafts from "./composerDrafts.ts";
 import {
   beginNewChatFromPullRequest,
+  moveUnsentNewChats,
   newChatDraftAtom,
   newChatSent,
   pendingTasksAtom,
@@ -107,6 +112,7 @@ import { appAtomRegistry } from "./registry.ts";
 import { addPullRequestContext } from "./reviewComments.ts";
 
 const unsentSettings = Atom.make<object>({}).pipe(Atom.keepAlive);
+const keptSettings = Atom.make<object>({}).pipe(Atom.keepAlive);
 const queued = Atom.make<object | null>({}).pipe(Atom.keepAlive);
 const outboxReady = Promise.withResolvers<boolean>();
 
@@ -173,6 +179,52 @@ it("reopens only the unsent draft and leaves its content on its environment when
   ]);
   drafts.setComposerDraftText("env:unsent", " ");
   expect(pending()).toEqual([]);
+});
+
+it("moves a removed checkout's unsent chats, the open one included, to one that is left", async () => {
+  outboxReady.resolve(true);
+  const gone = EnvironmentId.make("gone");
+  const kept = { environmentId: EnvironmentId.make("kept"), id: ProjectId.make("clone") };
+  const unsent = {
+    ...appAtomRegistry.get(newChatDraftAtom)!,
+    threadId: ThreadId.make("unsent"),
+    environmentId: gone,
+    projectId: ProjectId.make("removed"),
+    baseBranch: "release",
+    repositories: ["/gone/repo"],
+  };
+  const other = { ...unsent, threadId: ThreadId.make("other"), projectId: ProjectId.make("other") };
+  const settings = { runtimeMode: "approval-required" as const };
+  const picks = { ...settings, attachments: [] };
+  appAtomRegistry.set(unsentSettings, settings);
+  appAtomRegistry.set(newChatDraftAtom, unsent);
+  drafts.setComposerDraftText("gone:unsent", "My long unsent plan");
+  drafts.setNewChatTarget(unsent, picks);
+  drafts.setComposerDraftText("gone:other", "Another project");
+  drafts.setNewChatTarget(other, picks);
+  // The same draft, switched to the machine that stays and typed in there too.
+  drafts.setComposerDraftText("kept:unsent", "Typed there");
+
+  await moveUnsentNewChats({ environmentId: gone, id: unsent.projectId }, kept);
+
+  const moved = {
+    ...unsent,
+    threadId: "thread",
+    environmentId: "kept",
+    projectId: "clone",
+    repositories: null,
+  };
+  expect(appAtomRegistry.get(newChatDraftAtom)).toEqual(moved);
+  expect(drafts.readComposerDraft("kept:thread")).toMatchObject({
+    text: "My long unsent plan",
+    newChat: moved,
+    newChatPicks: picks,
+  });
+  expect(drafts.readComposerDraft("gone:unsent")).toEqual({ text: "", records: [] });
+  expect(drafts.readComposerDraft("gone:other")).toMatchObject({ newChat: other });
+  expect(drafts.readComposerDraft("kept:unsent").text).toBe("Typed there");
+  expect(moveDraftAttachments).toHaveBeenCalledWith("gone:unsent", "kept:thread", "kept");
+  expect(appAtomRegistry.get(keptSettings)).toEqual(settings);
 });
 
 it("starts a pull request chat switched to the current checkout without the pull request", async () => {

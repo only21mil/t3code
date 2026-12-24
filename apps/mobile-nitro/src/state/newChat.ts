@@ -29,6 +29,7 @@ import { randomUUID } from "../platform/native.ts";
 import {
   type DraftAttachment,
   draftAttachmentsAtom,
+  moveDraftAttachments,
   readDraftAttachments,
   restoreDraftAttachments,
 } from "./composerAttachments.ts";
@@ -36,6 +37,8 @@ import {
   type ComposerDraft,
   composerDraftsAtom,
   forgetNewChatTarget,
+  moveComposerDraft,
+  setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -43,7 +46,11 @@ import { readNewChatSeed } from "./newThreadProject.ts";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
-import { takeReviewComments, waitForReviewCommentsLoaded } from "./reviewComments.ts";
+import {
+  moveReviewComments,
+  takeReviewComments,
+  waitForReviewCommentsLoaded,
+} from "./reviewComments.ts";
 import {
   enqueueNewChat,
   pendingTasksAtom as queuedTasksAtom,
@@ -194,6 +201,43 @@ export async function restoreUnsentNewChats(): Promise<void> {
     }
   }
   appAtomRegistry.set(unsentNewChatsReadyAtom, true);
+}
+
+type Checkout = Pick<EnvironmentProject, "environmentId" | "id">;
+
+/** Moves a removed checkout's unsent chats, with their files and picks, to one that is left. */
+export async function moveUnsentNewChats(removed: Checkout, target: Checkout): Promise<void> {
+  await restoreUnsentNewChats();
+  for (const task of appAtomRegistry.get(pendingTasksAtom(undefined))) {
+    if (
+      !("draft" in task) ||
+      task.environmentId !== removed.environmentId ||
+      task.projectId !== removed.id
+    ) {
+      continue;
+    }
+    const moved = {
+      ...task.draft,
+      // The target machine may hold another unsent chat under this id, left there by a switch.
+      threadId: ThreadId.make(randomUUID()),
+      environmentId: target.environmentId,
+      projectId: target.id,
+      repositories: null,
+    };
+    const key = `${moved.environmentId}:${moved.threadId}`;
+    const settings = appAtomRegistry.get(composerSettingsAtom(task.draft));
+    appAtomRegistry.set(composerSettingsAtom(moved), settings);
+    moveComposerDraft(task.draftKey, key);
+    forgetNewChatTarget(task.draftKey);
+    // Moving the files adds them to the picks.
+    setNewChatTarget(moved, { ...settings, attachments: [] });
+    moveDraftAttachments(task.draftKey, key, moved.environmentId);
+    moveReviewComments(task.draft, moved);
+    const open = appAtomRegistry.get(newChatDraftAtom);
+    if (open?.threadId === task.draft.threadId && open.environmentId === task.environmentId) {
+      appAtomRegistry.set(newChatDraftAtom, moved);
+    }
+  }
 }
 
 const sending = new Map<ThreadId, Promise<unknown>>();

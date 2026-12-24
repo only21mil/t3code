@@ -32,6 +32,7 @@ import {
   clearComposerDraft,
   composerDraftsAtom,
   findNewTaskDraftKeys,
+  retargetNewTaskDraft,
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
 import {
@@ -250,6 +251,7 @@ function ProjectOverviewContent(props: {
         })),
         groupMemberCount: props.members.length,
         hasOtherMembers: props.hasOtherMembers,
+        checkouts: allMembers,
         displayName,
         threads,
         unloadedThreadCount: readUnloadedThreadCount(members, threads),
@@ -292,6 +294,7 @@ function ProjectOverviewContent(props: {
               }
               return;
             }
+            const next = plan.nextCheckout(member);
             await waitForComposerDraftsLoaded()
               .then(() => {
                 for (const draftKey of findNewTaskDraftKeys(
@@ -301,7 +304,14 @@ function ProjectOverviewContent(props: {
                     projectId: member.id,
                   },
                 )) {
-                  clearComposerDraft(draftKey);
+                  if (next === undefined) clearComposerDraft(draftKey);
+                  else
+                    retargetNewTaskDraft(
+                      draftKey,
+                      { environmentId: next.environmentId, projectId: next.id },
+                      // Checkouts are grouped by repository, so both still apply.
+                      { keepPullRequestWorkspace: true, keepWorktreeBase: true },
+                    );
                 }
               })
               .catch((error) => {
