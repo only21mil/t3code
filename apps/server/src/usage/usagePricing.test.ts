@@ -226,6 +226,90 @@ describe("usage pricing", () => {
     ).toBeCloseTo(20_000 * 8e-6 + 280_000 * 8e-7 + 1_000 * 3e-5, 12);
   });
 
+  it("prices tiered pricing ranges, including cache tokens and exact borders", () => {
+    const table = parseRateTable({
+      "qwen-tiered": {
+        tiered_pricing: [
+          {
+            range: [0, 256_000],
+            input_cost_per_token: 1e-6,
+            output_cost_per_token: 5e-6,
+            cache_read_input_token_cost: 1e-7,
+            cache_creation_input_token_cost: 2e-6,
+          },
+          {
+            range: [256_000, 1_000_000],
+            input_cost_per_token: 3e-6,
+            output_cost_per_token: 15e-6,
+            cache_read_input_token_cost: 3e-7,
+            cache_creation_input_token_cost: 6e-6,
+          },
+        ],
+      },
+    });
+    const request = (prompt: number) =>
+      priceUsageWithCacheSavings(table, {
+        model: "qwen-tiered",
+        reportedCostUsd: null,
+        speed: "standard" as const,
+        totals: {
+          uncachedInputTokens: prompt - 100_000,
+          cachedInputTokens: 100_000,
+          cacheCreationTokens: 0,
+          outputTokens: 1_000,
+          reasoningTokens: 0,
+        },
+      }).costUsd;
+
+    expect(request(256_000)).toBeCloseTo(156_000 * 1e-6 + 100_000 * 1e-7 + 1_000 * 5e-6);
+    expect(request(256_001)).toBeCloseTo(156_001 * 3e-6 + 100_000 * 3e-7 + 1_000 * 15e-6);
+    expect(
+      priceUsageWithCacheSavings(table, {
+        model: "qwen-tiered",
+        reportedCostUsd: null,
+        speed: "standard" as const,
+        totals: {
+          uncachedInputTokens: 156_001,
+          cachedInputTokens: 100_000,
+          cacheCreationTokens: 20_000,
+          outputTokens: 1_000,
+          reasoningTokens: 0,
+        },
+      }),
+    ).toMatchObject({
+      costUsd: expect.closeTo(156_001 * 3e-6 + 100_000 * 3e-7 + 20_000 * 6e-6 + 1_000 * 15e-6),
+    });
+  });
+
+  it("uses explicit long-context fields when a model publishes both tier forms", () => {
+    const table = parseRateTable({
+      "both-forms": {
+        input_cost_per_token: 1e-6,
+        output_cost_per_token: 5e-6,
+        input_cost_per_token_above_100k_tokens: 4e-6,
+        output_cost_per_token_above_100k_tokens: 20e-6,
+        tiered_pricing: [
+          { range: [0, 100_000], input_cost_per_token: 1e-6, output_cost_per_token: 5e-6 },
+          { range: [100_000, 1_000_000], input_cost_per_token: 2e-6, output_cost_per_token: 10e-6 },
+        ],
+      },
+    });
+    expect(
+      priceUsageWithCacheSavings(table, {
+        model: "both-forms",
+        reportedCostUsd: null,
+        speed: "standard" as const,
+        totals: {
+          uncachedInputTokens: 100_001,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+      }).costUsd,
+    ).toBeCloseTo(100_001 * 4e-6);
+  });
+
   it("treats tables as equal only when every key, alias, speed, cache rate and tier matches", () => {
     const opus = {
       ...rate(5e-6, 5e-7),

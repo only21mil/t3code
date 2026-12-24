@@ -143,23 +143,62 @@ function readSpeedRates(entry: LiteLlmEntry, standard: TokenRates, suffix = ""):
 const CONTEXT_TIER_INPUT_KEY =
   /^input_cost_per_token_above_(\d{1,7})k_tokens(?:_priority|_ultrafast)?$/;
 
+interface TieredPricingEntry {
+  readonly range: readonly [number, number];
+  readonly rates: LiteLlmEntry;
+}
+
+function tieredPricingEntries(entry: LiteLlmEntry): TieredPricingEntry[] {
+  const tiered = entry["tiered_pricing"];
+  if (!Array.isArray(tiered)) return [];
+  return tiered.flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+    const range = (raw as Record<string, unknown>)["range"];
+    if (
+      !Array.isArray(range) ||
+      range.length < 2 ||
+      typeof range[0] !== "number" ||
+      !Number.isFinite(range[0]) ||
+      typeof range[1] !== "number" ||
+      !Number.isFinite(range[1]) ||
+      range[0] < 0 ||
+      range[1] <= range[0]
+    ) {
+      return [];
+    }
+    return [{ range: [range[0], range[1]], rates: raw as LiteLlmEntry }];
+  });
+}
+
 // Fields a tier omits fall back to base rates, so a priority-only tier still prices standard requests at base.
+// Explicit `above_N` fields win when a table publishes both forms for one threshold.
 function readContextTiers(entry: LiteLlmEntry, base: TokenRates): ContextTier[] {
-  const thresholds = new Set<string>();
+  const tiers = new Map<number, ContextTier>();
+  for (const tier of tieredPricingEntries(entry)) {
+    if (tier.range[0] === 0) continue;
+    const standard = readTokenRates(tier.rates, "", base, base.outputCostPerToken) ?? base;
+    tiers.set(tier.range[0], {
+      thresholdTokens: tier.range[0],
+      rate: readSpeedRates(tier.rates, standard),
+    });
+  }
   for (const key of Object.keys(entry)) {
     const match = CONTEXT_TIER_INPUT_KEY.exec(key);
-    if (match !== null) thresholds.add(match[1]!);
+    if (match === null) continue;
+    const threshold = Number(match[1]) * 1_000;
+    const suffix = `_above_${match[1]}k_tokens`;
+    const standard = readTokenRates(entry, suffix, base, base.outputCostPerToken) ?? base;
+    tiers.set(threshold, {
+      thresholdTokens: threshold,
+      rate: readSpeedRates(entry, standard, suffix),
+    });
   }
-  return [...thresholds]
-    .map((threshold) => {
-      const suffix = `_above_${threshold}k_tokens`;
-      const standard = readTokenRates(entry, suffix, base, base.outputCostPerToken) ?? base;
-      return {
-        thresholdTokens: Number(threshold) * 1_000,
-        rate: readSpeedRates(entry, standard, suffix),
-      };
-    })
-    .toSorted((a, b) => b.thresholdTokens - a.thresholdTokens);
+  return [...tiers.values()].toSorted((a, b) => b.thresholdTokens - a.thresholdTokens);
+}
+
+function readTieredBase(entry: LiteLlmEntry): TokenRates | null {
+  const first = tieredPricingEntries(entry).find((tier) => tier.range[0] === 0);
+  return first === undefined ? null : readTokenRates(first.rates, "");
 }
 
 // LiteLLM prefixes for the model makers' own APIs; their price beats a cloud's or reseller's for a bare name.
@@ -187,7 +226,7 @@ export function parseRateTable(document: unknown): RateTable {
     const entry = raw as LiteLlmEntry;
     const key = normalizeRateKey(name);
     if (key.length === 0) continue;
-    const standard = readTokenRates(entry, "");
+    const standard = readTokenRates(entry, "") ?? readTieredBase(entry);
     if (standard === null) {
       const target = entry["alias_of"];
       if (typeof target === "string") aliasTargets.set(key, normalizeRateKey(target));
@@ -406,7 +445,10 @@ function mergeContextTiers(
     const other = b[index]!;
     const rate = mergeSpeedRates(tier.rate, other.rate);
     if (tier.thresholdTokens !== other.thresholdTokens || rate === null) return null;
-    merged.push({ thresholdTokens: tier.thresholdTokens, rate });
+    merged.push({
+      thresholdTokens: tier.thresholdTokens,
+      rate,
+    });
   }
   return merged;
 }
