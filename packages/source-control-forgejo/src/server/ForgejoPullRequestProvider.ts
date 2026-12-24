@@ -667,7 +667,9 @@ export const make = Effect.gen(function* () {
             ...forgejoReviewThread(comment),
             comments: [byId.get(String(comment.id)) ?? forgejoComment(comment)],
           })),
-          commits: commits.items.map(forgejoCommit),
+          // Forgejo/Gitea returns pull request commits newest first, while the activity timeline
+          // and commit picker consume them in chronological order.
+          commits: commits.items.toReversed().map(forgejoCommit),
           reactions: forgejoReactions(reactions.items, viewer),
         };
       },

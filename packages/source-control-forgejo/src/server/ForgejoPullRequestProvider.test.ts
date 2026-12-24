@@ -61,6 +61,57 @@ it.effect("filters listed pull requests by the requested state", () =>
   }),
 );
 
+it.effect("returns Forgejo pull request commits in chronological order across pages", () =>
+  Effect.gen(function* () {
+    const commit = (sha: string, date: string) => ({
+      sha,
+      author: { login: "maria" },
+      commit: {
+        message: `Commit ${sha}`,
+        author: { name: "Maria" },
+        committer: { date },
+      },
+      parents: [],
+    });
+    const provider = yield* ForgejoPullRequestProvider.make.pipe(
+      Effect.provide(
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          api: (input) => {
+            const [path, query] = input.path.split("?");
+            const page = Number(new URLSearchParams(query).get("page"));
+            const reply = (value: unknown, stderr = "") =>
+              Effect.succeed({
+                ...TestSourceControlHost.processOutput(JSON.stringify(value)),
+                stderr,
+              });
+            if (path === "user") return reply({ login: "maria" });
+            if (path?.endsWith("/commits"))
+              return page === 1
+                ? reply([
+                    commit("newest", "2026-10-12T00:00:03Z"),
+                    commit("middle", "2026-10-12T00:00:02Z"),
+                  ])
+                : page === 2
+                  ? reply([commit("oldest", "2026-10-12T00:00:01Z")], "link: <last>; rel=last")
+                  : reply([]);
+            return reply([]);
+          },
+        }),
+      ),
+    );
+    const activity = yield* provider.getChangeRequestActivity({
+      cwd: "/forgejo",
+      repository: "maria/project",
+      host: "forge.example:3000",
+      number: 7,
+    });
+    assert.deepStrictEqual(
+      activity.commits.map((item) => item.oid),
+      ["oldest", "middle", "newest"],
+    );
+  }),
+);
+
 const fastForwardOnly = {
   cwd: "/forgejo",
   repository: "maria/project",
