@@ -175,3 +175,21 @@ export async function executeThreadUndo<Result>(
   }
   return result;
 }
+
+const pendingSnoozePresses = new Map<string, { readonly action: "snooze" | "unsnooze" }>();
+
+/**
+ * Claims a snooze or wake press until the returned release runs. Null for a repeat of the latest
+ * pending press; Snooze → Wake → Snooze must all send.
+ */
+export function claimSnoozePress(
+  threadKey: string,
+  action: "snooze" | "unsnooze",
+): (() => void) | null {
+  if (pendingSnoozePresses.get(threadKey)?.action === action) return null;
+  const press = { action };
+  pendingSnoozePresses.set(threadKey, press);
+  return () => {
+    if (pendingSnoozePresses.get(threadKey) === press) pendingSnoozePresses.delete(threadKey);
+  };
+}
