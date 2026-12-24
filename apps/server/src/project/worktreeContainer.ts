@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -95,5 +96,60 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
       if (worktree._tag === "Some" && isInside(root.value, worktree.value)) return true;
     }
     return false;
+  });
+});
+
+/**
+ * Points the worktrees of a moved project's threads at its repository's new folder. This writes what
+ * `git worktree repair` would, but even given one path that also takes over every other worktree
+ * the repository lists, including those another copy of it owns by now.
+ */
+export const makeRelinkMovedWorktrees = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const env = unsetInheritedRepositoryEnv(process.env, yield* HostProcess.Platform);
+  // Only a confirmed absence counts: a folder that cannot be read may still be there.
+  const isGone = (target: string) =>
+    fileSystem.stat(target).pipe(
+      Effect.as(false),
+      Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
+    );
+  const realPath = (target: string) =>
+    fileSystem.realPath(target).pipe(Effect.map(normalizeProjectPathForComparison));
+  const modifiedAt = (file: string) =>
+    fileSystem.stat(file).pipe(Effect.flatMap((info) => Effect.fromOption(info.mtime)));
+
+  const relink = Effect.fnUntraced(function* (worktreesDir: string, worktreePath: string) {
+    const gitFile = path.join(worktreePath, ".git");
+    const oldTarget = parseGitfileTarget(yield* fileSystem.readFileString(gitFile)) ?? "";
+    const target = path.join(worktreesDir, path.basename(oldTarget));
+    const listed = (yield* fileSystem.readFileString(path.join(target, "gitdir"))).trim();
+    // A relative link would need both ends rewritten, so it stays as it is.
+    if (!path.isAbsolute(oldTarget) || !path.isAbsolute(listed)) return;
+    if (!(yield* isGone(oldTarget))) return;
+    if ((yield* realPath(path.dirname(listed))) !== (yield* realPath(worktreePath))) return;
+    // Git writes the index after `.git`: an older one is another repository's leftover.
+    const indexedAt = yield* modifiedAt(path.join(target, "index"));
+    if (indexedAt < (yield* modifiedAt(gitFile))) return;
+    yield* fileSystem.writeFileString(gitFile, `gitdir: ${target.split(path.sep).join("/")}\n`);
+    // Keeps that comparison true for the next move.
+    yield* fileSystem.utimes(gitFile, indexedAt, indexedAt);
+  });
+
+  return Effect.fn("ProjectService.relinkMovedWorktrees")(function* (
+    previousRoot: string,
+    workspaceRoot: string,
+    threads: ReadonlyArray<{ readonly worktreePath: string | null }>,
+  ) {
+    // While the old folder exists, the new one is a copy or another clone.
+    if (!(yield* isGone(previousRoot))) return;
+    const args = ["-C", workspaceRoot, "rev-parse", "--git-common-dir"];
+    const result = yield* processRunner.run({ command: "git", args, env });
+    if (result.code !== 0) return;
+    const commonDir = path.resolve(workspaceRoot, result.stdout.replace(/\r?\n$/, ""));
+    for (const { worktreePath } of threads)
+      if (worktreePath !== null)
+        yield* relink(path.join(commonDir, "worktrees"), worktreePath).pipe(Effect.ignore);
   });
 });

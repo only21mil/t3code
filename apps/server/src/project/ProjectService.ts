@@ -44,7 +44,7 @@ import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverride
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
-import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { makeIsWorktreeContainer, makeRelinkMovedWorktrees } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
@@ -222,6 +222,7 @@ export const make = Effect.gen(function* () {
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
   );
+  const relinkWorktrees = yield* Effect.provide(makeRelinkMovedWorktrees, ProcessRunner.layer);
   const scope = yield* Effect.scope;
   const projectLocks = yield* KeyedLock.make<ProjectId>();
   const workspaceLocks = yield* KeyedLock.make<string>();
@@ -782,6 +783,17 @@ export const make = Effect.gen(function* () {
         }),
         saveProjectSettings(input.projectId, input),
       );
+      if (workspaceRoot !== previousRoot) {
+        // The folder change is saved: an unresponsive drive must not hold its answer back.
+        yield* threadProjections.readShellSnapshot({ projectId: input.projectId }).pipe(
+          Effect.flatten,
+          Effect.flatMap(({ threads, archivedThreads }) =>
+            relinkWorktrees(previousRoot, workspaceRoot, [...threads, ...archivedThreads]),
+          ),
+          Effect.timeout("10 seconds"),
+          Effect.ignoreCause({ log: true }),
+        );
+      }
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
       }

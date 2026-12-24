@@ -6,11 +6,12 @@ import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,6 +25,7 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -33,6 +35,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -1107,4 +1110,100 @@ it.effect(
       });
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("a moved project keeps its threads' worktrees and takes nobody else's", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const service = yield* ProjectService.make;
+    const fixture = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-project-" });
+    const at = (...names: ReadonlyArray<string>) => path.join(fixture, ...names);
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      processRunner
+        .run({
+          command: "git",
+          args: ["-C", at(cwd), "-c", "user.email=t@t", "-c", "user.name=t", ...args],
+        })
+        .pipe(Effect.map((result) => (result.code === 0 ? result.stdout.trim() : "failed")));
+    const makeRepository = Effect.fnUntraced(function* (name: string) {
+      yield* git(".", "init", "-q", "-b", "main", name);
+      yield* git(name, "commit", "-q", "--allow-empty", "-m", name);
+    });
+    const addProject = Effect.fnUntraced(function* (
+      name: string,
+      worktrees: ReadonlyArray<string>,
+    ) {
+      const projectId = ProjectId.make(`project:${name}`);
+      yield* service.create({
+        commandId: CommandId.make(`create:${name}`),
+        projectId,
+        title: name,
+        workspaceRoot: at(name),
+      });
+      yield* eventSink.write({
+        events: worktrees.map((worktree) =>
+          threadCreatedEvent(
+            `created:${worktree}`,
+            makeThread(
+              ThreadId.make(`thread:${worktree}`),
+              DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+              { projectId, worktreePath: at(worktree) },
+            ),
+          ),
+        ),
+      });
+    });
+    const changeFolder = (name: string, folder: string) =>
+      service.update({
+        commandId: CommandId.make(`move:${name}:${folder}`),
+        projectId: ProjectId.make(`project:${name}`),
+        workspaceRoot: at(folder),
+      });
+    const link = (worktree: string) => fileSystem.readFileString(at(worktree, ".git"));
+
+    yield* makeRepository("app");
+    for (const worktree of ["one", "two", "taken"])
+      yield* git("app", "worktree", "add", "-q", "-b", worktree, at(worktree));
+    yield* addProject("app", ["one", "two"]);
+    // A copy of the repository took over a worktree that no thread of this project uses.
+    yield* fileSystem.copy(at("app"), at("app-copy"));
+    const taken = `gitdir: ${at("app-copy", ".git", "worktrees", "taken")}\n`;
+    yield* fileSystem.writeFileString(at("taken", ".git"), taken);
+
+    const original = yield* link("one");
+    yield* changeFolder("app", "app-copy");
+    assert.equal(yield* link("one"), original, "the original folder still exists");
+    yield* changeFolder("app", "app");
+
+    // Twice, because the first move rewrites what the second one checks.
+    for (const [from, to] of [
+      ["app", "app-moved"],
+      ["app-moved", "app-again"],
+    ] as const) {
+      yield* fileSystem.rename(at(from), at(to));
+      assert.equal(yield* git("one", "branch", "--show-current"), "failed");
+      yield* changeFolder("app", to);
+      for (const worktree of ["one", "two"])
+        assert.equal(yield* git(worktree, "branch", "--show-current"), worktree);
+    }
+    assert.equal(yield* link("taken"), taken);
+
+    // Another repository still lists a worktree it once had at the same path.
+    yield* makeRepository("other");
+    yield* git("other", "worktree", "add", "-q", "-b", "reused", at("reused"));
+    yield* fileSystem.remove(at("reused"), { recursive: true });
+    yield* makeRepository("gone");
+    yield* git("gone", "worktree", "add", "-q", "-b", "reused", at("reused"));
+    yield* addProject("gone", ["reused"]);
+    yield* fileSystem.remove(at("gone"), { recursive: true });
+    const orphaned = yield* link("reused");
+    yield* changeFolder("gone", "other");
+    assert.equal(yield* link("reused"), orphaned, "a different repository was chosen");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(layerProjectServiceDependencies))),
+  ),
 );
