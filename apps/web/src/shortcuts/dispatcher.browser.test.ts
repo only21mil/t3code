@@ -187,4 +187,40 @@ describe("command dispatcher", () => {
     expect(newer).toHaveBeenCalledOnce();
     expect(older).toHaveBeenCalledOnce();
   });
+
+  it("hands the newest unhandled menu action to its first handler", () => {
+    dispatchMenuAction("old-action");
+    dispatchMenuAction("new-action");
+    const oldHandler = vi.fn();
+    const newHandler = vi.fn();
+    using stack = new DisposableStack();
+    stack.defer(registerMenuAction("old-action", oldHandler));
+    stack.defer(registerMenuAction("new-action", newHandler));
+
+    expect(oldHandler).not.toHaveBeenCalled();
+    expect(newHandler).toHaveBeenCalledOnce();
+  });
+
+  it("drops an unhandled menu action after the route changes", () => {
+    dispatchMenuAction("route-action");
+    window.location.hash = "#/threads/changed";
+    const handler = vi.fn();
+    using stack = new DisposableStack();
+    stack.defer(registerMenuAction("route-action", handler));
+
+    expect(handler).not.toHaveBeenCalled();
+    window.location.hash = "";
+  });
+
+  it("drops Settings when the welcome screen is active", () => {
+    window.location.hash = "#/welcome";
+    const handler = vi.fn();
+    using stack = new DisposableStack();
+    stack.defer(registerMenuAction("open-settings", handler));
+
+    dispatchMenuAction("open-settings");
+
+    expect(handler).not.toHaveBeenCalled();
+    window.location.hash = "";
+  });
 });

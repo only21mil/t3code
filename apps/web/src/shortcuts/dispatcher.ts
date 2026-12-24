@@ -180,15 +180,53 @@ export function runMainWindowCommand(command: KeybindingCommand, event: Keyboard
 
 type MenuActionHandler = () => void;
 const menuActionHandlers = new Map<string, MenuActionHandler[]>();
+const PENDING_MENU_ACTION_TIMEOUT_MS = 10_000;
 let menuActionInstalled = false;
+let menuActionRouteListenersInstalled = false;
+let pendingMenuAction:
+  | {
+      readonly action: string;
+      readonly hash: string;
+      readonly timeout: number;
+    }
+  | undefined;
+
+function clearPendingMenuAction() {
+  if (pendingMenuAction === undefined) return;
+  window.clearTimeout(pendingMenuAction.timeout);
+  pendingMenuAction = undefined;
+}
+
+function isWelcomeLocation() {
+  return /^#\/welcome(?:[/?]|$)/.test(window.location.hash);
+}
+
+function queuePendingMenuAction(action: string) {
+  clearPendingMenuAction();
+  const hash = window.location.hash;
+  const timeout = window.setTimeout(clearPendingMenuAction, PENDING_MENU_ACTION_TIMEOUT_MS);
+  pendingMenuAction = { action, hash, timeout };
+}
 
 export function dispatchMenuAction(action: string): void {
+  if (action === "open-settings" && typeof window !== "undefined" && isWelcomeLocation()) return;
   const handlers = menuActionHandlers.get(action);
-  handlers?.at(-1)?.();
+  const handler = handlers?.at(-1);
+  if (handler !== undefined) {
+    handler();
+    return;
+  }
+  if (typeof window !== "undefined" && !isWelcomeLocation()) queuePendingMenuAction(action);
 }
 
 function ensureMenuActionListener() {
-  if (menuActionInstalled || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  if (!menuActionRouteListenersInstalled) {
+    menuActionRouteListenersInstalled = true;
+    window.addEventListener("hashchange", clearPendingMenuAction);
+    window.addEventListener("popstate", clearPendingMenuAction);
+  }
+  if (menuActionInstalled) return;
   const bridge = window.desktopBridge;
   if (typeof bridge?.onMenuAction !== "function") return;
   menuActionInstalled = true;
@@ -201,8 +239,15 @@ export function registerMenuAction(action: string, handler: MenuActionHandler): 
   const handlers = menuActionHandlers.get(action) ?? [];
   handlers.push(handler);
   menuActionHandlers.set(action, handlers);
+  if (handlers.length === 1 && pendingMenuAction?.action === action) {
+    const pending = pendingMenuAction;
+    clearPendingMenuAction();
+    if (pending.hash === window.location.hash && !isWelcomeLocation()) handler();
+  }
   return () => {
     const index = handlers.lastIndexOf(handler);
     if (index !== -1) handlers.splice(index, 1);
   };
 }
+
+ensureMenuActionListener();
