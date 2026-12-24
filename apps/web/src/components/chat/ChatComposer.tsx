@@ -137,6 +137,7 @@ import {
   extendReplacementRangeForTrailingSpace,
   replaceTextRange,
 } from "../../composer-logic";
+import { shownComposerAtom } from "../../composerHandleContext";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
@@ -4364,6 +4365,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useEffect(() => {
     return setContextInsertionHandler(composerDraftTarget, insertContextReferencesAtCaretStable);
   }, [composerDraftTarget, insertContextReferencesAtCaretStable, setContextInsertionHandler]);
+  const shownAtom = shownComposerAtom(scopedThreadKey(routeThreadRef));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the mounted composer to views outside its chat, such as the file dialog
+  useEffect(() => {
+    const shown = { composerRef, draftTarget: composerDraftTarget };
+    appAtomRegistry.set(shownAtom, shown);
+    return () => {
+      if (appAtomRegistry.get(shownAtom) === shown) appAtomRegistry.set(shownAtom, null);
+    };
+  }, [composerDraftTarget, composerRef, shownAtom]);
 
   // Capture drops before the editor; mention handlers own native propagation and moves.
   const composerMentionDragHandlers = makeComposerMentionDragHandlers({
