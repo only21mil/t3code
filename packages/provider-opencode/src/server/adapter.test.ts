@@ -2043,7 +2043,10 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           ev.created(child),
           ev.task("prt_task", "running", child, { bg: true }),
           ...(starts ? [ev.user("msg_child_prompt", child, 2)] : []),
-          ev.task("prt_task", "completed", child, { bg: true, out: "Started" }),
+          ev.task("prt_task", "completed", child, {
+            bg: true,
+            out: `<task id="${child}" state="running">\n<summary>Background task started</summary>\n<task_result>\nBackground task started. You will be notified automatically when it finishes; do not poll for progress.\n</task_result>\n</task>`,
+          }),
           ...(starts ? [ev.status("busy", child)] : []),
           ev.status("idle"),
         );
@@ -2055,12 +2058,26 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
             requestRuntimeRestart: true,
           });
           assert.include(aborted, child);
-        } else yield* push(ev.status("idle", child), ev.idle(child));
+        } else if (starts) {
+          yield* push(
+            ev.asst("msg_child_answer", child, "msg_child_prompt", undefined, 3),
+            ev.text("prt_child_answer", "msg_child_answer", "CHILD ANSWER", child, {
+              time: { start: 3, end: 4 },
+            }),
+            ev.asst("msg_child_answer", child, "msg_child_prompt", 4, 3),
+            ev.status("idle", child),
+            ev.idle(child),
+          );
+        }
         yield* harness.awaitEventOf(
           "turn_item.updated",
           (e) => e.turnItem.type === "subagent" && e.turnItem.status !== "running",
         );
         assert.isFalse(yield* session.hasPendingBackgroundWork!);
+        assert.equal(
+          harness.eventsOf("subagent.updated").at(-1)?.subagent.result,
+          starts ? "CHILD ANSWER" : null,
+        );
         assert.deepEqual(
           harness
             .events()

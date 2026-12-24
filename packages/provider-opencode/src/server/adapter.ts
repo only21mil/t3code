@@ -1032,6 +1032,23 @@ function toolOutput(part: ToolPart): string | undefined {
   return undefined;
 }
 
+const subagentOutput = (text: string): string | undefined => {
+  const trimmed = text.trim();
+  if (/^<task\b[^>]*>\s*<summary>Background task started<\/summary>/.test(trimmed))
+    return undefined;
+  const resultStart = trimmed.indexOf("<task_result>");
+  const resultEnd = trimmed.lastIndexOf("</task_result>");
+  if (
+    resultStart !== -1 &&
+    resultEnd > resultStart &&
+    (trimmed.startsWith("task_id:") ||
+      (trimmed.startsWith("<task ") && trimmed.endsWith("</task>")))
+  ) {
+    return trimmed.slice(resultStart + "<task_result>".length, resultEnd).trim();
+  }
+  return text;
+};
+
 function toolStartedAt(part: ToolPart, now: DateTime.Utc): DateTime.Utc {
   return dateTimeFromEpoch(
     part.state.status === "pending" ? undefined : part.state.time.start,
@@ -1471,7 +1488,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // A background task returns before its new child session reports busy.
         const unstartedSessionIds = new Set<string>();
         // A child can error before any turn of it is projected; its next idle settles the launch.
-        const sessionErrorOutcomes = new Map<string, TerminalTurnStatus>();
+        const sessionErrorOutcomes = new Map<
+          string,
+          { readonly status: TerminalTurnStatus; readonly message: string }
+        >();
         // Remember settled requests across routing retries to prevent resurrection; only recent IDs matter.
         const settledNativeRequestIds = new Set<string>();
         const pendingChildRequestRoutes = new Set<string>();
@@ -1744,6 +1764,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         ) {
           if (part.type === "text" && (part.ignored === true || part.synthetic === true)) return;
           if (part.text.length === 0) return;
+          if (part.type === "text" && state.parentSubagent !== null) {
+            state.parentSubagent.result = part.text;
+          }
           // Completion replays parts that may predate the retry.
           if (!forceCompleted && turn.retry !== null) yield* settleRetry(state, turn);
           const emittedAt = yield* DateTime.now;
@@ -2085,7 +2108,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             });
           }
           const output = toolOutput(part);
-          if (part.state.status === "completed" && output !== undefined) context.result = output;
+          if (output !== undefined) {
+            const normalizedOutput = subagentOutput(output);
+            if (normalizedOutput !== undefined) context.result = normalizedOutput;
+          }
           const launchStatus = toolStatus(part);
           context.launch =
             childOutcome === undefined &&
@@ -2196,12 +2222,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           sessionErrorOutcomes.delete(childSessionId);
           const childOutcome =
             outcome ??
-            errorOutcome ??
+            errorOutcome?.status ??
             (lastTurn === "interrupted" || lastTurn === "failed" || lastTurn === "cancelled"
               ? lastTurn
               : "completed");
           for (const context of subagentsByNativeItemId.values()) {
             if (context.childSessionId === childSessionId && context.launch !== null) {
+              if (errorOutcome?.status === "failed") context.result = errorOutcome.message;
               yield* emitSubagent(
                 context.parentState,
                 context.parentTurn,
@@ -3723,12 +3750,6 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 });
                 return;
               }
-              if (event.properties.sessionID !== undefined) {
-                sessionErrorOutcomes.set(
-                  event.properties.sessionID,
-                  isMessageAbortedError(event) ? "interrupted" : "failed",
-                );
-              }
               const states =
                 event.properties.sessionID === undefined
                   ? Array.from(threads.values()).filter((state) => state.activeTurn !== null)
@@ -3737,6 +3758,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     );
               const error = event.properties.error;
               const message = openCodeErrorMessage(event);
+              if (event.properties.sessionID !== undefined) {
+                sessionErrorOutcomes.set(event.properties.sessionID, {
+                  status: isMessageAbortedError(event) ? "interrupted" : "failed",
+                  message,
+                });
+              }
               const usageLimit =
                 error?.name === "APIError"
                   ? error.data.statusCode === 429 ||
