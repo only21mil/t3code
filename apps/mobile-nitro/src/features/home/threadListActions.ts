@@ -431,15 +431,13 @@ export async function chooseCustomSnooze(): Promise<string | undefined> {
   return snoozedUntil;
 }
 
-const snoozesInFlight = new Set<string>();
-
 export async function snoozeThread(input: Thread, snoozedUntil: string) {
   const thread = liveThread(input);
   const title = m(msg("Could not snooze thread"));
   if (!checkPermission(thread, title, true)) return false;
   const key = threadKey(thread);
-  if (snoozesInFlight.has(key)) return false;
-  snoozesInFlight.add(key);
+  const release = ThreadUndo.claimSnoozePress(key, "snooze");
+  if (release === null) return false;
   try {
     if (!configLoaded(thread)) {
       alert(
@@ -486,7 +484,7 @@ export async function snoozeThread(input: Thread, snoozedUntil: string) {
     offerUndo(thread, "Snoozed", claim, plan, sequence);
     return true;
   } finally {
-    snoozesInFlight.delete(key);
+    release();
   }
 }
 
@@ -495,8 +493,8 @@ export async function unsnoozeThread(input: Thread) {
   const title = m(msg("Could not wake thread"));
   if (!checkPermission(thread, title, true)) return false;
   const key = threadKey(thread);
-  if (snoozesInFlight.has(key)) return false;
-  snoozesInFlight.add(key);
+  const release = ThreadUndo.claimSnoozePress(key, "unsnooze");
+  if (release === null) return false;
   try {
     if (!configLoaded(thread)) {
       alert(
@@ -523,7 +521,7 @@ export async function unsnoozeThread(input: Thread) {
     }
     return true;
   } finally {
-    snoozesInFlight.delete(key);
+    release();
   }
 }
 
@@ -1053,10 +1051,8 @@ export async function snoozeThreads(
   if (threads.length === 0) return 0;
   const nowIso = new Date().toISOString();
   const failures: string[] = [];
-  const eligible: Thread[] = [];
+  const eligible: { readonly thread: Thread; readonly release: () => void }[] = [];
   for (const thread of threads) {
-    const key = threadKey(thread);
-    if (snoozesInFlight.has(key)) continue;
     if (!hasPermission(thread, true)) {
       failures.push(m(msg("This connection cannot change threads.")));
       continue;
@@ -1083,8 +1079,8 @@ export async function snoozeThreads(
       );
       continue;
     }
-    snoozesInFlight.add(key);
-    eligible.push(thread);
+    const release = ThreadUndo.claimSnoozePress(threadKey(thread), "snooze");
+    if (release !== null) eligible.push({ thread, release });
   }
   if (eligible.length > 0) impactHaptic();
   const sequence = ThreadUndo.nextSequence();
@@ -1094,7 +1090,7 @@ export async function snoozeThreads(
     readonly plan: ThreadUndo.ThreadUndoPlan;
   }[] = [];
   await Promise.all(
-    eligible.map(async (thread) => {
+    eligible.map(async ({ thread, release }) => {
       const key = threadKey(thread);
       const plan = ThreadUndo.planThreadUndo("snooze", thread);
       ThreadUndo.invalidate("pin", key);
@@ -1114,7 +1110,7 @@ export async function snoozeThreads(
         }
         succeeded.push({ thread, claim, plan });
       } finally {
-        snoozesInFlight.delete(key);
+        release();
       }
     }),
   );
@@ -1143,10 +1139,8 @@ export async function unsnoozeThreads(inputThreads: ReadonlyArray<Thread>): Prom
   const threads = deduplicateLiveThreads(inputThreads);
   if (threads.length === 0) return 0;
   const failures: string[] = [];
-  const eligible: Thread[] = [];
+  const eligible: { readonly thread: Thread; readonly release: () => void }[] = [];
   for (const thread of threads) {
-    const key = threadKey(thread);
-    if (snoozesInFlight.has(key)) continue;
     if (!hasPermission(thread, true)) {
       failures.push(m(msg("This connection cannot change threads.")));
       continue;
@@ -1161,13 +1155,13 @@ export async function unsnoozeThreads(inputThreads: ReadonlyArray<Thread>): Prom
       );
       continue;
     }
-    snoozesInFlight.add(key);
-    eligible.push(thread);
+    const release = ThreadUndo.claimSnoozePress(threadKey(thread), "unsnooze");
+    if (release !== null) eligible.push({ thread, release });
   }
   if (eligible.length > 0) impactHaptic();
   let succeededCount = 0;
   await Promise.all(
-    eligible.map(async (thread) => {
+    eligible.map(async ({ thread, release }) => {
       const key = threadKey(thread);
       ThreadUndo.invalidate("snooze", key);
       try {
@@ -1183,7 +1177,7 @@ export async function unsnoozeThreads(inputThreads: ReadonlyArray<Thread>): Prom
         }
         succeededCount += 1;
       } finally {
-        snoozesInFlight.delete(key);
+        release();
       }
     }),
   );

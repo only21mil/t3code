@@ -47,6 +47,24 @@ export function invalidate(kind: string, threadKey: string) {
   notify();
 }
 
+const pendingSnoozePresses = new Map<string, { readonly action: "snooze" | "unsnooze" }>();
+
+/**
+ * Claims a snooze or wake press until the returned release runs. Null for a repeat of the latest
+ * pending press; Snooze → Wake → Snooze must all send.
+ */
+export function claimSnoozePress(
+  threadKey: string,
+  action: "snooze" | "unsnooze",
+): (() => void) | null {
+  if (pendingSnoozePresses.get(threadKey)?.action === action) return null;
+  const press = { action };
+  pendingSnoozePresses.set(threadKey, press);
+  return () => {
+    if (pendingSnoozePresses.get(threadKey) === press) pendingSnoozePresses.delete(threadKey);
+  };
+}
+
 export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
