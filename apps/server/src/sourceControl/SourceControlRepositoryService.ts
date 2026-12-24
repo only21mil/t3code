@@ -79,7 +79,11 @@ export interface SourceControlCloneOptions {
   readonly onProgress?: (line: GitCloneProgressLine) => Effect.Effect<void>;
   /** Overrides the default clone budget; `null` disables the deadline. */
   readonly timeoutMs?: number | null;
+  /** Runs once the destination was found empty, so whatever a failed clone leaves there is its own. */
+  readonly onDestinationEmpty?: Effect.Effect<void>;
 }
+
+export const DESTINATION_NOT_EMPTY = "Destination path already exists and is not empty.";
 
 // Older/mobile synchronous RPCs need deadlines; tracked clones use progress and Cancel instead.
 const CLONE_TIMEOUT_MS = 120_000;
@@ -338,7 +342,7 @@ export const make = Effect.gen(function* () {
           return yield* new SourceControlRepositoryError({
             operation: "cloneRepository",
             provider: SourceControlProviderKind.make("unknown"),
-            detail: "Destination path already exists and is not empty.",
+            detail: DESTINATION_NOT_EMPTY,
           });
         }
       } else {
@@ -508,6 +512,7 @@ export const make = Effect.gen(function* () {
     options?: SourceControlCloneOptions,
   ) {
     const prepared = yield* prepareClone(input);
+    yield* options?.onDestinationEmpty ?? Effect.void;
     const fallback = fallbackClone(input, prepared);
     const primary = runClone(input, prepared.destinationPath, prepared.cloneUrl, options).pipe(
       Effect.as(prepared.remoteUrl),
