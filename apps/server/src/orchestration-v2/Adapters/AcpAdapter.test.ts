@@ -2286,9 +2286,8 @@ describe("AcpAdapter", () => {
               "b.txt",
               "agent-bg",
             );
-            yield* agentChunk("\n\n    ", "agent-bg");
-            yield* agentChunk("const x = ", "agent-bg");
-            yield* agentChunk("1;", "agent-bg");
+            yield* agentChunk("\n", "agent-bg");
+            yield* agentChunk(" `b.", "agent-bg");
             yield* copilotTool(
               "grep-bg",
               "Searching b.txt",
@@ -2297,7 +2296,7 @@ describe("AcpAdapter", () => {
               "b.txt",
               "agent-bg",
             );
-            yield* agentChunk("\n\n    ", "agent-bg");
+            yield* agentChunk("txt`", "agent-bg");
             yield* raw("subagent.completed", { toolCallId: "task-bg" }, "agent-bg");
             return END_TURN;
           }),
@@ -2332,7 +2331,7 @@ describe("AcpAdapter", () => {
         {
           "task-a": ["completed", "`a.txt` says hello."],
           "task-b": ["completed", "`b.txt` has three lines."],
-          "task-bg": ["completed", "a.txt\n\n    const x = 1;"],
+          "task-bg": ["completed", "a.txt `b.txt`"],
         },
       );
       const background = tasks.get("task-bg");
@@ -2345,9 +2344,9 @@ describe("AcpAdapter", () => {
       );
       assert.deepEqual(
         [...backgroundRows].toSorted(([left], [right]) => left - right).map(([, row]) => row),
-        ["a.txt", "dynamic_tool", "\n\n    const x = 1;", "dynamic_tool"],
+        ["a.txt", "dynamic_tool", " `b.txt`", "dynamic_tool"],
       );
-      assert.equal(background?.result, "a.txt\n\n    const x = 1;");
+      assert.equal(background?.result, "a.txt\n `b.txt`");
       for (const [task, title] of [
         ["task-a", "Read a.txt"],
         ["task-bg", "Read b.txt"],
