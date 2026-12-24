@@ -1,5 +1,4 @@
 import { useGT } from "gt-react";
-import { useRef } from "react";
 
 import { Textarea } from "../ui/textarea";
 import { SettingsRow, SettingResetButton } from "./settingsLayout";
@@ -10,6 +9,7 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
+import { useSettingsTextField } from "./useSettingsTextField";
 
 export function ThreadTitleInstructionsSettings() {
   const gt = useGT();
@@ -17,9 +17,14 @@ export function ThreadTitleInstructionsSettings() {
   const settings = useScopedSettings();
   const { targets } = useSettingsScope();
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
-  const edited = useRef(false);
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["threadTitleInstructions"]);
+  const field = useSettingsTextField(
+    settings.threadTitleInstructions,
+    mixed,
+    scopeKey,
+    (value, onFailed) => updateSettings({ threadTitleInstructions: value }, { onFailed }),
+  );
 
   return (
     <SettingsRow
@@ -38,24 +43,15 @@ export function ThreadTitleInstructionsSettings() {
     >
       <div className="mt-3 max-w-2xl pb-3.5">
         <Textarea
-          key={`${scopeKey}:${mixed}:${settings.threadTitleInstructions}`}
           aria-label={gt`Thread title instructions`}
-          onChange={() => {
-            edited.current = true;
-          }}
-          rows={4}
           defaultValue={mixed ? "" : settings.threadTitleInstructions}
+          {...field}
+          rows={4}
           placeholder={
             mixed
               ? gt`Mixed. Enter instructions to apply to all selected targets.`
               : gt`Keep titles to a few words. Lead with the main subject.`
           }
-          onBlur={(event) => {
-            const value = event.target.value.trim();
-            if (edited.current && (mixed || value !== settings.threadTitleInstructions))
-              updateSettings({ threadTitleInstructions: value });
-            edited.current = false;
-          }}
         />
       </div>
     </SettingsRow>

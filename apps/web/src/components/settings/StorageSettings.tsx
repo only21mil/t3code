@@ -52,6 +52,7 @@ import {
 } from "./useScopedSettings";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
+import { useSettingsTextField } from "./useSettingsTextField";
 
 export function WorktreesDirectoryRow() {
   const setting = useSearchableSetting();
@@ -60,8 +61,14 @@ export function WorktreesDirectoryRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
-  const edited = useRef(false);
-  const draft = useRef("");
+  const scopeKey = targets.map((target) => target.environmentId).join(",");
+  const field = useSettingsTextField(
+    settings.worktreesDirectory,
+    mixed,
+    scopeKey,
+    (value, onFailed) => updateSettings({ worktreesDirectory: value }, { onFailed }),
+    resolvePastedPath,
+  );
   if (
     connectedEnvironments.some(
       (environment) =>
@@ -69,7 +76,6 @@ export function WorktreesDirectoryRow() {
     )
   )
     return null;
-  const scopeKey = targets.map((target) => target.environmentId).join(",");
 
   return (
     <SettingsRow
@@ -87,27 +93,13 @@ export function WorktreesDirectoryRow() {
       }
       control={
         <Input
-          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}`}
           aria-label={gt`Worktree location`}
+          defaultValue={mixed ? "" : settings.worktreesDirectory}
+          {...field}
           autoCapitalize="none"
           spellCheck={false}
           placeholder={mixed ? gt`Mixed` : gt`Default`}
           dir="ltr"
-          defaultValue={mixed ? "" : settings.worktreesDirectory}
-          onFocus={(event) => {
-            draft.current = event.target.value;
-          }}
-          onChange={(event) => {
-            edited.current = true;
-            draft.current = resolvePastedPath(draft.current, event.target.value);
-            event.target.value = draft.current;
-          }}
-          onBlur={(event) => {
-            const value = event.target.value.trim();
-            if (edited.current && (mixed || value !== settings.worktreesDirectory))
-              updateSettings({ worktreesDirectory: value });
-            edited.current = false;
-          }}
         />
       }
     />

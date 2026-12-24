@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderCheckoutInvestigationCapable } from "@t3tools/contracts/server";
 import {
@@ -45,6 +45,7 @@ import {
 } from "./settingsLayout";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { useSearchableSetting } from "./settingsSearch";
+import { useSettingsTextField } from "./useSettingsTextField";
 
 const MODE_OPTIONS: Record<SourceControlWritingStyleMode, { label: string; description: string }> =
   {
@@ -102,12 +103,23 @@ export function SourceControlWritingSettingsSection() {
   const mixedWriterModel = useScopedSettingsMixed(["sourceControlWriterModelSelection"]);
   const mixedReviewGuideModel = useScopedSettingsMixed(["reviewGuideModelSelection"]);
   const mixedReviewGuideInstructions = useScopedSettingsMixed(["reviewGuideInstructions"]);
-  const reviewGuideInstructionsEdited = useRef(false);
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
-  const customInstructionsRef = useRef<HTMLTextAreaElement>(null);
   const [editingAllInstructions, setEditingAllInstructions] = useState(false);
   const [allInstructions, setAllInstructions] = useState<string | null>(null);
   const style = settings.sourceControlWritingStyle;
+  const customInstructionsField = useSettingsTextField(
+    style.customInstructions,
+    instructionsMixed,
+    scopeKey,
+    (value, onFailed) =>
+      updateSettings({ sourceControlWritingStyle: { customInstructions: value } }, { onFailed }),
+  );
+  const reviewGuideInstructionsField = useSettingsTextField(
+    settings.reviewGuideInstructions,
+    mixedReviewGuideInstructions,
+    scopeKey,
+    (value, onFailed) => updateSettings({ reviewGuideInstructions: value }, { onFailed }),
+  );
   const defaults = DEFAULT_UNIFIED_SETTINGS.sourceControlWritingStyle;
   const isSourceControlWritingStyleDirty =
     writingStyleMixed ||
@@ -241,7 +253,11 @@ export function SourceControlWritingSettingsSection() {
           <Select
             value={modeMixed ? null : style.mode}
             onValueChange={(value) => {
-              const customInstructions = customInstructionsRef.current?.value.trim();
+              const customInstructions = document
+                .querySelector<HTMLTextAreaElement>(
+                  '[aria-label="Custom commit and pull request instructions"]',
+                )
+                ?.value.trim();
               updateSettings({
                 sourceControlWritingStyle: {
                   mode: value as SourceControlWritingStyleMode,
@@ -316,15 +332,8 @@ export function SourceControlWritingSettingsSection() {
         ) : style.mode === "custom" ? (
           <div className="mt-3 max-w-2xl pb-3.5">
             <Textarea
-              key={style.customInstructions}
-              ref={customInstructionsRef}
               defaultValue={style.customInstructions}
-              onBlur={(event) => {
-                const customInstructions = event.target.value.trim();
-                if (customInstructions !== style.customInstructions) {
-                  updateSettings({ sourceControlWritingStyle: { customInstructions } });
-                }
-              }}
+              {...customInstructionsField}
               rows={4}
               placeholder={gt`Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.`}
               aria-label={gt`Custom commit and pull request instructions`}
@@ -481,27 +490,15 @@ export function SourceControlWritingSettingsSection() {
           >
             <div className="mt-3 max-w-2xl pb-3.5">
               <Textarea
-                key={`${scopeKey}:${mixedReviewGuideInstructions}:${settings.reviewGuideInstructions}`}
                 aria-label={gt`Review guide instructions`}
-                onChange={() => {
-                  reviewGuideInstructionsEdited.current = true;
-                }}
-                rows={4}
                 defaultValue={mixedReviewGuideInstructions ? "" : settings.reviewGuideInstructions}
+                {...reviewGuideInstructionsField}
+                rows={4}
                 placeholder={
                   mixedReviewGuideInstructions
                     ? gt`Mixed. Enter instructions to apply to all selected targets.`
                     : gt`Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences.`
                 }
-                onBlur={(event) => {
-                  const value = event.target.value.trim();
-                  if (
-                    reviewGuideInstructionsEdited.current &&
-                    (mixedReviewGuideInstructions || value !== settings.reviewGuideInstructions)
-                  )
-                    updateSettings({ reviewGuideInstructions: value });
-                  reviewGuideInstructionsEdited.current = false;
-                }}
               />
             </div>
           </SettingsRow>
