@@ -257,7 +257,7 @@ function PendingSecretRequestForm(props: {
       label={multiple ? input.label : undefined}
       prefix={prefix}
       value={secretRequestValue(values, input.key)}
-      disabled={submitting}
+      saving={submitting}
       invalid={error !== null}
       describedBy={describedBy}
       onChange={(value) => setValues((current) => ({ ...current, [input.key]: value }))}
@@ -372,7 +372,7 @@ function PendingSecretRequestForm(props: {
                     spellCheck={false}
                     placeholder={source.referencePlaceholder}
                     value={reference}
-                    disabled={submitting}
+                    readOnly={submitting}
                     aria-invalid={error !== null || undefined}
                     aria-describedby={describedBy}
                     onChange={(event) => {
@@ -386,13 +386,19 @@ function PendingSecretRequestForm(props: {
           )}
           {/* One group, so a narrow pane wraps both buttons together. */}
           <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-            <Button type="submit" disabled={submitting || !canSave}>
+            {/* Really disabling the control in use would drop focus into the composer, where a
+                secret typed again after a failed save is sent to the agent. */}
+            <Button
+              type="submit"
+              disabled={!submitting && !canSave}
+              aria-disabled={submitting || undefined}
+            >
               <T>Save securely</T>
             </Button>
             <Button
               type="button"
               variant="ghost-muted"
-              disabled={submitting}
+              aria-disabled={submitting || undefined}
               onClick={() => void send({ type: "decline" })}
             >
               <T>Decline</T>
@@ -426,7 +432,7 @@ function SecretRequestField(props: {
   readonly label: string | undefined;
   readonly prefix: string | null;
   readonly value: string;
-  readonly disabled: boolean;
+  readonly saving: boolean;
   readonly invalid: boolean;
   readonly describedBy: string;
   readonly onChange: (value: string) => void;
@@ -437,6 +443,7 @@ function SecretRequestField(props: {
   const inputRef = useRef<HTMLInputElement>(null);
   const masked = input.secret && !revealed;
   const toggleRevealed = () => {
+    if (props.saving) return;
     const field = inputRef.current;
     const start = field?.selectionStart ?? null;
     const end = field?.selectionEnd ?? null;
@@ -465,7 +472,7 @@ function SecretRequestField(props: {
         className="[&_input::-ms-reveal]:hidden"
         placeholder={input.placeholder}
         value={props.value}
-        disabled={props.disabled}
+        readOnly={props.saving}
         aria-invalid={props.invalid || undefined}
         aria-describedby={props.describedBy}
         onChange={(event) => props.onChange(event.currentTarget.value)}
@@ -478,7 +485,7 @@ function SecretRequestField(props: {
             variant="ghost"
             aria-label={gt`Show ${{ label: input.label }}`}
             aria-pressed={revealed}
-            disabled={props.disabled}
+            aria-disabled={props.saving || undefined}
             // Keep focus, and the caret, in the input.
             onMouseDown={(event) => event.preventDefault()}
             onClick={toggleRevealed}
