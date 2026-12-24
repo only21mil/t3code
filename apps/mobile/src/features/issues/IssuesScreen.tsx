@@ -5,6 +5,7 @@ import {
   groupIssues,
   holdIssuePages,
   issueFilterScopes,
+  issueListIncomplete,
   issueOrder,
   issueProjectChoiceKey,
   issueProjectChoices,
@@ -606,7 +607,10 @@ export function IssuesScreen(
             <View className="items-center py-12">
               <AppActivityIndicator colorClassName="accent-icon" />
             </View>
-          ) : (
+          ) : // The notices above already say which projects could not be read.
+          list.error === null &&
+            scopedConnected.length > 0 &&
+            issueListIncomplete(groups) ? null : (
             <View className="px-8 py-12">
               <EmptyState
                 title={

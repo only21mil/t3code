@@ -3,6 +3,7 @@ import {
   sortByUpdatedAtDesc,
   type PullRequestListControls,
 } from "@t3tools/client-runtime/pull-request-list";
+import { pullRequestErrorIsAskedAgain } from "@t3tools/client-runtime/pull-request-list-merge";
 import {
   boundPullRequestFilters,
   combinePullRequestFilters,
@@ -168,7 +169,10 @@ export function mergeEnvironmentPullRequestPages(
       viewers[`${environmentId} ${host}`] = viewer;
     for (const provider of pages.head.providers)
       if (!provider.searchesOnHost) localSearchHosts.add(`${environmentId} ${provider.host}`);
-    errors.push(...pages.head.errors.map((error) => ({ ...error, environmentId })));
+    for (const error of pages.head.errors) {
+      if (pages.continued && pullRequestErrorIsAskedAgain(error, pages.head.nextCursors)) continue;
+      errors.push({ ...error, environmentId });
+    }
   }
   return {
     entries,

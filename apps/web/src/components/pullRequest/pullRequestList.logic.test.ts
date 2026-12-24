@@ -4,6 +4,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   comparePullRequestsByRecency,
   mergePullRequestLists,
+  pullRequestErrorIsAskedAgain,
   type EnvironmentPullRequestEntry,
 } from "@t3tools/client-runtime/pull-request-list-merge";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
@@ -440,6 +441,30 @@ describe("merging the environments' own listings", () => {
       [ENV_1]: { "github.com acme/first": "cursor-1", "github.com acme/second": "cursor-2" },
     });
     expect(merged?.truncatedEnvironments).toEqual([ENV_1]);
+  });
+
+  it("holds an error only for a repository the next page does not ask for again", () => {
+    const projectId = "project-1" as ProjectId;
+    const failed = (cursorKey?: string) => ({
+      projectId,
+      projectTitle: "Workspace",
+      message: `${cursorKey ?? "An older server's repository"} could not be read.`,
+      ...(cursorKey === undefined ? {} : { cursorKey }),
+    });
+    const merged = mergePullRequestLists([
+      [
+        ENV_1,
+        answer({
+          errors: [failed("github.com acme/docs"), failed("github.com acme/web"), failed()],
+          nextCursors: { "github.com acme/web": "cursor-1" },
+        }),
+      ],
+    ])!;
+    expect(
+      merged.errors
+        .filter((error) => !pullRequestErrorIsAskedAgain(error, merged.nextCursors[ENV_1]))
+        .map((error) => error.cursorKey),
+    ).toEqual(["github.com acme/docs", undefined]);
   });
 });
 

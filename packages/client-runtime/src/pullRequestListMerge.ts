@@ -51,6 +51,12 @@ export function sortPullRequestsByRecency<Entry extends PullRequestListEntry>(
     .map(({ entry }) => entry);
 }
 
+/** Whether a continuation from `cursors` asks the failed repository again, so its answer decides. */
+export const pullRequestErrorIsAskedAgain = (
+  { cursorKey }: Pick<PullRequestListProjectError, "cursorKey">,
+  cursors: PullRequestListCursors | undefined,
+): boolean => cursorKey !== undefined && cursors?.[cursorKey] !== undefined;
+
 export interface MergedPullRequestList {
   /** Each environment's viewer per host, keyed `${environmentId} ${host}`. */
   readonly viewers: Readonly<Record<string, string>>;

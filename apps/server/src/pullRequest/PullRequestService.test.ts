@@ -768,6 +768,10 @@ it.effect(
         assert.deepStrictEqual(result.nextCursors, {
           "github.com acme/docs": "2026-07-02T00:00:00Z|1|3",
         });
+        assert.deepStrictEqual(
+          result.errors.map((error) => error.cursorKey),
+          ["github.com acme/docs"],
+        );
       }
       assert.strictEqual(docsReads, 4);
       assert.isFalse(first.truncated);
@@ -2070,6 +2074,7 @@ it.effect("asks on its own for a repository a search could not vouch for", () =>
         projectTitle: "docs",
         message: "acme/docs could not be read due to a rate limit. Try again later.",
         reason: "rate-limited",
+        cursorKey: "github.com acme/docs",
       },
     ]);
     assert.deepStrictEqual(

@@ -14,6 +14,7 @@ import {
   holdIssuePages,
   issueCursorsForHost,
   issueFilterScopes,
+  issueListIncomplete,
   rereadIssuePage,
 } from "./issueList.ts";
 
@@ -271,6 +272,24 @@ describe("groupIssues", () => {
     );
     const [group] = groupIssues(held, "", []);
     expect(group!.rows.map((row) => row.displayKey)).toEqual(["#1", "#2"]);
+  });
+
+  it("is incomplete when a tracker or repository failed, not when a host is unsupported", () => {
+    const incomplete = (page: Partial<IssueListResult>) =>
+      issueListIncomplete(
+        groupIssues(
+          holdIssuePages([[environmentId, answer({ trackers: [github], ...page })]], new Map()),
+          "",
+          [],
+        ),
+      );
+    const other = { ...github, host: "gitlab.com", configured: false };
+    expect(incomplete({})).toBe(false);
+    expect(incomplete({ trackers: [github, { ...other, capabilities: null }] })).toBe(false);
+    expect(incomplete({ trackers: [github, other] })).toBe(true);
+    expect(
+      incomplete({ errors: [{ projectId: api, projectTitle: "api", message: "Refused." }] }),
+    ).toBe(true);
   });
 
   it("takes from a saved list only what no other environment has answered", () => {

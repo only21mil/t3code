@@ -145,6 +145,18 @@ describe("all-environment PR list", () => {
       cursors: first.nextCursors,
     });
     expect(nextPullRequestListInput(continued, { state: "open" })).toBeNull();
+    const errors = ["repo", "unread"].map((cursorKey) => ({
+      projectId: entry(1).projectId,
+      projectTitle: "Project",
+      message: `${cursorKey} could not be read.`,
+      cursorKey,
+    }));
+    const failedKeys = (pages: typeof first) =>
+      mergeEnvironmentPullRequestPages([
+        { environmentId: cups, pages: { ...pages, head: { ...pages.head, errors } } },
+      ]).errors.map((error) => error.cursorKey);
+    expect(failedKeys(first)).toEqual(["repo", "unread"]);
+    expect(failedKeys(continued)).toEqual(["unread"]);
     expect(nextPullRequestListInput(second, { state: "open" })?.cursors).toEqual({
       repo: "mbp-next",
     });

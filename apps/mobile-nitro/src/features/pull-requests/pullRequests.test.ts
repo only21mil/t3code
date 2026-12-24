@@ -152,6 +152,30 @@ describe("pull request list pagination and stats cache", () => {
     ]);
   });
 
+  it("drops a repository's error once a later page read it", () => {
+    const failed = (cursorKey: string) => ({
+      projectId,
+      projectTitle: "code",
+      message: `${cursorKey} could not be read.`,
+      cursorKey,
+    });
+    const head = pullRequestListHead(
+      null,
+      listResult([], { errors: [failed("docs"), failed("web")], nextCursors: { web: "cursor-1" } }),
+    );
+    const messages = (pages: typeof head) =>
+      mergeEnvironmentPullRequestPages([{ environmentId: first, pages }]).errors.map(
+        ({ message }) => message,
+      );
+    expect(messages(head)).toEqual([
+      "code: docs could not be read.",
+      "code: web could not be read.",
+    ]);
+    expect(messages(appendPullRequestListPage(head, listResult([]), { state: "open" }))).toEqual([
+      "code: docs could not be read.",
+    ]);
+  });
+
   it("advances via cursors first, then truncated limit up to the cap", () => {
     const baseInput = pullRequestListInput(
       { state: "open", involvement: "all", filters: {}, sort: "updated" },

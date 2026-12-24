@@ -448,6 +448,8 @@ export const PullRequestListProjectError = Schema.Struct({
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
   reason: Schema.optional(SourceControlFailureReason),
+  /** The repository's key in `nextCursors` while it has one. Older servers do not send it. */
+  cursorKey: Schema.optional(TrimmedNonEmptyString),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 

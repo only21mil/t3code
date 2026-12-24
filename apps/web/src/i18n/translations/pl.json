@@ -7967,13 +7967,14 @@
   "3c355b596708d642": "To repozytorium ma więcej etykiet niż wymieniono tutaj. Nałóż pozostałe na hoście.",
   "943e62f113ba6444": "Nałożone",
   "67a25c6e94bff34b": [{ "i": 1, "v": "v" }, " ", { "t": "span", "i": 2, "c": "skomentował" }],
-  "40aef797726fc7a7": ["Przeszukiwanie wszystkich hostów pod kątem “", ["query"], "”"],
-  "8797da8e9b2e9e27": [
+  "6bc31b8b74f1f0bc": [
     ["error"],
     " ",
-    ["count", "plural", { "one": [["count"], " kolejnego projektu nie udało się przeszukać."], "few": [["count"], " kolejnych projektów nie udało się przeszukać."], "many": [["count"], " kolejnych projektów nie udało się przeszukać."], "other": [["count"], " kolejnego projektu nie udało się przeszukać."] }]
+    ["count", "plural", { "one": [["count"], " kolejnego repozytorium nie udało się odczytać."], "few": [["count"], " kolejnych repozytoriów nie udało się odczytać."], "many": [["count"], " kolejnych repozytoriów nie udało się odczytać."], "other": [["count"], " kolejnego repozytorium nie udało się odczytać."] }]
   ],
+  "40aef797726fc7a7": ["Przeszukiwanie wszystkich hostów pod kątem “", ["query"], "”"],
   "0cded91bcc813e54": "Sprawdzanie...",
+  "3f3079b4aa61232d": "Nie udało się wczytać niektórych pull requestów",
   "90d5841d810ade3e": "Nic przy tych filtrach",
   "9c5012ffad51f359": "Brak pull requestów",
   "60cc693d94033735": "Poszerz filtr stanu, udziału lub projektu, aby zobaczyć więcej.",

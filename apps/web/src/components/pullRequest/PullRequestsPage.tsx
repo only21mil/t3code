@@ -2,6 +2,7 @@ import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pu
 import {
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
+  pullRequestErrorIsAskedAgain,
   sortPullRequestsByRecency,
   rememberPullRequestHosts,
   resetPullRequestHosts,
@@ -100,7 +101,7 @@ import {
   type PullRequestsSearch,
 } from "./usePullRequestListView";
 import { pullRequestGroups, pullRequestListEntryId } from "./pullRequestListGroups.logic";
-import { PullRequestListEmptyState } from "./PullRequestListEmptyState";
+import { PullRequestListEmptyState, PullRequestListErrorText } from "./PullRequestListEmptyState";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
@@ -373,6 +374,8 @@ export function PullRequestsPage() {
     turn: string;
     /** Reads that failed before this page, kept as they were asked so Retry can repeat them. */
     failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
+    /** What earlier pages could not read and this one does not ask for again. */
+    errors: MergedPullRequestList["errors"];
   }>({
     key: filterKey,
     size: PAGE_SIZE,
@@ -380,11 +383,13 @@ export function PullRequestsPage() {
     regrown: [],
     turn: turnRefreshToken,
     failed: [],
+    errors: [],
   });
   const pageSize = page.key === filterKey ? page.size : PAGE_SIZE;
   const sentCursors = page.key === filterKey ? page.cursors : null;
   const sentRegrown = page.key === filterKey ? page.regrown : [];
   const sentFailed = page.key === filterKey ? page.failed : [];
+  const heldErrors = page.key === filterKey ? page.errors : [];
 
   if (page.key !== filterKey) {
     setPage({
@@ -394,6 +399,7 @@ export function PullRequestsPage() {
       regrown: [],
       turn: turnRefreshToken,
       failed: [],
+      errors: [],
     });
   }
 
@@ -654,6 +660,15 @@ export function PullRequestsPage() {
     (loaded?.scope === scopeKey ? loaded.data : null) ??
     narrowed;
   const listData = answered ?? carried;
+  const readErrors = [
+    ...new Map(
+      // One project can hold several repositories, and only the message names which one failed.
+      [...heldErrors, ...(answered?.errors ?? [])].map((error) => [
+        JSON.stringify([error.environmentId, error.projectId, error.message]),
+        error,
+      ]),
+    ).values(),
+  ];
   const showingCarried = answered === null && carried !== null;
   const loadingMore = listQuery.isPending && listData !== null;
   const firstLoad = listQuery.awaitingFirstAnswer && listData === null;
@@ -718,6 +733,11 @@ export function PullRequestsPage() {
         turn: turnRefreshToken,
         // A failed read has no next cursor; keeping it listed keeps its Retry and its later rows.
         failed: listQuery.failed,
+        errors: readErrors.filter(
+          (error) =>
+            !regrown.includes(error.environmentId) &&
+            !pullRequestErrorIsAskedAgain(error, nextCursors[error.environmentId]),
+        ),
       });
       return;
     }
@@ -728,6 +748,7 @@ export function PullRequestsPage() {
       regrown: [],
       turn: turnRefreshToken,
       failed: [],
+      errors: [],
     });
   };
 
@@ -744,6 +765,7 @@ export function PullRequestsPage() {
       cursors: null,
       turn: turnRefreshToken,
       failed: [],
+      errors: [],
     };
   };
   // Every list read refetches itself when a turn completes, but a continuation would refetch only
@@ -1364,6 +1386,11 @@ export function PullRequestsPage() {
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody = (
     <>
+      {readErrors.length > 0 && shownCount > 0 ? (
+        <p className="px-3 text-xs text-destructive">
+          <PullRequestListErrorText errors={readErrors} />
+        </p>
+      ) : null}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : !pullRequestsSupported ? (
@@ -1396,7 +1423,7 @@ export function PullRequestsPage() {
             search.host !== undefined
           }
           searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          searchErrors={answered?.errors ?? []}
+          errors={readErrors}
           canLoadMore={answered?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
           loadingMore={loadingMore}
           onClearQuery={() => updateListScope({ q: undefined })}

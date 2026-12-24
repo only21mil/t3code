@@ -1949,6 +1949,7 @@ const make = Effect.gen(function* () {
                     projectId: project.project.id,
                     projectTitle: project.project.title,
                     message: repositoryReadError(project.repository, error),
+                    cursorKey: key,
                     ...(error.reason === "failed" ? {} : { reason: error.reason }),
                   },
                 ],
@@ -2179,6 +2180,7 @@ const make = Effect.gen(function* () {
         projectId: project.project.id,
         projectTitle: project.project.title,
         message: repositoryReadError(project.repository, viewerErrorFor(project)),
+        cursorKey: project.cursorKey,
       }));
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {
