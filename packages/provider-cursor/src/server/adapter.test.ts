@@ -173,6 +173,16 @@ describe("CursorAdapter", () => {
           for (const update of [
             toolDelta("partial-tool-call", "task-call", taskCall, "model-call"),
             toolDelta("tool-call-started", "task-call", taskCall, "model-call"),
+            ...(status === "error"
+              ? [
+                  toolErr(
+                    "task-call",
+                    "task",
+                    taskCall.args,
+                    "Subagent failed: model claude-opus-9 is not available",
+                  ),
+                ]
+              : []),
             toolDelta("tool-call-started", "read-secret", readTool("secret.txt")),
             toolDelta("tool-call-started", "read-open", readTool("open.txt")),
             toolDelta("tool-call-completed", "read-open", readTool("open.txt", "ok\n")),
@@ -204,6 +214,10 @@ describe("CursorAdapter", () => {
       assert.equal(
         rows.at(-1)?.subagent.status,
         status === "finished" ? "idle" : status === "cancelled" ? "cancelled" : "failed",
+      );
+      assert.equal(
+        rows.at(-1)?.subagent.result,
+        status === "error" ? "Subagent failed: model claude-opus-9 is not available" : null,
       );
       assert.isNotNull(rows.at(-1)?.subagent.completedAt);
 

@@ -2052,6 +2052,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           const args = input.toolCall.args;
           const result =
             input.toolCall.result?.status === "success" ? input.toolCall.result.value : undefined;
+          const errorText =
+            input.toolCall.result?.status === "error"
+              ? cursorToolOutputText(input.toolCall)
+              : undefined;
           const existing = input.context.subagents.get(input.callId);
           if (
             existing !== undefined &&
@@ -2070,6 +2074,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           const resultParts = [
             ...assistantTextsFromConversationSteps(result?.conversationSteps ?? []),
             ...(result?.resultSuffix === undefined ? [] : [result.resultSuffix]),
+            ...(errorText === undefined || errorText.length === 0 ? [] : [errorText]),
           ].filter((part) => part.trim().length > 0);
           const resultText = resultParts.join("\n");
           const nativeItemId = input.callId;
