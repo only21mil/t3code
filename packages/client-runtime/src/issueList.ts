@@ -316,6 +316,17 @@ export function groupIssues(
   );
 }
 
+/**
+ * Whether part of the read failed, so an empty list does not mean there are no issues. A host T3
+ * Code cannot browse at all has no capabilities and is not a failure.
+ */
+export function issueListIncomplete(groups: ReturnType<typeof groupIssues>): boolean {
+  return groups.some(
+    ({ errors, tracker }) =>
+      errors.length > 0 || (!tracker.configured && tracker.capabilities !== null),
+  );
+}
+
 /** The scopes whose labels and people a list filter offers, each reached through one project. */
 export function issueFilterScopes(
   held: ReadonlyMap<EnvironmentId, HeldIssuePage>,

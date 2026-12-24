@@ -6,6 +6,7 @@ import {
   type HeldIssuePage,
   holdIssuePages,
   issueFilterScopes,
+  issueListIncomplete,
   issueOrder,
   issueProjectChoiceKey,
   issueProjectChoices,
@@ -268,7 +269,11 @@ function issueListModel(input: {
   return {
     entries,
     notices,
-    emptyMessage,
+    // The notices already say what could not be read.
+    emptyMessage:
+      error === null && scopedReachable.length > 0 && issueListIncomplete(groups)
+        ? null
+        : emptyMessage,
     loadingFirst: list.awaitingFirstAnswer && list.answers.length === 0,
     moreFailure,
     continuable: [...held.values()].some((page) => Object.keys(page.nextCursors).length > 0),
@@ -634,7 +639,9 @@ export function IssuesScreen() {
           }))
         : model.loadingFirst
           ? FORGE_LIST_SKELETON_ROWS
-          : [{ type: "message" as const, key: "message", data: model.emptyMessage }]),
+          : model.emptyMessage === null
+            ? []
+            : [{ type: "message" as const, key: "message", data: model.emptyMessage }]),
       ...(model.continuable && model.entries.length > 0
         ? [
             {
