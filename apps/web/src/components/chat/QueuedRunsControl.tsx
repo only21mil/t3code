@@ -37,7 +37,16 @@ import {
 import * as DateTime from "effect/DateTime";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
@@ -76,6 +85,11 @@ export interface QueuedRunsControlHandle {
   steerNext: (repeat: boolean) => boolean;
   editLatest: (repeat: boolean) => boolean;
 }
+
+type RequestSource = "keyboard" | "pointer";
+
+const requestSource = (event: MouseEvent): RequestSource =>
+  event.detail === 0 ? "keyboard" : "pointer";
 
 type ThreadQueueProjection = Parameters<typeof deriveThreadQueueWorkflowState>[0];
 
@@ -129,8 +143,18 @@ export function QueuedRunsControl({
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
-  const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
+  // What started the request in flight, or null while there is none.
+  const [busy, setBusy] = useState<RequestSource | null>(null);
   const steerInFlightRef = useRef(false);
+  const focusedMoveRef = useRef<Element | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a message that reaches either end of the queue disables the focused move button, and the browser drops its focus
+  useLayoutEffect(() => {
+    const button = focusedMoveRef.current;
+    if (!button?.matches(":disabled")) return;
+    button.parentElement
+      ?.querySelector<HTMLElement>("button:enabled")
+      ?.focus({ preventScroll: true });
+  });
   // Run-only acknowledgements can resurrect pending rows after cancellation or startup.
   const acknowledgedMessageIds = new Set((projection?.messages ?? []).map((message) => message.id));
   const queuedImageAttachmentResources = queuedImageResources(projection);
@@ -195,13 +219,13 @@ export function QueuedRunsControl({
     })),
   ];
 
-  const sendQueuedMessage = async (queuedRunId: RunId) => {
+  const sendQueuedMessage = async (queuedRunId: RunId, source: RequestSource) => {
     const startsOwnTurn = queued.some(
       (entry) => entry.run.id === queuedRunId && entry.startsOwnTurn,
     );
     if (!canSendRun(startsOwnTurn) || steerInFlightRef.current) return;
     steerInFlightRef.current = true;
-    setBusyRunId(queuedRunId);
+    setBusy(source);
     const result = workflow?.canSendNow
       ? await resume({
           environmentId: props.environmentId,
@@ -214,7 +238,7 @@ export function QueuedRunsControl({
           })
         : null;
     steerInFlightRef.current = false;
-    setBusyRunId(null);
+    setBusy(null);
     if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -240,7 +264,7 @@ export function QueuedRunsControl({
       ) {
         return true;
       }
-      if (!repeat && busyRunId === null) void sendQueuedMessage(next.run.id);
+      if (!repeat && busy === null) void sendQueuedMessage(next.run.id, "keyboard");
       return true;
     },
     // Leave the key to caret navigation while editing.
@@ -252,7 +276,7 @@ export function QueuedRunsControl({
         props.editingRunId !== null ||
         props.isSavingEdit === true ||
         props.editBlockedReason !== null ||
-        busyRunId !== null
+        busy !== null
       ) {
         return false;
       }
@@ -271,26 +295,39 @@ export function QueuedRunsControl({
 
   if (items.length === 0) return null;
 
-  const remove = async (runId: RunId) => {
-    setBusyRunId(runId);
+  // Really disabling the button in use would drop keyboard focus into the composer, where a
+  // repeated Enter sends the draft.
+  const availability = (unavailable: boolean) => ({
+    disabled: unavailable || busy === "pointer",
+    "aria-disabled": busy === "keyboard" || undefined,
+  });
+
+  const remove = async (runId: RunId, source: RequestSource) => {
+    setBusy(source);
     await cancel({
       environmentId: props.environmentId,
       input: { threadId: props.threadId, runId },
     });
-    setBusyRunId(null);
+    setBusy(null);
   };
 
   const collapsible = items.length > QUEUE_VISIBLE_ROWS;
   const visibleItems = collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items;
 
-  const move = async (runId: RunId, beforeRunId: RunId | null, expand: boolean) => {
+  const move = async (
+    runId: RunId,
+    beforeRunId: RunId | null,
+    expand: boolean,
+    source: RequestSource,
+  ) => {
     if (expand) setShowAll(true);
-    setBusyRunId(runId);
+    if (source === "pointer") focusedMoveRef.current = null;
+    setBusy(source);
     const result = await reorder({
       environmentId: props.environmentId,
       input: { threadId: props.threadId, runId, beforeRunId },
     });
-    setBusyRunId(null);
+    setBusy(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add({
         type: "error",
@@ -323,7 +360,14 @@ export function QueuedRunsControl({
           },
         )}`}
       </span>
-      <ol className="flex flex-col items-end gap-3" id={queueListId}>
+      <ol
+        className="flex flex-col items-end gap-3"
+        id={queueListId}
+        // Focus stays on the button, so a held Enter would keep moving or removing messages.
+        onKeyDown={(event) => {
+          if (event.repeat && event.key === "Enter") event.preventDefault();
+        }}
+      >
         {visibleItems.map((item, position) => {
           const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
             ? ""
@@ -360,7 +404,15 @@ export function QueuedRunsControl({
                 item.serverIndex !== null &&
                 queued.length > 1 &&
                 !isEditing ? (
-                  <span className="flex opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
+                  <span
+                    className="flex opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100"
+                    onFocus={(event) => {
+                      focusedMoveRef.current = event.target;
+                    }}
+                    onBlur={() => {
+                      focusedMoveRef.current = null;
+                    }}
+                  >
                     {queuedRunMoves(queued, item.serverIndex, messages).map(
                       ({ id, title, beforeRunId }) => (
                         <SharedTooltipTrigger
@@ -370,13 +422,15 @@ export function QueuedRunsControl({
                               size="icon-xs"
                               variant="ghost-muted"
                               aria-label={title}
-                              disabled={busyRunId !== null || beforeRunId === undefined}
-                              onClick={() => {
+                              {...availability(beforeRunId === undefined)}
+                              onClick={(event) => {
+                                if (busy !== null) return;
                                 if (item.runId === null || beforeRunId === undefined) return;
                                 void move(
                                   item.runId,
                                   beforeRunId,
                                   id === "moveDown" && lastCollapsedRow,
+                                  requestSource(event),
                                 );
                               }}
                             />
@@ -414,10 +468,10 @@ export function QueuedRunsControl({
                       <Button
                         size="xs"
                         variant="ghost-muted"
-                        disabled={item.runId === null || busyRunId !== null}
-                        onClick={() => {
-                          if (item.runId !== null) {
-                            void sendQueuedMessage(item.runId);
+                        {...availability(item.runId === null)}
+                        onClick={(event) => {
+                          if (busy === null && item.runId !== null) {
+                            void sendQueuedMessage(item.runId, requestSource(event));
                           }
                         }}
                       >
@@ -477,15 +531,14 @@ export function QueuedRunsControl({
                         size="icon-xs"
                         variant="ghost-muted"
                         aria-label={gt`Edit queued message`}
-                        disabled={
+                        {...availability(
                           item.runId === null ||
-                          !item.editable ||
-                          busyRunId !== null ||
-                          props.isSavingEdit === true ||
-                          props.editBlockedReason !== null
-                        }
+                            !item.editable ||
+                            props.isSavingEdit === true ||
+                            props.editBlockedReason !== null,
+                        )}
                         onClick={() => {
-                          if (item.runId !== null && item.messageId !== null) {
+                          if (busy === null && item.runId !== null && item.messageId !== null) {
                             props.onEditQueuedRun({
                               runId: item.runId,
                               messageId: item.messageId,
@@ -504,9 +557,10 @@ export function QueuedRunsControl({
                           size="icon-xs"
                           variant="ghost-muted"
                           aria-label={gt`Remove queued message`}
-                          disabled={item.runId === null || busyRunId !== null}
-                          onClick={() => {
-                            if (item.runId !== null) void remove(item.runId);
+                          {...availability(item.runId === null)}
+                          onClick={(event) => {
+                            if (busy === null && item.runId !== null)
+                              void remove(item.runId, requestSource(event));
                           }}
                         />
                       }

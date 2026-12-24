@@ -7,7 +7,7 @@ import type * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { createRef, Profiler, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
@@ -276,4 +276,93 @@ it("shows model mentions in a queued message as chips", async () => {
   await expect
     .element(page.getByText("model:codex/gpt-6.1", { exact: false }))
     .not.toBeInTheDocument();
+});
+
+it("keeps keyboard focus on the moved message's button, and leaves a mouse click as it was", async () => {
+  setup();
+  const base = makeThreadProjectionFixture();
+  const registry = AtomRegistry.make();
+  await using stack = new AsyncDisposableStack();
+  stack.defer(() => registry.dispose());
+  const showQueue = (...names: ReadonlyArray<string>) => {
+    state.workflow = {
+      activeRun: { id: "run:active" },
+      canPromoteToSteer: true,
+      queuedRuns: names.map((name) => ({
+        run: { id: RunId.make(`run:${name}`), userMessageId: `message:${name}` },
+        text: name,
+        attachments: [],
+        stopBlocksPromotion: false,
+      })),
+    };
+    registry.set(
+      state.threadState,
+      AsyncResult.success<EnvironmentThreadState>({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some({ ...base }),
+      }),
+    );
+  };
+  const hold = () => {
+    const request = Promise.withResolvers<unknown>();
+    state.commandResult = request.promise;
+    return () => request.resolve({ _tag: "Success" });
+  };
+  const button = (message: string, name: string) =>
+    page
+      .getByRole("listitem")
+      .filter({ has: page.getByText(message, { exact: true }) })
+      .getByRole("button", { name });
+  showQueue("First", "Second", "Third");
+  await using _screen = await renderUi(
+    <RegistryContext.Provider value={registry}>
+      <QueuedRunsControl {...baseProps} />
+    </RegistryContext.Provider>,
+  );
+
+  // Every action of the row keeps focus while its request runs, and ignores a second press.
+  for (const name of ["Move up", "Send now", "Remove queued message"]) {
+    const calls = state.commandCalls;
+    const answer = hold();
+    button("Third", name).element().focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(button("Third", name)).toHaveFocus();
+    await expect.element(button("Third", name)).toHaveAttribute("aria-disabled", "true");
+    expect(state.commandCalls).toBe(calls + 1);
+    await act(answer);
+    await expect.element(button("Third", name)).not.toHaveAttribute("aria-disabled");
+  }
+
+  button("Third", "Move up").element().focus();
+  let answer = hold();
+  await userEvent.keyboard("{Enter}");
+  await act(() => showQueue("First", "Third", "Second"));
+  await act(answer);
+  await expect.element(button("Third", "Move up")).toHaveFocus();
+  answer = hold();
+  await userEvent.keyboard("{Enter}");
+  await act(() => showQueue("Third", "First", "Second"));
+  await act(answer);
+  await expect.element(button("Third", "Move up")).toBeDisabled();
+  await expect.element(button("Third", "Move down")).toHaveFocus();
+  // Moving down relocates the focused row itself.
+  answer = hold();
+  await userEvent.keyboard("{Enter}");
+  await act(() => showQueue("First", "Third", "Second"));
+  await act(answer);
+  await expect.element(button("Third", "Move down")).toHaveFocus();
+  // Holding the key is one press, not one move per repeat.
+  const calls = state.commandCalls;
+  state.commandResult = { _tag: "Success" };
+  await userEvent.keyboard("{Enter>4/}");
+  expect(state.commandCalls).toBe(calls + 1);
+
+  answer = hold();
+  await userEvent.click(button("Second", "Move up"));
+  await expect.element(button("Second", "Move up")).toBeDisabled();
+  await expect.element(document.body).toHaveFocus();
+  await act(answer);
+  await expect.element(button("Second", "Move up")).toBeEnabled();
+  await expect.element(document.body).toHaveFocus();
 });
