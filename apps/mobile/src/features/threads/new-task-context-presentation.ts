@@ -1,4 +1,5 @@
 import { refSearchMatches, sanitizeNewRefName } from "@t3tools/shared/git";
+import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { resolveSendEnvMode } from "@t3tools/shared/projectSettings";
@@ -47,15 +48,18 @@ export function resolveNewTaskWorkspaceLabel(
 export function resolveNewTaskBranchWorktreePath(input: {
   readonly workspaceMode: WorkspaceMode;
   readonly projectCwd: string;
+  /** The repository root reported by the server for the project's checkout. */
+  readonly projectCheckoutRoot?: string | undefined;
   readonly branchWorktreePath: string | null | undefined;
 }): string | null {
-  if (
-    input.workspaceMode === "worktree" ||
-    !input.branchWorktreePath ||
-    input.branchWorktreePath === input.projectCwd
-  ) {
+  if (input.workspaceMode === "worktree" || !input.branchWorktreePath) {
     return null;
   }
+  const isProjectCheckout =
+    input.projectCheckoutRoot === undefined
+      ? input.branchWorktreePath === input.projectCwd
+      : workspaceRelativeFilePath(input.branchWorktreePath, input.projectCheckoutRoot) === ".";
+  if (isProjectCheckout) return null;
   return input.branchWorktreePath;
 }
 
@@ -66,6 +70,7 @@ export function resolveNewTaskLocalWorkspaceSelection(input: {
     readonly worktreePath?: string | null;
   }>;
   readonly projectCwd: string;
+  readonly projectCheckoutRoot?: string | undefined;
 }): {
   readonly branch: string | null;
   readonly worktreePath: string | null;
@@ -85,6 +90,7 @@ export function resolveNewTaskLocalWorkspaceSelection(input: {
     worktreePath: resolveNewTaskBranchWorktreePath({
       workspaceMode: "local",
       projectCwd: input.projectCwd,
+      projectCheckoutRoot: input.projectCheckoutRoot,
       branchWorktreePath: currentBranch.worktreePath,
     }),
     awaitsCurrentBranch: false,
@@ -162,6 +168,7 @@ export function fillNewTaskWorkspaceBranch(input: {
     readonly worktreePath?: string | null;
   }>;
   readonly projectCwd: string | null;
+  readonly projectCheckoutRoot?: string | undefined;
   readonly worktreeDefaultSettled: boolean;
 }): ComposerDraftWorkspaceSelection {
   const { selection } = input;
@@ -180,6 +187,7 @@ export function fillNewTaskWorkspaceBranch(input: {
   const local = resolveNewTaskLocalWorkspaceSelection({
     branches: input.branches.filter((branch) => !branch.isRemote),
     projectCwd: input.projectCwd,
+    projectCheckoutRoot: input.projectCheckoutRoot,
   });
   return local.awaitsCurrentBranch
     ? selection
@@ -201,6 +209,7 @@ export function resolveNewTaskDraftWorkspace(input: {
   readonly tracksGitRepositories?: boolean | undefined;
   readonly branches: Parameters<typeof fillNewTaskWorkspaceBranch>[0]["branches"];
   readonly projectCwd: string | null;
+  readonly projectCheckoutRoot?: string | undefined;
 }): ComposerDraftWorkspaceSelection {
   const selection = input.canChooseWorkspace ? input.selection : undefined;
   return fillNewTaskWorkspaceBranch({
@@ -212,6 +221,7 @@ export function resolveNewTaskDraftWorkspace(input: {
     }),
     branches: input.branches,
     projectCwd: input.projectCwd,
+    projectCheckoutRoot: input.projectCheckoutRoot,
     worktreeDefaultSettled: selection?.mode !== undefined || input.defaultModeSettled,
   });
 }

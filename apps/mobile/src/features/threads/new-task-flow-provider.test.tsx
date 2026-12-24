@@ -141,7 +141,7 @@ function project(environment: string, id: string): EnvironmentProject {
   };
 }
 
-function setup() {
+function setup(options: { readonly nestedProject?: boolean } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -153,7 +153,13 @@ function setup() {
   });
   const registry = AtomRegistry.make();
   mocks.registry.mockReturnValue(registry);
-  const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
+  const projects = [
+    options.nestedProject
+      ? { ...project("one", "a"), workspaceRoot: "/repo/packages/app" }
+      : project("one", "a"),
+    project("one", "b"),
+    project("two", "b"),
+  ];
   mocks.projects.mockReturnValue(projects);
   mocks.presentation.mockReturnValue({
     isReady: true,
@@ -162,6 +168,7 @@ function setup() {
   const events: string[] = [];
   let checkout = "main";
   let checkoutIsRepo = true;
+  const checkoutRoot = options.nestedProject ? "/repo" : undefined;
   let holdStatus = false;
   const emitters = new Map<string, (branch: string, isRepo?: boolean) => void>();
   const runtime = Atom.runtime(
@@ -173,12 +180,20 @@ function setup() {
     label: "test:new-task-status",
     idleTtlMs: 10_000,
     subscribe: ({ cwd }: { cwd: string }) =>
-      Stream.callback<{ refName: string; isRepo: boolean }>((queue) =>
+      Stream.callback<{
+        refName: string;
+        isRepo: boolean;
+        workingTree?: { rootPath: string };
+      }>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             events.push(`start:${cwd}`);
             const emit = (refName: string, isRepo = true) =>
-              void Queue.offerUnsafe(queue, { refName, isRepo });
+              void Queue.offerUnsafe(queue, {
+                refName,
+                isRepo,
+                ...(checkoutRoot ? { workingTree: { rootPath: checkoutRoot } } : {}),
+              });
             emitters.set(cwd, emit);
             if (!holdStatus) emit(checkout, checkoutIsRepo);
           }),
@@ -191,7 +206,14 @@ function setup() {
     Atom.make(() => {
       const [, cwd] = JSON.parse(key) as [string, string];
       const result: VcsListRefsResult = {
-        refs: [{ name: "main", current: true, isDefault: true, worktreePath: cwd }],
+        refs: [
+          {
+            name: "main",
+            current: true,
+            isDefault: true,
+            worktreePath: checkoutRoot ?? cwd,
+          },
+        ],
         isRepo: true,
         hasPrimaryRemote: true,
         nextCursor: null,
@@ -305,6 +327,48 @@ it("keeps the draft on a project the screen picks as it mounts", async () => {
     environmentId: "two",
     projectId: "b",
   });
+});
+
+it("sends a subfolder project's Current checkout from the repository root", async () => {
+  using screen = setup({ nestedProject: true });
+  mocks.serverConfig.mockReturnValue({
+    environment: { capabilities: {} },
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  await screen.render(true);
+  const draftKey = screen.current.draftKey!;
+  act(() => screen.current.setPrompt("Keep this in the project folder"));
+  act(() => screen.current.setWorkspaceMode("local"));
+  act(() =>
+    mocks.writeSettings(draftKey, {
+      modelSelection: { instanceId: "codex", model: "test-model" },
+    }),
+  );
+
+  expect(screen.snapshot(draftKey).workspaceSelection).toMatchObject({
+    mode: "local",
+    branch: "main",
+    worktreePath: null,
+  });
+  expect(
+    screen.current.buildPendingTaskMessage({
+      commandId: "command-1",
+      messageId: "message-1",
+      threadId: "thread-1",
+      createdAt: "2026-10-26T00:00:00Z",
+    })?.creation,
+  ).toMatchObject({ workspaceMode: "local", worktreePath: null });
 });
 
 it.each(["new", "saved"])("blocks a %s draft after its project is removed", async (source) => {

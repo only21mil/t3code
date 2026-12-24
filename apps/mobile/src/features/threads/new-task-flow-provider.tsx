@@ -441,6 +441,7 @@ export function NewTaskFlowProvider(
       tracksGitRepositories,
       branches: allBranchRefs,
       projectCwd: selectedProject?.workspaceRoot ?? null,
+      projectCheckoutRoot: projectGitStatus.data?.workingTree?.rootPath,
     });
   const workspaceSelection = resolveWorkspaceSelection(selectedProjectDraft.workspaceSelection);
   const workspaceMode = workspaceSelection.mode;
@@ -737,6 +738,7 @@ export function NewTaskFlowProvider(
     const localSelection = resolveNewTaskLocalWorkspaceSelection({
       branches: availableBranches,
       projectCwd: selectedProject.workspaceRoot,
+      projectCheckoutRoot: projectGitStatus.data?.workingTree?.rootPath,
     });
     updateComposerDraftSettings(selectedProjectDraftKey, {
       workspaceSelection: {
@@ -764,6 +766,7 @@ export function NewTaskFlowProvider(
         worktreePath: resolveNewTaskBranchWorktreePath({
           workspaceMode,
           projectCwd: selectedProject.workspaceRoot,
+          projectCheckoutRoot: projectGitStatus.data?.workingTree?.rootPath,
           branchWorktreePath: branch.worktreePath,
         }),
         ...(draftStartFromOrigin !== undefined ? { startFromOrigin: draftStartFromOrigin } : {}),

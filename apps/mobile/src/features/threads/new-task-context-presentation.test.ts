@@ -4,6 +4,7 @@ import {
   fillNewTaskWorkspaceBranch,
   filterNewTaskBranches,
   resolveNewTaskBranchWorktreePath,
+  resolveNewTaskDraftWorkspace,
   resolveNewTaskWorkspaceSelection,
 } from "./new-task-context-presentation";
 
@@ -26,6 +27,40 @@ describe("resolveNewTaskBranchWorktreePath", () => {
         branchWorktreePath: "/repo/.t3/worktrees/feature",
       }),
     ).toBeNull();
+  });
+
+  it("treats the repository root as the current checkout for a subfolder project", () => {
+    expect(
+      resolveNewTaskBranchWorktreePath({
+        workspaceMode: "local",
+        projectCwd: "/repo/packages/app",
+        projectCheckoutRoot: "/repo",
+        branchWorktreePath: "/repo",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveNewTaskDraftWorkspace({
+        selection: {
+          mode: "local",
+          branch: null,
+          worktreePath: null,
+          followsCurrentCheckout: true,
+        },
+        canChooseWorkspace: true,
+        defaultMode: "local",
+        defaultModeSettled: true,
+        isGitRepo: true,
+        branches: [{ name: "feature", current: true, isDefault: false, worktreePath: "/repo" }],
+        projectCwd: "/repo/packages/app",
+        projectCheckoutRoot: "/repo",
+      }),
+    ).toEqual({
+      mode: "local",
+      branch: "feature",
+      worktreePath: null,
+      followsCurrentCheckout: true,
+    });
   });
 });
 
@@ -56,6 +91,7 @@ describe("fillNewTaskWorkspaceBranch", () => {
       fillNewTaskWorkspaceBranch({
         ...base,
         selection: { ...selection, followsCurrentCheckout: true },
+        projectCheckoutRoot: "/repo",
       }),
     ).toEqual({
       mode: "local",
