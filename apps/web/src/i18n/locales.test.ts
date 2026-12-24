@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveWebLocaleSelection } from "./locales";
+import { resolveNumberLocale, resolveWebLocaleSelection } from "./locales";
 
 describe("resolveWebLocaleSelection", () => {
   it.each([
@@ -27,5 +27,16 @@ describe("resolveWebLocaleSelection", () => {
       catalogLocale: "de",
       formattingLocale: "de",
     });
+  });
+});
+
+describe("resolveNumberLocale", () => {
+  it.each([
+    ["system", "de-DE", "de-DE"],
+    ["system", undefined, undefined],
+    ["system", "not a tag", undefined],
+    ["en", "de-DE", undefined],
+  ])("%s on a host with %s numbers", (language, host, expected) => {
+    expect(resolveNumberLocale(language, host)).toBe(expected);
   });
 });

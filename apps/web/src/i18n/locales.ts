@@ -23,3 +23,28 @@ export function resolveWebLocaleSelection(
   const formattingLocale = language === catalogLocale && !keepEnglishRegion ? language : undefined;
   return { catalogLocale, formattingLocale };
 }
+
+/** A locale tag the desktop app read from the OS, or undefined when Intl would reject it. */
+export function resolveHostLocale(systemLocale: string | null | undefined): string | undefined {
+  const tag = systemLocale?.trim();
+  if (!tag) return undefined;
+
+  try {
+    // Reject structurally invalid tags; let ICU fall back for valid tags it lacks data for.
+    Intl.DateTimeFormat.supportedLocalesOf([tag]);
+    return tag;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The locale number fields read and show under "system". Undefined keeps the page's own default:
+ * right in a browser, but pinned to en-US in packaged desktop.
+ */
+export function resolveNumberLocale(
+  language: string,
+  hostNumberLocale: string | null | undefined,
+): string | undefined {
+  return language === "system" ? resolveHostLocale(hostNumberLocale) : undefined;
+}
