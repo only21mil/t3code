@@ -624,7 +624,7 @@ export const layer: Layer.Layer<
         ),
         loadUnsettledWork: (threadId: ThreadId, nodeIds: ReadonlyArray<NodeId>) =>
           projectionStore
-            .getThreadRecords(threadId, ["subagents", "nodes", "turnItems"], {
+            .getThreadRecords(threadId, ["subagents", "nodes", "turnItems", "messages"], {
               nodeIds,
               subagentIds: nodeIds,
               turnItemStatuses: ["pending", "running", "waiting"],

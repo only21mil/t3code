@@ -540,6 +540,44 @@ describe("Regressions: Run Execution", () => {
         Story.runningTurn(t1, "run the tests"),
         Story.emit(Provider.turnRunning(t1, 100)),
         Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
+        Story.emit(
+          Provider.assistantSnapshot(t1, {
+            id: "reply:tests",
+            text: "half-written answer",
+            streaming: true,
+          }),
+        ),
+        Story.emit(
+          Provider.noWait(
+            Provider.turnItem(t1, {
+              id: "reasoning:tests",
+              type: "reasoning",
+              text: "thinking",
+              streaming: true,
+              status: "running",
+            }),
+          ),
+        ),
+        Story.emit(
+          Provider.noWait(
+            Provider.turnItem(t1, {
+              id: "search:tests",
+              type: "web_search",
+              patterns: ["effect"],
+              status: "running",
+            }),
+          ),
+        ),
+        Story.emit(
+          Provider.noWait(
+            Provider.turnItem(t1, {
+              id: "file:tests",
+              type: "file_change",
+              fileName: "src/index.ts",
+              status: "running",
+            }),
+          ),
+        ),
         Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
         Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
         // The dead process cannot take the interrupt either.
@@ -552,13 +590,57 @@ describe("Regressions: Run Execution", () => {
               message.includes("provider event stream closed unexpectedly"),
             ),
           );
-          assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
+          assert.isTrue(
+            p.turnItems
+              .filter((item) => item.runId === p.runs[0]?.id)
+              .filter((item) =>
+                [
+                  "assistant_message",
+                  "reasoning",
+                  "web_search",
+                  "file_change",
+                  "command_execution",
+                ].includes(item.type),
+              )
+              .every(
+                (item) =>
+                  item.status === "interrupted" &&
+                  (!("streaming" in item) || item.streaming === false),
+              ),
+          );
           assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-          assert.equal(p.providerTurns[0]?.status, "running");
+          assert.equal(p.providerTurns[0]?.status, "interrupted");
+          assert.isFalse(
+            p.messages.some((message) => message.runId === p.runs[0]?.id && message.streaming),
+          );
         }),
       );
     },
   );
+
+  it.effect("closes open turn items after a silent provider timeout", () => {
+    const t1 = Thread.ref("silent-provider-timeout");
+    return story(
+      Story.runningTurn(t1, "keep working"),
+      Story.emit(
+        Provider.noWait(
+          Provider.commandItem(t1, {
+            id: "silent-command",
+            command: "sleep 120",
+          }),
+        ),
+      ),
+      Story.advance("2 minutes"),
+      Story.emit(Provider.streamFailed(t1, { cause: "provider silent timeout" })),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      Story.runs(t1, ["failed"]),
+      Story.projection(t1, (p) => {
+        const item = p.turnItems.find((candidate) => candidate.id === "silent-command");
+        assert.equal(item?.status, "interrupted");
+      }),
+    );
+  });
 
   it.effect("[#19127] fails the run when its event stream ends without a terminal", () => {
     const t1 = Thread.ref("stream-eof");
