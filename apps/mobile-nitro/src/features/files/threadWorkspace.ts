@@ -1,6 +1,9 @@
 import { msg } from "gt-i18n";
 import { useAtomValue } from "@effect/atom-react";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 
 import { useMessages } from "../../i18n/messages.ts";
 
@@ -10,6 +13,16 @@ import {
   environmentThreadShells,
   projectAtomOrNone,
 } from "../../state/threads.ts";
+
+const NO_REVISION_ATOM = Atom.make<string | null | undefined>(undefined);
+/** Changes when a tool call of its thread may have changed the host file. */
+export function useFileRevision(file: { environmentId: EnvironmentId; resource: AssetResource }) {
+  return useAtomValue(
+    file.resource._tag === "media-file"
+      ? environmentThreadDetails.workspaceMutationIdAtom({ ...file, ...file.resource })
+      : NO_REVISION_ATOM,
+  );
+}
 
 /**
  * The folder a thread works in, its worktree or its project's, and the project's name. A

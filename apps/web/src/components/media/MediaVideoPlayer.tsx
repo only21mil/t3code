@@ -18,6 +18,8 @@ interface MediaVideoPlayerProps {
   readonly unavailableDetail?: string | undefined;
   readonly originalUrl?: string | undefined;
   readonly revision?: string | null | undefined;
+  /** Take a re-signed `src` until playback starts, for a player left open past its link's expiry. */
+  readonly renewUntilPlayed?: boolean | undefined;
   readonly preload?: "visible" | "metadata" | undefined;
   readonly autoPlay?: boolean | undefined;
   readonly onOpen?: (() => void) | undefined;
@@ -37,6 +39,7 @@ export function MediaVideoPlayer({
   unavailableDetail,
   originalUrl,
   revision = null,
+  renewUntilPlayed = false,
   preload = "visible",
   autoPlay = false,
   onOpen,
@@ -59,7 +62,8 @@ export function MediaVideoPlayer({
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
   const src = playbackSource?.src ?? latestSrc;
-  const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
+  const loadRevision = renewUntilPlayed ? null : revision;
+  const sourceRevision = playbackSource === null ? loadRevision : playbackSource.revision;
   const failed = src !== null ? failedSrc === src : sourceFailed;
   const preloaded = preloadedSrc === src || typeof IntersectionObserver === "undefined";
 
@@ -189,7 +193,7 @@ export function MediaVideoPlayer({
           }}
           onPlay={() => {
             setPlaying(true);
-            setPlaybackSource({ src, revision: sourceRevision });
+            setPlaybackSource({ src, revision: sourceRevision ?? revision });
           }}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}

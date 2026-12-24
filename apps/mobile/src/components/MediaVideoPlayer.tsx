@@ -142,6 +142,8 @@ interface MediaVideoPlayerProps {
   readonly resolvePlaybackUri?: () => Promise<string | null>;
   readonly name: string;
   readonly thumbnailKey: string;
+  /** A changed file gets a new poster without remounting the player, as a new key would. */
+  readonly thumbnailRevision?: string | undefined;
   readonly thumbnailVisible?: boolean;
   readonly visible?: boolean;
   readonly unavailable?: boolean;
@@ -443,5 +445,8 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
 }
 
 export function MediaVideoPlayer(props: MediaVideoPlayerProps) {
-  return <MediaVideoPlayerContent key={props.thumbnailKey} {...props} />;
+  const { thumbnailKey, thumbnailRevision } = props;
+  const posterKey =
+    thumbnailRevision === undefined ? thumbnailKey : `${thumbnailKey}@${thumbnailRevision}`;
+  return <MediaVideoPlayerContent key={thumbnailKey} {...props} thumbnailKey={posterKey} />;
 }

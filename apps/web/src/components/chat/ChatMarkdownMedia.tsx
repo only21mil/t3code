@@ -368,6 +368,7 @@ export function ChatMarkdownVideo(props: {
   readonly unavailableDetail?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly mediaIdentity?: string | undefined;
+  readonly revision?: string | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
   readonly onRetry?: (() => Promise<unknown>) | undefined;
 }) {
@@ -381,6 +382,8 @@ export function ChatMarkdownVideo(props: {
       originalUrl={props.originalUrl}
       style={props.style}
       copyMarkdown={props.copyMarkdown}
+      revision={props.revision}
+      renewUntilPlayed
       className={cn(
         CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
         CHAT_MARKDOWN_MEDIA_MAX_WIDTH_CLASS_NAME,
@@ -517,7 +520,6 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     props.environmentId,
     props.pending ? null : resource,
     workspaceMutationId !== undefined &&
-      props.kind !== "video" &&
       (resource._tag === "media-file" ||
         resource._tag === "workspace-file" ||
         resource._tag === "draft-workspace-file")
@@ -578,6 +580,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         originalUrl={props.originalUrl}
         style={props.style}
         mediaIdentity={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
+        // The shown state outlives a dropped connection, so a paused video keeps its place.
+        revision={shownAssetUrl._tag === "Success" ? shownAssetUrl.fileRevision : undefined}
         // Re-signing cannot grant the file access this connection lacks.
         onRetry={missingFileAccess ? undefined : refreshAssetUrl}
         actionsSource={actionsSource}

@@ -5,6 +5,7 @@ import {
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
   isAssetUrlRefused,
+  makeRevisionedAssetUrlFamily,
   type OpenAssetUrl,
   retainLoadedAssetUrl,
   retainShownAssetUrl,
@@ -32,16 +33,23 @@ const NONE_CONNECTION_ATOM = Atom.make(Option.none<{ readonly httpBaseUrl: strin
 
 /** Signed URLs for a host's files and message attachments, as apps/mobile mints them. */
 export const assetEnvironment = createAssetEnvironmentAtoms(connectionAtomRuntime);
+const revisionedAssetUrl = makeRevisionedAssetUrlFamily(assetEnvironment.createUrl);
 
 /** A project's favicon URL, shared by every row that shows the project. */
 export const projectFaviconUrlAtom = createProjectFaviconUrlAtomFamily({
   runtime: connectionAtomRuntime,
 });
 
-function useAssetUrlQuery(environmentId: EnvironmentId | null, resource: AssetResource | null) {
+function useAssetUrlQuery(
+  environmentId: EnvironmentId | null,
+  resource: AssetResource | null,
+  revision?: string | null,
+) {
   const result = useAtomValue(
     environmentId !== null && resource !== null
-      ? assetEnvironment.createUrl({ environmentId, input: { resource } })
+      ? revision === undefined
+        ? assetEnvironment.createUrl({ environmentId, input: { resource } })
+        : revisionedAssetUrl({ environmentId, input: { resource }, revision })
       : IDLE_RESULT_ATOM,
   );
   const connection = useAtomValue(
@@ -58,12 +66,13 @@ function useAssetUrlQuery(environmentId: EnvironmentId | null, resource: AssetRe
   };
 }
 
-/** A signed URL for `resource` on the environment, with what the server knows of the file. */
+/** A signed URL for `resource`, asked for again with each new `revision` of a file that can change. */
 export function useAssetUrlState(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
+  revision?: string | null,
 ): AssetUrlState {
-  return useAssetUrlQuery(environmentId, resource).state;
+  return useAssetUrlQuery(environmentId, resource, revision).state;
 }
 
 /**
@@ -74,8 +83,9 @@ export function useAssetUrlState(
 export function useShownAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
+  revision?: string | null,
 ): { readonly state: AssetUrlState; readonly refused: boolean } {
-  const { state, waiting } = useAssetUrlQuery(environmentId, resource);
+  const { state, waiting } = useAssetUrlQuery(environmentId, resource, revision);
   const connectionPhase = useAtomValue(
     environmentId !== null && state._tag === "Failure"
       ? environmentPresentations.connectionPhaseAtom(environmentId)
@@ -93,8 +103,9 @@ export function useShownAssetUrl(
 export function useImageAssetUrlState(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
+  revision?: string | null,
 ): AssetUrlState {
-  return useShownAssetUrl(environmentId, resource).state;
+  return useShownAssetUrl(environmentId, resource, revision).state;
 }
 
 /**
