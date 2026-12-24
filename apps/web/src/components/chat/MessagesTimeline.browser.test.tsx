@@ -1837,6 +1837,33 @@ describe("MessagesTimeline agent messages", () => {
       range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
     ).not.toBeNull();
   });
+
+  it("marks text sent by an agent for thread find", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      [
+        {
+          id: "sent-message-entry",
+          kind: "sent-message",
+          createdAt: CREATED_AT,
+          runId: RunId.make("sent-message-run"),
+          text: "The release is ready.",
+        },
+      ],
+      {
+        findExpanded: true,
+        findQuery: "release",
+        activeFindMatch: {
+          entryId: "sent-message-entry",
+          runId: RunId.make("sent-message-run"),
+          occurrence: 0,
+        },
+      },
+    );
+    const marker = screen.container.querySelector('[data-thread-find-text="true"]');
+    expect(marker).not.toBeNull();
+    expect(marker?.textContent).toContain("The release is ready.");
+  });
 });
 
 describe("MessagesTimeline attachments", () => {
