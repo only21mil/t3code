@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { mediaMimeType } from "@t3tools/shared/mediaPreview";
 import {
   isWindowsAbsolutePath,
   normalizeProjectPathForComparison,
@@ -34,6 +35,7 @@ import { cn } from "../../lib/utils";
 import { DRIVE_COLON } from "@t3tools/shared/markdownClipboard";
 import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { readProject, readThreadShell } from "../../state/entities";
+import { AttachmentImage, isDecodedImage } from "../media/AttachmentImage";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -258,11 +260,14 @@ export function ChatMarkdownImage(props: {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
   const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
-  const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
+  const mimeType = mediaMimeType(src ?? "") ?? undefined;
+  const decoded = isDecodedImage("", mimeType);
+  const settled = src !== null && !failed && (decoded || !props.standalone || loadedSrc !== null);
   // Cached images are complete before `onLoad` can fire.
   const markLoadedIfComplete = (image: HTMLImageElement | null) => {
     if (!image) return;
-    if (image.complete && image.naturalWidth > 0) setLoadedSrc(image.currentSrc || image.src);
+    if (image.complete && image.naturalWidth > 0)
+      setLoadedSrc(decoded ? src : image.currentSrc || image.src);
     markdownImageItems.set(image, {
       src,
       name: props.alt.trim() || "image",
@@ -283,10 +288,14 @@ export function ChatMarkdownImage(props: {
   });
 
   if (settled) {
-    return (
+    // Stays mounted, which keeps the decoded picture, at its frame's size, which lazy loading needs.
+    const decoding = decoded && loadedSrc !== src;
+    const image = (
       <MediaActions source={props.actionsSource}>
-        <img
+        <AttachmentImage
           {...props.imageProps}
+          name=""
+          mimeType={mimeType}
           ref={markLoadedIfComplete}
           src={src}
           alt={props.alt}
@@ -297,12 +306,27 @@ export function ChatMarkdownImage(props: {
             CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
             props.className,
             props.onImageExpand && "cursor-zoom-in",
+            decoding && [CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME, "invisible absolute"],
           )}
           style={props.style}
           {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
           {...imageEvents(src)}
         />
       </MediaActions>
+    );
+    if (!decoded) return image;
+    return (
+      <>
+        {image}
+        {decoding && props.standalone ? (
+          <span
+            role="status"
+            aria-label={gt`Loading image`}
+            className={cn("inline-block!", CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME)}
+            style={props.frameStyle ?? props.style}
+          />
+        ) : null}
+      </>
     );
   }
   if (!props.standalone) {
