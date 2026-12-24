@@ -326,6 +326,27 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a spelling collision follows the filesystem's case rules", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup();
+    yield* fileSystem.writeFileString(at("review.ts"), greet("old"));
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const resolvesExisting = yield* fileSystem.exists(at("Review.ts"));
+      const result = yield* definitions.save("Review.ts", greet("new"));
+      if (resolvesExisting) {
+        assert.isFalse(result.changed);
+        assert.include(result.problems[0]?.message ?? "", "review.ts");
+        assert.equal(yield* fileSystem.readFileString(at("review.ts")), greet("old"));
+      } else {
+        assert.deepStrictEqual(result, { changed: true, problems: [] });
+        assert.equal(yield* fileSystem.readFileString(at("review.ts")), greet("old"));
+        assert.equal(yield* fileSystem.readFileString(at("Review.ts")), greet("new"));
+      }
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 // Vitest's module runner loads a file its own way; only Node keeps a CommonJS file by its path.
 it.live("a file without imports or exports loads again after it changes", () =>
   Effect.gen(function* () {

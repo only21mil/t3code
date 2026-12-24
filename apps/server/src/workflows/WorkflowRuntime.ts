@@ -791,6 +791,24 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     changed: false,
     problems,
   });
+  /** Refuse a spelling that the disk treats as an existing file with a different name. */
+  const spellingConflict = Effect.fn("WorkflowRuntime.spellingConflict")(function* (
+    file: string,
+    name: string,
+  ) {
+    const present = yield* fileSystem.exists(file).pipe(Effect.option);
+    if (single || Option.isNone(present) || !present.value) return undefined;
+    const listed = yield* entries.pipe(Effect.option);
+    if (Option.isNone(listed)) return undefined;
+    if (listed.value.includes(name)) return undefined;
+    const existing = listed.value.find(
+      (candidate) => candidate.toLowerCase() === name.toLowerCase(),
+    );
+    if (existing === undefined) return undefined;
+    return {
+      message: `${name} can't be saved: ${existing} already exists, and this disk doesn't tell capitals apart.`,
+    };
+  });
   /** What keeps a change to the file `name` from running, once it is made on disk. */
   const taken = Effect.fn("WorkflowRuntime.taken")(function* (name: string) {
     const listed = yield* reload();
@@ -807,6 +825,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     const no = refused(name);
     if (no !== undefined) return refusal([no]);
     const file = path.join(directory, name);
+    const conflict = yield* spellingConflict(file, name);
+    if (conflict !== undefined) return refusal([conflict]);
     // Beside the real file, so what it imports resolves the same way. The dot keeps it out.
     const draft = path.join(directory, `.${name}.check-${loads + 1}${path.extname(name)}`);
     const checked = yield* fileSystem.writeFileString(draft, source).pipe(
