@@ -1336,6 +1336,7 @@ export const layer = Layer.effect(
             WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
               AND pending_outcome_message_id = ${messageId}
               AND last_run_status = 'succeeded' AND next_run_at IS NULL
+              AND enabled = 1
               AND json_extract(schedule_json, '$.type') = 'once'
               AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
             RETURNING task_id
