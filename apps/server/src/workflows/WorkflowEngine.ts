@@ -222,6 +222,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   // Runs being resumed now: ref-counted so overlapping resumes and pool handoffs
   // keep the sweep from taking a resuming run for paused.
   const resuming = new Map<string, number>();
+  /** Manual resumes whose two-second look ended before a sibling recorded the failure. */
+  const pendingResumes = new Set<string>();
   const holdResuming = (runId: string) => {
     resuming.set(runId, (resuming.get(runId) ?? 0) + 1);
   };
@@ -850,13 +852,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       // The step marks its run paused from inside the engine, a moment before the engine records
       // the failure. Resuming in that moment would do nothing, so the record is waited for.
-      yield* withEngine(engine.poll(runId)).pipe(
+      const polled = yield* withEngine(engine.poll(runId)).pipe(
         Effect.repeat({
           until: (result) => Option.isSome(result) && result.value._tag === "Suspended",
           schedule: Schedule.spaced(RESUME_LOOK_EVERY),
           times: RESUME_LOOKS,
         }),
       );
+      if (Option.isNone(polled) || polled.value._tag !== "Suspended") {
+        pendingResumes.add(runId);
+      }
       yield* withEngine(engine.resume(runId));
       yield* store.runUnheld(runId);
       return true;
@@ -885,8 +890,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return;
     }
     if (Option.isNone(result) || result.value._tag !== "Suspended") return;
-    if (result.value.failed !== true) return;
+    if (result.value.failed !== true) {
+      pendingResumes.delete(row.run_id);
+      return;
+    }
     if (resuming.has(row.run_id) || (yield* store.placesPending(row.run_id))) return;
+    const pending = pendingResumes.delete(row.run_id);
+    if (pending) {
+      yield* withEngine(engine.resume(row.run_id));
+      yield* store.runUnheld(row.run_id);
+      return;
+    }
     const cause = result.value.cause;
     // Held as it was: a run that waited for a person still does.
     const paused = yield* store.runPaused(
@@ -1419,6 +1433,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** Tell the run that invoked this one, if one did, how it ended. */
   const ended = Effect.fn("WorkflowEngine.ended")(function* (runId: string) {
+    pendingResumes.delete(runId);
     const row = yield* store.run(runId);
     if (row === undefined || row.parent_run_id === null || row.parent_wait === null) return;
     if (row.ended_at === null) return;
@@ -1490,6 +1505,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     stopNow: boolean,
   ) {
     const runId = row.run_id;
+    pendingResumes.delete(runId);
     if (row.ended_at !== null || cancelling.has(runId)) return;
     const engine = byTag.get(row.engine_tag);
     cancelling.add(runId);

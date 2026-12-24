@@ -1317,6 +1317,104 @@ it.effect("a signal to a paused run is kept for the resume and does not run the 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a resume waits for a sibling code step and retries once", () =>
+  Effect.gen(function* () {
+    const hold = yield* Deferred.make<void>();
+    let fail = true;
+    let tries = 0;
+    const beside = workflow(
+      "resumeBeside",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.Number },
+      () =>
+        Effect.map(
+          Effect.all(
+            [
+              step("long", { returns: Schema.Number }, Effect.as(Deferred.await(hold), 1)),
+              step(
+                "bad",
+                { returns: Schema.Number },
+                Effect.suspend(() => {
+                  tries++;
+                  return fail ? Effect.fail("not yet") : Effect.succeed(2);
+                }),
+              ),
+            ],
+            { concurrency: 2 },
+          ),
+          ([long, bad]) => long + bad,
+        ),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("resumeBeside", {}, { idempotencyKey: "resume" });
+        yield* workflows.waitFor(runId, status("paused"));
+        fail = false;
+        const resuming = yield* Effect.forkChild(workflows.resume(runId));
+        yield* TestClock.adjust("3 seconds");
+        assert.equal(tries, 1);
+        yield* workflows.resume(runId);
+        yield* Deferred.succeed(hold, undefined);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, 3);
+        assert.equal(tries, 2);
+        yield* Fiber.join(resuming);
+      }),
+      [beside],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a pending resume is cancellable", () =>
+  Effect.gen(function* () {
+    const cancelHold = yield* Deferred.make<void>();
+    let tries = 0;
+    const beside = workflow(
+      "resumeDurable",
+      {
+        version: 1,
+        payload: Schema.Struct({}),
+        returns: Schema.Number,
+      },
+      () =>
+        Effect.map(
+          Effect.all(
+            [
+              step("long", { returns: Schema.Number }, Effect.as(Deferred.await(cancelHold), 1)),
+              step(
+                "bad",
+                { returns: Schema.Number },
+                Effect.suspend(() => {
+                  tries++;
+                  return Effect.fail("not yet");
+                }),
+              ),
+            ],
+            { concurrency: 2 },
+          ),
+          ([long, bad]) => long + bad,
+        ),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("resumeDurable", {}, { idempotencyKey: "cancel" });
+        yield* workflows.waitFor(runId, status("paused"));
+        const resuming = yield* Effect.forkChild(workflows.resume(runId));
+        yield* TestClock.adjust("3 seconds");
+        yield* workflows.cancel(runId, "stop waiting");
+        yield* workflows.waitFor(runId, status("cancelled"));
+        yield* Deferred.succeed(cancelHold, undefined);
+        yield* Fiber.join(resuming);
+        assert.equal(tries, 1);
+      }),
+      [beside],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait survives a restart, checks what it is signalled with, and steps run once", () =>
   Effect.gen(function* () {
     const { counts, boot } = yield* harness();
