@@ -561,6 +561,95 @@ it.each([
   expect(serializeEditorDoc(editor.state.doc).value).toBe(pasted);
 });
 
+it.each([
+  ["$babysit", "`a$babysitb`"],
+  ["@src/a.ts", "`a@src/a.tsb`"],
+  ["one\ntwo", "`aone twob`"],
+  ["a`b", "`aa`bb`"],
+  ["a`\nb", "`a`a`\nb`b`"],
+  ["a\rb", "`aa bb`"],
+])("keeps %j plain when pasted inside inline code", async (pasted, expected) => {
+  await using screen = await mountEditor("`ab`", true, [babysit]);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection(3);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+  const inlineNodes: string[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.isInline && !node.isText) inlineNodes.push(node.type.name);
+  });
+  expect(inlineNodes).toEqual([]);
+});
+
+it("leaves a selection that crosses inline code on the normal paste path", async () => {
+  await using screen = await mountEditor("`ab` outside", true, [babysit]);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection({ from: 3, to: 8 });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "$babysit");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("`ab` $babysit ide");
+});
+
+it("keeps backticks, chips, and lines literal in a fenced code block", async () => {
+  for (const selection of [3, { from: 3, to: 5 }] as const) {
+    await using screen = await mountEditor("```text\nfoo\n```", true, [babysit]);
+    const { editor } = screen;
+    await act(async () => {
+      editor.commands.setTextSelection(selection);
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "a `b` $babysit\none two");
+      editor.view.dom.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+      );
+    });
+    expect(serializeEditorDoc(editor.state.doc).value).toContain("a `b` $babysit");
+    expect(serializeEditorDoc(editor.state.doc).value).toContain("one two");
+  }
+});
+
+it("leaves a selection spanning two inline code spans on the normal paste path", async () => {
+  await using screen = await mountEditor("`a` x `b`", true, [babysit]);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection({ from: 2, to: 8 });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Q");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toContain("Q");
+});
+
+it.each([
+  ["$babysit", "`a$babysitb`"],
+  ["one\ntwo", "`aone twob`"],
+  ["a\rb", "`aa bb`"],
+])("keeps %j plain when dropped inside inline code", async (dropped, expected) => {
+  await using screen = await mountEditor("`ab`", true, [babysit]);
+  const { editor } = screen;
+  await act(async () => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", dropped);
+    const { left, top } = editor.view.coordsAtPos(3);
+    editor.view.dom.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer,
+        clientX: left,
+        clientY: top,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
 // Pasted lines land as if typed: the first continues the caret's line, the last runs into the text after it.
 it.each([{ value: "before after", caret: "before ".length, expected: "before foo\nbarafter" }])(
   "pastes two lines into $value at $caret",

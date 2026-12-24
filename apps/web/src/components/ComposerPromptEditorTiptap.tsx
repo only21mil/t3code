@@ -983,6 +983,25 @@ function isInCode(view: EditorView): boolean {
   return Boolean(units[at - 1]?.includes("code") || units[at]?.includes("code"));
 }
 
+function selectionInSameInlineCode(view: EditorView): boolean {
+  const { selection, schema } = view.state;
+  if (selection.empty) return isInCode(view);
+  const code = schema.marks.code;
+  if (!code) return false;
+  const hasCodeMark = (pos: number) =>
+    view.state.doc
+      .resolve(pos)
+      .marks()
+      .some((mark) => mark.type === code);
+  if (!hasCodeMark(selection.from) || !hasCodeMark(selection.to)) return false;
+  let fullyCode = true;
+  view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
+    if (node.isText && !node.marks.some((mark) => mark.type === code)) fullyCode = false;
+    return fullyCode;
+  });
+  return fullyCode;
+}
+
 function isComposingSelectAll(view: EditorView, event: KeyboardEvent) {
   if (!view.editable || !view.composing || event.defaultPrevented || event.repeat) return false;
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
@@ -1585,7 +1604,7 @@ function ComposerPromptEditorTiptapInner(
     const { text: pastedText } = paste;
     if (!pastedText) return false;
     const onNewLine = newLineAt !== undefined;
-    // Paste verbatim inside fences; markdown parsing would split blocks and create unsupported chips.
+    // Paste verbatim inside code; markdown parsing would split code spans or blocks and create chips.
     if (!onNewLine && isInCodeBlock(view)) {
       const { from, to } = view.state.selection;
       view.dispatch(
@@ -1593,6 +1612,18 @@ function ComposerPromptEditorTiptapInner(
           view.state.tr.insertText(pastedText, from, to),
           "paste",
         ).scrollIntoView(),
+      );
+      return true;
+    }
+    if (
+      !onNewLine &&
+      !pastedText.includes("`") &&
+      (view.state.selection.empty ? isInCode(view) : selectionInSameInlineCode(view))
+    ) {
+      const text = pastedText.replace(/\r\n?|\n/g, " ");
+      const { from, to } = view.state.selection;
+      view.dispatch(
+        markAsClipboardEdit(view.state.tr.insertText(text, from, to), "paste").scrollIntoView(),
       );
       return true;
     }
