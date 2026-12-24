@@ -96,6 +96,27 @@ describe("blocks that a list item or quote cannot hold", () => {
 });
 
 describe("Enter in a list item", () => {
+  it("keeps a checked task checked when splitting at its start", () => {
+    using editor = makeEditor("- [x] ab");
+    placeCaret(editor, "ab", 0);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("- [ ] \n- [x] ab");
+  });
+
+  it.each(["* [x] ab", "+ [x] ab"])("keeps checkbox text for %j", (value) => {
+    using editor = makeEditor(value);
+    placeCaret(editor, "ab", 0);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe(`${value[0]} [ ] \n${value}`);
+  });
+
+  it("keeps a checked task in the middle and preserves its sub-list", () => {
+    using editor = makeEditor("- first\n- [x] middle\n  - child\n- last");
+    placeCaret(editor, "middle", 0);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("- first\n- [ ] \n- [x] middle\n  - child\n- last");
+  });
+
   it.each([
     [
       "8. Plan\n9. Build\n   - Test\n     - Deep",

@@ -1649,6 +1649,11 @@ export function splitOrLiftListItem(editor: Editor, prepare: Command): boolean {
   const itemType = listItemTypeAt($from);
   if (!itemType) return false;
   const emptyItem = $from.parent.content.size === 0;
+  const checkbox = leadingCheckboxLength($from.parent);
+  const checkedTaskAtStart =
+    $from.parentOffset === (itemType === "taskItem" ? 0 : checkbox) &&
+    ((itemType === "taskItem" && $from.node(-1).attrs.checked === true) ||
+      (itemType === "listItem" && checkbox > 0 && /^\[x\]/i.test($from.parent.textContent)));
   const move: Command = ({ commands, tr }) => {
     const $pos = tr.selection.$from;
     const checkbox = itemType === "listItem" ? leadingCheckboxLength($pos.parent) : 0;
@@ -1661,14 +1666,31 @@ export function splitOrLiftListItem(editor: Editor, prepare: Command): boolean {
       (!emptyTask &&
         commands.splitListItem(
           itemType,
-          itemType === "taskItem" ? { checked: false } : { space: " " },
+          itemType === "taskItem" ? { checked: checkedTaskAtStart } : { space: " " },
         )) ||
       (empty && commands.liftListItem(itemType));
     if (!moved) return false;
+    if (checkedTaskAtStart) {
+      const list = tr.selection.$from.node(-2);
+      const index = tr.selection.$from.index(-2);
+      if (index > 0) {
+        let previousPos = tr.selection.$from.before(-2) + 1;
+        for (let childIndex = 0; childIndex < index - 1; childIndex += 1) {
+          previousPos += list.child(childIndex).nodeSize;
+        }
+        const previous = list.child(index - 1);
+        if (itemType === "taskItem") {
+          tr.setNodeMarkup(previousPos, undefined, { ...previous.attrs, checked: false });
+        } else {
+          tr.insertText("[ ] ", previousPos + 2, previousPos + 6);
+        }
+      }
+    }
     if (emptyTask) tr.delete(tr.selection.$from.start(), tr.selection.$from.end());
     alignListItemWithSiblings(tr, itemType);
     if (before && before.depth > tr.selection.$from.depth) renumberAdoptedOrderedList(tr, before);
-    if (task && !empty) tr.insertText("[ ] ", tr.selection.from);
+    if (task && !empty && !checkedTaskAtStart) tr.insertText("[ ] ", tr.selection.from);
+    if (checkedTaskAtStart && itemType === "listItem") tr.insertText("[x] ", tr.selection.from);
     return true;
   };
   return editor.can().command(move) && editor.chain().command(prepare).command(move).run();
