@@ -261,6 +261,21 @@ async function runUndoPlan(
           }
           return true;
         }
+        case "limitRecovery": {
+          const result = await ThreadUndo.restoreLimitRecovery(step, () =>
+            runAtomCommand(
+              appAtomRegistry,
+              threadEnvironment.updateMetadata,
+              {
+                environmentId: thread.environmentId,
+                input: { threadId: thread.id, limitRecovery: step.limitRecovery },
+              },
+              { reportFailure: false },
+            ),
+          );
+          if (result !== "skip" && result._tag === "Failure") throw Cause.squash(result.cause);
+          return true;
+        }
       }
     },
     (result) => result,

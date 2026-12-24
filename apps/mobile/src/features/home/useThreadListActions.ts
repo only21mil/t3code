@@ -403,6 +403,16 @@ export function useThreadListActions(): {
             }
             return true;
           }
+          case "limitRecovery": {
+            const result = await ThreadUndo.restoreLimitRecovery(step, () =>
+              updateThreadMetadata({
+                environmentId: thread.environmentId,
+                input: { threadId: thread.id, limitRecovery: step.limitRecovery },
+              }),
+            );
+            if (result !== "skip" && result._tag === "Failure") throw Cause.squash(result.cause);
+            return true;
+          }
         }
       },
       (result) => result,

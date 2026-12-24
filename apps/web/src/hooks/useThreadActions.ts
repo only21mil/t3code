@@ -403,6 +403,9 @@ export function useThreadActions() {
     { reportFailure: false },
     threadTriagePermitted,
   );
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
@@ -1253,6 +1256,15 @@ export function useThreadActions() {
               }),
             );
             if (result === "wake") return unsnoozeThread(target);
+            return result === "skip" ? AsyncResult.success(undefined) : result;
+          }
+          case "limitRecovery": {
+            const result = await ThreadUndo.restoreLimitRecovery(step, () =>
+              updateThreadMetadata({
+                environmentId: target.environmentId,
+                input: { threadId: target.threadId, limitRecovery: step.limitRecovery },
+              }),
+            );
             return result === "skip" ? AsyncResult.success(undefined) : result;
           }
         }

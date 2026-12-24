@@ -1,6 +1,12 @@
 // oxlint-disable effecttsgo/global-date -- Tests exercise local calendar snooze boundaries.
 import * as DateTime from "effect/DateTime";
-import { RunId, RuntimeRequestId, ThreadId, TurnId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts/baseSchemas";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -13,7 +19,12 @@ import {
   isThreadWokeUnseen,
   type ThreadSnoozeShell,
 } from "./threadSettled.ts";
-import { isExpiredSnoozeRestoreFailure, planThreadUndo, restoreSnooze } from "./threadUndo.ts";
+import {
+  isExpiredSnoozeRestoreFailure,
+  planThreadUndo,
+  restoreLimitRecovery,
+  restoreSnooze,
+} from "./threadUndo.ts";
 
 const NOW = "2026-04-10T12:00:00.000Z";
 const SNOOZED_AT = "2026-04-10T09:00:00.000Z";
@@ -361,6 +372,71 @@ describe("planThreadUndo snooze restoration", () => {
       { action: "reorderActive", orderKey: "a1" },
       { action: "pin", orderKey: "p1" },
     ]);
+  });
+
+  it("gives each thread of an undone settle back its own usage limit choice, or nothing", () => {
+    const laterWake = "2026-04-12T09:00:00.000Z";
+    const plan = (row: {
+      readonly autoResume: boolean;
+      readonly snooze?: true;
+      readonly wake?: string;
+      readonly latest?: string;
+    }) =>
+      planThreadUndo(
+        "settle",
+        {
+          ...makeShell({ snoozedUntil: row.wake ?? null }),
+          latestRun: { runId: RunId.make(row.latest ?? "limited") },
+          limitRecovery: {
+            requestId: CommandId.make("before-settle"),
+            runId: RunId.make("limited"),
+            resetAt: FUTURE_WAKE,
+            autoResume: row.autoResume,
+            snooze: row.snooze ?? false,
+          },
+        },
+        { now: NOW },
+      );
+    const unsettle = { action: "unsettle", restoreUnsettledAt: null };
+    const choice = (autoResume: boolean, snooze: boolean) => ({
+      action: "limitRecovery",
+      limitRecovery: { runId: "limited", resetAt: FUTURE_WAKE, autoResume, snooze },
+    });
+
+    expect({
+      resumes: plan({ autoResume: true }),
+      resumesAfterSnooze: plan({ autoResume: true, wake: laterWake }),
+      resumesAndSnoozedToReset: plan({ autoResume: true, snooze: true, wake: FUTURE_WAKE }),
+      onlySnoozedToReset: plan({ autoResume: false, snooze: true, wake: FUTURE_WAKE }),
+      off: plan({ autoResume: false }),
+      offAndSnoozed: plan({ autoResume: false, wake: FUTURE_WAKE }),
+      madeForAnEarlierRun: plan({ autoResume: true, latest: "later" }),
+      noLimit: planThreadUndo("settle", makeShell({}), { now: NOW }),
+    }).toEqual({
+      resumes: [unsettle, choice(true, false)],
+      resumesAfterSnooze: [
+        unsettle,
+        { action: "snooze", snoozedUntil: laterWake },
+        choice(true, false),
+      ],
+      resumesAndSnoozedToReset: [unsettle, choice(true, true)],
+      onlySnoozedToReset: [unsettle, choice(false, true)],
+      off: [unsettle],
+      offAndSnoozed: [unsettle, { action: "snooze", snoozedUntil: FUTURE_WAKE }],
+      madeForAnEarlierRun: [unsettle],
+      noLimit: [unsettle],
+    });
+  });
+
+  it("never arms a resume whose reset has passed, which would start the agent at once", async () => {
+    const step = (resetAt: string) => ({
+      action: "limitRecovery" as const,
+      limitRecovery: { runId: RunId.make("limited"), resetAt, autoResume: true, snooze: false },
+    });
+    const send = vi.fn(async () => "sent");
+    expect(await restoreLimitRecovery(step(PAST_WAKE), send)).toBe("skip");
+    expect(send).not.toHaveBeenCalled();
+    expect(await restoreLimitRecovery(step("2099-01-01T00:00:00.000Z"), send)).toBe("sent");
   });
 
   it("detects expired snooze restore rejections from server errors or elapsed deadlines", () => {

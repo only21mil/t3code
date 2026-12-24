@@ -1,3 +1,5 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2LimitRecovery } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -53,7 +55,11 @@ export type ThreadUndoStep =
   /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
   | { readonly action: "pin"; readonly orderKey?: string | null }
   | { readonly action: "reorderActive"; readonly orderKey: string }
-  | { readonly action: "snooze"; readonly snoozedUntil: string };
+  | { readonly action: "snooze"; readonly snoozedUntil: string }
+  | {
+      readonly action: "limitRecovery";
+      readonly limitRecovery: Required<Omit<OrchestrationV2LimitRecovery, "requestId">>;
+    };
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 
@@ -62,6 +68,8 @@ export type ThreadUndoSource = {
   readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
   readonly unsettledAt?: string | null;
+  readonly limitRecovery?: OrchestrationV2LimitRecovery | null;
+  readonly latestRun?: { readonly runId?: RunId } | null;
 } & Partial<ThreadSnoozeShell>;
 
 export function planThreadUndo(
@@ -107,7 +115,27 @@ export function planThreadUndo(
     thread == null
       ? { action: "unsettle" }
       : { action: "unsettle", restoreUnsettledAt: thread.unsettledAt ?? null };
-  return [unsettle, ...placement, ...snooze];
+  // Settling also clears what the thread does at its usage limit's reset. The server refuses a
+  // choice made for an earlier run.
+  const recovery =
+    thread?.limitRecovery?.runId === thread?.latestRun?.runId ? thread?.limitRecovery : null;
+  const snoozedToReset =
+    recovery?.snooze === true &&
+    snoozedUntil != null &&
+    Date.parse(snoozedUntil) === Date.parse(recovery.resetAt);
+  if (recovery == null || (!recovery.autoResume && !snoozedToReset)) {
+    return [unsettle, ...placement, ...snooze];
+  }
+  const { runId, resetAt, autoResume } = recovery;
+  return [
+    unsettle,
+    ...placement,
+    ...(snoozedToReset ? [] : snooze),
+    {
+      action: "limitRecovery",
+      limitRecovery: { runId, resetAt, autoResume, snooze: snoozedToReset },
+    },
+  ];
 }
 
 /** True when a snooze restore failed because its prior wake time already elapsed. */
@@ -161,6 +189,18 @@ export async function restoreSnooze<Result extends AsyncResult.AsyncResult<unkno
     isExpiredSnoozeRestoreFailure(Cause.squash(result.cause), step.snoozedUntil)
     ? expired
     : result;
+}
+
+/**
+ * Sends a plan's usage-limit step, or `"skip"` once the reset has passed: arming a resume then
+ * would start the agent at once, so the thread stays stopped and its notice offers the choice.
+ */
+export async function restoreLimitRecovery<Result>(
+  { limitRecovery }: Extract<ThreadUndoStep, { readonly action: "limitRecovery" }>,
+  send: () => Promise<Result>,
+): Promise<Result | "skip"> {
+  // oxlint-disable-next-line effecttsgo/global-date -- compares a reset time with the wall clock
+  return Date.parse(limitRecovery.resetAt) <= Date.now() ? "skip" : send();
 }
 
 export async function executeThreadUndo<Result>(
