@@ -9,6 +9,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
   type SubagentThreadTarget,
   subagentThreadTarget,
@@ -51,7 +52,10 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
-import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import {
   assistantCitationLabel,
@@ -81,7 +85,11 @@ import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
-import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -1450,6 +1458,44 @@ function CommandOutputNotice({ path }: { path: string | null }) {
   );
 }
 
+/** Outside the button, so a row that scrolls away and back cannot send a second retry. */
+const retryingRunIds = Atom.keepAlive(Atom.make<ReadonlyArray<RunId>>([]));
+
+/** apps/mobile's WorkspacePreparationRetryButton: runs a failed or stopped worktree setup again. */
+function RetrySetupButton({ runId }: { readonly runId: RunId }) {
+  const m = useMessages();
+  const { threadRef } = useActions();
+  const busy = useAtomValue(retryingRunIds, (ids) => ids.includes(runId));
+  const retryable = useAtomValue(environmentThreadDetails.threadAtom(threadRef), (thread) => {
+    const { runs = [], turnItems = [] } = thread?.projection ?? {};
+    const run = runs.filter((candidate) => candidate.id === runId);
+    return workspacePreparationRetryRunIds(run, turnItems).has(runId);
+  });
+  if (!retryable) return null;
+  const retry = async () => {
+    if (appAtomRegistry.get(retryingRunIds).includes(runId)) return;
+    appAtomRegistry.update(retryingRunIds, (ids) => [...ids, runId]);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.retryWorkspacePreparation,
+      { environmentId: threadRef.environmentId, input: { threadId: threadRef.threadId, runId } },
+      { reportFailure: false },
+    );
+    appAtomRegistry.update(retryingRunIds, (ids) => ids.filter((id) => id !== runId));
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    alert(mNow(msg("Worktree setup failed")), errorDisplayMessage(error, mNow) ?? String(error));
+  };
+  return (
+    <Button
+      label={m(msg("Retry"))}
+      icon="arrow.clockwise"
+      disabled={busy}
+      onPress={() => void retry()}
+    />
+  );
+}
+
 function ErrorRow(props: { readonly row: ThreadFeedActivity }) {
   const theme = useTheme();
   const m = useMessages();
@@ -1490,6 +1536,12 @@ function ErrorRow(props: { readonly row: ThreadFeedActivity }) {
           {item.failure.message}
         </Text>
       )}
+      {item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
+      item.runId !== null ? (
+        <View layout={{ marginLeft: 26, marginTop: 8 }}>
+          <RetrySetupButton runId={item.runId} />
+        </View>
+      ) : null}
     </Pressable>
   );
   return verificationUrl === undefined ? (
@@ -1615,6 +1667,7 @@ const WorkRow = memo(function WorkRow(props: {
   // A sign-in notice opens its sheet instead; signed in or turned off, it is an ordinary row again.
   const opensMcpSignIn = mcpSignIn !== null && !mcpSignIn.signedIn && !mcpSignIn.turnedOff;
   const canExpand = row.canExpand && notifiedThreadId === undefined && !opensMcpSignIn;
+  const stoppedRunId = item.type === "run_interrupt_result" ? item.runId : null;
   const header = (
     <Pressable
       onPress={() => {
@@ -1661,7 +1714,11 @@ const WorkRow = memo(function WorkRow(props: {
           },
         );
       }}
-      layout={readTarget !== null && readTitle ? WORK_READ_ROW : WORK_TOGGLE_ROW}
+      layout={
+        (readTarget !== null && readTitle) || stoppedRunId !== null
+          ? WORK_READ_ROW
+          : WORK_TOGGLE_ROW
+      }
     >
       {row.live && !expanded ? (
         <ShimmerWorkContent active label={label} icon={icon} iconSlot />
@@ -1748,6 +1805,11 @@ const WorkRow = memo(function WorkRow(props: {
         <View layout={WORK_READ_OUTER}>
           {header}
           <ThreadReadLink target={readTarget.ref} />
+        </View>
+      ) : stoppedRunId !== null ? (
+        <View layout={WORK_READ_OUTER}>
+          {header}
+          <RetrySetupButton runId={stoppedRunId} />
         </View>
       ) : (
         header
