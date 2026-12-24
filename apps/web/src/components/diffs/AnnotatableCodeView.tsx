@@ -343,7 +343,8 @@ export function AnnotatableCodeView({
           }
         }
         if (hasDraftForFile && draftEntry !== null) {
-          annotations.push(draftEntry);
+          const entry = draftEntry.metadata.entries[0];
+          if (entry !== undefined) pushAnnotationEntry(annotations, entry.range, entry);
         }
         if (imagePath !== null) {
           annotations.push({
