@@ -21,6 +21,7 @@ import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import { gitHubViewerPermissions } from "./GitHubPullRequestProvider.ts";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -2355,6 +2356,22 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expected: true,
       actionAllowed: true,
     },
+    {
+      description: "a deleted source branch",
+      basePermission: "WRITE",
+      sourcePermission: "WRITE",
+      headRef: null,
+      expected: false,
+      actionAllowed: true,
+    },
+    {
+      description: "a deleted fork",
+      basePermission: "WRITE",
+      sourcePermission: null,
+      headRef: null,
+      expected: false,
+      actionAllowed: false,
+    },
   ])(
     "uses source branch access in both permission reads for $description",
     ({ basePermission, sourcePermission, headRef, expected, actionAllowed }) =>
@@ -2370,9 +2387,14 @@ layer("GitHubPullRequestApi.layer", (it) => {
         mockedExecute.mockReturnValue(Effect.succeed(output(encodeJson(answer))));
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
-        expect((yield* cli.getViewerAccess(input)).canDeleteBranch).toBe(actionAllowed);
-        expect((yield* cli.getPullRequestDetail(input)).viewerAccess.canDeleteBranch).toBe(
-          expected,
+        const light = yield* cli.getViewerAccess(input);
+        const { viewerAccess } = yield* cli.getPullRequestDetail(input);
+        expect(light.canDeleteBranch).toBe(actionAllowed);
+        expect(viewerAccess.canDeleteBranch).toBe(expected);
+        // GitHub refuses to reopen without the branch, which only the detail read knows of.
+        expect(gitHubViewerPermissions(light).actions).toContain("reopen");
+        expect(gitHubViewerPermissions(viewerAccess).actions.includes("reopen")).toBe(
+          headRef !== null,
         );
         expect(variablesOf("ViewerPermissions")).toHaveLength(1);
         expect(variablesOf("PullRequestCore")).toHaveLength(1);
