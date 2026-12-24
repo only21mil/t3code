@@ -317,6 +317,37 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("finds Korean names saved whole or split into letters", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-", git: true });
+        const split = (text: string) => text.normalize("NFD");
+        const contract = "계약서.md";
+        const report = split("문서/보고서.md");
+        const draft = "보고서 초안.md";
+        yield* writeTextFile(cwd, ".gitignore", "out/\n");
+        yield* writeTextFile(cwd, split("out/보고서.md"));
+        for (const file of [contract, report, draft]) yield* writeTextFile(cwd, file);
+
+        const search = (query: string, limit = 10) =>
+          searchWorkspaceEntries({ cwd, query, limit, kind: "file" }).pipe(
+            Effect.map(({ entries, truncated }) => ({
+              paths: entries.map((entry) => entry.path),
+              truncated,
+            })),
+          );
+
+        for (const spelling of ["보고서", split("보고서")]) {
+          const { paths, truncated } = yield* search(spelling);
+          expect(paths.slice(0, 2).toSorted()).toEqual([report, draft].toSorted());
+          expect(paths).toHaveLength(new Set(paths).size);
+          expect(truncated).toBe(false);
+          expect((yield* search(`${spelling}.md`)).paths[0]).toBe(report);
+          expect(yield* search(`${spelling}.md`, 1)).toEqual({ paths: [report], truncated: true });
+          expect((yield* search(`*.md !${spelling}`)).paths).toEqual([contract]);
+        }
+      }),
+    );
+
     it.effect("keeps the case of glob words, which fff matches case-sensitively", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-glob-case-" });

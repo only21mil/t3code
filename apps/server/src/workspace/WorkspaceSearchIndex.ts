@@ -1004,6 +1004,7 @@ function decideByIgnoreFiles(
   return undefined;
 }
 
+const HANGUL = /\p{Script=Hangul}/u;
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
 
@@ -1520,6 +1521,22 @@ function closingBrace(glob: string, open: number, end: number): number | undefin
   return undefined;
 }
 
+/** Scores how closely a path matches the query. Lower is closer, and Infinity is no match. */
+function pathScorer(query: string): (path: string) => number {
+  const { fuzzy, matches } = parseGlobQuery(query);
+  return (path) => {
+    if (!matches(path)) return Number.POSITIVE_INFINITY;
+    const lowerPath = path.toLowerCase();
+    let total = 0;
+    for (const word of fuzzy) {
+      const wordScore = scoreSubsequenceMatch(lowerPath, word);
+      if (wordScore === null) return Number.POSITIVE_INFINITY;
+      total += wordScore;
+    }
+    return total;
+  };
+}
+
 /** Places each symlink before the first index result that matches the query less closely. */
 function mergeSymlinkMatches(
   indexed: ProjectSearchEntriesResult,
@@ -1532,22 +1549,11 @@ function mergeSymlinkMatches(
   // fff's watcher indexes links created after its scan, under a kind of its own choosing, so a
   // path it already returned takes the link's kind (or drops out of a kind-filtered search).
   const symlinkByPath = new Map(symlinks.map((entry) => [entry.path, entry]));
-  const { fuzzy, matches } = parseGlobQuery(query);
-  const score = (entry: ProjectEntry) => {
-    if (!matches(entry.path)) return Number.POSITIVE_INFINITY;
-    const lowerPath = entry.path.toLowerCase();
-    let total = 0;
-    for (const word of fuzzy) {
-      const wordScore = scoreSubsequenceMatch(lowerPath, word);
-      if (wordScore === null) return Number.POSITIVE_INFINITY;
-      total += wordScore;
-    }
-    return total;
-  };
+  const score = pathScorer(query);
   const indexedPaths = new Set(indexed.entries.map((entry) => entry.path));
   const pending = symlinks
     .flatMap((entry) => {
-      const entryScore = score(entry);
+      const entryScore = score(entry.path);
       return Number.isFinite(entryScore) && !indexedPaths.has(entry.path)
         ? [{ entry, score: entryScore }]
         : [];
@@ -1561,7 +1567,7 @@ function mergeSymlinkMatches(
       : indexedEntry;
     if (!entry) continue;
     if (nextPending < pending.length) {
-      const entryScore = score(entry);
+      const entryScore = score(entry.path);
       while (nextPending < pending.length && pending[nextPending]!.score < entryScore) {
         entries.push(pending[nextPending++]!.entry);
       }
@@ -2717,6 +2723,45 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return merge(mapMixedSearchResult(result, indexLimit, hostIsWindows));
   });
 
+  // Macs can save Korean names with each syllable split into letters, which fff does not match to
+  // whole syllables, so Korean queries search both spellings.
+  const searchSpellings = Effect.fn("WorkspaceSearchIndex.searchSpellings")(function* (
+    ...[query, limit, kind, imageOnly]: Parameters<typeof searchNames>
+  ) {
+    if (!HANGUL.test(query)) return yield* searchNames(query, limit, kind, imageOnly);
+    const composed = query.normalize("NFC");
+    const spellings = [...new Set([query, composed, query.normalize("NFD")])];
+    const excluded = spellings.flatMap((spelling) =>
+      spelling.split(/\s+/).filter((word) => word.startsWith("!") && HANGUL.test(word)),
+    );
+    const score = pathScorer(composed);
+    const ranked: Array<{ readonly entry: ProjectEntry; readonly rank: number }> = [];
+    const loose: ProjectEntry[] = [];
+    let truncated = false;
+    for (const spelling of spellings) {
+      const page = yield* searchNames([spelling, ...excluded].join(" "), limit, kind, imageOnly);
+      truncated ||= page.truncated;
+      // fff's order stays within a spelling. Hits on stray letters or by typo go last.
+      let rank = Number.NEGATIVE_INFINITY;
+      for (const entry of page.entries) {
+        const path = entry.path.normalize("NFC");
+        const isExactName = `/${path.toLowerCase()}`.endsWith(`/${composed}`);
+        const pathScore = score(path) - (isExactName ? 10_000 : 0);
+        if (Number.isFinite(pathScore)) {
+          rank = Math.max(rank, pathScore);
+          ranked.push({ entry, rank });
+        } else loose.push(entry);
+      }
+    }
+    const sorted = ranked.toSorted((left, right) => left.rank - right.rank);
+    const entries = [
+      ...new Map(
+        [...sorted.map(({ entry }) => entry), ...loose].map((entry) => [entry.path, entry]),
+      ).values(),
+    ];
+    return { entries: entries.slice(0, limit), truncated: truncated || entries.length > limit };
+  });
+
   const search: WorkspaceSearchIndex["Service"]["search"] = Effect.fn(
     "WorkspaceSearchIndex.search",
   )(function* (rawQuery, limit, kind, imageOnly) {
@@ -2725,10 +2770,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
     const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
-    let mapped = yield* searchNames(query, limit, kind, imageOnly);
+    let mapped = yield* searchSpellings(query, limit, kind, imageOnly);
     if (mapped.entries.length === 0 && query.includes("{")) {
       const fuzzyQuery = lowercasePlainWords(query.replaceAll("{", ""));
-      mapped = yield* searchNames(fuzzyQuery, limit, kind, imageOnly);
+      mapped = yield* searchSpellings(fuzzyQuery, limit, kind, imageOnly);
     }
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });
