@@ -8,7 +8,7 @@ import {
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   type ActiveTurnComposerAction,
   composerRunsDraftLocally,
@@ -65,7 +65,6 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { trimMessageText } from "@t3tools/shared/model";
 import { msg } from "gt-i18n";
-import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import {
   memo,
@@ -1197,7 +1196,6 @@ export const Composer = memo(function Composer(props: {
     config: picks.config,
     idle: controls?.busy !== true && (controls?.queuedCount ?? 0) === 0,
   });
-  const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
 
   // Attachments upload with their progress in the strip, then leave the draft with the text.
   const performSend = async (
@@ -1445,7 +1443,7 @@ export const Composer = memo(function Composer(props: {
       result === null
         ? "This thread is still loading."
         : result._tag === "Failure"
-          ? failureText(result.cause)
+          ? atomCommandFailureMessage(result, m)
           : null;
     if (failure !== null) {
       setSentOverSuggestion(composerKey, null);
@@ -2000,7 +1998,7 @@ export const Composer = memo(function Composer(props: {
         <Text
           fontSize={13}
           color={theme.danger}
-          numberOfLines={3}
+          numberOfLines={6}
           layout={{ paddingLeft: 16, paddingRight: 16 }}
         >
           {message}
