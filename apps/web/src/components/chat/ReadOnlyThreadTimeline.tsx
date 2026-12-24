@@ -13,6 +13,7 @@ import type {
 import { useRef, useState, type ReactNode } from "react";
 
 import { useIncrementalTimelineEntries } from "~/hooks/useIncrementalTimelineEntries";
+import { useClientSettings } from "~/hooks/useSettings";
 import { SideThreadsOpenContext } from "~/hooks/useSideThreadTrigger";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
@@ -67,6 +68,7 @@ export function ReadOnlyThreadTimeline(props: {
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const ownerWindow = useOwnerWindow();
   const { resolvedTheme } = useTheme();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   // The rest is what ChatView derives from the same projection.
   const [projectQuestionHistory] = useState(() => createQuestionHistoryProjector());
   const items = projectQuestionHistory(projection);
@@ -136,7 +138,7 @@ export function ReadOnlyThreadTimeline(props: {
             activeThreadEnvironmentId={NO_ENVIRONMENT_ID}
             markdownCwd={undefined}
             resolvedTheme={resolvedTheme}
-            timestampFormat="locale"
+            timestampFormat={timestampFormat}
             workspaceRoot={undefined}
             anchorMessageId={null}
             onAnchorReady={ignore}
