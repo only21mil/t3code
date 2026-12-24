@@ -695,6 +695,26 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  /** Checkouts whose setup script failed, was cut short or was not allowed to run. */
+  const unfinishedSetups = new Set<string>();
+  /**
+   * Whether an existing checkout had its setup before this thread. The oldest thread there still
+   * runs it: a checkout made by hand or for a pull request on the phone apps gets no other setup.
+   */
+  const hadSetup = Effect.fn("ThreadLaunchService.hadSetup")(function* (
+    worktreePath: string,
+    threadId: ThreadId,
+  ) {
+    // Taken at once, so of two threads starting together only one runs it again.
+    if (unfinishedSetups.delete(worktreePath)) return false;
+    const { threads: active, archivedThreads } = yield* threads.getShellSnapshot({ worktreePath });
+    const [oldest] = [...active, ...archivedThreads].sort(
+      (left, right) =>
+        DateTime.Order(left.createdAt, right.createdAt) || left.id.localeCompare(right.id),
+    );
+    return oldest !== undefined && oldest.id !== threadId;
+  });
+
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
     input: PreparationInput,
     threadId: ThreadId,
@@ -1219,7 +1239,15 @@ const make = Effect.gen(function* () {
         yield* stopBranchName;
       }
 
-      if (runId !== null && worktreePath !== null) {
+      const setupPath =
+        worktreePath !== null &&
+        !tracked &&
+        (yield* hadSetup(worktreePath, threadId).pipe(
+          Effect.mapError(mapError(input, "run-setup-script", threadId)),
+        ))
+          ? null
+          : worktreePath;
+      if (runId !== null && setupPath !== null) {
         yield* threads
           .dispatch({
             type: "prepared-run.progress",
@@ -1231,33 +1259,41 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      // Not owed while it runs, so another thread does not start it a second time.
+      const recordSetup = (succeeded: boolean) =>
+        Effect.sync(() => {
+          if (setupPath === null) return;
+          if (succeeded) unfinishedSetups.delete(setupPath);
+          else unfinishedSetups.add(setupPath);
+        });
+      const setupPermitted = setupPath !== null && (yield* projectCommandsNow) === "permitted";
+      yield* recordSetup(setupPermitted);
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        setupPath === null || !setupPermitted
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
                 threadId,
                 projectId: input.projectId,
                 projectCwd: project.workspaceRoot,
-                worktreePath,
+                worktreePath: setupPath,
                 canWriteCommand: projectCommandsNow.pipe(
                   Effect.map((policy) => policy === "permitted"),
                 ),
-                ...(tracked
-                  ? {
-                      observeCompletion: {
-                        onOutputLine: (line: string) =>
-                          setupTracker.appendTail(threadId, "setup-script", line),
-                      },
-                    }
-                  : {}),
+                observeCompletion: {
+                  onOutputLine: (line: string) =>
+                    setupTracker.appendTail(threadId, "setup-script", line),
+                },
                 project: {
                   id: project.id,
                   workspaceRoot: project.workspaceRoot,
                   scripts: project.scripts,
                 },
               })
-              .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+              .pipe(
+                Effect.onError(() => recordSetup(false)),
+                Effect.mapError(mapError(input, "run-setup-script", threadId)),
+              );
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
@@ -1272,7 +1308,13 @@ const make = Effect.gen(function* () {
         }));
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
-            const completion = yield* setup.completion!;
+            const completion = yield* setup.completion!.pipe(
+              Effect.onExit((exit) =>
+                recordSetup(
+                  Exit.isSuccess(exit) && !exit.value.skipped && exit.value.exitCode === 0,
+                ),
+              ),
+            );
             if (completion.skipped) {
               yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
               return;
@@ -1285,14 +1327,15 @@ const make = Effect.gen(function* () {
               completion.exitCode === 0 ? "done" : "failed",
               `exited with ${completion.exitCode ?? "no exit code"}`,
             );
-            if (completion.exitCode !== 0 && !setup.async)
+            if (completion.exitCode !== 0 && !setup.async && tracked)
               return yield* mapError(
                 input,
                 "run-setup-script",
                 threadId,
               )(`Setup script exited with ${completion.exitCode ?? "no exit code"}.`);
           });
-          if (setup.async) {
+          // Only a new or retried worktree shows a card, so only its script can hold the agent.
+          if (setup.async || !tracked) {
             // Record the result when the script ends, not after the agent starts.
             const asyncSetup = yield* awaitCompletion.pipe(
               Effect.catchCause((cause) =>

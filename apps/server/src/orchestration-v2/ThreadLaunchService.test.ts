@@ -626,6 +626,78 @@ it.live("a plain worktree checkout skips project setup scripts for links below f
   }),
 );
 
+it.live("a worktree's setup script runs once, and again only after it failed", () =>
+  withGitRepo("launch-setup-once-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const firstExit = yield* Deferred.make<number>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: ({ worktreePath }) =>
+          Effect.succeed({
+            status: "started" as const,
+            scriptId: "install",
+            scriptName: "Install",
+            scriptCommand: "npm install",
+            terminalId: "setup-install",
+            cwd: worktreePath,
+            async: true,
+            completion: (fixture.setupCalls.length === 1
+              ? Deferred.await(firstExit)
+              : Effect.succeed(0)
+            ).pipe(Effect.map((exitCode) => ({ exitCode, durationMs: 0 }))),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const start = Effect.fnUntraced(function* (
+          name: string,
+          workspace: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"],
+        ) {
+          const { threadId } = yield* launches.launch(
+            launchInput({
+              command: `launch:${name}`,
+              thread: `thread:${name}`,
+              message: "Start",
+              workspace,
+            }),
+          );
+          const { runs, thread } = yield* preparationSettled(threadId);
+          assert.equal(runs[0]?.status, "starting");
+          return { threadId, worktreePath: thread.worktreePath! };
+        });
+        const setupFolders = () => fixture.setupCalls.map((call) => call.worktreePath);
+
+        const first = yield* start("first", { type: "worktree", baseRef: "main" });
+        const made = { type: "existing_worktree", worktreePath: first.worktreePath } as const;
+        yield* start("while-it-runs", made);
+        assert.deepEqual(setupFolders(), [first.worktreePath]);
+
+        yield* Deferred.succeed(firstExit, 1);
+        yield* tracker.stream({ threadId: first.threadId }).pipe(
+          Stream.filter((snapshot) => snapshot !== null && snapshot.phase !== "running"),
+          Stream.runHead,
+        );
+        yield* start("after-it-failed", made);
+        yield* start("after-it-succeeded", made);
+        assert.deepEqual(setupFolders(), [first.worktreePath, first.worktreePath]);
+
+        // T3 Code did not make this one, so its first thread is the first to set it up.
+        const byHand = path.join(tmp, "by-hand");
+        yield* git.execute({
+          operation: "launch-test",
+          cwd: repo,
+          args: ["worktree", "add", "-b", "by-hand", byHand],
+        });
+        yield* start("by-hand-first", { type: "existing_worktree", worktreePath: byHand });
+        yield* start("by-hand-second", { type: "existing_worktree", worktreePath: byHand });
+        assert.deepEqual(setupFolders().slice(2), [byHand]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 it.live(
   "cancels tracked worktree setup before provider work is released and cleans up the worktree",
   () =>
