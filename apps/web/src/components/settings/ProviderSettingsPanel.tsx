@@ -24,6 +24,7 @@ import {
   safeErrorLogAttributes,
   thrownErrorMessage,
 } from "@t3tools/client-runtime/errors";
+import { queueProviderInstanceWrite } from "@t3tools/client-runtime/provider-instance-saves";
 import {
   buildProviderInstanceOverridePatch,
   canManageProviderAccount,
@@ -718,18 +719,20 @@ export function EnvironmentProviderSettings({
     rows.find((row) => row.instanceId === selectedInstanceId) ??
     (targetInstanceMissing ? null : (rows[0] ?? null));
 
-  const updateInstance = useStableCallback(
-    async (
-      instanceId: ProviderInstanceId,
-      previous: ProviderInstanceConfig,
-      next: ProviderInstanceConfig,
-    ) => {
+  const readSettings = () =>
+    registry.get(serverEnvironment.settingsValueAtom(environmentId)) ?? settings;
+
+  const updateInstance = useStableCallback((row: ProviderInstanceRowModel, edit: InstanceEdit) =>
+    queueProviderInstanceWrite(environmentId, row.instanceId, readSettings, async (current) => {
+      // Deleted while this edit waited; saving it would bring the instance back.
+      if (current === undefined && !row.isDefault) return { saved: false };
+      const previous = current ?? { driver: row.driver };
       const { patch, providerInstanceMutation } = planProviderInstanceUpdate({
         settings,
         providers: serverProviders,
-        instanceId,
+        instanceId: row.instanceId,
         previous,
-        next,
+        next: edit(previous),
         canWriteSettings: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
       });
       const save = settleProviderInstanceSave(
@@ -737,34 +740,41 @@ export function EnvironmentProviderSettings({
         providerInstanceMutation,
         resolveNow,
       );
-      if (save.saved) return true;
-      if (save.error !== null) {
+      if (!save.saved && save.error !== null) {
         toastManager.add({
           type: "error",
           title: gt`Could not update provider instance`,
           description: save.error,
         });
       }
-      return false;
-    },
+      return save;
+    }),
   );
 
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
     if (!(await confirmProviderInstanceRemoval(row))) return;
     const { instanceId } = row;
-    const result = await persistProviderInstance({ operation: "remove", instanceId });
-    if (result._tag === "Failure") {
-      const error = providerInstanceFailureText(result, resolveNow);
-      if (error === null) return;
-      toastManager.add({
-        type: "error",
-        title: row.isDefault
-          ? gt`Could not reset provider instance`
-          : gt`Could not delete provider instance`,
-        description: error,
-      });
-      return;
-    }
+    const removed = await queueProviderInstanceWrite(
+      environmentId,
+      instanceId,
+      readSettings,
+      async () => {
+        const result = await persistProviderInstance({ operation: "remove", instanceId });
+        if (result._tag === "Success") return { saved: true, instance: undefined };
+        const error = providerInstanceFailureText(result, resolveNow);
+        if (error !== null) {
+          toastManager.add({
+            type: "error",
+            title: row.isDefault
+              ? gt`Could not reset provider instance`
+              : gt`Could not delete provider instance`,
+            description: error,
+          });
+        }
+        return { saved: false };
+      },
+    );
+    if (!removed) return;
     const agentId =
       row.isDefault || row.explicitInstance === undefined
         ? null
@@ -1101,6 +1111,8 @@ export function EnvironmentProviderSettings({
   );
 }
 
+type InstanceEdit = (current: ProviderInstanceConfig) => ProviderInstanceConfig;
+
 interface ProviderInstanceRowActions {
   readonly acceptUrlAuthentication: (
     instanceId: ProviderInstanceId,
@@ -1110,11 +1122,7 @@ interface ProviderInstanceRowActions {
     candidate: Pick<ServerProvider, "driver" | "instanceId">,
     targetVersion?: string,
   ) => Promise<void>;
-  readonly updateInstance: (
-    instanceId: ProviderInstanceId,
-    previous: ProviderInstanceConfig,
-    next: ProviderInstanceConfig,
-  ) => Promise<boolean>;
+  readonly updateInstance: (row: ProviderInstanceRowModel, edit: InstanceEdit) => Promise<boolean>;
   readonly removeInstance: (row: ProviderInstanceRowModel) => Promise<void>;
   readonly writeProjectOverride: (
     instanceId: ProviderInstanceId,
@@ -1244,7 +1252,7 @@ function ProviderInstanceRow({
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onEnable={() =>
-              actions.updateInstance(instanceId, instance, withProviderEnabled(instance, true))
+              actions.updateInstance(row, (current) => withProviderEnabled(current, true))
             }
             displayName={driverOption?.label ?? "Antigravity"}
             managedRuntime
@@ -1258,7 +1266,7 @@ function ProviderInstanceRow({
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onModeChange={(setupMode) =>
-              actions.updateInstance(instanceId, instance, withCodexSetupMode(instance, setupMode))
+              actions.updateInstance(row, (current) => withCodexSetupMode(current, setupMode))
             }
           />
         ) : mode === "editor" && !readOnly && liveProvider?.setup?.canInstall ? (
@@ -1271,7 +1279,7 @@ function ProviderInstanceRow({
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onEnable={() =>
-              actions.updateInstance(instanceId, instance, withProviderEnabled(instance, true))
+              actions.updateInstance(row, (current) => withProviderEnabled(current, true))
             }
             displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
           />
@@ -1297,7 +1305,7 @@ function ProviderInstanceRow({
           />
         ) : null
       }
-      onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
+      onUpdate={(edit) => actions.updateInstance(row, edit)}
       onDelete={mode === "editor" && !isDefault ? () => actions.removeInstance(row) : undefined}
       headerAction={
         mode === "editor" && isDefault && explicitInstance !== undefined ? (
