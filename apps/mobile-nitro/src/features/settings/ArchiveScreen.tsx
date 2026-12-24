@@ -36,7 +36,7 @@ import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { readEnvironmentScope } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -183,9 +183,10 @@ async function runThreadAction(
 async function confirmDelete(thread: EnvironmentThreadShell): Promise<boolean> {
   const confirmed = await confirmAlert({
     title: mNow(msg("Delete thread?")),
-    message: mNow(
-      msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
-    ),
+    message:
+      mNow(
+        msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
+      ) + (await serverEnvironment.deletedTasksLine(appAtomRegistry, [thread], mNow)),
     confirmTitle: mNow(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
   });

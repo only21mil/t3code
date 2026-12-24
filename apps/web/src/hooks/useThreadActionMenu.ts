@@ -41,6 +41,7 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -52,6 +53,7 @@ import {
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
@@ -411,11 +413,12 @@ export function useThreadActionMenu(input: {
         }
         case "delete": {
           if (confirmThreadDelete) {
-            const confirmed = await settlePromise(() =>
+            const confirmed = await settlePromise(async () =>
               api.dialogs.confirm(
                 [
                   m(msg`Delete thread "${{ title: thread.title }}"?`),
-                  m(msg("This permanently clears conversation history for this thread.")),
+                  m(msg("This permanently clears conversation history for this thread.")) +
+                    (await serverEnvironment.deletedTasksLine(appAtomRegistry, [thread], m)),
                 ].join("\n"),
                 { variant: "destructive" },
               ),

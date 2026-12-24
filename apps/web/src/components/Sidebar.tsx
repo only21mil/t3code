@@ -169,7 +169,7 @@ import {
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -3247,7 +3247,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (clicked.value !== "delete") return;
       if (confirmThreadDelete) {
-        const confirmed = await settlePromise(() =>
+        const confirmed = await settlePromise(async () =>
           api.dialogs.confirm(
             [
               gt`${plural(
@@ -3257,7 +3257,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   other: part`Delete ${{ count }} threads?`,
                 },
               )}`,
-              gt`This permanently clears conversation history for these threads.`,
+              gt`This permanently clears conversation history for these threads.` +
+                (await serverEnvironment.deletedTasksLine(
+                  appAtomRegistry,
+                  selectedThreads,
+                  messages,
+                )),
             ].join("\n"),
             { variant: "destructive" },
           ),
@@ -3604,11 +3609,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }
           case "delete": {
             if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
+              const confirmed = await settlePromise(async () =>
                 api.dialogs.confirm(
                   [
                     gt`Delete thread "${{ title: thread.title }}"?`,
-                    gt`This permanently clears conversation history for this thread.`,
+                    gt`This permanently clears conversation history for this thread.` +
+                      (await serverEnvironment.deletedTasksLine(
+                        appAtomRegistry,
+                        [thread],
+                        messages,
+                      )),
                   ].join("\n"),
                   { variant: "destructive" },
                 ),

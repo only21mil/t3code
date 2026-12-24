@@ -4041,6 +4041,8 @@
     "."
   ],
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
+  "b3be33ecb5a27c1c": "Les tâches planifiées du fil sont aussi supprimées.",
+  "de89e56bdefea03b": "Les tâches planifiées de ces fils sont aussi supprimées.",
   "806f44c2bf6a1aa6": "Outils T3 Code",
   "4794fd5ae2302a97": ["Toujours autorisés : ", ["count"]],
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",

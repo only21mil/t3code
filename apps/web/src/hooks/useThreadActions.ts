@@ -32,7 +32,7 @@ import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../component
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentServerConfigsAtom } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
@@ -1270,13 +1270,18 @@ export function useThreadActions() {
     if (confirmThreadDelete && localApi) {
       const title =
         resolved?.thread.title ?? knownTitle ?? readArchivedThreadShell(target)?.title ?? null;
-      const confirmationResult = await settlePromise(() =>
+      const confirmationResult = await settlePromise(async () =>
         localApi.dialogs.confirm(
           [
             title === null
               ? m(msg('Delete thread "this thread"?'))
               : m(msg`Delete thread "${{ title }}"?`),
-            m(msg("This permanently clears conversation history for this thread.")),
+            m(msg("This permanently clears conversation history for this thread.")) +
+              (await serverEnvironment.deletedTasksLine(
+                appAtomRegistry,
+                [{ ...target, id: target.threadId }],
+                m,
+              )),
           ].join("\n"),
           { variant: "destructive" },
         ),

@@ -4019,6 +4019,8 @@
     "."
   ],
   "bea831d808c58a30": "Server update failed:",
+  "b3be33ecb5a27c1c": "Its scheduled tasks are also deleted.",
+  "de89e56bdefea03b": "Their scheduled tasks are also deleted.",
   "806f44c2bf6a1aa6": "T3 Code tools",
   "4794fd5ae2302a97": [["count"], " always allowed"],
   "7d58eea9b7b3617b": "Could not synchronize environment data.",

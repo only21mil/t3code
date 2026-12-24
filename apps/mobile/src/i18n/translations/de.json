@@ -4085,6 +4085,8 @@
     " erneut zu versuchen."
   ],
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
+  "b3be33ecb5a27c1c": "Die geplanten Aufgaben des Threads werden ebenfalls gelöscht.",
+  "de89e56bdefea03b": "Die geplanten Aufgaben dieser Threads werden ebenfalls gelöscht.",
   "806f44c2bf6a1aa6": "T3 Code-Tools",
   "4794fd5ae2302a97": [["count"], " immer erlaubt"],
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
