@@ -16,7 +16,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
-import { type SetStateAction } from "react";
+import { type SetStateAction, useRef } from "react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -73,6 +73,7 @@ interface ChatTerminalActionsInput {
   readonly activeRightPanelSurface: RightPanelSurface | null;
   readonly runningTerminalIds: ReadonlyArray<string>;
   readonly activeServerOrderedTerminalIds: ReadonlyArray<string>;
+  readonly typedTerminalIds: ReadonlyArray<string>;
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
   readonly canReuseTerminal: boolean;
@@ -99,6 +100,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeRightPanelSurface,
     runningTerminalIds,
     activeServerOrderedTerminalIds,
+    typedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
@@ -204,6 +206,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     storeCloseTerminal(activeThreadRef, terminalId);
     focusActiveDrawerTerminal(activeThreadRef);
   };
+  // The server needs a moment to see an action's program; a fresh shell before that would end it.
+  const startingTerminalIds = useRef<ReadonlyArray<string>>([]);
   const runProjectScript = async (
     script: ProjectScript,
     options?: {
@@ -222,6 +226,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         return { ...current, [activeProject.id]: script.id };
       });
     }
+    // A command from the chat may run in the person's own shell, as they left it.
+    const isAction = options?.shellHistory !== "preserve";
     const targetCwd = options?.cwd ?? gitCwd ?? activeProject.workspaceRoot;
     const reusableTerminalId =
       script.stopOnSettle ||
@@ -239,6 +245,10 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
             panelTerminalIds,
             runningTerminalIds,
             closingTerminalIds: activeThreadRef ? closingTerminalIds(activeThreadRef) : [],
+            keptTerminalIds: [
+              ...(isAction ? typedTerminalIds : []),
+              ...startingTerminalIds.current,
+            ],
           });
     const targetWorktreePath = options?.worktreePath ?? activeThread.worktreePath ?? null;
 
@@ -263,10 +273,15 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         : { terminalId: reusableTerminalId }),
       location: { cwd: targetCwd, worktreePath: targetWorktreePath },
       stopOnSettle: script.stopOnSettle ?? false,
+      freshShell: true,
       ...(options?.env ? { extraEnv: options.env } : {}),
     });
     if (!launched) return;
     const targetTerminalId = launched.terminalId;
+    if (isAction) {
+      startingTerminalIds.current = [...startingTerminalIds.current, targetTerminalId];
+      setTimeout(() => (startingTerminalIds.current = startingTerminalIds.current.slice(1)), 5_000);
+    }
     focusTerminal(activeThreadRef, targetTerminalId);
     const reportFailure = (error?: unknown) =>
       setThreadError(
@@ -286,6 +301,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         ? `${script.command}\r`
         : projectScriptTerminalInput(script.command),
       reportFailure,
+      isAction ? { projectAction: true } : {},
     );
     if (!writeResult) return;
     if (writeResult._tag === "Failure") {

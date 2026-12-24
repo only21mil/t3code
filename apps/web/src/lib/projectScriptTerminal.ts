@@ -12,13 +12,16 @@ export function findReusableProjectScriptTerminal(input: {
   readonly runningTerminalIds: ReadonlyArray<string>;
   /** A pending close would end the script's shell once the reopen runs. */
   readonly closingTerminalIds: ReadonlyArray<string>;
+  /** Shells to leave alone: a person typed there, or an action is just starting. */
+  readonly keptTerminalIds: ReadonlyArray<string>;
 }): string | null {
   const idleDrawerTerminalIds = input.drawerTerminalIds.filter(
     (terminalId) =>
       terminalNumber(terminalId) !== undefined &&
       !input.panelTerminalIds.has(terminalId) &&
       !input.runningTerminalIds.includes(terminalId) &&
-      !input.closingTerminalIds.includes(terminalId),
+      !input.closingTerminalIds.includes(terminalId) &&
+      !input.keptTerminalIds.includes(terminalId),
   );
   if (idleDrawerTerminalIds.includes(input.activeTerminalId)) return input.activeTerminalId;
   return idleDrawerTerminalIds[0] ?? null;

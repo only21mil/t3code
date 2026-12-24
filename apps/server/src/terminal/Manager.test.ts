@@ -755,6 +755,38 @@ it.layer(
     }),
   );
 
+  it.effect("a project action gets a fresh shell only where no person typed", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+      const reopen = manager.open(openInput({ freshShell: true }));
+      const printed = yield* Deferred.make<void>();
+      yield* manager.subscribe((event) =>
+        event.type === "output" ? Deferred.succeed(printed, undefined) : Effect.void,
+      );
+
+      yield* reopen;
+      yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(1);
+
+      yield* manager.write({ ...target, data: " cd api\r", projectAction: true });
+      ptyAdapter.processes[0]!.emitData("built\r\n");
+      yield* Deferred.await(printed);
+      const renewed = yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(2);
+      expect(ptyAdapter.processes[0]!.killed).toBe(true);
+      expect(renewed.history).toContain("built");
+
+      yield* manager.write({ ...target, data: " cd api\r", projectAction: true });
+      yield* manager.write({ ...target, data: "\x03" });
+      expect((yield* manager.listMetadata)[0]?.typedInto).toBeUndefined();
+      yield* manager.write({ ...target, data: "export A=1\r" });
+      expect((yield* manager.listMetadata)[0]?.typedInto).toBe(true);
+      yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(2);
+    }),
+  );
+
   it.effect("keeps attach streams live when a terminal id is closed and reopened", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();

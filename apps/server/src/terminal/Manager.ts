@@ -371,6 +371,7 @@ interface TerminalSessionState {
   updatedAt: string;
   eventSequence: number;
   inputCount: number;
+  shellUsedBy: "action" | "person" | null;
   cols: number;
   rows: number;
   process: PtyAdapter.PtyProcess | null;
@@ -602,6 +603,7 @@ function summary(session: TerminalSessionState): TerminalSummary {
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     hasRunningSubprocess: session.hasRunningSubprocess,
+    ...(session.shellUsedBy === "person" ? { typedInto: true } : {}),
     label: terminalWireLabel(session),
     updatedAt: session.updatedAt,
   };
@@ -3628,6 +3630,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.status = "starting";
       session.startupError = null;
       session.shell = null;
+      session.shellUsedBy = null;
       session.cwd = input.cwd;
       session.worktreePath = input.worktreePath ?? null;
       session.cols = input.cols;
@@ -4071,6 +4074,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }).pipe(Effect.ignoreCause({ log: true })),
   );
 
+  const inheritedHistory = (history: BoundedTerminalHistory) =>
+    neutralizeInheritedHistory(
+      history.value(),
+      historyLineLimit,
+      Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
+    );
+
   const openWithWorkspaceLease = Effect.fn("terminal.openLocked")(function* (
     requestedInput: TerminalOpenInput & LaunchEnvironmentUnset,
   ) {
@@ -4098,11 +4108,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const inherited = yield* readHistory(input.threadId, terminalId);
       const history = new BoundedTerminalHistory(
         historyLineLimit,
-        neutralizeInheritedHistory(
-          inherited.value(),
-          historyLineLimit,
-          Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
-        ),
+        inheritedHistory(inherited),
         historyByteLimit,
       );
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
@@ -4133,6 +4139,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         updatedAt: yield* nowIso,
         eventSequence: 0,
         inputCount: 0,
+        shellUsedBy: null,
         cols,
         rows,
         process: null,
@@ -4189,13 +4196,20 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       runtimeEnvChanged ||
       liveSession.worktreePath !== nextWorktreePath;
 
-    if (launchContextChanged) {
+    const replacesActionShell =
+      input.freshShell === true &&
+      liveSession.shellUsedBy === "action" &&
+      !liveSession.hasRunningSubprocess;
+
+    if (launchContextChanged || replacesActionShell) {
       yield* stopProcess(liveSession);
+      const kept = launchContextChanged ? "" : inheritedHistory(liveSession.history) + "\r\n";
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.history.clear();
+      liveSession.history.append(kept);
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
@@ -4775,6 +4789,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       Effect.try({
         try: () => {
           session.inputCount += 1;
+          if (input.projectAction) session.shellUsedBy ??= "action";
+          // A running program takes this input; Ctrl+C and focus reports leave a prompt unchanged.
+          else if (
+            session.shellUsedBy !== "person" &&
+            !(input.reply || session.hasRunningSubprocess || /^(\x03|\x1b\[[IO])$/.test(data))
+          ) {
+            session.shellUsedBy = "person";
+            enqueueMetadataChange({ type: "changed", threadId: input.threadId, terminalId });
+          }
           process.write(PtyAdapter.ptyInput(data, binary));
         },
         catch: writeError,

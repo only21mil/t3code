@@ -61,13 +61,26 @@ describe("findReusableProjectScriptTerminal", () => {
       runningTerminalIds: [],
       expected: "term-2",
     },
-  ])("$name", ({ panelTerminalIds, closingTerminalIds = [], expected, ...input }) => {
-    expect(
-      findReusableProjectScriptTerminal({
-        ...input,
-        panelTerminalIds: new Set(panelTerminalIds),
-        closingTerminalIds,
-      }),
-    ).toBe(expected);
-  });
+    {
+      name: "leaves a shell a person typed in alone",
+      drawerTerminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-1",
+      panelTerminalIds: [],
+      runningTerminalIds: [],
+      keptTerminalIds: ["term-1"],
+      expected: "term-2",
+    },
+  ])(
+    "$name",
+    ({ panelTerminalIds, closingTerminalIds = [], keptTerminalIds = [], expected, ...input }) => {
+      expect(
+        findReusableProjectScriptTerminal({
+          ...input,
+          panelTerminalIds: new Set(panelTerminalIds),
+          closingTerminalIds,
+          keptTerminalIds,
+        }),
+      ).toBe(expected);
+    },
+  );
 });
