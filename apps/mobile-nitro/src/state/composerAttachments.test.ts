@@ -33,6 +33,7 @@ import {
   setComposerDraftText,
   setNewChatTarget,
 } from "./composerDrafts.ts";
+import { moveUnsentNewChats } from "./newChat.ts";
 
 const {
   registry,
@@ -297,6 +298,55 @@ it("keeps a late paste saved with the draft while the outbox takes it", async ()
   });
 });
 
+it("keeps a file still being copied when its chat's checkout is removed", async () => {
+  const { environmentId } = environment("copying", "reconnecting", {
+    environment: { capabilities: {} },
+  });
+  const projectId = ProjectId.make("removed");
+  const key = `${environmentId}:draft`;
+  setComposerDraftText(key, "Look at this photo");
+  setNewChatTarget(
+    {
+      environmentId,
+      threadId: ThreadId.make("draft"),
+      projectId,
+      workspaceMode: null,
+      baseBranch: null,
+      startFromOrigin: null,
+      repositories: null,
+    },
+    { attachments: [] },
+  );
+  const copied = Promise.withResolvers<object>();
+  importAttachmentFiles.mockReturnValueOnce(copied.promise);
+  const copying = addPastedImages({
+    key,
+    environmentId,
+    existingCount: 0,
+    fileURLs: ["file:///tmp/pasted-photo.png"],
+    providerFailed: false,
+    onFailure: vi.fn(),
+  });
+
+  await moveUnsentNewChats(
+    { environmentId, id: projectId },
+    { environmentId, id: ProjectId.make("clone") },
+  );
+  copied.resolve({
+    attachments: [
+      { path: "composer-attachments/photo.png", name: "photo.png", kind: "image", sizeBytes: 1 },
+    ],
+    failedNames: [],
+  });
+  await copying;
+
+  expect(readDraftAttachments(key)).toMatchObject([{ name: "photo.png" }]);
+  expect(readComposerDraft(key)).toMatchObject({
+    text: "Look at this photo",
+    newChat: { projectId },
+  });
+});
+
 it("attaches a document pasted on iOS under its original name, within the server's file cap", async () => {
   const { environmentId } = environment("paste-file", "reconnecting", {
     environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
@@ -337,8 +387,17 @@ it("attaches a document pasted on iOS under its original name, within the server
 });
 
 vi.mock("../features/notifications/pushRegistration.ts", () => ({}));
+vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
+vi.mock("./newThreadProject.ts", () => ({}));
+vi.mock("./threadOutbox.ts", () => ({
+  startThreadOutbox: async () => true,
+  pendingTasksAtom: Atom.make([]),
+  threadPendingMessageAtom: () => Atom.make(null),
+}));
 vi.mock("../features/voice/voiceSession.ts", () => ({ globalVoiceSession: { cancel: vi.fn() } }));
 vi.mock("./threads.ts", () => ({
+  composerSettingsAtom: () => Atom.make({}),
+  environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
   threadEnvironment: {
     snapshotAtom: () => Atom.make(null),
     editQueuedRun: {

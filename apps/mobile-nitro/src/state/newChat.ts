@@ -29,6 +29,8 @@ import { randomUUID } from "../platform/native.ts";
 import {
   type DraftAttachment,
   draftAttachmentsAtom,
+  draftImportsPending,
+  moveDraftAttachments,
   readDraftAttachments,
   restoreDraftAttachments,
 } from "./composerAttachments.ts";
@@ -36,6 +38,8 @@ import {
   type ComposerDraft,
   composerDraftsAtom,
   forgetNewChatTarget,
+  moveComposerDraft,
+  setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -43,7 +47,11 @@ import { readNewChatSeed } from "./newThreadProject.ts";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
-import { takeReviewComments, waitForReviewCommentsLoaded } from "./reviewComments.ts";
+import {
+  moveReviewComments,
+  takeReviewComments,
+  waitForReviewCommentsLoaded,
+} from "./reviewComments.ts";
 import {
   enqueueNewChat,
   pendingTasksAtom as queuedTasksAtom,
@@ -194,6 +202,53 @@ export async function restoreUnsentNewChats(): Promise<void> {
     }
   }
   appAtomRegistry.set(unsentNewChatsReadyAtom, true);
+}
+
+type Checkout = Pick<EnvironmentProject, "environmentId" | "id">;
+
+/** Moves a removed checkout's unsent chats, with their files and picks, to one that is left. */
+export async function moveUnsentNewChats(removed: Checkout, target: Checkout): Promise<void> {
+  await restoreUnsentNewChats();
+  const sameMachine = target.environmentId === removed.environmentId;
+  for (const task of appAtomRegistry.get(pendingTasksAtom(undefined))) {
+    if (
+      !("draft" in task) ||
+      task.environmentId !== removed.environmentId ||
+      task.projectId !== removed.id ||
+      // A move would drop the file still being copied into the draft.
+      draftImportsPending(task.draftKey)
+    ) {
+      continue;
+    }
+    const picked = appAtomRegistry.get(composerSettingsAtom(task.draft));
+    const { modelSelection: _model, ...permissions } = picked;
+    const { pullRequestReference: _pullRequest, ...draft } = task.draft;
+    // Another machine may lack the model's account, the branch or the pull request, and refuse the
+    // send; a refused chat cannot be edited.
+    const [kept, settings] = sameMachine
+      ? [task.draft, picked]
+      : [{ ...draft, baseBranch: null }, permissions];
+    const moved = {
+      ...kept,
+      // The target machine may hold another unsent chat under this id, left there by a switch.
+      threadId: ThreadId.make(randomUUID()),
+      environmentId: target.environmentId,
+      projectId: target.id,
+      repositories: null,
+    };
+    const key = `${moved.environmentId}:${moved.threadId}`;
+    appAtomRegistry.set(composerSettingsAtom(moved), settings);
+    moveComposerDraft(task.draftKey, key);
+    forgetNewChatTarget(task.draftKey);
+    // Moving the files adds them to the picks.
+    setNewChatTarget(moved, { ...settings, attachments: [] });
+    moveDraftAttachments(task.draftKey, key, moved.environmentId);
+    moveReviewComments(task.draft, moved);
+    const open = appAtomRegistry.get(newChatDraftAtom);
+    if (open?.threadId === task.draft.threadId && open.environmentId === task.environmentId) {
+      appAtomRegistry.set(newChatDraftAtom, moved);
+    }
+  }
 }
 
 const sending = new Map<ThreadId, Promise<unknown>>();
