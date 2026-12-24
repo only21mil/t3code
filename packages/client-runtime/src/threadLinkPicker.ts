@@ -1,12 +1,21 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { normalizeSearchText } from "@t3tools/shared/searchRanking";
 
-/** Matches a thread link picker's query in the reader's locale, or with accents folded away. */
+import { threadTitleMatchesQuery } from "./state/threadSearch.ts";
+
+/**
+ * Matches a thread link picker's query word by word like the server search, or as a whole phrase in
+ * the reader's locale or with accents folded away.
+ */
 export function threadLinkMatcher(query: string, locale?: string) {
   const localQuery = query.trim().toLocaleLowerCase(locale);
   if (localQuery === "") return () => true;
   const foldedQuery = normalizeSearchText(query);
+  // Only quotation marks typed so far: the word match would list every thread.
+  const hasWords = foldSearchQuery(query) !== "";
   return (text: string) =>
+    (hasWords && threadTitleMatchesQuery(text, query)) ||
     text.toLocaleLowerCase(locale).includes(localQuery) ||
     normalizeSearchText(text).includes(foldedQuery);
 }
