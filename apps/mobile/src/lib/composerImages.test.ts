@@ -110,7 +110,7 @@ vi.mock("expo-file-system", () => ({
     create(): void {}
   },
   FileMode: { ReadOnly: "r", WriteOnly: "w" },
-  Paths: { document: "file:///documents" },
+  Paths: { document: "file:///documents", cache: { uri: "file:///cache" } },
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -122,7 +122,18 @@ vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
 
-import { convertPastedImagesToAttachments } from "./composerImages";
+const picked = vi.hoisted(() => ({
+  assets: [] as Array<{ uri: string; name: string; mimeType: string; size: number }>,
+}));
+vi.mock("expo-document-picker", () => ({
+  getDocumentAsync: async () => ({ canceled: false, assets: picked.assets }),
+}));
+
+import {
+  convertPastedFilesToAttachments,
+  convertPastedImagesToAttachments,
+  pickComposerFiles,
+} from "./composerImages";
 
 const STORED = "file:///documents/t3-composer-attachments/attachment-id";
 
@@ -246,6 +257,45 @@ describe("native pasted image cleanup", () => {
     };
     expect(context.resize).not.toHaveBeenCalled();
   });
+});
+
+it("names every picked or pasted file it could not attach", async () => {
+  picked.assets = ["one.zip", "two.zip", "fine.zip"].map((name) => {
+    const uri = `file:///cache/${name}`;
+    const size = name === "fine.zip" ? 3 : 3000;
+    files.set(uri, { base64: "A".repeat((size * 4) / 3), deleted: false });
+    return { uri, name, mimeType: "application/zip", size };
+  });
+  const result = await pickComposerFiles({ existingCount: 0, maxBytes: 1000 });
+  expect(result.files.map(({ name }) => name)).toEqual(["fine.zip"]);
+  expect(result.error).toBe(
+    "'one.zip' exceeds the 1000 bytes attachment limit.\n\n'two.zip' exceeds the 1000 bytes attachment limit.",
+  );
+
+  // Pictures and other files of one paste share the five reasons.
+  const { problems } = await convertPastedImagesToAttachments({ uris: ["gone-1", "gone-2"] });
+  const pasted = await convertPastedFilesToAttachments({
+    uris: [1, 2, 3, 4, 5].map(
+      (n) => `file:///t3-composer-paste/0F4C2A52-9A31-4F0E-8C55-1B2D3E4F5A6B-${n}.zip`,
+    ),
+    maxBytes: undefined,
+    imageProblems: problems,
+  });
+  expect(pasted.error?.split("\n\n")).toEqual([
+    "Could not read a pasted image.",
+    "This server does not support file attachments.",
+    "More files could not be attached.",
+  ]);
+
+  // One of a review comment's 100 slots is free, and the first picture is unreadable.
+  const review = await convertPastedImagesToAttachments({
+    uris: ["gone-1", "over-1", "over-2"],
+    existingCount: 99,
+  });
+  expect(review.error?.split("\n\n")).toEqual([
+    "You can attach up to 100 attachments per message.",
+    "Could not read a pasted image.",
+  ]);
 });
 
 describe("composerStripAttachments", () => {

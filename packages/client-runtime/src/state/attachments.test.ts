@@ -5,12 +5,17 @@ import type {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { mSource } from "gt-i18n";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { AtomCommand } from "./runtime.ts";
-import { previewFileMimeType, runAttachmentUploadCycle } from "./attachments.ts";
+import {
+  attachmentProblemsText,
+  previewFileMimeType,
+  runAttachmentUploadCycle,
+} from "./attachments.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;
@@ -124,4 +129,23 @@ describe("previewFileMimeType", () => {
       previewFileMimeType({ kind: "video", reportedType: "application/octet-stream", head: png }),
     ).toBe("application/octet-stream");
   });
+});
+
+it("names the first few files that could not be attached, says when there are more, and leads with the limit", () => {
+  const problems = Array.from({ length: 6 }, (_, index) => `'${index + 1}.zip' is too large.`);
+  const limit = "You can attach up to 100 files per message.";
+  const more = "More files could not be attached.";
+  const lines = (...reasons: string[]) =>
+    attachmentProblemsText(reasons, mSource, limit, "\n")?.split("\n");
+  const five = problems.slice(0, 5);
+  expect(lines()).toBeUndefined();
+  expect(lines(...five)).toEqual(five);
+  expect(lines(...problems)).toEqual([...five, more]);
+  expect(lines("Could not read a pasted image.", "Could not read a pasted image.")).toEqual([
+    "Could not read a pasted image.",
+    more,
+  ]);
+  expect(lines(limit, limit)).toEqual([limit]);
+  expect(lines(...five, limit)).toEqual([limit, ...five]);
+  expect(lines(...problems, limit)).toEqual([limit, ...five, more]);
 });

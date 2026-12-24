@@ -103,6 +103,16 @@ export function QuestionAttachments(props: {
       maxAttachments: Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - otherCount),
     });
   };
+  const showProblems = (
+    title: string,
+    { error, rejected }: { readonly error: string | null; readonly rejected: number },
+  ) => {
+    const problems = [
+      ...(error ? [error] : []),
+      ...(rejected > 0 ? [gt`Too many attachments.`] : []),
+    ];
+    if (problems.length) Dialog.alert(title, problems.join("\n\n"));
+  };
   const paste = useNativePaste((uris) => {
     const scope = pickerScope.current;
     if (!selectedThread || props.disabled || !configs.get(selectedThread.environmentId)) return;
@@ -121,13 +131,7 @@ export function QuestionAttachments(props: {
           append: (attachments) => append(key, attachments),
         }),
       )
-      .then(({ error, rejected }) => {
-        const problems = [
-          ...(error ? [error] : []),
-          ...(rejected > 0 ? [gt`Too many attachments.`] : []),
-        ];
-        if (problems.length) Dialog.alert(gt`Could not paste image`, problems.join("\n\n"));
-      })
+      .then((result) => showProblems(gt`Could not paste image`, result))
       .catch((error) =>
         Dialog.alert(gt`Could not paste image`, errorDisplayMessage(error, m) ?? gt`Try again.`),
       )
@@ -155,8 +159,7 @@ export function QuestionAttachments(props: {
         isActive: () => scope.active,
         append: (attachments) => append(key, attachments),
       });
-      if (result.error || result.rejected > 0)
-        Dialog.alert(gt`Could not attach file`, result.error ?? gt`Too many attachments.`);
+      showProblems(gt`Could not attach file`, result);
     });
     if (AsyncResult.isFailure(picked)) {
       const error = squashAtomCommandFailure(picked);
