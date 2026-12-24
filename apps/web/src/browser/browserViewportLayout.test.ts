@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   resizeBrowserViewportFromRail,
+  resolveResponsiveBrowserViewportSize,
   resolveHiddenBrowserViewportFitScale,
 } from "./browserViewportLayout";
 
@@ -46,4 +47,19 @@ describe("resolveBrowserViewportLayout", () => {
       expect(resolveHiddenBrowserViewportFitScale(hidden, window)).toBe(scale);
     },
   );
+
+  it.each([
+    {
+      container: { width: 5000, height: 100 },
+      zoom: 0.05,
+      expected: { width: 3840, height: 240 },
+    },
+    {
+      container: { width: 1000, height: 1000 },
+      zoom: 0.05,
+      expected: { width: 2921, height: 2839 },
+    },
+  ])("fits a responsive viewport proportionally at $zoom zoom", ({ container, zoom, expected }) => {
+    expect(resolveResponsiveBrowserViewportSize(container, zoom)).toEqual(expected);
+  });
 });
