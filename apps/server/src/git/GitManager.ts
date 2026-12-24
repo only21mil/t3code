@@ -61,6 +61,7 @@ import {
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
 import {
+  branchNameFromTitle,
   mergeGitStatusParts,
   resolveAutoFeatureBranchName,
   sanitizeBranchFragment,
@@ -2957,7 +2958,11 @@ export const make = Effect.gen(function* () {
           subject: customCommit.subject,
           body: customCommit.body,
           ...(input.includeBranch
-            ? { branch: sanitizeFeatureBranchName(customCommit.subject) }
+            ? {
+                branch: sanitizeFeatureBranchName(
+                  branchNameFromTitle(customCommit.subject) ?? customCommit.subject,
+                ),
+              }
             : {}),
           commitMessage: formatCommitMessage(customCommit.subject, customCommit.body),
         };

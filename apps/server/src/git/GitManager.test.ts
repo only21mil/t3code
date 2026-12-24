@@ -2727,6 +2727,34 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect.each([
+    ["Update docs/README wording", "feature/update-docs-readme-wording"],
+    ["Fix apps/web crash", "feature/fix-apps-web-crash"],
+    ["feature/x is broken", "feature/feature-x-is-broken"],
+    ["fix/login: session expires", "feature/fix-login-session-expires"],
+  ])(
+    "keeps the feature prefix for slash-separated commit titles %s",
+    ([commitMessage, expectedBranch]) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "slash title\n");
+
+        const { manager } = yield* makeManager();
+        const result = yield* runStackedAction(manager, {
+          cwd: repoDir,
+          action: "commit",
+          featureBranch: true,
+          ...(commitMessage ? { commitMessage } : {}),
+        });
+
+        expect(result.branch).toEqual({ status: "created", name: expectedBranch });
+        expect((yield* runGit(repoDir, ["symbolic-ref", "--short", "HEAD"])).stdout.trim()).toBe(
+          expectedBranch,
+        );
+      }),
+  );
+
+  it.effect.each([
     { initialBranch: "main", expectedBranch: "feature/initial-commit" },
     { initialBranch: "feature/initial-commit", expectedBranch: "feature/initial-commit-2" },
   ])(
