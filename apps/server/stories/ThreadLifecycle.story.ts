@@ -227,6 +227,57 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
           2,
         );
       }),
+
+      // Archiving follows the same rule: only the agent's message may be cancelled with the thread.
+      Story.when(Thread.archive(t1)),
+      Story.rejected(
+        "OrchestratorDispatchError",
+        /has a queued message\. Send it or remove it from the queue before archiving/,
+      ),
+      Story.projection(t1, (p) => {
+        assert.isNull(p.thread.archivedAt);
+        assert.lengthOf(
+          p.runs.filter((run) => run.status === "queued"),
+          2,
+        );
+      }),
+      Story.when(Thread.cancelQueued(t1)),
+      Story.when(Thread.archive(t1)),
+      Story.call(Provider.unloadThread, { threadId: t1 }),
+      Story.succeed(Provider.unloadThread),
+      Story.projection(t1, (p) => {
+        assert.isNotNull(p.thread.archivedAt);
+        assert.isFalse(p.runs.some((run) => run.status === "queued"));
+      }),
+    );
+  });
+
+  it.effect("archives a thread but leaves its side chat active while a message waits there", () => {
+    const story = Story.make({ name: "lifecycle-archive-side-chat-queue" });
+    const parent = Thread.ref("archive-side-parent");
+    const side = Thread.ref("archive-side-chat");
+    return story(
+      Story.runningTurn(parent, "main work"),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.fork(parent, side, { sideChat: true })),
+      Story.when(Thread.send(side, "side question")),
+      Story.call(Provider.forkThread, { threadId: side }),
+      Story.succeed(Provider.forkThread),
+      Story.turnStarts(side, /side question/),
+      Story.when(Thread.queue(side, "side follow-up")),
+      Story.emit(Provider.turnFailed(side, { message: "transient 502" })),
+      Story.runs(side, ["failed", "queued:held"]),
+
+      Story.when(Thread.archive(parent)),
+      Story.call(Provider.unloadThread, { threadId: parent }),
+      Story.succeed(Provider.unloadThread),
+      Story.projection(parent, (p) => {
+        assert.isNotNull(p.thread.archivedAt);
+      }),
+      Story.projection(side, (p) => {
+        assert.isNull(p.thread.archivedAt);
+      }),
+      Story.runs(side, ["failed", "queued:held"]),
     );
   });
 
