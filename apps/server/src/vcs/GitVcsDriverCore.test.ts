@@ -7117,6 +7117,58 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    // Root and Windows ignore the file mode, so neither can make a file unreadable this way.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "keeps an unreadable untracked file from hiding the others in Changes",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* writeTextFile(cwd, "server.key", "secret\n");
+          yield* writeTextFile(cwd, "empty.key", "");
+          NodeFS.chmodSync(NodePath.join(cwd, "server.key"), 0);
+          NodeFS.chmodSync(NodePath.join(cwd, "empty.key"), 0);
+          const input = { cwd, sourceKind: "working-tree", metadataOnly: true } as const;
+          // The Changes panel reads the tracked files first, then the rest.
+          const readChanges = Effect.gen(function* () {
+            const { completionToken } = yield* driver.getReviewDiffPreview({
+              ...input,
+              trackedOnly: true,
+            });
+            const preview = yield* driver.getReviewDiffPreview({
+              ...input,
+              completionToken: completionToken!,
+              completionDelta: true,
+            });
+            return preview.sources[0]!;
+          });
+
+          const alone = yield* readChanges;
+          assert.isTrue(alone.truncated);
+          assert.isUndefined(alone.files);
+          assert.equal(alone.diff, "");
+
+          yield* writeTextFile(cwd, "README.md", "# tracked change\n");
+          yield* writeTextFile(cwd, "new.ts", "new\n");
+          const partial = yield* readChanges;
+          assert.isTrue(partial.truncated);
+          assert.isUndefined(partial.files);
+          assert.include(partial.diff, "+# tracked change");
+          assert.include(partial.diff, "b/new.ts");
+          assert.notInclude(partial.diff, ".key");
+
+          NodeFS.chmodSync(NodePath.join(cwd, "server.key"), 0o600);
+          NodeFS.chmodSync(NodePath.join(cwd, "empty.key"), 0o600);
+          const complete = yield* driver.getReviewDiffPreview(input);
+          assert.isFalse(complete.sources[0]?.truncated);
+          assert.deepEqual(
+            complete.sources[0]?.files?.map((file) => file.path),
+            ["README.md", "empty.key", "new.ts", "server.key"],
+          );
+        }),
+    );
+
     it.effect("commits renamed and non-ASCII paths with the original message", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

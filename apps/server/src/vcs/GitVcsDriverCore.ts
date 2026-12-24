@@ -7554,14 +7554,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       candidates,
       (relativePath) =>
         fileSystem.lstat(path.resolve(cwd, relativePath)).pipe(
+          // Opening is the only check that also sees Windows ACLs. Only a list of files can leave
+          // one out: totals cannot be partial, and an isolated read names its files.
+          Effect.tap((info) =>
+            allowPartial && !isolated && info.type === "File"
+              ? Effect.scoped(fileSystem.open(path.resolve(cwd, relativePath)))
+              : Effect.void,
+          ),
           Effect.map((info) => ({
             relativePath,
             size: info.type === "File" ? Number(info.size) : 0,
           })),
-          // A path deleted since ls-files listed it would fail the whole intent-to-add.
+          // A path deleted since ls-files listed it would fail the whole intent-to-add, and one
+          // Git cannot open fails the whole diff, so it is left out like an oversized file.
           Effect.catchTags({
             PlatformError: (error) =>
-              Effect.succeed(error.reason._tag === "NotFound" ? null : { relativePath, size: 0 }),
+              Effect.succeed(
+                error.reason._tag === "NotFound"
+                  ? null
+                  : { relativePath, size: REVIEW_UNTRACKED_MAX_BYTES + 1 },
+              ),
           }),
         ),
       { concurrency: 16 },
