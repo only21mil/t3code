@@ -1643,6 +1643,17 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
+      const inList = ["listItem", "taskItem"].some((name) => hasAncestor($paste, name));
+      if (
+        !onNewLine &&
+        inList &&
+        $paste.parentOffset === 0 &&
+        $paste.node(-1).type.name === "listItem" &&
+        /^-\s+\[[ xX]\]\s/.test(text) &&
+        !text.includes("\n")
+      ) {
+        text = text.replace(/^-\s+/, "");
+      }
       const options = { styling: richText, literalText, literalLength, isKnownModel };
       const pastedList =
         !onNewLine &&
@@ -1658,7 +1669,13 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested || (inList && text.includes("\n")),
+          literalText,
+          literalLength,
+          isKnownModel,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -1689,6 +1706,11 @@ function ComposerPromptEditorTiptapInner(
               const nodes = Array.isArray(content)
                 ? content.map((json) => tr.doc.type.schema.nodeFromJSON(json))
                 : [];
+              if (nested && nodes.some((node) => node.isBlock && node.type.name !== "paragraph")) {
+                if (insertBlocksAfterListItem(tr, nodes)) {
+                  return true;
+                }
+              }
               if (nodes.length < 2 || !nodes.every((node) => node.isBlock)) {
                 return commands.insertContent(content);
               }
@@ -2800,11 +2822,12 @@ function listToPaste(
   let pasted: JSONContent | undefined;
   // Final newlines parse as empty lines after the list; each becomes an item, as after plain lines.
   if (
-    first?.type === list.type.name &&
+    (first?.type === "bulletList" || first?.type === "orderedList" || first?.type === "taskList") &&
     lines.every((line) => line.type === "paragraph" && !line.content?.length)
   ) {
-    const items = indentListItems(first, String(item.attrs.indent ?? "")).content ?? [];
-    pasted = { ...first, content: [...items, ...lines.map((line, i) => lineItem(line, i + 1))] };
+    const source = convertPastedList(first, list.type.name, item.type.name);
+    const items = indentListItems(source, String(item.attrs.indent ?? "")).content ?? [];
+    pasted = { ...source, content: [...items, ...lines.map((line, i) => lineItem(line, i + 1))] };
   } else if (blocks.every((block) => block.type === "paragraph")) {
     pasted = { type: list.type.name, content: blocks.map(lineItem) };
   }
@@ -2815,6 +2838,85 @@ function listToPaste(
   return {
     ...pasted,
     content: [{ ...head, attrs: { ...head?.attrs, marker: item.attrs.marker } }, ...rest],
+  };
+}
+
+function insertBlocksAfterListItem(tr: Transaction, nodes: ProseMirrorNode[]): boolean {
+  if (!tr.selection.empty) tr.deleteSelection();
+  const $from = tr.selection.$from;
+  let listDepth = $from.depth;
+  while (
+    listDepth > 0 &&
+    !["bulletList", "orderedList", "taskList"].includes($from.node(listDepth).type.name)
+  ) {
+    listDepth -= 1;
+  }
+  if (listDepth === 0) return false;
+  const list = $from.node(listDepth);
+  const itemIndex = $from.index(listDepth);
+  const item = list.child(itemIndex);
+  const itemIsEmpty = item.content.size === 2 && item.firstChild?.content.size === 0;
+  const splitIndex = itemIsEmpty ? itemIndex : itemIndex + 1;
+  const children = Array.from({ length: list.childCount }, (_, index) => list.child(index));
+  const replacement: ProseMirrorNode[] = [];
+  if (splitIndex > 0)
+    replacement.push(list.copy(Fragment.fromArray(children.slice(0, splitIndex))));
+  replacement.push(...nodes);
+  const suffixIndex = itemIndex + 1;
+  if (suffixIndex < children.length) {
+    replacement.push(list.copy(Fragment.fromArray(children.slice(suffixIndex))));
+  }
+  const listPos = $from.before(listDepth);
+  tr.replaceWith(listPos, listPos + list.nodeSize, Fragment.fromArray(replacement));
+  const insertedSize = nodes.reduce((size, node) => size + node.nodeSize, 0);
+  tr.setSelection(
+    TextSelection.near(tr.doc.resolve(listPos + (replacement[0]?.nodeSize ?? 0) + insertedSize)),
+  );
+  return true;
+}
+
+function convertPastedList(source: JSONContent, listType: string, itemType: string): JSONContent {
+  const start = Number(source.attrs?.start) || 1;
+  return {
+    ...source,
+    type: listType,
+    ...(source.content
+      ? {
+          content: source.content.map((child, index) =>
+            child.type === "listItem" || child.type === "taskItem"
+              ? {
+                  ...child,
+                  type: itemType,
+                  attrs: {
+                    ...child.attrs,
+                    marker: listType === "orderedList" ? `${start + index}.` : "-",
+                    ...(itemType === "taskItem"
+                      ? { checked: child.type === "taskItem" && child.attrs?.checked === true }
+                      : {}),
+                  },
+                  ...(child.content && itemType !== "taskItem" && child.type === "taskItem"
+                    ? {
+                        content: child.content.map((block, blockIndex) =>
+                          blockIndex === 0 && block.type === "paragraph"
+                            ? {
+                                ...block,
+                                content: [
+                                  {
+                                    type: "text",
+                                    text: child.attrs?.checked === true ? "[x] " : "[ ] ",
+                                  },
+                                  ...(block.content ?? []),
+                                ],
+                              }
+                            : block,
+                        ),
+                      }
+                    : {}),
+                }
+              : child,
+          ),
+        }
+      : {}),
   };
 }
 

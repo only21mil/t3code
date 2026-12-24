@@ -1101,6 +1101,7 @@ it("syncs the code block language picker with the composer editable state", asyn
 // regression: #55105 pasting lines into an empty item kept only the first pasted line in the list
 it.each([
   ["- a\n- b\n- c", "- a\n- b\n- c"],
+  ["1. a\n2. b", "- a\n- b"],
   ["- a\n- b\n", "- a\n- b\n- "],
   ["- a\n- b\n\n", "- a\n- b\n- \n- "],
   [
@@ -1126,9 +1127,141 @@ it.each([
   expect(serializeEditorDoc(editor.state.doc).value).toBe(`- test\n- test\n${items}\n- test`);
 });
 
+it("keeps a pasted code block whole after a list item", async () => {
+  await using screen = await mountEditor("- test\n- \n- after");
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "```ts\nconst x = 1\n```");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(
+    "- test\n```ts\nconst x = 1\n```\n- after",
+  );
+});
+
+async function pasteAt(editor: Editor, from: number, to: number, pasted: string) {
+  await act(async () => {
+    editor.commands.setTextSelection({ from, to });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+}
+
+it.each([
+  ["a selected word", "- one two three\n- next", "two", "- one  three\n```ts\nx\n```\n- next"],
+  ["a selected item", "- one two three\n- next", "one two three", "```ts\nx\n```\n- next"],
+])("pasting a code block replaces $0 selection", async (_name, initial, selected, expected) => {
+  await using screen = await mountEditor(initial);
+  const { editor } = screen;
+  let start = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (start === -1 && node.type.name === "paragraph" && node.textContent.includes(selected)) {
+      start = pos + 1 + node.textContent.indexOf(selected);
+    }
+  });
+  expect(start).toBeGreaterThan(0);
+  await pasteAt(editor, start, start + selected.length, "```ts\nx\n```");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
+it.each([
+  ["- [x] done\n- [ ] todo", "- first\n- [x] done\n- [ ] todo\n- last"],
+  ["# title\ntext", "- first\n# title\ntext\n- last"],
+  ["```ts\nconst x = 1\n```\nplain", "- first\n```ts\nconst x = 1\n```\nplain\n- last"],
+])("keeps unsupported multiline paste %j intact", async (pasted, expected) => {
+  await using screen = await mountEditor("- first\n- \n- last");
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
+it("undoes a list paste in one step", async () => {
+  await using screen = await mountEditor("- first\n- \n- last");
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "```ts\nx\n```");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toContain("```ts\nx\n```");
+  await act(async () => {
+    editor.commands.undo();
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("- first\n- \n- last");
+});
+
+it("keeps task ticks when both pasted and target lists are tasks", async () => {
+  await using screen = await mountEditor("- [ ] first\n- [ ] \n- [ ] last");
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "- [x] done\n- [ ] todo");
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(
+    "- [ ] first\n- [x] done\n- [ ] todo\n- [ ] last",
+  );
+});
+
+it.each([
+  ["- first\n- \n- last", "- [x] done", "- first\n- [x] done\n- last"],
+  ["1. first\n2. \n3. last", "- [x] done", "1. first\n2. [x] done\n3. last"],
+])("keeps a pasted task tick in a plain list", async (initial, pasted, expected) => {
+  await using screen = await mountEditor(initial);
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
 it.each([
   ["1. a\n2. b\n   - c", "8. x\n9. a\n10. b\n    - c\n11. y\n    - z"],
   ["1. a\n2. b\n   - c\n3. d", "8. x\n9. a\n10. b\n    - c\n11. d\n12. y\n    - z"],
+  ["- a\n- b", "8. x\n9. a\n10. b\n11. y\n    - z"],
 ])("pastes %j into item 9 with nested items kept under item 10", async (pasted, expected) => {
   await using screen = await mountEditor("8. x\n9. \n10. y\n    - z");
   const { editor } = screen;
