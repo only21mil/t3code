@@ -1955,6 +1955,7 @@ export function deriveMessagesTimelineRows(
     locale?: string;
     timelineEntries: ReadonlyArray<TimelineEntry>;
     pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
+    waitingLinkCardIds?: ReadonlySet<TurnItemId> | undefined;
     latestRun?: TimelineLatestRun | null;
     runningRunId?: RunId | null;
     expandedRunIds?: ReadonlySet<RunId>;
@@ -2018,7 +2019,7 @@ export function deriveMessagesTimelineRows(
       })
     : new Map<MessageId, number>();
   const nextRows: MessagesTimelineRow[] = [];
-  const pendingSecrets: MessagesTimelineRow[] = [];
+  const pendingCards: MessagesTimelineRow[] = [];
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
   const liveSubagentEntryIds = liveSubagentCardEntryIds(timelineEntries);
@@ -2805,8 +2806,10 @@ export function deriveMessagesTimelineRows(
       }
       const { item, visibility } = timelineEntry.projectedItem;
       const rows =
-        visibility === "local" && item.type === "secret_request" && item.secretStatus === "pending"
-          ? pendingSecrets
+        visibility === "local" &&
+        ((item.type === "secret_request" && item.secretStatus === "pending") ||
+          input.waitingLinkCardIds?.has(item.id) === true)
+          ? pendingCards
           : nextRows;
       rows.push({
         kind: "event",
@@ -2991,7 +2994,7 @@ export function deriveMessagesTimelineRows(
     }
   }
 
-  nextRows.push(...pendingSecrets);
+  nextRows.push(...pendingCards);
   for (const steer of pendingSteers) {
     nextRows.push({
       ...steer,
@@ -3155,6 +3158,7 @@ function replaceStreamingMessageRows(
     expandedAttemptIds: previousExpandedAttempts,
     expandedWorkGroupIds: previousExpandedGroups,
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
+    waitingLinkCardIds: previousWaitingLinkCardIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
     ...previousContext
   } = previous.input;
@@ -3166,6 +3170,7 @@ function replaceStreamingMessageRows(
     expandedAttemptIds,
     expandedWorkGroupIds,
     pendingApprovalRequestIds,
+    waitingLinkCardIds,
     availableRevertTurnCounts,
     ...context
   } = input;
@@ -3178,6 +3183,7 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedAttempts, expandedAttemptIds) ||
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
+    !shallow(previousWaitingLinkCardIds, waitingLinkCardIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
     !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
   ) {

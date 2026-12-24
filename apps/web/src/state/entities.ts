@@ -34,6 +34,7 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
+import { waitingLinkCardIds } from "@t3tools/shared/linkCards";
 import * as Atom from "effect/reactivity/Atom";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
@@ -373,6 +374,17 @@ export function useThreadNodes(ref: ScopedThreadRef | null): ThreadStructure["no
   return useAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
     selectThreadNodes,
+  );
+}
+
+const selectWaitingLinkCardIds = (thread: EnvironmentThreadStructure | null) =>
+  thread === null ? undefined : waitingLinkCardIds(thread.projection);
+
+/** The link cards that still wait on the user, by the rule the thread list uses. */
+export function useWaitingLinkCardIds(ref: ScopedThreadRef | null) {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    selectWaitingLinkCardIds,
   );
 }
 

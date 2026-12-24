@@ -60,6 +60,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import { imageMimeType } from "@t3tools/shared/image";
+import { waitingLinkCardIds } from "@t3tools/shared/linkCards";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -1707,6 +1708,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         hasSubagents,
         environmentId,
         childThreadInputs,
+        waitingLinkCardIds: projection ? waitingLinkCardIds(projection) : undefined,
       },
       m,
       locale,
