@@ -371,6 +371,7 @@ interface TerminalSessionState {
   updatedAt: string;
   eventSequence: number;
   inputCount: number;
+  shellUsedBy: "action" | "person" | null;
   cols: number;
   rows: number;
   process: PtyAdapter.PtyProcess | null;
@@ -383,6 +384,8 @@ interface TerminalSessionState {
   /** Inherited variables the shell must not see, such as an instance secret that did not resolve. */
   runtimeUnsetEnv: ReadonlyArray<string>;
   stopOnSettle: boolean;
+  /** `inputCount` at the last submitted line, until a process check that covers it. */
+  uncheckedLine: number | null;
   startupError: string | null;
 }
 
@@ -602,8 +605,12 @@ function summary(session: TerminalSessionState): TerminalSummary {
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     hasRunningSubprocess: session.hasRunningSubprocess,
+    ...(session.shellUsedBy === "person" ? { typedInto: true } : {}),
     label: terminalWireLabel(session),
     updatedAt: session.updatedAt,
+    ...(session.status === "running" && session.uncheckedLine !== null
+      ? { processCheckPending: true }
+      : {}),
   };
 }
 
@@ -3628,6 +3635,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.status = "starting";
       session.startupError = null;
       session.shell = null;
+      session.shellUsedBy = null;
       session.cwd = input.cwd;
       session.worktreePath = input.worktreePath ?? null;
       session.cols = input.cols;
@@ -3640,6 +3648,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.pendingProcessEventIndex = 0;
       session.processEventDrainRunning = false;
       session.updatedAt = startingAt;
+      session.uncheckedLine = null;
       return [undefined, state] as const;
     });
 
@@ -3885,6 +3894,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         terminalPid: session.pid,
         process: session.process,
         mark: terminalActivityMark(session),
+        inputCount: session.inputCount,
       }));
 
     if (runningSessions.length === 0) return undefined;
@@ -3944,6 +3954,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         processIds: next.processIds,
       });
       const nextChildLabel = next.hasRunningSubprocess ? next.childCommand : null;
+      // Startup files run before the shell reads the line. A shell without a line editor never
+      // reports its prompt, so there a second idle check with nothing new settles it.
+      const startingUp = process !== null && typeof firstInputs.get(process) === "object";
+      const stillIdle =
+        !next.hasRunningSubprocess && previous?.processKey === null && previous.mark === mark;
+      const lineChecked =
+        session.uncheckedLine !== null &&
+        session.uncheckedLine <= candidate.inputCount &&
+        (!startingUp || stillIdle);
+      if (lineChecked) session.uncheckedLine = null;
       const event = yield* modifyManagerState((state) => {
         const liveSession: Option.Option<TerminalSessionState> = Option.fromNullishOr(
           state.sessions.get(toSessionKey(session.threadId, session.terminalId)),
@@ -3981,6 +4001,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
       if (Option.isSome(event)) {
         yield* publishEvent(event.value);
+      } else if (lineChecked && !next.hasRunningSubprocess) {
+        const { threadId, terminalId } = session;
+        enqueueMetadataChange({ type: "changed", threadId, terminalId });
       }
 
       const processKey = next.hasRunningSubprocess
@@ -4071,6 +4094,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }).pipe(Effect.ignoreCause({ log: true })),
   );
 
+  const inheritedHistory = (history: BoundedTerminalHistory) =>
+    neutralizeInheritedHistory(
+      history.value(),
+      historyLineLimit,
+      Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
+    );
+
   const openWithWorkspaceLease = Effect.fn("terminal.openLocked")(function* (
     requestedInput: TerminalOpenInput & LaunchEnvironmentUnset,
   ) {
@@ -4098,11 +4128,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const inherited = yield* readHistory(input.threadId, terminalId);
       const history = new BoundedTerminalHistory(
         historyLineLimit,
-        neutralizeInheritedHistory(
-          inherited.value(),
-          historyLineLimit,
-          Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
-        ),
+        inheritedHistory(inherited),
         historyByteLimit,
       );
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
@@ -4133,6 +4159,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         updatedAt: yield* nowIso,
         eventSequence: 0,
         inputCount: 0,
+        shellUsedBy: null,
         cols,
         rows,
         process: null,
@@ -4144,6 +4171,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         runtimeEnv: normalizedRuntimeEnv(input.env),
         runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
+        uncheckedLine: null,
         startupError: null,
       };
 
@@ -4189,13 +4217,20 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       runtimeEnvChanged ||
       liveSession.worktreePath !== nextWorktreePath;
 
-    if (launchContextChanged) {
+    const replacesActionShell =
+      input.freshShell === true &&
+      liveSession.shellUsedBy === "action" &&
+      !liveSession.hasRunningSubprocess;
+
+    if (launchContextChanged || replacesActionShell) {
       yield* stopProcess(liveSession);
+      const kept = launchContextChanged ? "" : inheritedHistory(liveSession.history) + "\r\n";
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.history.clear();
+      liveSession.history.append(kept);
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
@@ -4775,7 +4810,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       Effect.try({
         try: () => {
           session.inputCount += 1;
+          if (input.projectAction) session.shellUsedBy ??= "action";
+          // A running program takes this input; Ctrl+C and focus reports leave a prompt unchanged.
+          else if (
+            session.shellUsedBy !== "person" &&
+            !(input.reply || session.hasRunningSubprocess || /^(\x03|\x1b\[[IO])$/.test(data))
+          ) {
+            session.shellUsedBy = "person";
+            enqueueMetadataChange({ type: "changed", threadId: input.threadId, terminalId });
+          }
           process.write(PtyAdapter.ptyInput(data, binary));
+          if (data.includes("\r")) {
+            const known = session.uncheckedLine !== null || session.hasRunningSubprocess;
+            session.uncheckedLine = session.inputCount;
+            if (!known)
+              enqueueMetadataChange({ type: "changed", threadId: input.threadId, terminalId });
+          }
         },
         catch: writeError,
       });

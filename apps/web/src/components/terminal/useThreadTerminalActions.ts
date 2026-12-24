@@ -1,5 +1,6 @@
 import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { TerminalWriteInput } from "@t3tools/contracts/terminal";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
@@ -89,6 +90,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     readonly location?: TerminalLaunchLocation | null;
     readonly extraEnv?: Record<string, string>;
     readonly stopOnSettle?: boolean;
+    readonly freshShell?: boolean;
     readonly size?: { readonly cols: number; readonly rows: number };
   }) => {
     if (!threadRef || !canWrite() || !project) return null;
@@ -110,6 +112,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
         }),
         ...input.size,
         ...(input.stopOnSettle !== undefined ? { stopOnSettle: input.stopOnSettle } : {}),
+        ...(input.freshShell ? { freshShell: true } : {}),
       },
     });
     return { terminalId, result };
@@ -136,7 +139,12 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
   };
 
   /** Splits input longer than one `terminal.write`, queued behind input typed into the drawer. */
-  const writeToTerminal = async (terminalId: string, data: string, onBlocked: () => void) => {
+  const writeToTerminal = async (
+    terminalId: string,
+    data: string,
+    onBlocked: () => void,
+    source: Pick<TerminalWriteInput, "projectAction">,
+  ) => {
     if (!threadRef || !canWrite()) return null;
     const { environmentId, threadId } = threadRef;
     const results: Array<Awaited<ReturnType<typeof writeTerminal>>> = [];
@@ -145,7 +153,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
       async (chunk, framing) => {
         const result = await writeTerminal({
           environmentId,
-          input: { threadId, terminalId, data: chunk, ...framing },
+          input: { threadId, terminalId, data: chunk, ...framing, ...source },
         });
         if (framing?.plainWrite === "abort" && isLegacyPlainWriteAbort(result)) return true;
         const phase = framing?.plainWrite ?? framing?.bracketedPaste;

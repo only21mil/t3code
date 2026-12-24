@@ -1246,6 +1246,9 @@ export default function ChatView(props: ChatViewProps) {
   const activeServerOrderedTerminalIds = activeThreadKnownSessions.map(
     (session) => session.target.terminalId,
   );
+  const typedTerminalIds = activeThreadKnownSessions
+    .filter((session) => session.state.summary?.typedInto)
+    .map((session) => session.target.terminalId);
   const activeTerminalLabelsById = (() => {
     const labels = new Map<string, string>();
     for (const session of activeThreadKnownSessions) {
@@ -1256,6 +1259,9 @@ export default function ChatView(props: ChatViewProps) {
     }
     return labels;
   })();
+  const uncheckedTerminalIds = activeThreadKnownSessions
+    .filter((session) => session.state.summary?.processCheckPending)
+    .map((session) => session.target.terminalId);
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
@@ -2342,8 +2348,10 @@ export default function ChatView(props: ChatViewProps) {
     activeRightPanelSurface,
     runningTerminalIds,
     activeServerOrderedTerminalIds,
+    typedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
+    uncheckedTerminalIds,
     canReuseTerminal,
     gitCwd,
     setTerminalUiLaunchContext,

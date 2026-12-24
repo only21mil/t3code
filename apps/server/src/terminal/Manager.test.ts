@@ -755,6 +755,38 @@ it.layer(
     }),
   );
 
+  it.effect("a project action gets a fresh shell only where no person typed", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+      const reopen = manager.open(openInput({ freshShell: true }));
+      const printed = yield* Deferred.make<void>();
+      yield* manager.subscribe((event) =>
+        event.type === "output" ? Deferred.succeed(printed, undefined) : Effect.void,
+      );
+
+      yield* reopen;
+      yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(1);
+
+      yield* manager.write({ ...target, data: " cd api\r", projectAction: true });
+      ptyAdapter.processes[0]!.emitData("built\r\n");
+      yield* Deferred.await(printed);
+      const renewed = yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(2);
+      expect(ptyAdapter.processes[0]!.killed).toBe(true);
+      expect(renewed.history).toContain("built");
+
+      yield* manager.write({ ...target, data: " cd api\r", projectAction: true });
+      yield* manager.write({ ...target, data: "\x03" });
+      expect((yield* manager.listMetadata)[0]?.typedInto).toBeUndefined();
+      yield* manager.write({ ...target, data: "export A=1\r" });
+      expect((yield* manager.listMetadata)[0]?.typedInto).toBe(true);
+      yield* reopen;
+      expect(ptyAdapter.processes).toHaveLength(2);
+    }),
+  );
+
   it.effect("keeps attach streams live when a terminal id is closed and reopened", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
@@ -1385,6 +1417,78 @@ it.layer(
       table = [shell];
       yield* TestClock.adjust("5 seconds");
       expect(yield* activity).toEqual(["node", null]);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("a submitted line stays unchecked until a process check that covers it", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "bash" };
+      let table = [shell];
+      let duringCheck: Effect.Effect<void> = Effect.void;
+      let loading: boolean | undefined = true;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        shellResolver: () => "/bin/bash",
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        canonicalInput: () => Effect.sync(() => loading),
+        processTable: Effect.suspend(() => {
+          const listed = table;
+          return Effect.as(duringCheck, listed);
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      const reports: Array<string> = [];
+      const unsubscribe = yield* manager.subscribeMetadata((event) =>
+        Effect.sync(() => {
+          if (event.type !== "upsert") return;
+          const { hasRunningSubprocess, processCheckPending } = event.terminal;
+          const report = hasRunningSubprocess
+            ? "running"
+            : processCheckPending
+              ? "unchecked"
+              : "idle";
+          if (report !== reports.at(-1)) reports.push(report);
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+      yield* manager.open(openInput());
+      yield* TestClock.adjust("1 second");
+      reports.length = 0;
+
+      // The new shell still runs its startup files; a resize also reports it as idle meanwhile.
+      yield* manager.write({ ...target, data: "dev\r" });
+      yield* manager.resize({ ...target, cols: 80, rows: 24 });
+      yield* TestClock.adjust("1 second");
+      table = [shell, { pid: 150, ppid: 9000, name: "brew" }];
+      yield* TestClock.adjust("1 second");
+      table = [shell];
+      yield* TestClock.adjust("1 second");
+      expect(reports.splice(0)).toEqual(["unchecked", "running", "unchecked"]);
+      loading = undefined;
+      ptyAdapter.processes[0]!.emitData("$ ");
+      table = [shell, { pid: 200, ppid: 9000, name: "node" }];
+      yield* TestClock.adjust("2 seconds");
+      table = [shell];
+      yield* TestClock.adjust("5 seconds");
+      expect(reports.splice(0)).toEqual(["running", "idle"]);
+
+      // Submitted during a check, then over before the next one.
+      yield* manager.write({ ...target, data: "l" });
+      duringCheck = manager.write({ ...target, data: "s\r" }).pipe(Effect.orDie);
+      yield* TestClock.adjust("1 second");
+      duringCheck = Effect.void;
+      expect(reports).toEqual(["unchecked"]);
+      yield* TestClock.adjust("1 second");
+      expect(reports.splice(0)).toEqual(["unchecked", "idle"]);
+
+      // A shell that never shows a prompt still ends up idle.
+      loading = true;
+      const plain = { threadId: "thread-1", terminalId: "term-2" };
+      yield* manager.open(openInput(plain));
+      yield* manager.write({ ...plain, data: "ls\r" });
+      yield* TestClock.adjust("4 seconds");
+      expect(reports.at(-1)).toBe("idle");
       yield* manager.close({ threadId: "thread-1" });
     }).pipe(Effect.provide(TestClock.layer())),
   );
