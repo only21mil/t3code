@@ -1,6 +1,7 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
-  continueIssuePage,
+  applyIssueContinuations,
+  createIssuePageRereader,
   type EnvironmentIssueEntry,
   groupIssues,
   type HeldIssuePage,
@@ -18,6 +19,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   IssueInvolvement,
+  IssueListCursors,
   IssueListInput,
   IssueListSort,
   IssueListState,
@@ -328,7 +330,14 @@ export function IssuesScreen() {
     readonly map: ReadonlyMap<EnvironmentId, HeldIssuePage>;
     readonly loadingMore: boolean;
   }>({ generation: 0, map: new Map(), loadingMore: false });
-  const listKey = JSON.stringify(targets);
+  const listKey = JSON.stringify(input);
+  // A peer joining or leaving does not change the pages loaded for this machine.
+  const keys = new Map(
+    targets.map(
+      ({ environmentId, input: targetInput }) =>
+        [environmentId, JSON.stringify(targetInput)] as const,
+    ),
+  );
   // The label and assignee filters change on their picker screen; pages past the head go with them.
   const filtersKey = JSON.stringify([labels, assignee?.login ?? null]);
   const [pagesScope, setPagesScope] = useState({ filtersKey, listKey });
@@ -340,54 +349,63 @@ export function IssuesScreen() {
       loadingMore: false,
     }));
   }
-  const activeListKey = useRef<string | null>(null);
+  const activeList = useRef<{ keys: typeof keys; answers: typeof list.answers } | null>(null);
   useLayoutEffect(() => {
-    activeListKey.current = listKey;
+    activeList.current = { keys, answers: list.answers };
     return () => {
-      activeListKey.current = null;
+      activeList.current = null;
     };
-  }, [listKey]);
-  const held = useMemo(
-    () => holdIssuePages(list.answers, pagesState.map, listKey),
-    [list.answers, pagesState.map, listKey],
+  });
+  const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
+    const targetInput = targets.find((target) => target.environmentId === environmentId)?.input;
+    if (!targetInput) return { failure: mNow(msg("The next page failed.")) };
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      issues.listPage,
+      { environmentId, input: { ...targetInput, cursors } },
+      { reportFailure: false },
+    );
+    const failure = commandError(result);
+    return result._tag === "Success"
+      ? result.value
+      : { failure: failure ?? mNow(msg("The next page failed.")) };
+  };
+  const held = holdIssuePages(list.answers, pagesState.map, keys);
+  const [rereadPages] = useState(createIssuePageRereader);
+  useEffect(() => {
+    rereadPages(held, readPage, (environmentId, next) =>
+      setPagesState((current) => ({
+        ...current,
+        map: new Map(current.map).set(environmentId, next),
+      })),
+    );
+  });
+  const continuable = [...held].filter(
+    ([, page]) => page.rereading === null && Object.keys(page.nextCursors).length > 0,
   );
-  const continuable = [...held].filter(([, page]) => Object.keys(page.nextCursors).length > 0);
 
   const loadMore = (retry: boolean) => {
     if (pagesState.loadingMore || continuable.length === 0) return;
     // A failed page waits for Try again rather than re-firing on every Load more.
     if (!retry && [...held.values()].some((page) => page.moreFailure)) return;
-    const requestListKey = listKey;
     const requestGeneration = pagesState.generation;
     setPagesState((current) =>
       current.generation === requestGeneration ? { ...current, loadingMore: true } : current,
     );
     void Promise.all(
-      continuable.map(async ([environmentId, page]) => {
-        const result = await runAtomCommand(
-          appAtomRegistry,
-          issues.listPage,
-          { environmentId, input: { ...input, cursors: page.nextCursors } },
-          { reportFailure: false },
-        );
-        const failure = commandError(result);
-        return [
-          environmentId,
-          continueIssuePage(
-            page,
-            result._tag === "Success"
-              ? result.value
-              : { failure: failure ?? mNow(msg("The next page failed.")) },
-          ),
-        ] as const;
-      }),
+      continuable.map(async ([environmentId, page]) => ({
+        environmentId,
+        page,
+        result: await readPage(environmentId, page.nextCursors),
+      })),
     ).then((loaded) => {
-      if (activeListKey.current !== requestListKey) return;
+      const active = activeList.current;
+      if (active === null) return;
       setPagesState((current) =>
         current.generation === requestGeneration
           ? {
-              generation: current.generation,
-              map: new Map([...held, ...loaded]),
+              ...current,
+              map: applyIssueContinuations(current.map, active.answers, active.keys, loaded),
               loadingMore: false,
             }
           : current,
