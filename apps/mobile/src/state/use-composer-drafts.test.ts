@@ -211,6 +211,7 @@ import {
   mergeComposerDraftContentState,
   migrateLegacyNewTaskDraft,
   modelOptionMemoryAtom,
+  moveOrClearNewTaskDrafts,
   releaseUnusedComposerAttachmentFiles,
   removeComposerDraftsForEnvironment,
   replaceComposerDraftAttachments,
@@ -1751,6 +1752,68 @@ describe("mobile composer drafts", () => {
       },
       uploadedOnTarget,
     ]);
+  });
+
+  it("moves a removed checkout's unsent task to a remaining checkout, and clears it with the last", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => outboxLoad.mockRestore());
+    const environmentId = EnvironmentId.make("environment-1");
+    const removed = { environmentId, projectId: ProjectId.make("removed") };
+    const sameMachine = { environmentId, projectId: ProjectId.make("clone") };
+    const otherMachine = {
+      environmentId: EnvironmentId.make("environment-2"),
+      projectId: ProjectId.make("remote"),
+    };
+    const file = {
+      id: "file-1",
+      type: "file" as const,
+      name: "plan.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 42,
+      fileUri: "file:///documents/t3-composer-attachments/plan.pdf",
+    };
+    const uploaded = {
+      ...file,
+      uploadedAttachmentId: "upload-1",
+      uploadEnvironmentId: environmentId,
+    };
+    const key = createNewTaskDraft(removed);
+    const waiting = createNewTaskDraft(sameMachine);
+    appAtomRegistry.set(composerDraftsAtom, {
+      [key]: {
+        ...getComposerDraftSnapshot(key),
+        text: "my long unsent plan",
+        attachments: [uploaded],
+      },
+      [waiting]: { ...getComposerDraftSnapshot(waiting), text: "already here" },
+    });
+
+    await moveOrClearNewTaskDrafts(removed, [otherMachine, sameMachine]);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "my long unsent plan",
+      attachments: [uploaded],
+      project: sameMachine,
+    });
+    expect(getComposerDraftSnapshot(waiting).text).toBe("already here");
+
+    await moveOrClearNewTaskDrafts(sameMachine, [otherMachine]);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "my long unsent plan",
+      project: otherMachine,
+    });
+    expect(getComposerDraftSnapshot(key).attachments).toEqual([file]);
+    await vi.waitFor(() =>
+      expect(composerAttachmentCleanupMocks.releaseUploads.mock.calls).toEqual([
+        [environmentId, ["upload-1"]],
+      ]),
+    );
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    await moveOrClearNewTaskDrafts(otherMachine, []);
+    expect(appAtomRegistry.get(composerDraftsAtom)).toEqual({});
+    await vi.waitFor(() =>
+      expect(composerAttachmentCleanupMocks.remove).toHaveBeenCalledWith(file.fileUri),
+    );
   });
 
   it("merges shared content into a project draft without duplicating retries", () => {
