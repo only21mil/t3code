@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   ForwardCompatibleArray,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ThreadId,
   type RunId,
@@ -49,6 +50,8 @@ const NewChat = Schema.Struct({
   startFromOrigin: Schema.NullOr(Schema.Boolean),
   repositories: Schema.NullOr(Schema.Array(Schema.String)),
   pullRequestReference: Schema.optionalKey(Schema.String),
+  /** The refused chat this was made from. While the outbox holds that chat, this is only its copy. */
+  queuedMessageId: Schema.optionalKey(MessageId),
 });
 
 // What a new chat's composer holds only in memory: its model and permission picks and its files,
@@ -122,7 +125,7 @@ const unsentMessages = new Set<{
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<void> | undefined;
-let writes: Promise<void> = Promise.resolve();
+let writes: Promise<boolean> = Promise.resolve(true);
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function mergeNewChatPicks(
@@ -229,7 +232,10 @@ function save() {
       );
     })
     // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    .then(
+      () => true,
+      () => false,
+    );
 }
 
 function scheduleSave() {
@@ -240,8 +246,8 @@ function scheduleSave() {
   }, SAVE_DELAY_MS);
 }
 
-/** Writes a pending save now, before the OS can suspend the app ahead of its timer. */
-export function flushComposerDrafts(): Promise<void> {
+/** Writes a pending save now, before the OS suspends the app; false when the last write failed. */
+export function flushComposerDrafts(): Promise<boolean> {
   if (timer !== undefined) {
     clearTimeout(timer);
     timer = undefined;
@@ -287,6 +293,22 @@ export function forgetNewChatTarget(key: string): void {
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat === undefined && newChatPicks === undefined) return;
   update(key, ({ text, records }) => ({ text, records }));
+}
+
+/**
+ * Drops the copy an unfinished edit left of a queued chat, but not its files: they are the chat's.
+ * False when that could not be saved; the copy then stays known, so the next call tries again.
+ */
+export async function dropQueuedChatCopy(messageId: MessageId): Promise<boolean> {
+  await load();
+  const copies = Object.entries(appAtomRegistry.get(state).drafts).filter(
+    ([, { newChat }]) => newChat?.queuedMessageId === messageId,
+  );
+  if (copies.length === 0) return true;
+  for (const [key] of copies) update(key, () => EMPTY_DRAFT);
+  if (await flushComposerDrafts()) return true;
+  for (const [key, draft] of copies) update(key, () => draft);
+  return false;
 }
 
 export function setComposerDraftText(key: string, text: string): void {

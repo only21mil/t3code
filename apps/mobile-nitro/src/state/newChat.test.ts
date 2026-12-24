@@ -1,5 +1,7 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -58,6 +60,7 @@ vi.mock("./composerAttachments.ts", () => ({
   readDraftAttachments: () => [],
   restoreDraftAttachments,
 }));
+vi.mock("../ui/uikit.ts", () => ({ alert: () => {} }));
 vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
@@ -71,6 +74,7 @@ vi.mock("./preferences.ts", () => ({
 vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => Atom.make(null) } }));
 vi.mock("./threadOutbox.ts", () => ({
   enqueueNewChat,
+  threadOutboxAtom: Atom.make([]),
   pendingTasksAtom: Atom.make([]),
   startThreadOutbox: vi.fn(async () => true).mockImplementationOnce(() => outboxReady.promise),
   threadPendingMessageAtom: (key: string) => (key === "env:queued" ? queued : Atom.make(null)),
@@ -236,4 +240,138 @@ it("holds an incoming share until the sent draft is reset, and releases it when 
   const failing = sendNewChat(sent.threadId, () => Promise.reject(new Error("disk full")));
   await newChatSent(sent.threadId);
   await expect(failing).rejects.toThrow("disk full");
+});
+
+const refused = {
+  environmentId: "env",
+  threadId: "refused",
+  messageId: "refused",
+  commandId: "refused",
+  text: "Show the discount",
+  attachments: [photo],
+  title: "Show the discount",
+  modelSelection: { instanceId: "claude", model: "haiku" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  projectId: "project",
+  projectTitle: "Project",
+  projectCwd: "/repo",
+  workspaceMode: "worktree",
+  branch: "gone",
+  startFromOrigin: true,
+  createdAt: "2026-12-24T06:00:00.000Z",
+  failure: "The base branch is gone.",
+};
+
+const refusedDisk = () =>
+  new Map([
+    ["thread-outbox.json", JSON.stringify({ chats: [refused] })],
+    [photo.path, "photo"],
+  ]);
+
+let ids = 0;
+
+/** Starts the app with the real drafts, attachments and outbox on `disk`; `write` can fail or hang. */
+async function launch(disk: Map<string, string>, write = async (_file: string) => {}) {
+  vi.resetModules();
+  vi.doUnmock("./threadOutbox.ts");
+  vi.doUnmock("./composerAttachments.ts");
+  vi.doMock("../platform/native.ts", () => ({
+    randomUUID: () => `edited-${++ids}`,
+    t3Platform: () => ({
+      readCacheFile: async (file: string) => disk.get(file),
+      writeCacheFile: (file: string, contents: string) =>
+        write(file).then(() => void disk.set(file, contents)),
+      removeCacheFiles: async (file: string) => void disk.delete(file),
+    }),
+  }));
+  const none = () => Atom.make(null);
+  vi.doMock("app-t3uikit", () => ({}));
+  vi.doMock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
+  vi.doMock("../connection/runtime.ts", () => ({
+    connectionAtomRuntime: Atom.runtime(Layer.empty),
+  }));
+  vi.doMock("../connection/storage.ts", () => ({
+    OutboxPairings: Effect.succeed(Effect.succeed(new Map([["env", null]]))),
+  }));
+  vi.doMock("./assets.ts", () => ({}));
+  vi.doMock("./vcs.ts", () => ({}));
+  vi.doMock("./environments.ts", () => ({
+    environmentPresentations: { connectionPhaseAtom: none },
+    environmentShell: { statusAtom: none },
+  }));
+  vi.doMock("./server.ts", () => ({
+    environmentSession: { sessionStateAtom: none, preparedConnectionValueAtom: none },
+    serverEnvironment: { configValueAtom: none },
+    sessionHasScope: () => false,
+  }));
+  vi.doMock("./threadList.ts", () => ({
+    workspaceConnections: { environmentsAtom: Atom.make([]) },
+  }));
+  vi.doMock("./threads.ts", () => ({
+    environmentThreadShells: { threadShellAtom: none, threadShellsAtom: Atom.make([]) },
+    composerSettingsAtom: Atom.family(() => Atom.make({}).pipe(Atom.keepAlive)),
+    undeliveredThreadKeysAtom: Atom.make(new Set()),
+  }));
+  const chats = await import("./newChat.ts");
+  const outbox = await import("./threadOutbox.ts");
+  const { appAtomRegistry: atoms } = await import("./registry.ts");
+  await chats.restoreUnsentNewChats();
+  const chat = atoms.get(outbox.threadOutboxAtom)[0]!;
+  return {
+    edit: () => chats.editRefusedChat(chat),
+    remove: () => outbox.removeQueuedChat(chat.messageId),
+    rows: () =>
+      atoms
+        .get(chats.pendingTasksAtom(undefined))
+        .map((task) => ("draft" in task ? { draft: task.draft } : { refused: task.failure })),
+  };
+}
+
+it("keeps a refused chat and its files in one place when an edit is cut short", async () => {
+  const asRefused = [{ refused: refused.failure }];
+  const disk = refusedDisk();
+  const cut = Promise.withResolvers<void>();
+  const killed = await launch(disk, (file) => {
+    if (file !== "thread-outbox.json") return Promise.resolve();
+    cut.resolve();
+    return new Promise(() => {});
+  });
+  void killed.edit();
+  await cut.promise;
+  expect(disk.get("composer-drafts.json")).toContain(refused.text);
+
+  const failing = await launch(disk, () => Promise.reject(new Error("disk full")));
+  expect(failing.rows()).toEqual(asRefused);
+  // Its copy would come back without files, so the chat stays until the copy can go.
+  await expect(failing.remove()).rejects.toThrow();
+  expect(await failing.edit()).toBe(false);
+  expect(failing.rows()).toEqual(asRefused);
+  expect(disk.has(photo.path)).toBe(true);
+
+  const relaunched = await launch(disk);
+  expect(relaunched.rows()).toEqual(asRefused);
+  expect(await Promise.all([relaunched.edit(), relaunched.edit()])).toEqual([true, false]);
+  const { modelSelection, runtimeMode } = refused;
+  const edited = { workspaceMode: "worktree", baseBranch: "gone", startFromOrigin: true };
+  expect(relaunched.rows()).toMatchObject([{ draft: edited }]);
+  expect((await launch(disk)).rows()).toMatchObject([{ draft: edited }]);
+  const { drafts: left } = JSON.parse(disk.get("composer-drafts.json")!);
+  expect(Object.values(left)).toMatchObject([
+    { text: refused.text, newChatPicks: { modelSelection, runtimeMode, attachments: [photo] } },
+  ]);
+  expect(disk.has(photo.path)).toBe(true);
+});
+
+it("lets a Delete pressed while an edit is saving win", async () => {
+  const disk = refusedDisk();
+  let deleted: Promise<boolean> | undefined;
+  const app: Awaited<ReturnType<typeof launch>> = await launch(disk, async (file) => {
+    if (file === "composer-drafts.json") deleted ??= app.remove();
+  });
+  expect(await app.edit()).toBe(false);
+  expect(await deleted).toBe(true);
+  expect(app.rows()).toEqual([]);
+  expect((await launch(disk)).rows()).toEqual([]);
+  expect(disk.has(photo.path)).toBe(false);
 });

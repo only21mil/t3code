@@ -31,11 +31,15 @@ import {
   draftAttachmentsAtom,
   readDraftAttachments,
   restoreDraftAttachments,
+  takeDraftAttachments,
 } from "./composerAttachments.ts";
 import {
   type ComposerDraft,
   composerDraftsAtom,
+  flushComposerDrafts,
   forgetNewChatTarget,
+  restoreComposerDraft,
+  setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -47,10 +51,15 @@ import { takeReviewComments, waitForReviewCommentsLoaded } from "./reviewComment
 import {
   enqueueNewChat,
   pendingTasksAtom as queuedTasksAtom,
+  moveRefusedChat,
+  type QueuedNewChat,
+  retryQueuedChat,
   startThreadOutbox,
+  threadOutboxAtom,
   threadPendingMessageAtom,
 } from "./threadOutbox.ts";
 import { composerSettingsAtom, environmentProjects, environmentThreadShells } from "./threads.ts";
+import { alert } from "../ui/uikit.ts";
 
 /**
  * The new-thread draft, like apps/mobile's new-task flow: where it runs and on which branch. The
@@ -124,6 +133,12 @@ const creationStartedAtom = Atom.family(({ environmentId, threadId }: ScopedThre
   ),
 );
 
+/** The queued chats' ids. Until a refused chat leaves the outbox, a draft of it is only a copy. */
+const queuedIdsAtom = Atom.map(
+  threadOutboxAtom,
+  (chats) => new Set<MessageId | undefined>(chats.map((chat) => chat.messageId)),
+);
+
 const unsentNewChatsReadyAtom = Atom.make(false).pipe(Atom.keepAlive);
 export const newChatReadyAtom = Atom.family((key: string) =>
   Atom.make(
@@ -144,7 +159,7 @@ export const pendingTasksAtom = Atom.family((activeDraftKey: string | undefined)
   );
   return Atom.make((get) => {
     const drafts = get(saved).flatMap(({ text, newChat }) => {
-      if (!newChat) return [];
+      if (!newChat || get(queuedIdsAtom).has(newChat.queuedMessageId)) return [];
       const draftKey = `${newChat.environmentId}:${newChat.threadId}`;
       if (!get(newChatReadyAtom(draftKey)) || get(creationStartedAtom(newChat))) return [];
       const attachments = get(draftAttachmentsAtom(draftKey));
@@ -178,6 +193,7 @@ export async function restoreUnsentNewChats(): Promise<void> {
   const drafts = appAtomRegistry.get(composerDraftsAtom);
   for (const [key, { newChat, newChatPicks, newChatFromCache }] of Object.entries(drafts)) {
     if (!newChatFromCache || !newChat) continue;
+    if (appAtomRegistry.get(queuedIdsAtom).has(newChat.queuedMessageId)) continue;
     if (appAtomRegistry.get(creationStartedAtom(newChat))) {
       forgetNewChatTarget(key);
       continue;
@@ -434,6 +450,55 @@ export async function startNewChat(input: {
     }
   }
   return { failure: null, queued: outcome.queued };
+}
+
+/**
+ * Turns a chat the server refused back into an unsent draft and selects it; other drafts stay in
+ * Unsent. The draft is saved before the chat leaves the outbox, so its text is always in one of them.
+ */
+export async function editRefusedChat(chat: QueuedNewChat): Promise<boolean> {
+  const { environmentId, projectId, messageId, workspaceMode, attachments } = chat;
+  const threadRef = { environmentId, threadId: chat.threadId };
+  // The server can report a failure after it created the thread. Retry then only clears the row.
+  if (appAtomRegistry.get(environmentThreadShells.threadShellAtom(threadRef)) !== null) {
+    await retryQueuedChat(messageId);
+    return false;
+  }
+  const draft = {
+    ...freshDraft(),
+    environmentId,
+    projectId,
+    workspaceMode,
+    baseBranch: workspaceMode === "worktree" ? chat.branch : null,
+    startFromOrigin: chat.startFromOrigin,
+    repositories: chat.repositories ?? null,
+    ...(chat.pullRequestReference ? { pullRequestReference: chat.pullRequestReference } : {}),
+    queuedMessageId: messageId,
+  };
+  const key = `${environmentId}:${draft.threadId}`;
+  const picks = { modelSelection: chat.modelSelection, runtimeMode: chat.runtimeMode };
+  const outcome = await moveRefusedChat(messageId, () => {
+    Atom.batch(() => {
+      restoreComposerDraft(key, chat.text, chat.context?.records ?? []);
+      restoreDraftAttachments(key, environmentId, attachments);
+      appAtomRegistry.set(composerSettingsAtom(draft), picks);
+      setNewChatTarget(draft, { ...picks, attachments });
+    });
+    return flushComposerDrafts();
+  });
+  if (outcome === "moved") {
+    appAtomRegistry.set(newChatDraftAtom, draft);
+    return true;
+  }
+  // The files are still the chat's, so the draft only lets go of them.
+  takeDraftAttachments(key, environmentId, readDraftAttachments(key))();
+  // Deleted meanwhile, or already a draft after a second press.
+  if (outcome === "gone") return false;
+  alert(
+    mNow(msg("Could not edit message")),
+    outcome === "sending" ? mNow(msg("The task is being sent.")) : mNow(msg("An error occurred.")),
+  );
+  return false;
 }
 
 /** Starts the next draft once the sent one has left the screen, so it never shows blank. */

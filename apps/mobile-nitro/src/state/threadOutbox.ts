@@ -35,6 +35,7 @@ import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
 import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttachments.ts";
+import { dropQueuedChatCopy } from "./composerDrafts.ts";
 import { environmentShell } from "./environments.ts";
 import { alert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -582,12 +583,16 @@ export async function enqueueNewChat(
 /** Sends a refused chat again. */
 export function retryQueuedChat(messageId: MessageId): Promise<boolean> {
   return runSerialized(async () => {
-    const chats = readOutbox().map((chat) => {
+    const queued = readOutbox();
+    if (!queued.some((chat) => chat.messageId === messageId)) return true;
+    const chats = queued.map((chat) => {
       if (chat.messageId !== messageId) return chat;
       const { failure: _failure, ...retry } = chat;
       return retry;
     });
     try {
+      // Once sent, a copy still in the file would come back as a draft.
+      if (!(await dropQueuedChatCopy(messageId))) throw new Error("Draft copy not dropped");
       await writeOutbox(chats);
     } catch {
       alert(
@@ -607,22 +612,54 @@ export function holdQueuedChat(messageId: MessageId): () => void {
   return () => toggle(heldAtom, messageId, false);
 }
 
+const removing = new Set<MessageId>();
+
 /** Drops an unsent chat and its attachment files; false when it is being sent. */
 export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
+  removing.add(messageId);
   const removed = await runSerialized(async () => {
     if (inFlight.has(messageId)) return false;
     const current = readOutbox();
     const chat = current.find((entry) => entry.messageId === messageId);
     if (chat === undefined) return true;
+    if (!(await dropQueuedChatCopy(messageId))) throw new Error(mNow(msg("An error occurred.")));
     const next = current.filter((entry) => entry.messageId !== messageId);
     await writeOutbox(next);
     attempts.delete(messageId);
     publishOutbox(next);
     return chat;
-  });
+  }).finally(() => removing.delete(messageId));
   if (typeof removed === "boolean") return removed;
   discardAttachmentFiles(removed.attachments);
   return true;
+}
+
+/**
+ * Takes a refused chat out of the outbox once `saveDraft` has saved it as a draft, which then owns
+ * its files. A chat that waits to retry may have reached the server, so its draft could start it
+ * twice. A Delete pressed meanwhile wins.
+ */
+export function moveRefusedChat(
+  messageId: MessageId,
+  saveDraft: () => Promise<boolean>,
+): Promise<"moved" | "failed" | "sending" | "gone"> {
+  return runSerialized(async () => {
+    const current = readOutbox();
+    const chat = current.find((entry) => entry.messageId === messageId);
+    if (chat === undefined) return "gone";
+    if (chat.failure === undefined) return "sending";
+    const next = current.filter((entry) => entry !== chat);
+    try {
+      const saved = (await dropQueuedChatCopy(messageId)) && (await saveDraft());
+      if (saved) await writeOutbox(next);
+      if (saved && !removing.has(messageId)) {
+        publishOutbox(next);
+        return "moved";
+      }
+    } catch {} // The chat stays queued.
+    await dropQueuedChatCopy(messageId);
+    return removing.has(messageId) ? "gone" : "failed";
+  });
 }
 
 // A removed environment's chats are never sent, even if that machine is paired again.
