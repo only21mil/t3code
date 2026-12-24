@@ -11,7 +11,7 @@ import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
   subagentCardDetail,
-  subagentDetailPreview,
+  subagentCardPreview,
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -139,19 +139,23 @@ function nonEmptyTitle(value: string | null | undefined): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
-function formatCompactPreview(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/^Requested model [^;\n]+;\s*the provider reported running [^\n]+?\.(?=\s|$)\s*/i, "")
-    // Brackets that are no link are matched and kept whole, up to the last `](` that the same
-    // whitespace breaks: retrying from each `[` is quadratic.
-    .replace(
-      /\[([^\]]+)(?:$|\](?:(\([^)\s]*(?:\)|$))|\((?:[^)\s]*\]\()?)?)/g,
-      (match, label: string, destination?: string) => (destination === undefined ? match : label),
-    )
-    .replace(/[*`#]+/g, "")
-    .trim();
-  return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
+function withoutModelNote(text: string | null | undefined) {
+  return (
+    text?.replace(
+      /^Requested model [^;\n]+;\s*the provider reported running [^\n]+?\.(?=\s|$)\s*/i,
+      "",
+    ) || text
+  );
+}
+
+function rowPreview(
+  subagent: Pick<OrchestrationV2Subagent, "status" | "result" | "progress">,
+): string | null {
+  return subagentCardPreview({
+    status: subagent.status,
+    result: withoutModelNote(subagent.result),
+    progress: withoutModelNote(subagent.progress),
+  });
 }
 
 function focusOpenedPanelThread(parentRef: ScopedThreadRef, childThreadId: ThreadId) {
@@ -385,7 +389,7 @@ function RemoteSubagentRow(props: {
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
-  const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const preview = rowPreview(subagent);
 
   return (
     <div role="listitem">
@@ -510,12 +514,12 @@ function SubagentRowItem(props: {
       : attentionKind === "user_input"
         ? gt`Needs input`
         : null;
-  const preview = formatCompactPreview(
-    (subagent ? subagentDetailPreview(subagent) : null) ??
-      (childShell?.latestVisibleMessage?.role === "assistant"
-        ? childShell.latestVisibleMessage.text
-        : null),
-  );
+  const preview =
+    subagent && (subagent.result?.trim() || subagent.progress?.trim())
+      ? rowPreview(subagent)
+      : childShell?.latestVisibleMessage?.role === "assistant"
+        ? subagentCardDetail(childShell.latestVisibleMessage.text)
+        : null;
   const timing = toSubagentElapsedInput(row);
   const hasElapsed = deriveSubagentElapsedMs(timing, 0) !== null;
   // A parked agent is idle but alive; only its label and hover read as waiting.
