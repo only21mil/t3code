@@ -11,6 +11,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  ComposerContextId,
+  type OrchestrationMessageContext,
+} from "@t3tools/contracts/composerContext";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ServerCommand,
@@ -27,6 +31,7 @@ import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
+import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -200,7 +205,11 @@ function makeTimelineRow(input: {
   readonly content:
     | string
     | { readonly input: string; readonly output: string }
-    | { readonly messageId: MessageId; readonly text: string };
+    | {
+        readonly messageId: MessageId;
+        readonly text: string;
+        readonly context?: OrchestrationMessageContext;
+      };
 }): OrchestrationV2ThreadProjection["visibleTurnItems"][number] {
   return {
     position: input.position,
@@ -615,6 +624,41 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
       });
       const reply = `読む順番は${quotes.join("、")}です。冬も追加してください。`;
+      const commentedId = TurnItemId.make("commented");
+      const commented = {
+        messageId: MessageId.make("commented"),
+        text: "Fix [cart.ts L4](t3-context://v1/review-comment/c1) and [Build](t3-context://v1/terminal/t1)",
+        context: {
+          version: 1,
+          records: [
+            {
+              version: 1,
+              kind: "review-comment",
+              contextId: ComposerContextId.make("c1"),
+              label: "cart.ts L4",
+              sectionId: "working-tree",
+              sectionTitle: "Working tree",
+              filePath: "src/cart.ts",
+              startIndex: 0,
+              endIndex: 1,
+              rangeLabel: "L4",
+              text: "Rename this to grandTotal",
+              diff: "+const total = 1;",
+            },
+            {
+              version: 1,
+              kind: "terminal",
+              contextId: ComposerContextId.make("t1"),
+              label: "Build",
+              terminalId: "one",
+              terminalLabel: "Build",
+              lineStart: 1,
+              lineEnd: 200,
+              text: `${"passed ok\n".repeat(199)}LAST_LINE_FAILED`,
+            },
+          ],
+        },
+      } as const;
       const text = "a😀bc";
       const itemId = TurnItemId.make("turn-item-mcp-reasoning");
       const webhookToolItemId = TurnItemId.make("turn-item-mcp-webhook-tool");
@@ -686,6 +730,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           runId: activeRunId,
           title: null,
           content: { messageId: MessageId.make("reply"), text: reply },
+        }),
+        makeTimelineRow({
+          position: 14,
+          visibility: "local",
+          sourceThreadId: parentThreadId,
+          sourceItemId: commentedId,
+          runId: activeRunId,
+          title: null,
+          content: commented,
         }),
       ];
 
@@ -805,6 +858,27 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(rest.items[0]?.textTruncated).toBe(false);
         expect([page.text, rest.items[0]?.text].join("")).toBe(
           expandAssistantCitationsForProvider(reply),
+        );
+
+        // Attached context pages with the message, so none of it is out of reach.
+        const pages: Array<string | null | undefined> = [];
+        let textOffset: number | null | undefined = 0;
+        while (typeof textOffset === "number") {
+          const commentedPage: OrchestratorMcpThreadReadResult = yield* service.readThread(
+            makeScope(),
+            { threadId: parentThreadId, itemId: commentedId, maxCharsPerItem: 1_500, textOffset },
+          );
+          pages.push(commentedPage.items[0]?.text);
+          textOffset = commentedPage.items[0]?.nextTextOffset;
+        }
+        expect(pages).toHaveLength(3);
+        expect(pages[0]).toContain("Rename this to grandTotal");
+        expect(pages[2]).toContain("200 | LAST_LINE_FAILED");
+        expect(pages.join("")).toBe(
+          projectComposerContextForProvider({
+            text: commented.text,
+            records: commented.context.records,
+          }),
         );
 
         const webhookTool = yield* service.readThread(makeScope(), {
