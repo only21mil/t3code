@@ -5709,15 +5709,62 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // git add takes --pathspec-from-file from Git 2.25; older Git keeps the argument form.
   const supportsPathspecFromFile = (cwd: string) => gitAtLeast(cwd, 25);
 
+  // `git commit --only` fails on the name of a file that a folder replaced: it adds the folder as if
+  // it were a submodule. Committing the files in the folder also removes the old name.
+  const resolveReplacedFiles = Effect.fn("GitVcsDriver.commit.replacedFiles")(function* (
+    cwd: string,
+    filePaths: readonly string[],
+  ) {
+    const root = (yield* readWorktreeRoot(cwd)) ?? cwd;
+    const folders = yield* Effect.filter(
+      filePaths.filter((file) => !file.endsWith("/")),
+      (file) =>
+        fileSystem.lstat(path.resolve(root, file)).pipe(
+          Effect.filterOrFail(({ type }) => type === "Directory"),
+          Effect.andThen(fileSystem.exists(path.resolve(root, file, ".git"))),
+          Effect.match({ onFailure: () => false, onSuccess: (isRepository) => !isRepository }),
+        ),
+      { concurrency: 16 },
+    );
+    if (folders.length === 0) return { filePaths };
+    // The rows the user could select. A folder without rows of its own is part of the old name's.
+    const { workingTree } = yield* readStatusDetailsLocal(cwd, {
+      includeDivergence: false,
+      includeNumstat: false,
+    });
+    const rows = workingTree.files.map((file) => file.path);
+    const replaced = folders.filter((folder) => rows.includes(folder));
+    const hasFileIn = (folder: string, files: readonly string[]) =>
+      files.some((file) => file.startsWith(`${folder}/`));
+    const whole = replaced.filter((folder) => !hasFileIn(folder, filePaths));
+    for (const folder of whole) {
+      if (hasFileIn(folder, rows)) return { filePaths, refused: folder };
+      const untracked = yield* runGitStdoutWithOptions(
+        "GitVcsDriver.commit.replacedFiles",
+        cwd,
+        ["ls-files", "--others", "--exclude-standard", "--", `:(top,literal)${folder}/`],
+        { maxOutputBytes: Number.POSITIVE_INFINITY },
+      );
+      if (untracked === "") return { filePaths, refused: folder };
+    }
+    return {
+      filePaths: [
+        ...filePaths.filter((file) => !replaced.includes(file)),
+        ...whole.map((folder) => `${folder}/`),
+      ],
+    };
+  });
+
   const stageCommitChanges = Effect.fnUntraced(function* (
     cwd: string,
-    filePaths?: readonly string[],
+    selectedPaths?: readonly string[],
     env?: NodeJS.ProcessEnv,
   ) {
     const config = env
       ? ["-c", "core.splitIndex=false", "-c", "splitIndex.sharedIndexExpire=never"]
       : [];
-    if (filePaths && filePaths.length > 0) {
+    if (selectedPaths && selectedPaths.length > 0) {
+      const { filePaths, refused } = yield* resolveReplacedFiles(cwd, selectedPaths);
       const fromStdin = yield* supportsPathspecFromFile(cwd);
       const selection = commitPathspecs(filePaths, fromStdin);
       // read-tree and reset drop force-added ignored files, and add -A then refuses them.
@@ -5770,7 +5817,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return entries;
       });
       let stagedIgnored: Map<string, string>;
-      if (env) {
+      if (env && refused === undefined) {
         stagedIgnored = yield* readStagedIgnored();
         const head = yield* executeGit(
           "GitVcsDriver.prepareCommitContext.head",
@@ -5854,6 +5901,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             command: "git commit",
             cwd,
             detail: `Cannot commit selected files during a ${operation}. Commit all files to finish the ${operation}.`,
+          });
+        }
+        if (refused !== undefined) {
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.commit",
+            command: "git commit",
+            cwd,
+            detail: `Cannot commit ${refused} alone while it is a folder. Also select the files in that folder if they are listed, or commit all files.`,
           });
         }
         stagedIgnored = yield* readStagedIgnored();
@@ -6436,7 +6491,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
             ...(progress ? { progress } : {}),
           });
-          return { selection, result };
+          if (!selection) return { selection, result };
+          // A hook can put a file back where the folder was, so from here `config/` means `config`.
+          const filePaths = selection.filePaths.map((file) => file.replace(/\/$/, ""));
+          const names = commitPathspecs(filePaths, selection.fromStdin);
+          return { selection: { ...selection, ...names, filePaths }, result };
         }).pipe(Effect.onError(() => snapshot?.restore ?? Effect.void));
       }),
     );
@@ -6487,9 +6546,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const selected = new Set(selection.filePaths);
       const isSelected = (file: string) =>
         selected.has(file) || [...gitPathParents(file)].some((parent) => selected.has(parent));
-      const extraPaths = splitNullSeparatedGitStdoutPaths(committed).filter(
-        (file) => !isSelected(file),
-      );
+      const committedPaths = splitNullSeparatedGitStdoutPaths(committed);
+      const extraPaths = committedPaths.filter((file) => !isSelected(file));
       let comparisonTruncated = false;
       if (extraPaths.length === 0) {
         yield* resetIndex(selection);
@@ -6532,10 +6590,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             if (staged.stdoutTruncated) {
               return yield* resetIndex(selection, env).pipe(Effect.as(true));
             }
+            // Selecting a file in a folder includes removing the file whose name the folder took.
+            const folders = new Set(selection.filePaths.flatMap((f) => [...gitPathParents(f)]));
+            const stagedPaths = splitNullSeparatedGitStdoutPaths(staged);
             const excluded = new Set([
-              ...splitNullSeparatedGitStdoutPaths(staged).filter((file) => !isSelected(file)),
+              ...stagedPaths.filter((file) => !isSelected(file) && !folders.has(file)),
               ...advancedPaths,
             ]);
+            const committedFolders = new Set(committedPaths.flatMap((f) => [...gitPathParents(f)]));
             const excludedDirectories = new Set(
               [...excluded].flatMap((file) => [...gitPathParents(file)]),
             );
@@ -6543,6 +6605,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             const safePaths = extraPaths.filter(
               (file) =>
                 !excluded.has(file) &&
+                // The index has this folder already; a reset would also undo unselected files in it.
+                !(committedFolders.has(file) && stagedPaths.includes(file)) &&
                 !excludedDirectories.has(file) &&
                 ![...gitPathParents(file)].some((parent) => excluded.has(parent)),
             );

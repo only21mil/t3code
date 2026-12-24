@@ -10429,6 +10429,113 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("commits only the selected files when a folder replaced a file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const replaceWithFolder = Effect.fnUntraced(function* (name: string) {
+          yield* fileSystem.remove(NodePath.join(cwd, name));
+          yield* writeTextFile(cwd, `${name}/base.ini`, "a=1\n");
+        });
+        const commit = (...filePaths: ReadonlyArray<string>) =>
+          driver.commit(cwd, "Commit selection", "", { stage: { filePaths } });
+        const committed = git(cwd, ["show", "--no-renames", "--name-status", "--format=", "HEAD"]);
+        yield* writeTextFile(cwd, "config", "a=1\n");
+        yield* writeTextFile(cwd, "settings", "b=1\n");
+        yield* writeTextFile(cwd, "notes", "n=1\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "add files"]);
+        yield* git(cwd, ["checkout", "-b", "other"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "other"]);
+        yield* git(cwd, ["checkout", "-"]);
+        yield* writeTextFile(cwd, "README.md", "staged for later\n");
+        yield* git(cwd, ["add", "README.md"]);
+
+        // Status lists the untracked folder under the old name alone.
+        yield* replaceWithFolder("config");
+        const status = yield* driver.statusDetailsLocal(cwd, { includeDivergence: false });
+        assert.deepEqual(
+          status.workingTree.files.map((file) => file.path),
+          ["config", "README.md"],
+        );
+        yield* commit("config");
+        assert.equal(yield* committed, "D\tconfig\nA\tconfig/base.ini");
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "M  README.md");
+
+        // With a file inside staged, the old name no longer stands for the others.
+        yield* replaceWithFolder("settings");
+        yield* writeTextFile(cwd, "settings/later.ini", "later\n");
+        yield* git(cwd, ["add", "settings"]);
+        yield* writeTextFile(cwd, "settings/private.ini", "secret\n");
+        const index = yield* git(cwd, ["ls-files", "--stage"]);
+        const refused = yield* commit("settings").pipe(Effect.flip);
+        assert.include(refused.detail, "Cannot commit settings alone");
+        assert.equal(yield* git(cwd, ["ls-files", "--stage"]), index);
+
+        // A file the hook adds to the folder must not stay behind as a staged removal.
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/pre-commit",
+          "#!/bin/sh\necho made > settings/made.ini\ngit add settings/made.ini\n",
+        );
+        const hook = NodePath.join(cwd, ".git/hooks/pre-commit");
+        yield* fileSystem.chmod(hook, 0o755);
+        yield* commit("settings", "settings/base.ini");
+        yield* fileSystem.remove(hook);
+        assert.equal(yield* committed, "D\tsettings\nA\tsettings/base.ini\nA\tsettings/made.ini");
+        assert.equal(
+          yield* git(cwd, ["status", "--porcelain"]),
+          "M  README.md\nA  settings/later.ini\n?? settings/private.ini",
+        );
+
+        // Neither may the file itself, when the hook puts it back in place of the folder.
+        yield* git(cwd, ["reset", "--hard"]);
+        yield* replaceWithFolder("README.md");
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/pre-commit",
+          "#!/bin/sh\nrm -r README.md\necho back > README.md\ngit add -A README.md\n",
+        );
+        yield* fileSystem.chmod(hook, 0o755);
+        yield* commit("README.md");
+        yield* fileSystem.remove(hook);
+        assert.equal(yield* committed, "M\tREADME.md");
+        assert.equal(yield* git(cwd, ["status", "--porcelain", "README.md"]), "");
+
+        // An unticked file in the folder keeps its `git add -N` mark.
+        yield* replaceWithFolder("notes");
+        yield* writeTextFile(cwd, "notes/private.ini", "secret\n");
+        yield* git(cwd, ["add", "-N", "notes/private.ini"]);
+        yield* commit("notes/base.ini");
+        assert.equal(yield* committed, "D\tnotes\nA\tnotes/base.ini");
+        assert.equal(yield* git(cwd, ["ls-files", "notes"]), "notes/base.ini\nnotes/private.ini");
+
+        // With every untracked file listed, an unticked one has its own row and stays out.
+        yield* git(cwd, ["reset", "--hard"]);
+        yield* git(cwd, ["config", "status.showUntrackedFiles", "all"]);
+        yield* replaceWithFolder("README.md");
+        const all = yield* driver.statusDetailsLocal(cwd, { includeDivergence: false });
+        assert.includeMembers(
+          all.workingTree.files.map((file) => file.path),
+          ["README.md", "README.md/base.ini"],
+        );
+        const head = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const unlisted = yield* commit("README.md").pipe(Effect.flip);
+        assert.include(unlisted.detail, "Cannot commit README.md alone");
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), head);
+
+        // A merge in progress is the reason to name, for the message draft and for the commit.
+        yield* git(cwd, ["merge", "--no-commit", "--no-ff", "other"]);
+        const draft = yield* driver.prepareCommitContext(cwd, ["README.md"]).pipe(Effect.flip);
+        const merging = yield* commit("README.md").pipe(Effect.flip);
+        for (const { detail } of [draft, merging]) {
+          assert.include(detail, "Cannot commit selected files during a merge");
+        }
+      }),
+    );
+
     it.effect("treats selected file paths literally", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
