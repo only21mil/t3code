@@ -45,6 +45,7 @@ export class ElectronApp extends Context.Service<
     readonly metadata: Effect.Effect<ElectronAppMetadata, ElectronAppMetadataReadError>;
     /** Packaged builds ship only en-US; app.getLocale() and Intl defaults do not reflect the OS locale. */
     readonly systemLocale: Effect.Effect<string>;
+    readonly systemNumberLocale: Effect.Effect<string>;
     readonly preferredSystemLanguages: Effect.Effect<ReadonlyArray<string>>;
     readonly whenReady: Effect.Effect<void, ElectronAppWhenReadyError>;
     readonly requestSingleInstanceLock: (
@@ -149,6 +150,15 @@ export const make = ElectronApp.of({
       }
     }
     return toSystemLocaleTag(identifier, hourCycle);
+  }),
+  systemNumberLocale: Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "linux") {
+      return toSystemLocaleTag(Electron.app.getSystemLocale());
+    }
+    const env = yield* HostProcess.Environment;
+    const locale = (env.LC_ALL || env.LC_NUMERIC || env.LANG)?.split(".")[0];
+    // The C locale, which POSIX also uses when nothing is set, writes a decimal point.
+    return !locale || locale === "C" || locale === "POSIX" ? "en-US" : toSystemLocaleTag(locale);
   }),
   preferredSystemLanguages: Effect.sync(() => Electron.app.getPreferredSystemLanguages()),
   whenReady: Effect.gen(function* () {
