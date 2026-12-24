@@ -2,7 +2,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
-import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
+import {
+  useThreadNodes,
+  useTimelineVisibleTurnItems,
+  useWaitingLinkCardIds,
+} from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -27,7 +31,7 @@ export function ThreadTimeline({
   syncing,
   detailLoading,
   ...timelineProps
-}: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
+}: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries" | "waitingLinkCardIds"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
   /** Without the nodes: every tool call replaces them, so the timeline reads them itself. */
@@ -40,6 +44,7 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
+  const waitingLinkCardIds = useWaitingLinkCardIds(threadDetailRef);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
@@ -66,7 +71,12 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries]);
   return (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
-      <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+      <MessagesTimeline
+        {...timelineProps}
+        syncing={syncing}
+        timelineEntries={displayedEntries}
+        waitingLinkCardIds={waitingLinkCardIds}
+      />
     </FileLinkOpenerContext>
   );
 }

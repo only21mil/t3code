@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { waitingLinkCardIds } from "@t3tools/shared/linkCards";
 import { useRef, useState, type ReactNode } from "react";
 
 import { useIncrementalTimelineEntries } from "~/hooks/useIncrementalTimelineEntries";
@@ -122,6 +123,7 @@ export function ReadOnlyThreadTimeline(props: {
             runningRunId={runningRunId}
             turnDiffSummaries={NO_TURN_DIFFS}
             runs={projection.runs}
+            waitingLinkCardIds={waitingLinkCardIds(projection)}
             routeThreadKey={threadKey}
             onOpenThread={ignore}
             supportsConversationRollback={false}

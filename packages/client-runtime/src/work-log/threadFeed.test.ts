@@ -2863,6 +2863,52 @@ it("settles superseded reasoning before splitting a settled trailing activity gr
   ]);
 });
 
+it("keeps a link card below newer replies while it waits on the user", () => {
+  const card: OrchestrationV2TurnItem = {
+    ...base("card", "2026-06-20T00:00:03.000Z", 2),
+    type: "link_request",
+    status: "waiting",
+    completedAt: null,
+    reason: "Build on the other machine.",
+    linkStatus: "pending",
+  };
+  const reply = (id: string, ordinal: number): OrchestrationV2TurnItem => ({
+    ...base(id, `2026-06-20T00:00:0${ordinal + 1}.000Z`, ordinal),
+    type: "assistant_message",
+    messageId: MessageId.make(id),
+    text: id,
+    streaming: false,
+  });
+  const feed = buildThreadFeed(
+    [userMessage(), card, reply("Meanwhile", 3)].map((item, index) => projected(item, index)),
+  );
+  const cache = createThreadFeedCache();
+  const shown = (waiting: ReadonlyArray<TurnItemId>) =>
+    deriveThreadFeedPresentation(
+      feed,
+      { runId, status: "running", startedAt: null, completedAt: null },
+      new Set(),
+      new Set(),
+      null,
+      false,
+      cache,
+      {
+        toolCallVisibility: "showAll",
+        revealedMessageId: null,
+        waitingLinkCardIds: new Set(waiting),
+      },
+    ).map((entry) =>
+      entry.type === "message"
+        ? entry.message.text
+        : entry.type === "activity-group"
+          ? entry.activities[0]!.projectedItem.item.type
+          : entry.type,
+    );
+  expect(shown([card.id])).toEqual(["Run checks", "Meanwhile", "link_request"]);
+  // The same feed, once a later run has moved past the card.
+  expect(shown([])).toEqual(["Run checks", "link_request", "Meanwhile"]);
+});
+
 describe("streamed feed updates", () => {
   const runs = [RunId.make("run-1"), RunId.make("run-2"), RunId.make("run-3")] as const;
   const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;

@@ -2086,6 +2086,10 @@ function presentationRestart(
     previous.display.hasSubagents !== display.hasSubagents ||
     previous.display.environmentId !== display.environmentId ||
     previous.display.childThreadInputs !== display.childThreadInputs ||
+    !setsEqual(
+      previous.display.waitingLinkCardIds ?? NO_LINK_CARDS,
+      display.waitingLinkCardIds ?? NO_LINK_CARDS,
+    ) ||
     !setsEqual(previous.expandedRunIds, expandedRunIds) ||
     !setsEqual(previous.expandedWorkGroupIds, expandedWorkGroupIds)
   ) {
@@ -2341,8 +2345,11 @@ export interface ThreadFeedDisplay {
   readonly revealedMessageId: MessageId | null;
   /** Bare commands run in cmd or PowerShell, where `\` separates paths. */
   readonly windowsHost?: boolean;
+  /** Link cards that keep below newer replies, from `waitingLinkCardIds`. */
+  readonly waitingLinkCardIds?: ReadonlySet<TurnItemId> | undefined;
 }
 
+const NO_LINK_CARDS: ReadonlySet<TurnItemId> = new Set();
 const DEFAULT_THREAD_FEED_DISPLAY: ThreadFeedDisplay = {
   toolCallVisibility: "showAll",
   revealedMessageId: null,
@@ -2442,7 +2449,7 @@ export function deriveThreadFeedPresentation(
       if (entry < start) firstEntryByRun.set(runId, entry);
     }
   }
-  const pendingSecrets: ThreadFeedEntry[] = [];
+  const pendingCards: ThreadFeedEntry[] = [];
   const tailStart = result.length;
   const lastEntryByRun = new Map<RunId, number>();
 
@@ -2662,7 +2669,7 @@ export function deriveThreadFeedPresentation(
         liveFoldPlaced = true;
       }
     }
-    if (isUserMessageEntry(entry) && pendingSecrets.length === 0) {
+    if (isUserMessageEntry(entry) && pendingCards.length === 0) {
       restarts.push({ entry: feedIndex, rowsLength: result.length });
     }
     const isActiveTailGroup =
@@ -2774,10 +2781,10 @@ export function deriveThreadFeedPresentation(
           : undefined;
       if (
         card?.visibility === "local" &&
-        card.item.type === "secret_request" &&
-        card.item.secretStatus === "pending"
+        ((card.item.type === "secret_request" && card.item.secretStatus === "pending") ||
+          display.waitingLinkCardIds?.has(card.item.id) === true)
       ) {
-        pendingSecrets.push(visibleEntry);
+        pendingCards.push(visibleEntry);
         continue;
       }
       appendPresentedFeedEntry(
@@ -2860,7 +2867,7 @@ export function deriveThreadFeedPresentation(
       expanded: false,
     });
   }
-  result.push(...pendingSecrets, ...pendingSteers);
+  result.push(...pendingCards, ...pendingSteers);
   // Reused rows are final: the user message after them never continues a work log.
   for (let index = tailStart; index < result.length; index += 1) {
     const row = result[index]!;
