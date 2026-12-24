@@ -57,6 +57,9 @@ import type { ChatShortcutCommands } from "./useChatShortcuts";
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
+// Scripts still on their way to the server, which then reports `processCheckPending` itself.
+const startingTerminals = new Set<string>();
+
 export interface TerminalLaunchContext {
   threadId: ThreadId;
   cwd: string;
@@ -76,6 +79,7 @@ interface ChatTerminalActionsInput {
   readonly activeServerOrderedTerminalIds: ReadonlyArray<string>;
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
+  readonly uncheckedTerminalIds: ReadonlyArray<string>;
   readonly canReuseTerminal: boolean;
   readonly gitCwd: string | null;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
@@ -102,6 +106,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeServerOrderedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
+    uncheckedTerminalIds,
     canReuseTerminal,
     gitCwd,
     setTerminalUiLaunchContext,
@@ -217,6 +222,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     },
   ) => {
     if (!hasTerminalWriteAccess() || !activeThreadId || !activeProject || !activeThread) return;
+    const startingKey = (terminalId: string) => `${environmentId}:${activeThreadId}:${terminalId}`;
     if (options?.rememberAsLastInvoked !== false) {
       setLastInvokedScriptByProjectId((current) => {
         if (current[activeProject.id] === script.id) return current;
@@ -235,10 +241,10 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
             // another window started; the helper drops panel-owned and setup-script shells.
             drawerTerminalIds: [
               ...new Set([...terminalUiState.terminalIds, ...activeServerOrderedTerminalIds]),
-            ],
+            ].filter((id) => !startingTerminals.has(startingKey(id))),
             activeTerminalId: terminalUiState.activeTerminalId,
             panelTerminalIds,
-            runningTerminalIds,
+            runningTerminalIds: [...runningTerminalIds, ...uncheckedTerminalIds],
             closingTerminalIds: activeThreadRef ? closingTerminalIds(activeThreadRef) : [],
           });
     const targetWorktreePath = options?.worktreePath ?? activeThread.worktreePath ?? null;
@@ -269,6 +275,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     });
     if (!launched) return;
     const targetTerminalId = launched.terminalId;
+    startingTerminals.add(startingKey(targetTerminalId));
     focusTerminal(activeThreadRef, targetTerminalId);
     const reportFailure = (error?: unknown) =>
       setThreadError(
@@ -277,6 +284,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       );
     const openResult = await launched.result;
     if (openResult._tag === "Failure") {
+      startingTerminals.delete(startingKey(targetTerminalId));
       if (!isAtomCommandInterrupted(openResult))
         reportFailure(squashAtomCommandFailure(openResult));
       return;
@@ -289,6 +297,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         : projectScriptTerminalInput(script.command),
       reportFailure,
     );
+    startingTerminals.delete(startingKey(targetTerminalId));
     if (!writeResult) return;
     if (writeResult._tag === "Failure") {
       if (!isAtomCommandInterrupted(writeResult))

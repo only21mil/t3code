@@ -383,6 +383,8 @@ interface TerminalSessionState {
   /** Inherited variables the shell must not see, such as an instance secret that did not resolve. */
   runtimeUnsetEnv: ReadonlyArray<string>;
   stopOnSettle: boolean;
+  /** `inputCount` at the last submitted line, until process checks cover it. */
+  uncheckedLine: number | null;
   startupError: string | null;
 }
 
@@ -604,6 +606,9 @@ function summary(session: TerminalSessionState): TerminalSummary {
     hasRunningSubprocess: session.hasRunningSubprocess,
     label: terminalWireLabel(session),
     updatedAt: session.updatedAt,
+    ...(session.status === "running" && session.uncheckedLine !== null
+      ? { processCheckPending: true }
+      : {}),
   };
 }
 
@@ -3640,6 +3645,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.pendingProcessEventIndex = 0;
       session.processEventDrainRunning = false;
       session.updatedAt = startingAt;
+      session.uncheckedLine = null;
       return [undefined, state] as const;
     });
 
@@ -3885,6 +3891,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         terminalPid: session.pid,
         process: session.process,
         mark: terminalActivityMark(session),
+        inputCount: session.inputCount,
       }));
 
     if (runningSessions.length === 0) return undefined;
@@ -3944,6 +3951,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         processIds: next.processIds,
       });
       const nextChildLabel = next.hasRunningSubprocess ? next.childCommand : null;
+      // A program seen while the startup files run is not the submitted line's. An idle check can
+      // fall just before the shell forks, so idle needs a second one with nothing new.
+      const lineChecked =
+        session.uncheckedLine !== null &&
+        session.uncheckedLine <= candidate.inputCount &&
+        (next.hasRunningSubprocess
+          ? process === null || typeof firstInputs.get(process) !== "object"
+          : previous?.processKey === null && previous.mark === mark);
+      if (lineChecked) session.uncheckedLine = null;
       const event = yield* modifyManagerState((state) => {
         const liveSession: Option.Option<TerminalSessionState> = Option.fromNullishOr(
           state.sessions.get(toSessionKey(session.threadId, session.terminalId)),
@@ -3981,13 +3997,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
       if (Option.isSome(event)) {
         yield* publishEvent(event.value);
+      } else if (lineChecked && !next.hasRunningSubprocess) {
+        const { threadId, terminalId } = session;
+        enqueueMetadataChange({ type: "changed", threadId, terminalId });
       }
 
       const processKey = next.hasRunningSubprocess
         ? `${nextChildLabel}:${next.processIds.toSorted((a, b) => a - b).join(",")}`
         : null;
       if (
-        snapshotSucceeded &&
         session.status === "running" &&
         session.pid === terminalPid &&
         session.process === process &&
@@ -3998,6 +4016,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           mark,
           processKey,
           idleSnapshots:
+            snapshotSucceeded &&
             previous?.process === process &&
             previous.mark === mark &&
             previous.processKey === processKey
@@ -4144,6 +4163,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         runtimeEnv: normalizedRuntimeEnv(input.env),
         runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
+        uncheckedLine: null,
         startupError: null,
       };
 
@@ -4776,6 +4796,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         try: () => {
           session.inputCount += 1;
           process.write(PtyAdapter.ptyInput(data, binary));
+          if (data.includes("\r")) {
+            const known = session.uncheckedLine !== null || session.hasRunningSubprocess;
+            session.uncheckedLine = session.inputCount;
+            if (!known)
+              enqueueMetadataChange({ type: "changed", threadId: input.threadId, terminalId });
+          }
         },
         catch: writeError,
       });
