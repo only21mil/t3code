@@ -32,6 +32,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
+import { PageBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -487,7 +488,10 @@ export function WorkflowRunScreen() {
           detail={unlistedError ?? m(msg("It may be older than the runs this server still lists."))}
         />
       ) : (
-        <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
+        <>
+          <PageBar />
+          <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
+        </>
       )}
     </View>
   );
