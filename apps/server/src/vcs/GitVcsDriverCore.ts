@@ -11787,28 +11787,60 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.ignore({ log: true }),
   );
 
+  // `git worktree prune` would also forget worktrees on a drive that is away. The invalid value
+  // fails the status check Git makes only when the folder exists, so Git never deletes one.
+  const forgetMissingWorktree = (cwd: string, target: string) =>
+    executeGitWithStableDiagnostics(
+      "GitVcsDriver.forgetMissingWorktree",
+      cwd,
+      ["-c", "status.showUntrackedFiles=refuse", "worktree", "remove", "--", target],
+      { timeoutMs: 15_000, allowNonZeroExit: true },
+    );
+
   const pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"] = Effect.fn(
     "pruneWorktrees",
   )(function* (input) {
-    // `git worktree prune` would also forget worktrees on a drive that is away. The invalid value
-    // fails the status check Git makes only when the folder exists, so Git never deletes one.
-    const forget = (target: string) =>
-      executeGitWithStableDiagnostics(
-        "GitVcsDriver.pruneWorktrees",
-        input.cwd,
-        ["-c", "status.showUntrackedFiles=refuse", "worktree", "remove", "--", target],
-        { timeoutMs: 15_000, allowNonZeroExit: true },
-      );
     const target = path.resolve(input.cwd, input.path);
     const reason = `t3-forget ${target}`;
-    const { stderr } = yield* forget(target);
+    const { stderr } = yield* forgetMissingWorktree(input.cwd, target);
     if (stderr.includes("/.git' does not exist") || stderr.includes(reason)) {
       yield* withWorktreeCreationLock(reason, forgetEmptied(input.cwd, target, reason));
     }
     const held =
       input.branch === undefined ? null : yield* readBranchWorktree(input.cwd, input.branch);
-    if (held) yield* forget(held);
+    if (held) yield* forgetMissingWorktree(input.cwd, held);
   });
+
+  const releaseDeletedWorktree: GitVcsDriver.GitVcsDriver["Service"]["releaseDeletedWorktree"] =
+    Effect.fn("releaseDeletedWorktree")(
+      function* ({ cwd, branch, worktreesDirectory }) {
+        const held = yield* readBranchWorktree(cwd, branch);
+        if (!held || (yield* fileSystem.exists(held).pipe(Effect.orElseSucceed(() => true)))) {
+          return false;
+        }
+        // An unplugged drive leaves the parent folder missing or empty. So can deleting worktrees, but
+        // below a worktrees folder that is still there it can only be that.
+        const managedRoot =
+          resolveWorktreesDirectory(
+            worktreesDirectory ?? "",
+            worktreesDir,
+            path,
+            yield* HostProcess.HomeDirectory,
+          ) ?? worktreesDir;
+        const drivePresent =
+          (yield* fileSystem.readDirectory(path.dirname(held)).pipe(
+            Effect.map((entries) => entries.length > 0),
+            Effect.orElseSucceed(() => false),
+          )) ||
+          (yield* fileSystem.realPath(managedRoot).pipe(
+            Effect.map((root) => path.resolve(held).startsWith(root + path.sep)),
+            Effect.orElseSucceed(() => false),
+          ));
+        if (!drivePresent) return false;
+        return (yield* forgetMissingWorktree(cwd, held)).exitCode === 0;
+      },
+      Effect.orElseSucceed(() => false),
+    );
 
   const deleteLocalBranch: GitVcsDriver.GitVcsDriver["Service"]["deleteLocalBranch"] = Effect.fn(
     "deleteLocalBranch",
@@ -12002,7 +12034,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
 
       // A stale ref must not turn into a path checkout that discards local edits.
-      const checkoutResult = yield* executeGitWithStableDiagnostics(
+      const checkout = executeGitWithStableDiagnostics(
         "GitVcsDriver.switchRef.checkout",
         input.cwd,
         [...checkoutArgs, "--"],
@@ -12014,6 +12046,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           writesSharedConfig: checkoutArgs[1] === "--track" || (!localInputExists && !remoteExists),
         },
       );
+      let checkoutResult = yield* checkout;
+      // Git keeps a branch reserved for a worktree whose folder was deleted by hand.
+      if (
+        checkoutResult.exitCode !== 0 &&
+        classifyGitFailure(checkoutResult.stderr) === "branch_checked_out_in_worktree" &&
+        (yield* releaseDeletedWorktree({
+          cwd: input.cwd,
+          branch: checkoutArgs[1] ?? input.refName,
+        }))
+      ) {
+        checkoutResult = yield* checkout;
+      }
       if (checkoutResult.exitCode !== 0) {
         const reason = classifyGitFailure(checkoutResult.stderr);
         return yield* new GitCommandError({
@@ -12338,6 +12382,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     pruneWorktrees: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, pruneWorktrees(input));
+    }),
+    releaseDeletedWorktree: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, releaseDeletedWorktree(input));
     }),
     deleteLocalBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, deleteLocalBranch(input));

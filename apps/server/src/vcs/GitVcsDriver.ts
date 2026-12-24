@@ -626,6 +626,15 @@ export class GitVcsDriver extends Context.Service<
       readonly path: string;
       readonly branch?: string;
     }) => Effect.Effect<void, GitCommandError>;
+    /**
+     * Frees `branch` when the folder of the worktree holding it was deleted. A locked worktree, or
+     * one that may be on an unplugged drive, keeps it. False when nothing was freed.
+     */
+    readonly releaseDeletedWorktree: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+      readonly worktreesDirectory?: string | undefined;
+    }) => Effect.Effect<boolean>;
     /** `include` skips registrations before their per-worktree Git probe. */
     readonly listWorktreePaths: (
       cwd: string,

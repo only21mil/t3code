@@ -8401,6 +8401,54 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("switches to a branch only a deleted worktree folder still holds", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const root = yield* makeTmpDir("git-worktrees-");
+        const { worktreesDir } = yield* ServerConfig.ServerConfig;
+        const paths = {
+          deleted: path.join(root, "deleted"),
+          "deleted-repository-folder": path.join(worktreesDir, path.basename(cwd), "checkout"),
+          live: path.join(root, "live"),
+          locked: path.join(root, "locked"),
+          unplugged: path.join(root, "drive", "unplugged"),
+        };
+        for (const [branch, worktree] of Object.entries(paths)) {
+          yield* git(cwd, ["worktree", "add", "-b", branch, worktree]);
+        }
+        yield* git(cwd, ["worktree", "lock", paths.locked]);
+        yield* fileSystem.remove(paths.deleted, { recursive: true });
+        yield* fileSystem.remove(path.dirname(paths["deleted-repository-folder"]), {
+          recursive: true,
+        });
+        yield* fileSystem.remove(paths.locked, { recursive: true });
+        yield* fileSystem.rename(path.join(root, "drive"), path.join(root, "away"));
+        yield* fileSystem.makeDirectory(path.join(root, "drive"));
+
+        for (const branch of ["live", "locked", "unplugged"]) {
+          const error = yield* driver.switchRef({ cwd, refName: branch }).pipe(Effect.flip);
+          assert.equal(error.reason, "branch_checked_out_in_worktree");
+        }
+        for (const branch of ["deleted", "deleted-repository-folder"]) {
+          const commit = yield* git(cwd, ["rev-parse", branch]);
+          assert.equal((yield* driver.switchRef({ cwd, refName: branch })).refName, branch);
+          assert.equal(yield* git(cwd, ["rev-parse", branch]), commit);
+        }
+
+        const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
+        assert.equal(registered.match(/^worktree /gm)?.length, 4);
+        assert.include(registered, "branch refs/heads/locked");
+        yield* fileSystem.remove(path.join(root, "drive"), { recursive: true });
+        yield* fileSystem.rename(path.join(root, "away"), path.join(root, "drive"));
+        assert.equal(yield* git(paths.unplugged, ["branch", "--show-current"]), "unplugged");
+        assert.equal(yield* git(paths.live, ["status", "--porcelain"]), "");
+      }),
+    );
+
     it.effect("rejects a missing branch without restoring a matching dirty file", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
