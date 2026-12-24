@@ -7,6 +7,7 @@ import {
   mediaVideoThumbnailKey,
   type MediaVideoPreviewSource,
 } from "../../lib/videoPreviewSource";
+import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 
 export const ThreadMediaVisibleContext = createContext(false);
 /** Asks the feed to keep this row out of list recycling while its media holds playback state. */
@@ -25,9 +26,11 @@ export function ThreadMarkdownVideo(props: {
   const feedVisible = useContext(ThreadMediaVisibleContext);
   const visible = props.thumbnailVisible ?? feedVisible;
   const thumbnailKey = props.thumbnailKey ?? mediaVideoThumbnailKey(source);
+  const workspaceMutationId = useContext(WorkspaceMutationIdContext);
   const asset = useAssetUrlState(
     "environmentId" in source ? source.environmentId : null,
     "resource" in source ? source.resource : null,
+    "resource" in source && source.resource._tag === "media-file" ? workspaceMutationId : undefined,
   );
   const refreshAssetUrl = useRefreshAssetUrl(
     "environmentId" in source ? source.environmentId : null,
@@ -45,6 +48,7 @@ export function ThreadMarkdownVideo(props: {
       }
       name={source.name}
       thumbnailKey={thumbnailKey}
+      thumbnailRevision={asset._tag === "Success" ? asset.fileRevision : undefined}
       thumbnailVisible={visible}
       visible={visible}
       onPlaybackStart={props.onPlaybackStart}
