@@ -8138,6 +8138,87 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("counts commits without a remote-tracking base for the first push", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const spawnedArgs: Array<ReadonlyArray<string>> = [];
+          const spawner = ChildProcessSpawner.make((command) => {
+            if (ChildProcess.isStandardCommand(command)) spawnedArgs.push(command.args.map(String));
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-remote-");
+          yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["branch", "-M", "trunk"]);
+          yield* writeTextFile(cwd, "second.txt", "second\n");
+          yield* git(cwd, ["add", "second.txt"]);
+          yield* git(cwd, ["commit", "-m", "second"]);
+          yield* git(remote, ["init", "--bare"]);
+          yield* git(cwd, ["remote", "add", "origin", remote]);
+
+          spawnedArgs.length = 0;
+          const full = yield* driver.statusDetailsRemote(cwd, { refreshUpstream: false });
+          assert.equal(full.aheadCount, 2);
+          assert.equal(full.aheadOfDefaultCount, 0);
+          assert.lengthOf(
+            spawnedArgs.filter((args) => args.includes("rev-list")),
+            1,
+            "full status uses one bounded fallback count",
+          );
+          const fullGitProcesses = spawnedArgs.length;
+
+          spawnedArgs.length = 0;
+          const poll = yield* driver.readStatusPoll(cwd, "trunk", false);
+          assert.isNotNull(poll);
+          assert.equal(poll?.details.aheadCount, 2);
+          assert.equal(poll?.details.aheadOfDefaultCount, 0);
+          assert.lengthOf(
+            spawnedArgs.filter((args) => args.includes("rev-list")),
+            1,
+            "the cheap poll uses one bounded fallback count",
+          );
+          assert.isBelow(spawnedArgs.length, fullGitProcesses);
+
+          yield* git(cwd, ["branch", "base", "HEAD~1"]);
+          yield* git(cwd, ["config", "branch.trunk.t3-merge-base", "base"]);
+          const fullWithBase = yield* driver.statusDetailsRemote(cwd, {
+            refreshUpstream: false,
+          });
+          const pollWithBase = yield* driver.readStatusPoll(cwd, "trunk", false);
+          assert.isNotNull(pollWithBase);
+          assert.equal(fullWithBase.aheadCount, 1);
+          assert.equal(fullWithBase.aheadOfDefaultCount, 1);
+          assert.equal(pollWithBase?.details.aheadCount, 1);
+          assert.equal(pollWithBase?.details.aheadOfDefaultCount, 1);
+
+          yield* git(cwd, ["config", "--unset", "branch.trunk.t3-merge-base"]);
+          yield* git(cwd, ["push", "origin", "trunk"]);
+          yield* writeTextFile(cwd, "third.txt", "third\n");
+          yield* git(cwd, ["add", "third.txt"]);
+          yield* git(cwd, ["commit", "-m", "third"]);
+          const pushedWithoutTracking = yield* driver.statusDetailsRemote(cwd, {
+            refreshUpstream: false,
+          });
+          assert.equal(pushedWithoutTracking.hasUpstream, false);
+          assert.equal(pushedWithoutTracking.aheadCount, 1);
+
+          yield* git(cwd, ["branch", "--set-upstream-to=origin/trunk"]);
+          const withUpstream = yield* driver.statusDetailsRemote(cwd, { refreshUpstream: false });
+          const upstreamPoll = yield* driver.readStatusPoll(cwd, "trunk", false);
+          assert.isNotNull(upstreamPoll);
+          assert.equal(withUpstream.hasUpstream, true);
+          assert.equal(withUpstream.aheadCount, 1);
+          assert.equal(withUpstream.aheadOfDefaultCount, 0);
+          assert.equal(upstreamPoll?.details.aheadCount, 1);
+          assert.equal(upstreamPoll?.details.aheadOfDefaultCount, 0);
+        }),
+      ).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect("reports combined staged and unstaged edits to the same file", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
