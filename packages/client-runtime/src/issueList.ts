@@ -316,6 +316,14 @@ export function groupIssues(
   );
 }
 
+/** Whether trackers refused part of the read, so an empty list does not mean there are no issues. */
+export function issueListIncomplete(groups: ReturnType<typeof groupIssues>): boolean {
+  return (
+    groups.some((group) => group.errors.length > 0) ||
+    (groups.length > 0 && groups.every((group) => !group.tracker.configured))
+  );
+}
+
 /** The scopes whose labels and people a list filter offers, each reached through one project. */
 export function issueFilterScopes(
   held: ReadonlyMap<EnvironmentId, HeldIssuePage>,
