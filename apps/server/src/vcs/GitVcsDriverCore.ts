@@ -5709,11 +5709,89 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // git add takes --pathspec-from-file from Git 2.25; older Git keeps the argument form.
   const supportsPathspecFromFile = (cwd: string) => gitAtLeast(cwd, 25);
 
-  const stageCommitChanges = Effect.fnUntraced(function* (
+  // `git commit --only` fails on the old name of a file that a folder replaced: it adds the folder
+  // as if it were a submodule. Committing a file inside that folder also removes the old name.
+  const resolveReplacedFiles = Effect.fn("GitVcsDriver.commit.replacedFiles")(function* (
     cwd: string,
-    filePaths?: readonly string[],
+    filePaths: readonly string[],
     env?: NodeJS.ProcessEnv,
   ) {
+    const operation = "GitVcsDriver.commit.replacedFiles";
+    const root = yield* readWorktreeRoot(cwd);
+    if (root === null) return filePaths;
+    const folders = yield* Effect.filter(
+      filePaths,
+      (file) =>
+        fileSystem.lstat(path.resolve(root, file)).pipe(
+          Effect.flatMap(({ type }) =>
+            type === "Directory" && !file.endsWith("/")
+              ? fileSystem.exists(path.resolve(root, file, ".git"))
+              : Effect.succeed(true),
+          ),
+          Effect.match({ onFailure: () => false, onSuccess: (skip) => !skip }),
+        ),
+      { concurrency: 16 },
+    );
+    const replacements = new Map<string, readonly string[]>();
+    for (const folder of folders) {
+      const pathspec = `:(top,literal)${folder}`;
+      const committed = yield* executeGit(
+        operation,
+        cwd,
+        ["ls-tree", "-z", "--full-tree", "HEAD", "--", pathspec],
+        { allowNonZeroExit: true },
+      );
+      if (!/^\d+ blob /.test(committed.stdout)) continue;
+      if (filePaths.some((file) => file.startsWith(`${folder}/`))) {
+        replacements.set(folder, []);
+        continue;
+      }
+      const listing = ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"];
+      const entries = (yield* runGitStdoutWithOptions(
+        operation,
+        cwd,
+        [...listing, "--full-name", "--", pathspec],
+        { ...(env ? { env } : {}), maxOutputBytes: Number.POSITIVE_INFINITY },
+      )).split("\0");
+      const inside = entries.filter((entry) => entry.startsWith(`${folder}/`, 2));
+      // Only `git config` honors `GIT_CONFIG`; `git status` reads the full config stack.
+      const listsUntracked = yield* runGitStdoutWithOptions(
+        operation,
+        cwd,
+        ["config", "--get", "status.showUntrackedFiles"],
+        { allowNonZeroExit: true, env: { GIT_CONFIG: undefined } },
+      );
+      // While the old name is in the index, status shows only that name for the whole folder. Once
+      // its removal or a file inside is staged, or if Git lists every untracked file, the folder has
+      // rows of its own to select.
+      if (
+        inside.length === 0 ||
+        inside.some((entry) => !entry.startsWith("? ")) ||
+        !entries.some((entry) => entry.slice(2) === folder) ||
+        listsUntracked.trim() === "all"
+      ) {
+        return yield* new GitCommandError({
+          operation,
+          command: "git commit",
+          cwd,
+          detail: `Cannot commit the removal of ${folder} alone while a folder has its name. Also select the files in that folder if they are listed, or commit all files.`,
+        });
+      }
+      replacements.set(folder, [`${folder}/`]);
+    }
+    return filePaths.flatMap((file) => replacements.get(file) ?? [file]);
+  });
+
+  const stageCommitChanges = Effect.fnUntraced(function* (
+    cwd: string,
+    selectedPaths?: readonly string[],
+    env?: NodeJS.ProcessEnv,
+  ) {
+    const resolved =
+      selectedPaths && selectedPaths.length > 0
+        ? yield* Effect.result(resolveReplacedFiles(cwd, selectedPaths, env))
+        : undefined;
+    const filePaths = resolved && Result.getOrElse(resolved, () => selectedPaths ?? []);
     const config = env
       ? ["-c", "core.splitIndex=false", "-c", "splitIndex.sharedIndexExpire=never"]
       : [];
@@ -5770,7 +5848,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return entries;
       });
       let stagedIgnored: Map<string, string>;
-      if (env) {
+      if (env && Result.isSuccess(resolved)) {
         stagedIgnored = yield* readStagedIgnored();
         const head = yield* executeGit(
           "GitVcsDriver.prepareCommitContext.head",
@@ -5856,6 +5934,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             detail: `Cannot commit selected files during a ${operation}. Commit all files to finish the ${operation}.`,
           });
         }
+        // An operation in progress is the reason to give first, so this refusal waited for it.
+        if (Result.isFailure(resolved)) return yield* resolved.failure;
         stagedIgnored = yield* readStagedIgnored();
         // A deletion already staged no longer matches git add unless we restore its index entry.
         yield* runGit("GitVcsDriver.commit.reset", cwd, ["reset", "--quiet", ...selection.args], {
@@ -6532,8 +6612,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             if (staged.stdoutTruncated) {
               return yield* resetIndex(selection, env).pipe(Effect.as(true));
             }
+            // Selecting a file in a folder includes removing the file whose name the folder took.
+            const folders = new Set(
+              selection.filePaths.flatMap((file) => [...gitPathParents(file)]),
+            );
             const excluded = new Set([
-              ...splitNullSeparatedGitStdoutPaths(staged).filter((file) => !isSelected(file)),
+              ...splitNullSeparatedGitStdoutPaths(staged).filter(
+                (file) => !isSelected(file) && !folders.has(file),
+              ),
               ...advancedPaths,
             ]);
             const excludedDirectories = new Set(
