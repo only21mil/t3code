@@ -402,7 +402,10 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     ),
   );
   /** Rewinds to the end of run `ordinal`, restoring files. */
-  const rewind = Effect.fnUntraced(function* (ordinal: number, requestId?: CommandId) {
+  const rewind = Effect.fnUntraced(function* (
+    ordinal: number,
+    requestId = CommandId.make("command:rewind"),
+  ) {
     const checkpointId = yield* ids.allocate
       .checkpoint({ checkpointScopeId: rootScope.id, name: String(ordinal) })
       .pipe(Effect.orDie);
@@ -411,7 +414,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       providerThreadId,
       checkpointId,
       scopeId: rootScope.id,
-      ...(requestId === undefined ? {} : { requestId }),
+      requestId,
     });
   });
   /** Run statuses by ordinal, and each folder's checkpoint statuses by ordinal. */

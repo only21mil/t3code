@@ -3122,7 +3122,7 @@ const make = Effect.gen(function* () {
             prefixes.has(ref.slice(0, ordinalStart)) &&
             (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-start$/.test(ref.slice(ordinalStart))))
+                /^([1-9]\d*-start|pre-rewind-[\da-f]{32})$/.test(ref.slice(ordinalStart))))
           );
         });
         if (refs.length > 0) {
