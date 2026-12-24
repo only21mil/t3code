@@ -48,6 +48,7 @@ import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/s
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
@@ -591,11 +592,28 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
 
+  /** Set when a row is held in an idle chat, which stops the list itself from following the end. */
+  const heldRowRef = useRef<{
+    readonly thread: string;
+    readonly lastEntryId: string | undefined;
+    readonly following: boolean;
+  } | null>(null);
   const preserveDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
     const list = listRef.current;
     if (!list || (!pauseLiveFollow && isWorking && list.getState().isFollowingEnd)) return;
     list.cancelScroll();
     list.anchorVisibleContent({ key: anchorKey });
+    const lastEntryId = timelineEntries.at(-1)?.id;
+    heldRowRef.current = isWorking
+      ? null
+      : { thread: listIdentityKey, lastEntryId, following: liveFollowEnabled };
+  };
+  /** Whatever opens inside a row grows it, and following the end would push its start out of view. */
+  const holdOpenedRow = (rowId: string, { target }: SyntheticEvent) => {
+    if (!isElementOfAnyWindow(target)) return;
+    if (target.closest('[aria-expanded="false"]:not([aria-haspopup])')) {
+      preserveDisclosurePosition(rowId);
+    }
   };
 
   // Turn and attempt folds reveal later rows rather than growing their own row.
@@ -1371,6 +1389,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
       }
     }
     handleScroll();
+    const held = heldRowRef.current;
+    if (!held || !liveFollowEnabled) return;
+    if (held.thread === listIdentityKey && held.lastEntryId === timelineEntries.at(-1)?.id) {
+      if (!held.following || resolveTimelineIsAtEnd(listRef.current?.getState()) !== false) return;
+      // What the reader opened moved the end out of view, so they no longer follow it.
+      heldRowRef.current = { ...held, following: false };
+      navigateTimeline();
+      onIsAtEndChange(false);
+      return;
+    }
+    heldRowRef.current = null;
+    // The chat still follows, or does again: have the list follow new output too.
+    if (held.thread === listIdentityKey && !anchoredEndSpace) {
+      void listRef.current?.scrollToEnd({ animated: false });
+    }
   });
   const maintainScrollAtEnd =
     citationPositioning ||
@@ -1800,6 +1833,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {gapControls(item.id)}
       <div
         className="messages-timeline-row-frame"
+        onClickCapture={(event) => holdOpenedRow(item.id, event)}
         onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}

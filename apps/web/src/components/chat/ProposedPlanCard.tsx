@@ -264,6 +264,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             <Button
               size="sm"
               variant="outline"
+              aria-expanded={expanded}
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
             >

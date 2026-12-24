@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  PlanId,
   RunId,
   RuntimeRequestId,
   TurnItemId,
@@ -61,7 +62,7 @@ import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
 const environmentQuery = vi.hoisted(() => ({
@@ -1635,6 +1636,88 @@ describe("MessagesTimeline citations", () => {
     ).toEqual([[true, true, false]]);
     await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
   });
+
+  const READ_RUN_ID = RunId.make("read-run");
+  const LONG_TEXT = Array.from({ length: 40 }, (_, index) => `Step ${index + 1}`).join("\n\n");
+  const AT_THE_END: { name: string; last: Entry[]; toggle: RegExp }[] = [
+    {
+      name: "a plan",
+      last: [
+        {
+          id: "plan-item",
+          kind: "proposed-plan",
+          createdAt: CREATED_AT,
+          proposedPlan: {
+            id: PlanId.make("plan-1"),
+            runId: null,
+            planMarkdown: `# Plan\n\n${LONG_TEXT}`,
+            status: "active",
+            createdAt: CREATED_AT,
+            updatedAt: CREATED_AT,
+          },
+        },
+      ],
+      toggle: /^(Expand|Collapse) plan$/,
+    },
+    {
+      name: "a finished turn's work",
+      last: [
+        message(LONG_TEXT, { role: "assistant", runId: READ_RUN_ID }, "interim"),
+        work("work-step", { runId: READ_RUN_ID, label: "Ran check", tone: "tool" }),
+        work("work-test", { runId: READ_RUN_ID, label: "Ran tests", tone: "tool" }),
+        message("Done", { role: "assistant", runId: READ_RUN_ID }, "final"),
+      ],
+      toggle: /^Worked for/,
+    },
+  ];
+  it.each(AT_THE_END)(
+    "keeps the reader's place when $name opens at the end",
+    async ({ last, toggle }) => {
+      setup();
+      const routeThreadKey = `environment-local:thread-open-${Math.random().toString(36).slice(2)}`;
+      const entries = [
+        ...Array.from({ length: 16 }, (_, index) =>
+          message(`Question ${index}`, {}, `open-user-${index}`),
+        ),
+        ...last,
+      ];
+      const timeline = (shown: Entry[]) => (
+        <CitationFollowTimeline
+          entries={shown}
+          routeThreadKey={routeThreadKey}
+          citationRequest={null}
+        />
+      );
+      await using screen = await renderElement(timeline(entries));
+      const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+      const expectAtEnd = () =>
+        vi.waitFor(() => {
+          expect(viewport.scrollTop).toBeGreaterThan(0);
+          expect(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight).toBeLessThan(
+            2,
+          );
+        });
+      await expectAtEnd();
+      const row = screen.button(toggle).closest("[data-timeline-row-id]")!;
+      const top = row.getBoundingClientRect().top;
+      const scrollToEnd = screen.getByRole("button", { name: "Scroll to end" });
+
+      await click(screen.button(toggle));
+      await expect.element(scrollToEnd).toBeVisible();
+      expect(Math.abs(row.getBoundingClientRect().top - top)).toBeLessThan(2);
+      expect(readTimelinePosition(routeThreadKey)?.atEnd).toBe(false);
+
+      // Closing brings the end back into view, so the chat follows new output again.
+      await click(screen.button(toggle));
+      await expect.element(scrollToEnd).not.toBeInTheDocument();
+      expect(Math.abs(row.getBoundingClientRect().top - top)).toBeLessThan(2);
+      await screen.rerender(
+        timeline([...entries, message(LONG_TEXT, { role: "assistant" }, "new-output")]),
+      );
+      await expect.element(screen.getByText("Step 40").last()).toBeVisible();
+      await expectAtEnd();
+    },
+  );
 
   it("shows Scroll to end when opening a remembered scrolled-up thread", async () => {
     setup();
