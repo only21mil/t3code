@@ -6101,6 +6101,38 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("shows a Windows-1252 file as Western text in the review diff and expansion", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        // The last line is unclear (`üc` is also `點`). It must read the same in the diff and in
+        // the whole file, or the diff cannot be expanded.
+        const before = "// Prüft die Größe\n// Récupère les données\nBrücke = 1;\n";
+        const after = "// Informações do usuário\n// Récupère les données\nBrücke = 2;\n";
+        const write = (text: string) =>
+          Effect.sync(() =>
+            NodeFS.writeFileSync(NodePath.join(cwd, "main.c"), Buffer.from(text, "latin1")),
+          );
+        yield* write(before);
+        yield* git(cwd, ["add", "main.c"]);
+        yield* git(cwd, ["commit", "-m", "add Windows-1252 file"]);
+        yield* write(after);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd });
+        const diff = preview.sources.map((source) => source.diff).join("\n");
+        assert.include(diff, "-// Prüft die Größe");
+        assert.include(diff, "+// Informações do usuário");
+        assert.include(diff, " // Récupère les données");
+
+        const contents = yield* driver.getReviewDiffFileContents(
+          makeReviewDiffFileContentsInput(cwd, { oldPath: "main.c", newPath: "main.c" }),
+        );
+        assert.include(diff, `-${contents.oldContents.split("\n")[2]}`);
+        assert.include(diff, `+${contents.newContents.split("\n")[2]}`);
+      }),
+    );
+
     it.effect("reads a base ref that looks like an option as a revision", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

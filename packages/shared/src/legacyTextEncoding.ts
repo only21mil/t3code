@@ -52,3 +52,32 @@ export function createLegacyTextEncodingDetector() {
     },
   };
 }
+
+// Common traditional characters whose GB18030 bytes also read as an accented letter and a small
+// one: `點` is the `üc` of `München`.
+const AMBIGUOUS_HANZI =
+  "遙遜遝遞遠適遲遷選遺鄉鄒鄗醜醞醫醬醱鈇鈉鈍鈐鈑鈔鈕鈞鉸鉻鉼銀鋒鋤錫錮錯錳錶鎔鎖鎗鎘鎚鎢鏽鐃鑑鑒鑠鑣鑤鑪閎閏閑閒間閔閘閡閣閤閥阬隻雊雋雖雙雛雜雞離難靜靦靨韆韉韋韌韓韜頰頷頸頹頻顆飄飛餵餽餾餿饅駁駐駑駒騫騰骯髏髒體髖鬱魎鮪鮫鮭鮮鯽鰍鰓鴆鴉鴒鴕鴛鵪鵬鵲鷓鷗鹵鹹點黨黴黷齜齟齡齣齦齧齪齬齲";
+// A run of bytes above ASCII with the characters around it, read as Windows-1252. In GB18030 the
+// first is no character at all, the others are rare ones inside a Latin word.
+const WESTERN_LETTERS =
+  /^(?:[^][À-ÖØ-öø-ÿ](?:[\0-/:-?]|$)|[A-Za-z][ß-öø-ÿ][a-z]|[^][ß-öø-ÿ][a-z][A-Za-z]|[a-z](?:çã|çõ|öß)[a-z])/;
+// What Western text also holds: a sign, a no-break space beside a letter, two accents in a word.
+const NEUTRAL_RUN =
+  /^[^](?:[\xa0-\xff](?![^\0-\x7f])|[^](?:[\0-?]|$)|(?:\xa0[^]|[^]\xa0)(?![^\0-\x7f])|(?<=[a-z])[ß-öø-ÿ]{2}[a-z])/;
+
+/**
+ * Whether a line that is not UTF-8 is clearly Windows-1252. An unclear line is not, so Chinese and
+ * Korean keep their guess. It looks at one line only: a diff hunk and the whole file must read the
+ * same, or the hunk cannot be expanded.
+ */
+export function isWesternTextLine(line: Uint8Array): boolean {
+  const text = new TextDecoder("windows-1252").decode(line);
+  const chinese = new TextDecoder("gb18030");
+  let western = 0;
+  for (const { 0: run, index } of text.matchAll(/[^\0-\x7f]+/g)) {
+    const around = `${text[index - 1] ?? " "}${text.slice(index, index + run.length + 2)}`;
+    if (!WESTERN_LETTERS.test(around)) western -= NEUTRAL_RUN.test(around) ? 0 : 1;
+    else if (!AMBIGUOUS_HANZI.includes(chinese.decode(line.subarray(index, index + 2)))) western++;
+  }
+  return western > 0;
+}
