@@ -108,6 +108,25 @@ function withoutProviders(
     : next;
 }
 
+/**
+ * Whether the environment cannot be reached. An attempt under way keeps the last answer: a first
+ * one has not failed yet, and a retry has not succeeded yet.
+ */
+export function connectionIsDown(phase: EnvironmentConnectionPhase, wasDown: boolean): boolean {
+  switch (phase) {
+    case "offline":
+    case "reconnecting":
+    case "error":
+    case "unsupported":
+      return true;
+    case "available":
+    case "connecting":
+      return wasDown;
+    case "connected":
+      return false;
+  }
+}
+
 export interface EnvironmentPresentationWithProviders extends Omit<
   EnvironmentPresentation,
   "serverConfig"

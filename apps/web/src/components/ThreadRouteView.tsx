@@ -16,6 +16,10 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import {
+  useDownEnvironment,
+  useEnvironmentUnavailableNotice,
+} from "./chat/useSystemComposerBanners";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -24,6 +28,7 @@ import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
+import type { EnvironmentPresentation } from "../state/environments";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -195,6 +200,15 @@ export function ThreadRouteView({
     }
   }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
 
+  // Until its machine answers, a thread neither listed nor saved here has nothing to show.
+  const downEnvironment = useDownEnvironment(
+    unlistedThreadRef !== null &&
+      !bootstrapComplete &&
+      !poppedOut &&
+      (renderState === "loading" || offShellBlocked)
+      ? unlistedThreadRef.environmentId
+      : null,
+  );
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
   if (target.kind === "draft") {
@@ -253,6 +267,8 @@ export function ThreadRouteView({
     view = <UnreachableEnvironmentState />;
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
+  } else if (downEnvironment !== null) {
+    view = <DownEnvironmentState environment={downEnvironment} />;
   } else if (loadFailure !== null) {
     view = <ThreadLoadFailedState error={loadFailure} />;
   } else if (offShellBlocked) {
@@ -299,6 +315,24 @@ function ThreadLoadFailedState({ error }: { error: ThreadSyncError }) {
         </EmptyTitle>
         <EmptyDescription>{threadErrorText(error, messages)}</EmptyDescription>
       </EmptyHeader>
+    </Empty>
+  );
+}
+
+function DownEnvironmentState({ environment }: { environment: EnvironmentPresentation }) {
+  const notice = useEnvironmentUnavailableNotice(environment);
+  if (notice === null) return null;
+  return (
+    <Empty className="flex-1">
+      <EmptyHeader>
+        <EmptyTitle>{notice.title}</EmptyTitle>
+        <EmptyDescription>{notice.description}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <Button size="sm" disabled={notice.action.disabled} onClick={notice.action.run}>
+          {notice.action.label}
+        </Button>
+      </EmptyContent>
     </Empty>
   );
 }

@@ -179,6 +179,7 @@ import {
 import { PendingMergeBackRow } from "./ThreadHandoffRow.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
+import { ThreadConnectionNotice } from "./ThreadConnectionNotice.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
   createRunFoldExpansionController,
@@ -1406,6 +1407,13 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           contentSidesLeft={contentSides.left}
           contentSidesRight={contentSides.right}
         />
+        {thread === null ? (
+          <ThreadConnectionNotice
+            threadRef={threadRef}
+            left={contentSides.left}
+            right={contentSides.right}
+          />
+        ) : null}
         {inspectorPreview === undefined && serverBrowserEnabled ? (
           <ThreadBrowserFloat
             environmentId={environmentId}

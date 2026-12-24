@@ -5,8 +5,9 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import { connectionIsDown } from "@t3tools/client-runtime/state/presentation";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -23,7 +24,7 @@ import {
   useEnvironmentStateHeldFor,
 } from "../../hooks/useEnvironmentDisconnectDelay";
 import { serverEnvironment } from "../../state/server";
-import { type EnvironmentPresentation } from "../../state/environments";
+import { type EnvironmentPresentation, useEnvironment } from "../../state/environments";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { ENVIRONMENT_RECONNECT_WARNING_GRACE_MS } from "../ChatView.logic";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -76,7 +77,6 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const navigate = useNavigate();
   const router = useRouter();
   const onRoute = useOwnerWindow() === window;
-  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });
@@ -92,25 +92,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     activeReconnectingEnvironmentId,
     ENVIRONMENT_RECONNECT_WARNING_GRACE_MS,
   );
-  const handleReconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
-    // A retry does nothing while the environment is switched off.
-    const result =
-      activeEnvironment?.entry.enabled === false
-        ? await setEnvironmentEnabled({ environmentId, enabled: true })
-        : await retryEnvironment(environmentId);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: messages(msg("Could not reconnect environment")),
-          description: thrownErrorMessage(error, messages) ?? messages(msg("Failed to reconnect.")),
-        }),
-      );
-    }
-  };
-  const handleReconnectActiveEnvironmentStable = useStableCallback(
-    handleReconnectActiveEnvironment,
+  const unavailableNotice = useEnvironmentUnavailableNotice(
+    activeEnvironmentUnavailableState === null ? null : activeEnvironment,
   );
   const disconnectDelayElapsed = useEnvironmentDisconnectDelay(
     activeEnvironmentUnavailable && activeEnvironment ? activeEnvironment.environmentId : null,
@@ -195,36 +178,23 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       unavailableConnection !== null &&
       (unavailableConnection.phase === "connecting" ||
         unavailableConnection.phase === "reconnecting");
-    const awaitingApproval = unavailableConnection?.awaitingApproval === true;
-    const signInMissing = unavailableConnection?.signInMissing === true;
     const suppressUnavailableBanner =
       environmentReconnecting &&
-      !awaitingApproval &&
+      unavailableConnection.awaitingApproval !== true &&
       (updateRunning || !reconnectWarningGraceElapsed);
     const showUnavailableBanner =
       activeEnvironmentUnavailableState !== null &&
-      unavailableConnection !== null &&
+      unavailableNotice !== null &&
       !suppressUnavailableBanner;
     if (showUnavailableBanner) {
       items.push({
         id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
-        variant: unavailableConnection.phase === "error" ? "error" : "warning",
+        variant:
+          activeEnvironmentUnavailableState.connection.phase === "error" ? "error" : "warning",
         group: "environment",
         icon: <WifiOffIcon />,
-        title: awaitingApproval
-          ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is waiting to approve this device`
-          : signInMissing
-            ? gt`T3 Connect sign-in did not load`
-            : environmentReconnecting
-              ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
-              : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
-        description: awaitingApproval ? (
-          (unavailableConnection.error ?? undefined)
-        ) : signInMissing ? (
-          gt`Reload to reconnect ${{ environment: activeEnvironmentUnavailableState.label }}.`
-        ) : activeEnvironment ? (
-          <ConnectionDiagnosisHeadline environment={activeEnvironment} />
-        ) : undefined,
+        title: unavailableNotice.title,
+        description: unavailableNotice.description ?? undefined,
         // Actions are right-aligned, so the retry button stays last and stays mounted: Disconnect
         // appearing later or an attempt starting must never slide Disconnect under the cursor.
         actions: (
@@ -233,16 +203,10 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
             <Button
               size="xs"
               variant="ghost"
-              disabled={!signInMissing && unavailableConnection.phase === "connecting"}
-              onClick={() =>
-                signInMissing
-                  ? retryClerkLoad()
-                  : void handleReconnectActiveEnvironmentStable(
-                      activeEnvironmentUnavailableState.environmentId,
-                    )
-              }
+              disabled={unavailableNotice.action.disabled}
+              onClick={unavailableNotice.action.run}
             >
-              {signInMissing ? gt`Reload` : environmentReconnecting ? gt`Retry now` : gt`Reconnect`}
+              {unavailableNotice.action.label}
             </Button>
           </>
         ),
@@ -304,4 +268,85 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     if (autoBalanceUpdateBanner) items.push(autoBalanceUpdateBanner);
     return items;
   })() as ComposerBannerStackItem[];
+}
+
+export interface EnvironmentUnavailableNotice {
+  readonly title: string;
+  readonly description: ReactNode;
+  readonly action: {
+    readonly label: string;
+    readonly disabled: boolean;
+    readonly run: () => void;
+  };
+}
+
+/** What a thread says about its environment while it is not connected, and the way to reconnect. */
+export function useEnvironmentUnavailableNotice(
+  environment: EnvironmentPresentation | null,
+): EnvironmentUnavailableNotice | null {
+  const gt = useGT();
+  const messages = useMessages();
+  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
+    reportFailure: false,
+  });
+  if (environment === null) return null;
+  const { connection, environmentId, label } = environment;
+  const reconnect = async () => {
+    // A retry does nothing while the environment is switched off.
+    const result =
+      environment.entry.enabled === false
+        ? await setEnvironmentEnabled({ environmentId, enabled: true })
+        : await retryEnvironment(environmentId);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: messages(msg("Could not reconnect environment")),
+          description: thrownErrorMessage(error, messages) ?? messages(msg("Failed to reconnect.")),
+        }),
+      );
+    }
+  };
+  const reconnecting = connection.phase === "connecting" || connection.phase === "reconnecting";
+  const signInMissing = connection.signInMissing === true;
+  return {
+    title: connection.awaitingApproval
+      ? gt`${{ environment: label }} is waiting to approve this device`
+      : signInMissing
+        ? gt`T3 Connect sign-in did not load`
+        : reconnecting
+          ? gt`${{ environment: label }} is reconnecting`
+          : gt`${{ environment: label }} is offline`,
+    description: connection.awaitingApproval ? (
+      connection.error
+    ) : signInMissing ? (
+      gt`Reload to reconnect ${{ environment: label }}.`
+    ) : (
+      <ConnectionDiagnosisHeadline environment={environment} />
+    ),
+    action: {
+      label: signInMissing ? gt`Reload` : reconnecting ? gt`Retry now` : gt`Reconnect`,
+      disabled: !signInMissing && connection.phase === "connecting",
+      run: () => (signInMissing ? retryClerkLoad() : void reconnect()),
+    },
+  };
+}
+
+/**
+ * The environment once its connection has been down for a moment, until it connects again. A slow
+ * first connection and a short loss stay null.
+ */
+export function useDownEnvironment(environmentId: EnvironmentId | null) {
+  const environment = useEnvironment(environmentId);
+  const [downId, setDownId] = useState<EnvironmentId | null>(null);
+  const nextDownId =
+    environment !== null &&
+    connectionIsDown(environment.connection.phase, downId === environment.environmentId)
+      ? environment.environmentId
+      : null;
+  if (nextDownId !== downId) setDownId(nextDownId);
+  const held = useEnvironmentStateHeldFor(nextDownId, ENVIRONMENT_RECONNECT_WARNING_GRACE_MS);
+  return held ? environment : null;
 }

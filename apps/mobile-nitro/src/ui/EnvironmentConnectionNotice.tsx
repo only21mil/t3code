@@ -13,7 +13,9 @@ import { Pressable } from "./Pressable.tsx";
 import { useSafeArea } from "./safeArea.ts";
 import { useTheme } from "./theme.ts";
 
-export type ConnectionNoticeResource = "preview" | "review" | "terminal";
+export type ConnectionNoticeResource = "preview" | "review" | "terminal" | "thread";
+
+const THREAD_DETAIL = msg("The thread opens once it connects.");
 
 function noticeTitle(
   phase: EnvironmentConnectionPhase,
@@ -48,18 +50,21 @@ const OFFLINE_DETAIL = {
   terminal: msg(
     "Cached data remains available. The terminal will load when your connection returns.",
   ),
+  thread: THREAD_DETAIL,
 } satisfies Record<ConnectionNoticeResource, string>;
 
 const CONNECTING_DETAIL = {
   preview: msg("The preview will load as soon as the environment is ready."),
   review: msg("The review will load as soon as the environment is ready."),
   terminal: msg("The terminal will load as soon as the environment is ready."),
+  thread: THREAD_DETAIL,
 } satisfies Record<ConnectionNoticeResource, string>;
 
 const RECONNECT_DETAIL = {
   preview: msg("Reconnect the environment to load the preview."),
   review: msg("Reconnect the environment to load the review."),
   terminal: msg("Reconnect the environment to load the terminal."),
+  thread: THREAD_DETAIL,
 } satisfies Record<ConnectionNoticeResource, string>;
 
 function noticeDetail(
@@ -93,7 +98,7 @@ function noticeDetail(
 
 /**
  * apps/mobile's EnvironmentConnectionNotice: fills its parent, centered, in place of a resource
- * (preview, review, terminal) its environment can't load yet, with "Retry now" except while
+ * (preview, review, terminal, thread) its environment can't load yet, with "Retry now" except while
  * offline or unsupported. Tapping the trace ID copies it.
  */
 export function EnvironmentConnectionNotice(props: {
