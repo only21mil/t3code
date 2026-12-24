@@ -284,7 +284,10 @@ export function usePendingThreadRequests(input: {
   /** The thread's pending requests, read apart from `serverProjection` so tool calls leave it be. */
   readonly pendingRequests: PendingThreadRequests | null;
   readonly supportsQuestionAttachments: boolean;
+  /** The active composer target may be a queued-run draft while the thread draft remains stable. */
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
+  /** The thread's draft stays the destination while the composer edits a queued run. */
+  readonly threadDraftTarget: ScopedThreadRef | DraftId;
   readonly setComposerDraftPrompt: (target: ScopedThreadRef | DraftId, prompt: string) => void;
   readonly promptRef: { current: string };
   readonly composerRef: RefObject<ChatComposerHandle | null>;
@@ -297,7 +300,7 @@ export function usePendingThreadRequests(input: {
     serverProjection,
     pendingRequests: threadPendingRequests,
     supportsQuestionAttachments,
-    composerDraftTarget,
+    threadDraftTarget,
     setComposerDraftPrompt,
     promptRef,
     composerRef,
@@ -324,9 +327,9 @@ export function usePendingThreadRequests(input: {
   >([]);
   // This hook outlives a thread switch, and each thread has its own draft.
   const displacedDraftKey =
-    typeof composerDraftTarget === "string"
-      ? composerDraftTarget
-      : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
+    typeof threadDraftTarget === "string"
+      ? threadDraftTarget
+      : `${threadDraftTarget.environmentId}:${threadDraftTarget.threadId}`;
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     RuntimeRequestId[]
@@ -423,9 +426,9 @@ export function usePendingThreadRequests(input: {
     const prepareAndRespond = async () => {
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
-      const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      const threadDraft = useComposerDraftStore.getState().getComposerDraft(threadDraftTarget);
       const pick =
-        typeof composerDraftTarget !== "string" &&
+        typeof threadDraftTarget !== "string" &&
         threadDraft?.modelSelectionExplicit &&
         threadDraft.activeProvider
           ? threadDraft.modelSelectionByProvider[threadDraft.activeProvider]
@@ -564,7 +567,7 @@ export function usePendingThreadRequests(input: {
     const displacedAnswer =
       readPendingUserInputDraft(draftScope).activePendingDraftAnswers[questionId]?.customAnswer;
     const currentPrompt =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+      useComposerDraftStore.getState().getComposerDraft(threadDraftTarget)?.prompt ?? "";
     const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(currentPrompt, displacedAnswer);
     const questionTarget = activeThreadId
       ? questionAttachmentDraftId(
@@ -578,7 +581,7 @@ export function usePendingThreadRequests(input: {
     // Without room for them the option is not taken: they would be sent with it.
     const attachmentIds =
       activeThreadId && questionTarget
-        ? setQuestionAttachmentsAside(questionTarget, composerDraftTarget, {
+        ? setQuestionAttachmentsAside(questionTarget, threadDraftTarget, {
             environmentId,
             threadId: activeThreadId,
           })
@@ -592,7 +595,7 @@ export function usePendingThreadRequests(input: {
       return false;
     }
     if (nextPrompt !== currentPrompt) {
-      setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+      setComposerDraftPrompt(threadDraftTarget, nextPrompt);
       displacedAnswers.current.push({
         draft: displacedDraftKey,
         key: `${activePendingRequestKey}:${questionId}`,
@@ -608,7 +611,7 @@ export function usePendingThreadRequests(input: {
       if (questionTarget) {
         const store = useComposerDraftStore.getState();
         store.addThreadContexts(
-          composerDraftTarget,
+          threadDraftTarget,
           threadContextsReferencedByAnswer(
             displacedAnswer ?? "",
             store.getComposerDraft(questionTarget)?.threadContexts ?? [],
@@ -664,13 +667,13 @@ export function usePendingThreadRequests(input: {
       .map((entry) => entry.text);
     displacedAnswers.current = entries.filter((entry) => entry !== displaced);
     const currentPrompt =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+      useComposerDraftStore.getState().getComposerDraft(threadDraftTarget)?.prompt ?? "";
     const nextPrompt = withdrawDisplacedCustomAnswerFromPrompt(
       currentPrompt,
       displaced.text,
       later,
     );
-    if (nextPrompt !== currentPrompt) setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    if (nextPrompt !== currentPrompt) setComposerDraftPrompt(threadDraftTarget, nextPrompt);
     if (activeThreadId && activePendingUserInput && displaced.attachmentIds.length > 0) {
       const questionTarget = questionAttachmentDraftId(
         environmentId,
@@ -679,7 +682,7 @@ export function usePendingThreadRequests(input: {
         questionId,
       );
       const ids = new Set(displaced.attachmentIds);
-      const moved = moveDraftAttachments(composerDraftTarget, questionTarget, ids);
+      const moved = moveDraftAttachments(threadDraftTarget, questionTarget, ids);
       for (const id of moved) ids.delete(id);
       // Images set aside while preparing finish, or are still preparing, in the thread draft.
       if (ids.size > 0) {

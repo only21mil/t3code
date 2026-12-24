@@ -90,9 +90,16 @@ interface ProbeProps {
   projection: OrchestrationV2ThreadProjection;
   loading?: boolean;
   draftTarget?: DraftId;
+  threadDraftTarget?: typeof threadRef;
 }
 
-function useProbeRequests({ environmentId, projection, loading = false, draftTarget }: ProbeProps) {
+function useProbeRequests({
+  environmentId,
+  projection,
+  loading = false,
+  draftTarget,
+  threadDraftTarget,
+}: ProbeProps) {
   const promptRef = useRef("");
   const composerRef = useRef(null);
   const requests = usePendingThreadRequests({
@@ -101,7 +108,9 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
     serverProjection: loading ? null : projection,
     pendingRequests: loading ? null : derivePendingThreadRequests(projection),
     supportsQuestionAttachments: false,
-    composerDraftTarget: draftTarget ?? { environmentId, threadId: projection.thread.id },
+    composerDraftTarget: draftTarget ??
+      threadDraftTarget ?? { environmentId, threadId: projection.thread.id },
+    threadDraftTarget: threadDraftTarget ?? { environmentId, threadId: projection.thread.id },
     setComposerDraftPrompt: (target, prompt) =>
       useComposerDraftStore.getState().setPrompt(target, prompt),
     promptRef,
@@ -420,4 +429,57 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     images: [expect.objectContaining({ id: "shade", previewUrl: "blob:shade" })],
     threadContexts: [reference],
   });
+});
+
+it("keeps displaced answers out of the queued message being edited", async () => {
+  using _timers = fakeTimers();
+  const environmentId = EnvironmentId.make("queued-edit-displacement-environment");
+  const projection = questionProjection(threadRef.threadId, ["queued-edit"]);
+  const threadDraft = { environmentId, threadId: projection.thread.id };
+  const queuedEditDraft = DraftId.make("queued-edit-draft");
+  const questionDraft = questionAttachmentDraftId(
+    environmentId,
+    projection.thread.id,
+    "queued-edit",
+    "question-0",
+  );
+  await using _screen = await render(
+    <PendingRequestsProbe
+      environmentId={environmentId}
+      projection={projection}
+      draftTarget={queuedEditDraft}
+      threadDraftTarget={threadDraft}
+    />,
+  );
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(threadDraft, "Earlier draft");
+  store.setPrompt(queuedEditDraft, "Queued message");
+  await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", "Use blue"));
+  store.addImages(questionDraft, [
+    {
+      type: "image",
+      id: "question-image",
+      name: "question.png",
+      mimeType: "image/png",
+      sizeBytes: 5,
+      previewUrl: "blob:question-image",
+      file: new File(["question"], "question.png", { type: "image/png" }),
+    },
+  ]);
+
+  await act(() => requests.onSelectActivePendingUserInputOption("question-0", "Incremental"));
+
+  expect(store.getComposerDraft(threadDraft)?.prompt).toBe("Earlier draft\n\nUse blue");
+  expect(store.getComposerDraft(queuedEditDraft)?.prompt).toBe("Queued message");
+  expect(store.getComposerDraft(threadDraft)?.images).toEqual([
+    expect.objectContaining({ id: "question-image" }),
+  ]);
+  expect(store.getComposerDraft(queuedEditDraft)?.images ?? []).toHaveLength(0);
+
+  await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", "Use blue"));
+  expect(store.getComposerDraft(threadDraft)?.prompt).toBe("Earlier draft");
+  expect(store.getComposerDraft(queuedEditDraft)?.prompt).toBe("Queued message");
+  expect(store.getComposerDraft(questionDraft)?.images).toEqual([
+    expect.objectContaining({ id: "question-image" }),
+  ]);
 });

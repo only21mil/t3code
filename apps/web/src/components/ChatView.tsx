@@ -1724,6 +1724,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingRequests: serverPendingRequests,
     supportsQuestionAttachments,
     composerDraftTarget,
+    threadDraftTarget: baseComposerDraftTarget,
     setComposerDraftPrompt,
     promptRef,
     composerRef,
