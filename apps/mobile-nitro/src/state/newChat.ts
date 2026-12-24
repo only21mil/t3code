@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -50,7 +50,12 @@ import {
   startThreadOutbox,
   threadPendingMessageAtom,
 } from "./threadOutbox.ts";
-import { composerSettingsAtom, environmentProjects, environmentThreadShells } from "./threads.ts";
+import {
+  composerSettingsAtom,
+  environmentProjects,
+  environmentThreadShells,
+  readUnloadedThreadCount,
+} from "./threads.ts";
 
 /**
  * The new-thread draft, like apps/mobile's new-task flow: where it runs and on which branch. The
@@ -319,9 +324,23 @@ export function defaultWorkspaceMode(
   config: ServerConfig | null,
   project: EnvironmentProject | null,
 ): "local" | "worktree" {
-  return projectSettingsOf(config, project).defaultThreadEnvMode === "worktree"
-    ? "worktree"
-    : "local";
+  const threadRefs =
+    project &&
+    appAtomRegistry
+      .get(environmentThreadShells.environmentThreadRefsByProjectAtom(project.environmentId))
+      .get(project.id);
+  return resolveNewThreadEnvMode({
+    projectSettings: resolveProjectSettings(
+      config?.settings ?? DEFAULT_SERVER_SETTINGS,
+      project?.id ?? null,
+      project,
+      null,
+    ),
+    workspaceRoot: project?.workspaceRoot ?? null,
+    newProjectsRoot: config?.newProjectsRoot,
+    projectHasThreads:
+      project !== null && (!!threadRefs?.length || readUnloadedThreadCount([project], []) > 0),
+  });
 }
 
 /**

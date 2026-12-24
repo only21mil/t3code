@@ -1,5 +1,6 @@
 import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -68,7 +69,7 @@ vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ useLastProjectForNewThreads: false, lastThreadProject: null }),
   savePreferences: async () => {},
 }));
-vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => Atom.make(null) } }));
+vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => config } }));
 vi.mock("./threadOutbox.ts", () => ({
   enqueueNewChat,
   pendingTasksAtom: Atom.make([]),
@@ -76,7 +77,9 @@ vi.mock("./threadOutbox.ts", () => ({
   threadPendingMessageAtom: (key: string) => (key === "env:queued" ? queued : Atom.make(null)),
 }));
 vi.mock("./threads.ts", () => ({
+  readUnloadedThreadCount: () => appAtomRegistry.get(olderThreads),
   environmentThreadShells: {
+    environmentThreadRefsByProjectAtom: () => threadRefs,
     threadShellAtom: ({ threadId }: { threadId: string }) =>
       Atom.make(threadId === "sent" ? {} : null),
   },
@@ -86,7 +89,7 @@ vi.mock("./threads.ts", () => ({
       : Atom.make({ modelSelection: { instanceId: "codex", model: "gpt-5" } }),
   environmentProjects: {
     projectAtom: () =>
-      Atom.make({ id: "project", title: "Project", workspaceRoot: "/repo", scripts: [] }),
+      Atom.make({ id: "project", title: "Project", workspaceRoot: "/projects/repo", scripts: [] }),
   },
 }));
 
@@ -106,6 +109,11 @@ import {
 import { appAtomRegistry } from "./registry.ts";
 import { addPullRequestContext } from "./reviewComments.ts";
 
+const config = Atom.make<object | null>(null).pipe(Atom.keepAlive);
+const threadRefs = Atom.make<ReadonlyMap<string, ReadonlyArray<object>>>(new Map()).pipe(
+  Atom.keepAlive,
+);
+const olderThreads = Atom.make(0).pipe(Atom.keepAlive);
 const unsentSettings = Atom.make<object>({}).pipe(Atom.keepAlive);
 const queued = Atom.make<object | null>({}).pipe(Atom.keepAlive);
 const outboxReady = Promise.withResolvers<boolean>();
@@ -196,6 +204,31 @@ it("drops the pull request when the project cannot take a worktree", async () =>
   await send({ isGitRepo: false });
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ workspaceMode: "local" });
   expect(enqueueNewChat.mock.calls[0]?.[0].pullRequestReference).toBeUndefined();
+});
+
+it("starts a new project's first thread in its folder when new threads default to a worktree", async () => {
+  appAtomRegistry.set(config, {
+    settings: { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
+    newProjectsRoot: "/projects",
+  });
+  updateNewChat({ workspaceMode: null });
+  await send();
+  appAtomRegistry.set(threadRefs, new Map([["project", [{}]]]));
+  await send();
+  appAtomRegistry.set(threadRefs, new Map());
+  appAtomRegistry.set(olderThreads, 1);
+  await send();
+  appAtomRegistry.set(olderThreads, 0);
+  updateNewChat({ workspaceMode: "worktree" });
+  await send();
+  appAtomRegistry.set(config, null);
+
+  expect(enqueueNewChat.mock.calls.map(([chat]) => chat.workspaceMode)).toEqual([
+    "local",
+    "worktree",
+    "worktree",
+    "worktree",
+  ]);
 });
 
 it("keeps the pull request chip for retry when the outbox could not be read", async () => {
