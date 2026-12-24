@@ -5,6 +5,7 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
+import { makeWindow } from "@t3tools/shared/usageFormat";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import type * as Atom from "effect/reactivity/Atom";
@@ -19,6 +20,22 @@ import { executeAtomQuery, runAtomCommand, squashAtomCommandFailure } from "./ru
 import type { createServerEnvironmentAtoms } from "./server.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+
+export const USAGE_STALE_TIME_MS = 2 * 60_000;
+
+/** The chosen period ending at `now`, or `selection` itself while that would show nothing newer. */
+export function currentUsageWindow<
+  S extends { readonly days: number; readonly window: UsageSummaryInput },
+>(selection: S, now: Date): S {
+  const { days, window } = selection;
+  const next = makeWindow(days, now, window.resolution);
+  const unchanged =
+    next.timeZone === window.timeZone &&
+    (next.untilTime !== undefined && window.untilTime !== undefined
+      ? Math.abs(Date.parse(next.untilTime) - Date.parse(window.untilTime)) < USAGE_STALE_TIME_MS
+      : next.untilDay === window.untilDay);
+  return unchanged ? selection : { ...selection, window: next };
+}
 
 /** The Usage tab asks each environment with that environment's configured model filter. */
 export function usageSummaryInput(

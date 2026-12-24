@@ -6,6 +6,8 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
+import { makeWindow } from "@t3tools/shared/usageFormat";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -13,7 +15,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { currentUsageWindow, refreshUsage, refreshUsageLimits } from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
@@ -137,6 +139,25 @@ describe("manual usage refresh", () => {
       { environmentId: "filtered", input: { ...input, modelFilter } },
       { environmentId: "plain", input },
     ]);
+  });
+});
+
+describe("returning to a chosen period", () => {
+  it("moves the same period to now only when there is something newer to read", () => {
+    const at = (time: string) => DateTime.toDateUtc(DateTime.makeUnsafe(time));
+    const opened = at("2026-12-22T12:00:00Z");
+    const nextDay = at("2026-12-23T12:00:00Z");
+    const week = { days: 7, window: makeWindow(7, opened) };
+    expect(currentUsageWindow(week, at("2026-12-22T12:30:00Z"))).toBe(week);
+    expect(currentUsageWindow(week, nextDay)).toEqual({ days: 7, window: makeWindow(7, nextDay) });
+
+    const past24Hours = { days: 1, window: makeWindow(1, opened, "hour") };
+    expect(currentUsageWindow(past24Hours, at("2026-12-22T12:01:00Z"))).toBe(past24Hours);
+    const later = at("2026-12-22T12:30:00Z");
+    expect(currentUsageWindow(past24Hours, later)).toEqual({
+      days: 1,
+      window: makeWindow(1, later, "hour"),
+    });
   });
 });
 

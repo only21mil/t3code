@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
+import { currentUsageWindow, toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
@@ -38,6 +38,7 @@ import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-r
 
 import { type MessageResolver, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { useUsage } from "../../state/usage.ts";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { filterMenu, NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -129,6 +130,16 @@ export function UsageScreen() {
     !showingLimits,
   );
   const isFocused = useIsFocused();
+  // The tab stays mounted, so it reads the clock again when it or the app comes back to the front.
+  useEffect(() => {
+    if (!isFocused) return;
+    const moveToNow = () =>
+      setWindowSelection((selection) => selection && currentUsageWindow(selection, new Date()));
+    moveToNow();
+    return onAppStateChange((state) => {
+      if (state === "active") moveToNow();
+    });
+  }, [isFocused]);
   const limits = useRefreshLimits(selectedEnvironmentIds, isFocused && showingLimits);
   const sourceMessages = showingLimits
     ? []

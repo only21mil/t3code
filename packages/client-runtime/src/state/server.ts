@@ -68,6 +68,7 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
+import { USAGE_STALE_TIME_MS } from "./usage.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -949,7 +950,6 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
   );
 });
 
-const USAGE_STALE_TIME_MS = 2 * 60_000;
 const USAGE_IDLE_TTL_MS = 30 * 60_000;
 const USAGE_MAX_STALE_MS = 60_000;
 

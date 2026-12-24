@@ -16,7 +16,11 @@ import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import {
+  currentUsageWindow,
+  environmentIdsKey,
+  refreshUsageLimits,
+} from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -31,6 +35,7 @@ import {
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
 
+import { subscribeDocumentReturn } from "../../lib/documentActivity";
 import { cn } from "../../lib/utils";
 import {
   handleHighlightedPinKeyDown,
@@ -211,6 +216,14 @@ export function UsagePage() {
       preferences.windowDays === 1 ? "hour" : "day",
     ),
   }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a page left open reads the clock again when its window comes back to the front
+  useEffect(
+    () =>
+      subscribeDocumentReturn(() =>
+        setWindowSelection((selection) => currentUsageWindow(selection, new Date())),
+      ),
+    [],
+  );
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
   const [isRefreshing, setIsRefreshing] = useState(false);
