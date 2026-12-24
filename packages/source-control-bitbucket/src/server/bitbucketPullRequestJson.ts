@@ -300,6 +300,25 @@ function toPullRequest(raw: typeof RawPullRequestSchema.Type): BitbucketPullRequ
     const actor = toActor(reviewer);
     return actor === null ? [] : [actor];
   });
+  const reviewerKeys = new Set(
+    (raw.reviewers ?? []).flatMap((reviewer) => {
+      const uuid = trimmed(reviewer.uuid);
+      const login = toActor(reviewer)?.login.toLowerCase();
+      return uuid === null && login === undefined ? [] : [uuid ?? `login:${login}`];
+    }),
+  );
+  const votedReviewerKeys = new Set(
+    (raw.participants ?? []).flatMap((participant) => {
+      const state = trimmed(participant.state)?.toLowerCase();
+      const voted =
+        state === "approved" || state === "changes_requested" || participant.approved === true;
+      if (!voted) return [];
+      const uuid = trimmed(participant.user?.uuid);
+      const login = toActor(participant.user)?.login.toLowerCase();
+      const key = uuid ?? (login === undefined ? null : `login:${login}`);
+      return key !== null && reviewerKeys.has(key) ? [key] : [];
+    }),
+  );
   return {
     number: raw.id,
     title: raw.title,
@@ -317,7 +336,12 @@ function toPullRequest(raw: typeof RawPullRequestSchema.Type): BitbucketPullRequ
     updatedAt: toIsoUtc(raw.updated_on),
     closedAt: raw.closed_on == null ? null : toIsoUtc(raw.closed_on),
     body: raw.description ?? "",
-    reviewRequestLogins: reviewers.map((reviewer) => reviewer.login),
+    reviewRequestLogins: (raw.reviewers ?? []).flatMap((reviewer) => {
+      const actor = toActor(reviewer);
+      if (actor === null) return [];
+      const key = trimmed(reviewer.uuid) ?? `login:${actor.login.toLowerCase()}`;
+      return votedReviewerKeys.has(key) ? [] : [actor.login];
+    }),
     reviewers,
     reviewerIds: (raw.reviewers ?? []).flatMap((reviewer) => trimmed(reviewer.uuid) ?? []),
     reviews: toReviews(raw),

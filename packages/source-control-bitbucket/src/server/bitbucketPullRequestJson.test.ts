@@ -87,6 +87,45 @@ describe("decodePullRequestJson", () => {
     },
   );
 
+  it.each([
+    ["no vote", [{ nickname: "alice", uuid: "{alice}" }], undefined, ["alice"]],
+    [
+      "approval",
+      [{ nickname: "alice", uuid: "{alice}" }],
+      [{ user: { nickname: "alice", uuid: "{alice}" }, state: "approved" }],
+      [],
+    ],
+    [
+      "changes requested",
+      [{ nickname: "alice", uuid: "{alice}" }],
+      [{ user: { nickname: "alice", uuid: "{alice}" }, state: "changes_requested" }],
+      [],
+    ],
+    [
+      "vote taken back",
+      [{ nickname: "alice", uuid: "{alice}" }],
+      [{ user: { nickname: "alice", uuid: "{alice}" }, state: null, approved: false }],
+      ["alice"],
+    ],
+    [
+      "a participant who is not a reviewer",
+      [{ nickname: "alice", uuid: "{alice}" }],
+      [{ user: { nickname: "bob", uuid: "{bob}" }, state: "approved" }],
+      ["alice"],
+    ],
+    [
+      "no participants in the answer",
+      [{ nickname: "alice", uuid: "{alice}" }],
+      undefined,
+      ["alice"],
+    ],
+  ] as const)("keeps review requested for $0", (_name, reviewers, participants, expected) => {
+    const decoded = expectSuccess(
+      decodePullRequestJson(JSON.stringify(pullRequest({ reviewers, participants }))),
+    );
+    expect(decoded.reviewRequestLogins).toEqual(expected);
+  });
+
   it("reads a participant's vote as a review", () => {
     const decoded = expectSuccess(
       decodePullRequestJson(
