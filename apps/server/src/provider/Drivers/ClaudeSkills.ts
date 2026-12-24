@@ -31,7 +31,6 @@ const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 type SkillFrontmatter =
   | { readonly kind: "missing" }
-  | { readonly kind: "malformed" }
   | {
       readonly kind: "parsed";
       readonly name?: string;
@@ -80,12 +79,12 @@ function parseSkillFrontmatter(
       try {
         parsed = parseYamlDocument(quoteSpecialValues(repaired));
       } catch {
-        return { kind: "malformed" };
+        return { kind: "missing" };
       }
     }
   }
   if (typeof parsed !== "object" || parsed === null) {
-    return { kind: "malformed" };
+    return { kind: "missing" };
   }
 
   const record = parsed as Record<string, unknown>;
@@ -1159,10 +1158,6 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
             (yield* Effect.promise(() => import("yaml"))).parse,
           )
         : { kind: "missing" };
-      if (frontmatter.kind === "malformed") {
-        continue;
-      }
-
       const directoryName = entry.trim();
       if (!directoryName) continue;
       let name = directoryName;

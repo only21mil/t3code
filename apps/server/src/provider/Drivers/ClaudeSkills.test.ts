@@ -873,6 +873,38 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect("keeps skills whose frontmatter Claude accepts but YAML rejects", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const contents = [
+        ["w1", "description: Review pull requests.\n  Use when: the user asks for a review"],
+        ["w2", 'description: "Review" pull requests'],
+        ["w3", "description: 'Don't merge without review'"],
+        ["w4", "description: a\nmetadata:\n  usage: Example: run it"],
+        ["w5", "description: a\nallowed-tools:\n\t- Bash"],
+        ["w6", "description: a\ndescription: b"],
+        ["w7", "description: a\nallowed-tools:\n  - Bash(git log: *)\n  - Read: x: y"],
+      ] as const;
+
+      for (const [name, frontmatter] of contents) {
+        yield* writeSkill(
+          path.join(configDir, "skills"),
+          name,
+          `---\nname: ${name}\n${frontmatter}\n---\nBody`,
+        );
+      }
+
+      const skills = yield* discoverClaudeSkills({ homePath: configDir });
+      assert.deepEqual(
+        skills.map((skill) => skill.name),
+        contents.map(([name]) => name),
+      );
+    }),
+  );
+
   it.effect("honors CLAUDE_CONFIG_DIR from the environment when homePath is unset", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
