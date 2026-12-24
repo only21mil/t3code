@@ -2251,6 +2251,25 @@ it.layer(
           TMUX_PANE: "%3",
           ZELLIJ_SESSION_NAME: "work",
           ZELLIJ_CONFIG_DIR: "/home/user/.config/zellij",
+          npm_command: "exec",
+          npm_execpath: "/usr/lib/node_modules/npm/bin/npm-cli.js",
+          npm_lifecycle_event: "npx",
+          npm_node_execpath: "/home/user/.nvm/versions/node/v20/bin/node",
+          npm_config_prefix: "/home/user/.nvm/versions/node/v20",
+          npm_config_global_prefix: "/home/user/.nvm/versions/node/v20",
+          npm_config_userconfig: "/home/user/.npmrc",
+          npm_config_init_module: "/home/user/.npm-init.js",
+          npm_config_node_gyp: "/home/user/custom-node-gyp.js",
+          npm_config_user_agent: "custom-agent/1.0",
+          npm_config_yes: "true",
+          NPM_CONFIG_PREFIX: "/home/user/.nvm/versions/node/v18",
+          NPM_CONFIG_USERCONFIG: "/home/user/custom.npmrc",
+          npm_config_registry: "https://registry.example.test/",
+          npm_package_name: "t3",
+          INIT_CWD: "/home/user/project",
+          NODE: "custom-node",
+          EDITOR: "vi",
+          COLOR: "0",
         },
       });
       yield* manager.open(openInput());
@@ -2274,7 +2293,65 @@ it.layer(
       expect(spawnInput.env.TMUX_PANE).toBeUndefined();
       expect(spawnInput.env.ZELLIJ_SESSION_NAME).toBeUndefined();
       expect(spawnInput.env.ZELLIJ_CONFIG_DIR).toBe("/home/user/.config/zellij");
+      expect(spawnInput.env.npm_command).toBeUndefined();
+      expect(spawnInput.env.npm_execpath).toBeUndefined();
+      expect(spawnInput.env.npm_lifecycle_event).toBeUndefined();
+      expect(spawnInput.env.npm_node_execpath).toBeUndefined();
+      expect(spawnInput.env.npm_config_prefix).toBeUndefined();
+      expect(spawnInput.env.npm_config_global_prefix).toBeUndefined();
+      expect(spawnInput.env.npm_config_userconfig).toBe("/home/user/.npmrc");
+      expect(spawnInput.env.npm_config_init_module).toBe("/home/user/.npm-init.js");
+      expect(spawnInput.env.npm_config_node_gyp).toBe("/home/user/custom-node-gyp.js");
+      expect(spawnInput.env.npm_config_user_agent).toBe("custom-agent/1.0");
+      expect(spawnInput.env.npm_config_yes).toBe("true");
+      expect(spawnInput.env.NPM_CONFIG_PREFIX).toBe("/home/user/.nvm/versions/node/v18");
+      expect(spawnInput.env.NPM_CONFIG_USERCONFIG).toBe("/home/user/custom.npmrc");
+      expect(spawnInput.env.npm_package_name).toBeUndefined();
+      expect(spawnInput.env.INIT_CWD).toBeUndefined();
+      expect(spawnInput.env.npm_config_registry).toBe("https://registry.example.test/");
+      expect(spawnInput.env.EDITOR).toBe("vi");
+      expect(spawnInput.env.NODE).toBe("custom-node");
+      expect(spawnInput.env.COLOR).toBe("0");
       expect(ptyAdapter.spawnInputs[1]?.env.TMUX_PANE).toBe("%9");
+
+      const direct = yield* createManager(5, {
+        env: {
+          npm_config_prefix: "/home/user/.nvm/versions/node/v20",
+          npm_node_execpath: "/home/user/.nvm/versions/node/v20/bin/node",
+          npm_execpath: "/usr/lib/node_modules/npm/bin/npm-cli.js",
+          npm_command: "exec",
+          NPM_CONFIG_PREFIX: "/home/user/.nvm/versions/node/v18",
+          NPM_CONFIG_USERCONFIG: "/home/user/custom.npmrc",
+          npm_config_registry: "https://registry.example.test/",
+        },
+      });
+      yield* direct.manager.open(openInput());
+      expect(direct.ptyAdapter.spawnInputs[0]?.env.npm_config_prefix).toBeUndefined();
+      expect(direct.ptyAdapter.spawnInputs[0]?.env.npm_config_registry).toBe(
+        "https://registry.example.test/",
+      );
+    }),
+  );
+
+  it.effect("keeps a user prefix and drops npm's derived Windows prefix", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: {
+          NPM_EXECPATH: "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\npm\\bin\\npm-cli.js",
+          NPM_COMMAND: "exec",
+          NPM_NODE_EXECPATH: "C:\\Program Files\\nodejs\\node.exe",
+          NPM_CONFIG_PREFIX: "C:\\Program Files\\nodejs",
+          npm_config_prefix: "C:\\custom-prefix",
+          NODE: "node",
+          npm_config_yes: "true",
+        },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env?.NPM_CONFIG_PREFIX).toBeUndefined();
+      expect(env?.npm_config_prefix).toBe("C:\\custom-prefix");
+      expect(env?.NODE).toBe("node");
+      expect(env?.npm_config_yes).toBe("true");
     }),
   );
 
