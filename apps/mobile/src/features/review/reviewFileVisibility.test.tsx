@@ -29,6 +29,10 @@ function patch(path: string, line: string) {
   return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
 }
 
+function renamedPatch(previousPath: string, path: string) {
+  return `diff --git a/${previousPath} b/${path}\nsimilarity index 100%\nrename from ${previousPath}\nrename to ${path}\n`;
+}
+
 function files(diff: string): ReadonlyArray<ReviewRenderableFile> {
   const parsed = buildReviewParsedDiff(diff, "turn:3");
   if (parsed.kind !== "files") throw new Error("Expected structured diff");
@@ -68,4 +72,36 @@ it("keeps files the reader left open expanded when the section's diff changes", 
     (id) => after.find((file) => file.id === id)!.path,
   );
   expect(collapsedPaths).not.toContain("b.ts");
+});
+
+it("keeps a Viewed mark only when that file's path and content are unchanged", () => {
+  stored.expanded = undefined;
+  stored.viewed = undefined;
+  const before = files(patch("a.ts", "one") + patch("b.ts", "two"));
+  visibility(before).toggleViewedFile(before[0]!.id);
+  expect(visibility(before).viewedFileIds).toEqual([before[0]!.id]);
+
+  const otherFileChanged = files(patch("a.ts", "one") + patch("b.ts", "changed"));
+  expect(visibility(otherFileChanged).viewedFileIds).toEqual([otherFileChanged[0]!.id]);
+
+  const viewedFileChanged = files(patch("a.ts", "changed") + patch("b.ts", "changed"));
+  expect(visibility(viewedFileChanged).viewedFileIds).toEqual([]);
+});
+
+it("keeps same-path entries distinct and drops a mark when a file is renamed", () => {
+  stored.expanded = undefined;
+  stored.viewed = undefined;
+  const before = files(patch("a.ts", "one") + patch("a.ts", "two"));
+  visibility(before).toggleViewedFile(before[1]!.id);
+  expect(visibility(before).viewedFileIds).toEqual([before[1]!.id]);
+
+  const after = files(patch("a.ts", "one") + patch("a.ts", "changed"));
+  expect(visibility(after).viewedFileIds).toEqual([]);
+
+  stored.viewed = undefined;
+  const beforeRename = files(patch("a.ts", "one"));
+  visibility(beforeRename).toggleViewedFile(beforeRename[0]!.id);
+  const afterRename = files(renamedPatch("a.ts", "b.ts"));
+  // The path is part of the identity, so a rename is a new review file.
+  expect(visibility(afterRename).viewedFileIds).toEqual([]);
 });

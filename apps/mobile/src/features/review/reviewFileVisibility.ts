@@ -26,27 +26,33 @@ function getExpandedReviewFileKeys(
   return keys.filter((key) => stored.has(key));
 }
 
-function getValidReviewFileIds(
+function getReviewFileViewedKeys(
   files: ReadonlyArray<ReviewRenderableFile>,
-  fileIds: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<string> {
-  if (fileIds === undefined) {
-    return files.map((file) => file.id);
-  }
-
-  const fileIdSet = new Set(files.map((file) => file.id));
-  return fileIds.filter((id) => fileIdSet.has(id));
+  const occurrences = new Map<string, number>();
+  return files.map((file) => {
+    const occurrence = occurrences.get(file.path) ?? 0;
+    occurrences.set(file.path, occurrence + 1);
+    return `${occurrence}:${file.viewedKey ?? file.id}`;
+  });
 }
 
-function getValidExplicitReviewFileIds(
+function getValidExplicitReviewFileViewedKeys(
   files: ReadonlyArray<ReviewRenderableFile>,
-  fileIds: ReadonlyArray<string> | undefined,
+  viewedKeys: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<string> {
-  if (fileIds === undefined) {
+  if (viewedKeys === undefined) {
     return [];
   }
 
-  return getValidReviewFileIds(files, fileIds);
+  const fileKeys = getReviewFileViewedKeys(files);
+  const validKeys = new Set(fileKeys);
+  const legacyIds = new Map(files.map((file, index) => [file.id, fileKeys[index]!] as const));
+  return viewedKeys.flatMap((key) => {
+    if (validKeys.has(key)) return [key];
+    const migrated = legacyIds.get(key);
+    return migrated === undefined ? [] : [migrated];
+  });
 }
 
 function toggleReviewFileId(fileIds: ReadonlyArray<string>, fileId: string): ReadonlyArray<string> {
@@ -93,9 +99,21 @@ export function useReviewFileVisibility(input: {
       .filter((_, index) => expandedKeys.has(expansionKeys[index]!))
       .map((file) => file.id);
   }, [cachedExpandedFileIds, expansionKeys, files]);
-  const viewedFileIds = useMemo(
-    () => getValidExplicitReviewFileIds(files, cachedViewedFileIds),
+  const viewedFileKeys = useMemo(() => getReviewFileViewedKeys(files), [files]);
+  const storedViewedFileKeys = useMemo(
+    () => getValidExplicitReviewFileViewedKeys(files, cachedViewedFileIds),
     [cachedViewedFileIds, files],
+  );
+  const storedViewedFileKeySet = useMemo(
+    () => new Set(storedViewedFileKeys),
+    [storedViewedFileKeys],
+  );
+  const viewedFileIds = useMemo(
+    () =>
+      files
+        .filter((_, index) => storedViewedFileKeySet.has(viewedFileKeys[index]!))
+        .map((file) => file.id),
+    [files, storedViewedFileKeySet, viewedFileKeys],
   );
   const collapsedFileIds = useMemo(() => {
     const expandedFileIdSet = new Set(expandedFileIds);
@@ -135,11 +153,13 @@ export function useReviewFileVisibility(input: {
       }
 
       const shouldCollapse = !viewedFileIds.includes(fileId);
+      const viewedKey = viewedFileKeys[files.findIndex((file) => file.id === fileId)];
+      if (viewedKey === undefined) return;
       updateReviewViewedFileIds(threadKey, sectionId, (existing) =>
         withStoredOutsideView(
-          files.map((file) => file.id),
+          viewedFileKeys,
           existing,
-          toggleReviewFileId(getValidExplicitReviewFileIds(files, existing), fileId),
+          toggleReviewFileId(getValidExplicitReviewFileViewedKeys(files, existing), viewedKey),
         ),
       );
 
@@ -154,7 +174,15 @@ export function useReviewFileVisibility(input: {
         );
       }
     },
-    [expansionKeys, files, sectionExpansionKeys, sectionId, threadKey, viewedFileIds],
+    [
+      expansionKeys,
+      files,
+      sectionExpansionKeys,
+      sectionId,
+      threadKey,
+      viewedFileIds,
+      viewedFileKeys,
+    ],
   );
 
   return {

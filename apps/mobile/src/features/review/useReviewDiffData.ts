@@ -72,6 +72,7 @@ function getCachedReviewFile(
           ? parsed.files[0]
           : undefined))
       : undefined;
+  const viewedKey = `${stat.path}\0${stat.previousPath ?? ""}\0${stat.changeType ?? "change"}\0${stat.fingerprint ?? loaded?.viewedKey ?? `${stat.additions}:${stat.deletions}`}`;
   const file: ReviewRenderableFile = {
     ...(loaded ?? {
       path: stat.path,
@@ -82,7 +83,9 @@ function getCachedReviewFile(
       deletionLines: [],
       rows: [],
       cacheKey: `${diffHash}:${stat.path}`,
+      viewedKey,
     }),
+    viewedKey,
     id: stat.path,
     path: stat.path,
     previousPath: stat.previousPath,

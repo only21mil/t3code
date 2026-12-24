@@ -69,6 +69,7 @@ import {
   type ReviewGitSectionKind,
   resolveReviewSelectedSectionId,
   reviewDefaultSectionFor,
+  type ReviewRenderableFile,
 } from "./reviewModel.ts";
 import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -96,6 +97,18 @@ function useGitPreview(
           detail === undefined ? {} : { detail },
         );
   return { atom, result: useOptionalAtomValue(atom) };
+}
+
+function reviewViewedKeys(
+  files: ReadonlyArray<Pick<ReviewRenderableFile, "id" | "path" | "viewedKey">>,
+  sectionId: string | undefined,
+): ReadonlyArray<string> {
+  const occurrences = new Map<string, number>();
+  return files.map((file) => {
+    const occurrence = occurrences.get(file.path) ?? 0;
+    occurrences.set(file.path, occurrence + 1);
+    return `${sectionId ?? ""}:${occurrence}:${file.viewedKey ?? file.id}`;
+  });
 }
 
 export interface ThreadReviewInspectorProps {
@@ -255,6 +268,13 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const [collapsedComments, setCollapsedComments] = useState<ReadonlySet<string>>(new Set());
   // Like apps/mobile's review sheet, viewed marks are the reader's own and last for the screen.
   const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set());
+  const currentViewedKeys = reviewViewedKeys(
+    parsed.kind === "files" ? parsed.files : [],
+    section?.id,
+  );
+  const viewedIds = data.files.flatMap((file, index) =>
+    viewed.has(currentViewedKeys[index]!) ? [file.id] : [],
+  );
   const handle = useRef<ReviewDiffHandle | null>(null);
 
   const scope =
@@ -399,7 +419,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       m(msg("Jump to file")),
       data.files.map((file) => ({
         title: `${file.path}  +${file.additions} −${file.deletions}`,
-        selected: viewed.has(file.id),
+        selected: viewedIds.includes(file.id),
       })),
     ).then((index) => {
       const file = data.files[index];
@@ -422,7 +442,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               render: () => (
                 <ChangedFilesInspectorPane
                   files={data.files}
-                  viewedIds={viewed}
+                  viewedIds={new Set(viewedIds)}
                   selectedFileId={selectedFileId}
                   onSelectFile={scrollToChangedFile}
                 />
@@ -528,7 +548,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               : undefined
           }
           collapsedFileIds={[...collapsed]}
-          viewedFileIds={[...viewed]}
+          viewedFileIds={viewedIds}
           selectedRowIds={selectedRowIds}
           collapsedCommentIds={[...collapsedComments]}
           wordWrap={wordWrap}
@@ -541,8 +561,11 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           }
           onToggleFile={(fileId) => setCollapsed((current) => toggled(current, fileId))}
           onToggleViewedFile={(fileId) => {
-            const marking = !viewed.has(fileId);
-            setViewed((current) => toggled(current, fileId));
+            const index = data.files.findIndex((file) => file.id === fileId);
+            const viewedKey = index < 0 ? undefined : currentViewedKeys[index];
+            if (viewedKey === undefined) return;
+            const marking = !viewed.has(viewedKey);
+            setViewed((current) => toggled(current, viewedKey));
             // Marking a file viewed closes it; unmarking opens it again.
             setCollapsed((current) =>
               marking === current.has(fileId) ? current : toggled(current, fileId),

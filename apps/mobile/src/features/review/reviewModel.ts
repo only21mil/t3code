@@ -77,6 +77,8 @@ export type ReviewRenderableRow = ReviewRenderableHunkRow | ReviewRenderableLine
 export interface ReviewRenderableFile {
   readonly id: string;
   readonly cacheKey: string;
+  /** Stable identity for the file's own contents, independent of the surrounding diff. */
+  readonly viewedKey?: string;
   readonly notice?: string;
   readonly noticeTone?: "warning";
   /** The notice row reports taps, as for loading a withheld file's diff. */
@@ -288,6 +290,14 @@ function fnv1a32(input: string, seed: number, multiplier: number): number {
     hash = Math.imul(hash, multiplier) >>> 0;
   }
   return hash >>> 0;
+}
+
+function buildReviewFileViewedKey(file: FileDiffMetadata): string {
+  const identity = `${file.name || file.prevName || ""}\0${file.prevName ?? ""}\0${file.type}\0${file.prevObjectId ?? ""}\0${file.newObjectId ?? ""}`;
+  const content = [identity, ...file.deletionLines, "", ...file.additionLines].join("\n");
+  const primary = fnv1a32(content, FNV_OFFSET_BASIS_32, FNV_PRIME_32);
+  const secondary = fnv1a32(content, SECONDARY_HASH_SEED, SECONDARY_HASH_MULTIPLIER);
+  return `${file.name || file.prevName || ""}\0${primary.toString(36)}:${secondary.toString(36)}`;
 }
 
 function buildPatchCacheKey(patch: string, scope: string): string {
@@ -549,6 +559,7 @@ function mapRenderableFile(
   return {
     id,
     cacheKey,
+    viewedKey: buildReviewFileViewedKey(file),
     path,
     previousPath,
     changeType: file.type,
