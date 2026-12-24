@@ -37,6 +37,7 @@ export function createFileTreeDragMentionController(
 ): FileTreeDragMentionController {
   let selection: ReadonlyArray<string> = [];
   let draggedPaths: ReadonlyArray<string> = [];
+  let selectionBeforeDrag: ReadonlySet<string> = new Set();
   return {
     isDragInProgress: () => draggedPaths.length > 0,
     handleSelectionChange(selectedPaths) {
@@ -58,6 +59,7 @@ export function createFileTreeDragMentionController(
         return;
       }
       const dragged = selection.includes(itemPath) ? selection : [itemPath];
+      selectionBeforeDrag = new Set(selection);
       const mentions = dragged
         .map((path) => {
           const treePath = path.replace(/\/+$/, "");
@@ -77,9 +79,10 @@ export function createFileTreeDragMentionController(
         return;
       }
       for (const path of draggedPaths) {
-        deselect(path);
+        if (!selectionBeforeDrag.has(path)) deselect(path);
       }
       draggedPaths = [];
+      selectionBeforeDrag = new Set();
     },
   };
 }

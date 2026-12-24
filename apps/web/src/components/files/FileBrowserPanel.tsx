@@ -356,9 +356,10 @@ export default function FileBrowserPanel({
 
   const loadingDirectoriesRef = useRef(loadingDirectories);
   const revalidateDirectory = useStableCallback(revalidate);
-  const dragMention = createFileTreeDragMentionController(
-    hostFolder ? { mentionPath: hostEntryPath } : {},
+  const mentionPath = useStableCallback((path: string) =>
+    hostFolder ? hostEntryPath(path) : path,
   );
+  const [dragMention] = useState(() => createFileTreeDragMentionController({ mentionPath }));
   const { model } = useFileTree({
     composition: {
       contextMenu: {

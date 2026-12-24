@@ -110,6 +110,18 @@ describe("FileBrowserPanel", () => {
       />,
     );
     await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+    await _screen.rerender(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={onOpenFile}
+        workspaceMutationId="rerender-before-drag"
+      />,
+    );
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
     const row = findTreeRow("README.md")!;
 
     const dataTransfer = new DataTransfer();
@@ -132,6 +144,33 @@ describe("FileBrowserPanel", () => {
     // The selection stays put, so reopening the selected file must not depend on a selection change.
     row.click();
     await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
+
+    row.click();
+    await vi.waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
+    await _screen.rerender(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={onOpenFile}
+        workspaceMutationId="rerender-before-selected-drag"
+      />,
+    );
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+    const selectedRow = findTreeRow("README.md")!;
+    await vi.waitFor(() => expect(selectedRow.getAttribute("aria-selected")).toBe("true"));
+    const openCountBeforeDrag = onOpenFile.mock.calls.length;
+    selectedRow.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, composed: true, dataTransfer }),
+    );
+    selectedRow.click();
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(openCountBeforeDrag));
+    selectedRow.dispatchEvent(
+      new DragEvent("dragend", { bubbles: true, composed: true, dataTransfer }),
+    );
+    await vi.waitFor(() => expect(selectedRow.getAttribute("aria-selected")).toBe("true"));
   });
 
   it("opens a file under a folder literally named ~ as a workspace-relative path", async () => {

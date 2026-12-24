@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 
 import { COMPOSER_MENTION_DRAG_TYPE } from "~/components/chat/composerMentionDrag";
 import { createFileTreeDragMentionController } from "./fileTreeDragMention.ts";
@@ -26,5 +26,26 @@ describe("createFileTreeDragMentionController", () => {
     });
     expect(transfer.getData(COMPOSER_MENTION_DRAG_TYPE)).toBe("[index.md](docs/index.md)");
     expect(controller.isDragInProgress()).toBe(true);
+  });
+
+  it("only releases rows selected by the drag", () => {
+    const controller = createFileTreeDragMentionController({});
+    const transfer = makeTransfer();
+    const deselect = vi.fn();
+
+    controller.handleSelectionChange(["docs/index.md"]);
+    controller.handleDragStart({
+      dataTransfer: transfer,
+      composedPath: () => [{}, rowNode("docs/index.md"), {}],
+    });
+    controller.handleDragEnd(deselect);
+    expect(deselect).not.toHaveBeenCalled();
+
+    controller.handleDragStart({
+      dataTransfer: transfer,
+      composedPath: () => [{}, rowNode("README.md"), {}],
+    });
+    controller.handleDragEnd(deselect);
+    expect(deselect).toHaveBeenCalledWith("README.md");
   });
 });
