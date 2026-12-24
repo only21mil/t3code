@@ -184,12 +184,14 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     if (visible) focusTerminal(threadRef, terminalId);
   };
 
-  const closeTerminal = useStableCallback((terminalId: string) => {
-    if (!terminalActions.canWrite()) return;
-    terminalActions.closeTerminalSession(terminalId);
-    storeCloseTerminal(threadRef, terminalId);
-    if (visible) focusActiveDrawerTerminal(threadRef);
-  });
+  const closeTerminal = useStableCallback(
+    (terminalId: string, _threadRef?: ScopedThreadRef, refocus = true) => {
+      if (!terminalActions.canWrite()) return;
+      terminalActions.closeTerminalSession(terminalId);
+      storeCloseTerminal(threadRef, terminalId);
+      if (visible && refocus) focusActiveDrawerTerminal(threadRef);
+    },
+  );
 
   const handleAddTerminalContext = (selection: TerminalContextSelection) => {
     if (!visible) {
@@ -265,7 +267,7 @@ export interface PersistentThreadTerminalPanelProps {
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;
   onActiveTerminalChange: (terminalId: string) => void;
-  onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
+  onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef, refocus?: boolean) => void;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;

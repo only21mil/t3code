@@ -341,7 +341,7 @@ function Drawer(props: {
   threadRef: ScopedThreadRef;
   cwd?: string;
   visible?: boolean;
-  onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
+  onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef, refocus?: boolean) => void;
   keybindings?: ResolvedKeybindingsConfig;
   terminalIds?: string[];
   activeTerminalId?: string;
@@ -426,8 +426,14 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
   const { original, other } = setup();
   const onCloseTerminal = vi.fn();
   await using screen = await render(
-    <Drawer threadRef={original} onCloseTerminal={onCloseTerminal} />,
+    <>
+      <textarea data-testid="composer" />
+      <Drawer threadRef={original} onCloseTerminal={onCloseTerminal} />
+    </>,
   );
+  const composer = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
+  composer.focus();
+  expect(document.activeElement).toBe(composer);
   using _timers = fakeTimers();
   // The exit is seen once the surface loads, and its close waits for the next task.
   await act(async () => {
@@ -437,7 +443,7 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
   await act(async () => {
     vi.runOnlyPendingTimers();
   });
-  expect(onCloseTerminal.mock.calls).toEqual([["term-1", original]]);
+  expect(onCloseTerminal.mock.calls).toEqual([["term-1", original, false]]);
 });
 
 // Thread navigation defaults have no `!terminalFocus`, so they apply in a focused terminal.
