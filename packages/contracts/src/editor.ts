@@ -204,6 +204,9 @@ export const buildRemoteOpenUrl = (input: {
   readonly username?: string;
   readonly absolutePath: string;
   readonly isFile?: boolean;
+  /** Where to open a file. JetBrains links cannot carry it. */
+  readonly line?: number | undefined;
+  readonly column?: number | undefined;
 }): string | undefined => {
   const scheme = remoteSchemeForEditor(input.editor);
   if (scheme === undefined) {
@@ -235,7 +238,12 @@ export const buildRemoteOpenUrl = (input: {
       input.username === undefined
         ? encodedHost
         : `${encodeURIComponent(input.username)}@${encodedHost}`;
-    return `${scheme}://ssh/${zedDestination}${encodedZedPath}`;
+    // Zed splits numeric suffixes off the whole path, so a name that has one opens without a line.
+    const zedPosition =
+      input.isFile && input.line !== undefined && !/:\d+(?=:|$)/.test(input.absolutePath)
+        ? `:${input.line}${input.column === undefined ? "" : `:${input.column}`}`
+        : "";
+    return `${scheme}://ssh/${zedDestination}${encodedZedPath}${zedPosition}`;
   }
   const encodedPath = rootedPath.split("/").map(encodeURIComponent).join("/");
   const plainDestination =
@@ -250,7 +258,7 @@ export const buildRemoteOpenUrl = (input: {
     : plainDestination;
   // VS Code opens a bare vscode-remote path as a folder; a trailing position makes it open the file.
   // Without windowId=_blank, a folder link replaces the user's last active window.
-  return `${scheme}://vscode-remote/ssh-remote+${encodeURIComponent(destination)}${encodedPath}${input.isFile ? ":1:1" : "?windowId=_blank"}`;
+  return `${scheme}://vscode-remote/ssh-remote+${encodeURIComponent(destination)}${encodedPath}${input.isFile ? `:${input.line ?? 1}:${input.column ?? 1}` : "?windowId=_blank"}`;
 };
 
 export const RemoteOpenTargetKind = Schema.Literals(["tailscale", "mdns"]);

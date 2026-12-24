@@ -3,7 +3,7 @@ import {
   EnvironmentAuthorizationError,
 } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { EDITORS, EditorId } from "@t3tools/contracts/editor";
+import { buildRemoteOpenUrl, EDITORS, EditorId } from "@t3tools/contracts/editor";
 import {
   mapAtomCommandResult,
   type AtomCommandFailure,
@@ -16,10 +16,15 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMessages, msg } from "gt-react";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "./hooks/useLocalStorage";
-import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
+import {
+  markedTextEnglish,
+  translatableError,
+  type MarkedText,
+} from "@t3tools/client-runtime/errors";
+import { openRemoteEditorUrl, useRemoteCapableEditors, useRemoteOpenState } from "./remoteOpen";
 import { shellEnvironment } from "./state/shell";
 import { useAtomCommand } from "./state/use-atom-command";
-import { readEnvironmentScope } from "./state/session";
+import { readEnvironmentScope, readPreparedConnection } from "./state/session";
 
 const LAST_EDITOR_KEY = "t3code:last-editor";
 
@@ -99,11 +104,13 @@ export function useOpenInPreferredEditor(
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
+  const remoteOpen = useRemoteOpenState(environmentId);
+  const remoteCapableEditors = useRemoteCapableEditors();
   type OpenInEditorError = AtomCommandFailure<Awaited<ReturnType<typeof openInEditor>>>;
 
   return async (
     targetPath: string,
-    options?: { readonly exactPath?: boolean },
+    options?: { readonly exactPath?: boolean; readonly isDirectory?: boolean },
   ): Promise<
     AtomCommandResult<
       EditorId,
@@ -111,6 +118,7 @@ export function useOpenInPreferredEditor(
       | PreferredEditorEnvironmentRequiredError
       | PreferredEditorUnavailableError
       | EnvironmentAuthorizationError
+      | Error
     >
   > => {
     if (environmentId === null) {
@@ -132,20 +140,54 @@ export function useOpenInPreferredEditor(
         ),
       );
     }
-    const editor = resolveAndPersistPreferredEditor(availableEditors);
+    if (remoteOpen.mode === "remote-unavailable") {
+      const environment = readPreparedConnection(environmentId)?.target.label;
+      return AsyncResult.failure(
+        Cause.fail(
+          translatableError(
+            environment === undefined
+              ? msg("No SSH route to this machine")
+              : msg`No SSH route to ${{ environment }}`,
+          ),
+        ),
+      );
+    }
+    // A remote machine's files open in an editor on the viewing machine.
+    const editorIds = remoteOpen.mode === "local-exec" ? availableEditors : remoteCapableEditors;
+    const editor = resolveAndPersistPreferredEditor(editorIds);
     if (!editor) {
       return AsyncResult.failure(
         Cause.fail(
           new PreferredEditorUnavailableError({
             environmentId,
             targetPath,
-            availableEditorIds: availableEditors,
+            availableEditorIds: editorIds,
           }),
         ),
       );
     }
     const uri = /^file:\/\//iu.test(targetPath) ? parseFileUrlHref(targetPath) : null;
     const { line, column } = uri ? splitFilePathPosition("", uri.hash) : {};
+    if (remoteOpen.mode === "remote-links") {
+      const target = uri
+        ? { path: safeDecodeURIComponent(uri.path), line, column }
+        : options?.exactPath
+          ? { path: targetPath }
+          : splitFilePathPosition(targetPath);
+      const url = buildRemoteOpenUrl({
+        editor,
+        ...remoteOpen.host,
+        absolutePath: target.path,
+        isFile: options?.isDirectory !== true,
+        line: target.line,
+        column: target.column,
+      });
+      if (url !== undefined && (await openRemoteEditorUrl(url))) return AsyncResult.success(editor);
+      const label = EDITORS.find(({ id }) => id === editor)?.label ?? editor;
+      return AsyncResult.failure(
+        Cause.fail(translatableError(msg`Could not open in ${{ editor: label }}`)),
+      );
+    }
     const result = await openInEditor({
       environmentId,
       input: {

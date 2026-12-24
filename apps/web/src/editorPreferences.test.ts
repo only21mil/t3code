@@ -7,11 +7,15 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { assert, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import type { RemoteOpenState } from "./remoteOpen";
+
 const state = vi.hoisted(() => ({
   allowed: new Set<string>(),
   run: vi.fn(),
   getPreference: vi.fn(),
   setPreference: vi.fn(),
+  remote: { mode: "local-exec" } as RemoteOpenState,
+  openUrl: vi.fn(async (_url: string) => true),
 }));
 
 vi.mock("gt-react", async (importOriginal) => {
@@ -21,7 +25,13 @@ vi.mock("gt-react", async (importOriginal) => {
 vi.mock("react", () => ({ useCallback: (callback: unknown) => callback }));
 vi.mock("./state/shell", () => ({ shellEnvironment: { openInEditor: "openInEditor" } }));
 vi.mock("./state/use-atom-command", () => ({ useAtomCommand: () => state.run }));
+vi.mock("./remoteOpen", () => ({
+  useRemoteOpenState: () => state.remote,
+  useRemoteCapableEditors: () => ["vscode", "zed"],
+  openRemoteEditorUrl: state.openUrl,
+}));
 vi.mock("./state/session", () => ({
+  readPreparedConnection: () => ({ target: { label: "Build box" } }),
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.allowed.has(environmentId),
 }));
@@ -41,6 +51,8 @@ beforeEach(() => {
   state.run.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.getPreference.mockReset().mockReturnValue(null);
   state.setPreference.mockReset();
+  state.remote = { mode: "local-exec" };
+  state.openUrl.mockReset().mockResolvedValue(true);
 });
 
 it("does not use another environment's grant or change preferences when denied", async () => {
@@ -91,4 +103,37 @@ it("opens a saved Devin preference", async () => {
     environmentId: secondary,
     input: { cwd: "/work", editor: "devin" },
   });
+});
+
+it("opens another machine's paths in the viewer's editor, never on that machine", async () => {
+  state.allowed.add(secondary);
+  state.remote = { mode: "remote-links", host: { kind: "mdns", host: "box.local" } };
+  const open = useOpenInPreferredEditor(secondary, ["cursor"]);
+  await open("/work/main.c:12:25");
+  await open("/work/report.txt", { exactPath: true });
+  await open("file:///work/read%20me.md#L5C3");
+  await open("/work/logs", { isDirectory: true });
+  state.getPreference.mockReturnValue("zed");
+  await open("/work/main.c:12:25");
+  const link = "vscode://vscode-remote/ssh-remote+box.local/work";
+  expect(state.openUrl.mock.calls.flat()).toEqual([
+    `${link}/main.c:12:25`,
+    `${link}/report.txt:1:1`,
+    `${link}/read%20me.md:5:3`,
+    `${link}/logs?windowId=_blank`,
+    "zed://ssh/box.local/work/main.c:12:25",
+  ]);
+
+  state.openUrl.mockResolvedValue(false);
+  const refused = await open("/work/main.c");
+  assert(refused._tag === "Failure");
+  expect(Cause.squash(refused.cause)).toMatchObject({ message: "Could not open in Zed" });
+
+  state.remote = { mode: "remote-unavailable" };
+  const unreachable = await useOpenInPreferredEditor(secondary, ["cursor"])("/work/main.c");
+  assert(unreachable._tag === "Failure");
+  expect(Cause.squash(unreachable.cause)).toMatchObject({
+    message: "No SSH route to Build box",
+  });
+  expect(state.run).not.toHaveBeenCalled();
 });

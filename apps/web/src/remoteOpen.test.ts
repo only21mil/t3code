@@ -164,6 +164,16 @@ describe("buildRemoteOpenUrl", () => {
       ],
     ] as const;
 
+    const position = { line: 12, column: 5, isFile: true, host: "sol" } as const;
+    const positioned = [
+      ["vscode", "/tmp/a.ts", "vscode://vscode-remote/ssh-remote+sol/tmp/a.ts:12:5"],
+      ["zed", "/tmp/a.ts", "zed://ssh/sol/tmp/a.ts:12:5"],
+      ["zed", "/tmp/a.ts:7", "zed://ssh/sol/tmp/a.ts%3A7"],
+    ] as const;
+    for (const [editor, absolutePath, expected] of positioned) {
+      expect(buildRemoteOpenUrl({ editor, absolutePath, ...position })).toBe(expected);
+    }
+
     for (const [editor, isFile, expected] of targets) {
       expect(
         buildRemoteOpenUrl({
