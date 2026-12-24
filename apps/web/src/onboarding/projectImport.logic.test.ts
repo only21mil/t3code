@@ -34,7 +34,8 @@ const github = (repository: string) => ({
 
 describe("partitionOnboardingProjects", () => {
   it("keeps projects older than 30 days out of the default selection", () => {
-    const recent = candidate("/projects/recent");
+    // Two of its three saved threads are too old to import, which must not change the selection.
+    const recent = candidate("/projects/recent", { recentThreadCount: 1 });
     const older = candidate("/projects/older", {
       lastActiveAt: "2026-07-01T12:00:00.000Z",
     });
@@ -56,6 +57,7 @@ describe("groupOnboardingProjects", () => {
     const clone = candidate("/code/clones/t3code-2", {
       git: github("pingdotgg/t3code"),
       threadCount: 13,
+      recentThreadCount: 2,
       lastActiveAt: "2026-08-10T12:00:00.000Z",
     });
     const older = candidate("/code/fleet", {
@@ -86,7 +88,7 @@ describe("groupOnboardingProjects", () => {
       {
         label: "pingdotgg/t3code",
         paths: ["/code/t3code", "/code/clones/t3code-2"],
-        threadCount: 92,
+        threadCount: 81,
         lastActiveAt: "2026-08-21T12:00:00.000Z",
       },
       {

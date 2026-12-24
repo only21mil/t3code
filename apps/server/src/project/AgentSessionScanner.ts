@@ -296,6 +296,7 @@ interface RawCandidate {
   readonly providerInstanceId: ProviderInstanceId;
   readonly homePath: string;
   readonly threadCount: number;
+  readonly recentThreadCount: number;
   readonly lastActiveAtMs: number | null;
   readonly transcripts: ReadonlyArray<{
     readonly filePath: string;
@@ -312,6 +313,18 @@ interface TranscriptCandidate {
   readonly identity: TranscriptIdentity;
   readonly projectRoots?: ReadonlyArray<string> | undefined;
 }
+
+const isRecentTranscript = (mtimeMs: number, nowMs: number) =>
+  mtimeMs >= nowMs - RECENT_THREAD_WINDOW_MS && mtimeMs <= nowMs;
+
+/** A rewound Codex thread keeps its older rollouts, so they count as one thread. */
+const countThreads = (
+  source: AgentSessionSource,
+  transcripts: ReadonlyArray<TranscriptCandidate>,
+) =>
+  source === "codex"
+    ? new Set(transcripts.map(({ filePath }) => codexThreadId(filePath) ?? filePath)).size
+    : transcripts.length;
 
 interface MetadataReadBudget {
   bytesRemaining: number;
@@ -2093,16 +2106,17 @@ export const make = Effect.gen(function* () {
       }
     }
 
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     return Array.from(byOwnerAndCwd.values(), (group): RawCandidate => ({
       cwd: group.cwd,
       source,
       providerInstanceId: group.providerInstanceId,
       homePath: group.homePath,
-      threadCount:
-        source === "codex"
-          ? new Set(group.transcripts.map(({ filePath }) => codexThreadId(filePath) ?? filePath))
-              .size
-          : group.transcripts.length,
+      threadCount: countThreads(source, group.transcripts),
+      recentThreadCount: countThreads(
+        source,
+        group.transcripts.filter(({ mtimeMs }) => isRecentTranscript(mtimeMs, nowMs)),
+      ),
       lastActiveAtMs: group.lastActiveAtMs,
       transcripts: group.transcripts,
     }));
@@ -2314,6 +2328,7 @@ export const make = Effect.gen(function* () {
         path: string;
         sources: Array<AgentSessionSource>;
         threadCount: number;
+        recentThreadCount: number;
         lastActiveAtMs: number | null;
         git: AgentSessionProjectGit | null;
       }
@@ -2338,6 +2353,7 @@ export const make = Effect.gen(function* () {
           path: project.path,
           sources: [candidate.source],
           threadCount: candidate.threadCount,
+          recentThreadCount: candidate.recentThreadCount,
           lastActiveAtMs: candidate.lastActiveAtMs,
           git: project.git,
         });
@@ -2348,6 +2364,7 @@ export const make = Effect.gen(function* () {
         existing.sources.push(candidate.source);
       }
       existing.threadCount += candidate.threadCount;
+      existing.recentThreadCount += candidate.recentThreadCount;
       existing.lastActiveAtMs =
         existing.lastActiveAtMs === null || candidate.lastActiveAtMs === null
           ? (existing.lastActiveAtMs ?? candidate.lastActiveAtMs)
@@ -2379,6 +2396,7 @@ export const make = Effect.gen(function* () {
         ...(importedProject === undefined ? {} : { projectId: importedProject.id }),
         sources: entry.sources,
         threadCount: entry.threadCount,
+        recentThreadCount: entry.recentThreadCount,
         lastActiveAt:
           entry.lastActiveAtMs === null
             ? null
@@ -2417,7 +2435,6 @@ export const make = Effect.gen(function* () {
     }
     const rootIdentity = yield* directoryIdentity(root);
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
 
     // Imports recorded since a budget-truncated collection can free budget for transcripts it cut off.
     const cached = cachedCandidates;
@@ -2504,11 +2521,7 @@ export const make = Effect.gen(function* () {
       if (!(yield* belongsToRoot(resolved))) continue;
 
       for (const transcript of candidate.transcripts) {
-        if (
-          transcript.mtimeMs === null ||
-          transcript.mtimeMs < cutoffMs ||
-          transcript.mtimeMs > nowMs
-        ) {
+        if (transcript.mtimeMs === null || !isRecentTranscript(transcript.mtimeMs, nowMs)) {
           continue;
         }
         eligibleTranscripts.push({

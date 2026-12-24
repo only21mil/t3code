@@ -346,6 +346,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
     it.effect("reads Claude project cwds from transcripts, newest first", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        yield* TestClock.setTime(Date.parse("2026-03-01T00:00:00.000Z"));
         const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
         const codexHomePath = yield* makeTempDir("t3code-codex-home-");
         const olderWorkspace = yield* makeTempDir("t3code-workspace-older-");
@@ -375,6 +376,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             title: path.basename(newerWorkspace),
             sources: ["claudeAgent"],
             threadCount: 1,
+            recentThreadCount: 1,
             lastActiveAt: "2026-03-01T00:00:00.000Z",
             alreadyImported: false,
             git: null,
@@ -384,6 +386,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             title: path.basename(olderWorkspace),
             sources: ["claudeAgent"],
             threadCount: 2,
+            recentThreadCount: 0,
             lastActiveAt: "2026-01-02T00:00:00.000Z",
             alreadyImported: false,
             git: null,
@@ -395,6 +398,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
     it.effect("merges the same cwd seen by both agents and flags imported projects", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        yield* TestClock.setTime(Date.parse("2026-04-01T09:00:00.000Z"));
         const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
         const codexHomePath = yield* makeTempDir("t3code-codex-home-");
         const workspace = yield* makeTempDir("t3code-workspace-");
@@ -430,6 +434,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             projectId: ProjectId.make("project-1"),
             sources: ["claudeAgent", "codex"],
             threadCount: 2,
+            recentThreadCount: 1,
             lastActiveAt: "2026-04-01T09:00:00.000Z",
             alreadyImported: true,
             git: null,
@@ -1087,6 +1092,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             title: path.basename(workspace),
             sources: ["claudeAgent"],
             threadCount: 1,
+            recentThreadCount: 0,
             lastActiveAt: "2026-05-03T00:00:00.000Z",
             alreadyImported: false,
             git: null,
@@ -1623,7 +1629,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         }
 
         const scan = yield* runScan({ claudeHomePath, codexHomePath });
-        expect.soft(scan.candidates.map((candidate) => candidate.threadCount)).toEqual([100]);
+        expect.soft(scan.candidates).toMatchObject([{ threadCount: 100, recentThreadCount: 100 }]);
         const threads = yield* runRecentThreads({ claudeHomePath, codexHomePath, workspaceRoot });
         expect(threads.map((thread) => thread.providerSessionId)).toEqual(ids);
         expect(threads[0]?.title).toBe("Prompt 0");

@@ -27,6 +27,13 @@ export function partitionOnboardingProjects<T extends AgentSessionProjectCandida
   };
 }
 
+/** Older servers send only the total, which includes sessions an import leaves out. */
+export function importableThreadCount(
+  candidate: Pick<AgentSessionProjectCandidate, "threadCount" | "recentThreadCount">,
+): number {
+  return candidate.recentThreadCount ?? candidate.threadCount;
+}
+
 export interface OnboardingProjectGroup<T> {
   readonly key: string;
   readonly label: string;
@@ -45,7 +52,7 @@ function latestActivity(left: string | null, right: string | null): string | nul
 export function groupOnboardingProjects<
   T extends Pick<
     AgentSessionProjectCandidate,
-    "path" | "title" | "git" | "threadCount" | "lastActiveAt"
+    "path" | "title" | "git" | "threadCount" | "recentThreadCount" | "lastActiveAt"
   >,
 >(candidates: ReadonlyArray<T>) {
   const groups = new Map<string, OnboardingProjectGroup<T> & { candidates: Array<T> }>();
@@ -65,7 +72,7 @@ export function groupOnboardingProjects<
         label: git.repository ?? candidate.title,
         repository: git.repository,
         candidates: [candidate],
-        threadCount: candidate.threadCount,
+        threadCount: importableThreadCount(candidate),
         lastActiveAt: candidate.lastActiveAt,
       });
       continue;
@@ -73,7 +80,7 @@ export function groupOnboardingProjects<
     existing.candidates.push(candidate);
     groups.set(key, {
       ...existing,
-      threadCount: existing.threadCount + candidate.threadCount,
+      threadCount: existing.threadCount + importableThreadCount(candidate),
       lastActiveAt: latestActivity(existing.lastActiveAt, candidate.lastActiveAt),
     });
   }
