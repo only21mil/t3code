@@ -187,6 +187,7 @@ function LinkRowImpl({
           environmentId: threadRef.environmentId,
           state: status.state,
           isDraft,
+          mergeability: status.mergeability ?? snapshot?.mergeability,
           ...(link.stack === null ? {} : { stack: link.stack }),
         }
       : null;
