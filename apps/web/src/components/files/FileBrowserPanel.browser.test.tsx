@@ -96,6 +96,43 @@ function openContextMenu(row: HTMLElement) {
 }
 
 describe("FileBrowserPanel", () => {
+  it("keeps the existing file selection when dragging a different file", async () => {
+    using _listing = withDirectoryListing([...entries, { path: "LICENSE", kind: "file" }]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-drag-selection")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(findTreeRow("README.md")).not.toBeNull();
+      expect(findTreeRow("LICENSE")).not.toBeNull();
+    });
+
+    const selectedRow = findTreeRow("README.md")!;
+    const draggedRow = findTreeRow("LICENSE")!;
+    selectedRow.click();
+    await vi.waitFor(() => expect(selectedRow.getAttribute("aria-selected")).toBe("true"));
+
+    const dataTransfer = new DataTransfer();
+    draggedRow.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, composed: true, dataTransfer }),
+    );
+    draggedRow.click();
+    await vi.waitFor(() => expect(draggedRow.getAttribute("aria-selected")).toBe("true"));
+    draggedRow.dispatchEvent(
+      new DragEvent("dragend", { bubbles: true, composed: true, dataTransfer }),
+    );
+
+    await vi.waitFor(() => expect(selectedRow.getAttribute("aria-selected")).toBe("true"));
+    expect(draggedRow.getAttribute("aria-selected")).not.toBe("true");
+  });
+
   it("dragging a file row carries a composer mention without opening it, and dragend releases it", async () => {
     const onOpenFile = vi.fn();
     await using _screen = await render(
