@@ -67,11 +67,12 @@ export class ProjectLiveServerDeclaredResponseError extends Schema.TaggedError<P
     operation: Schema.Literal("callLiveServer"),
     code: Schema.String,
     traceId: Schema.String,
+    detail: Schema.optionalKey(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `Server request failed (${this.code}, trace ${this.traceId}).`;
+    return this.detail ?? `Server request failed (${this.code}, trace ${this.traceId}).`;
   }
 }
 
@@ -231,6 +232,9 @@ function projectCommandErrorFromServerAnswer<E>(cause: E) {
       operation: "callLiveServer",
       code: cause.code,
       traceId: cause.traceId,
+      ...(isEnvironmentRequestInvalidError(cause) && cause.detail !== undefined
+        ? { detail: cause.detail }
+        : {}),
       cause,
     });
   }

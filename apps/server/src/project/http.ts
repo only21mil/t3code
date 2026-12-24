@@ -1,5 +1,8 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import {
+  EnvironmentHttpApi,
+  EnvironmentRequestInvalidError,
+} from "@t3tools/contracts/environmentHttp";
 import { requiredScopesForProjectMutation } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -22,11 +25,20 @@ const failProjectMutation = Effect.fn("environment.projects.failMutation")(funct
   if (cause._tag === "ProjectNotEmptyError") {
     return yield* failEnvironmentInvalidRequest("project_not_empty");
   }
-  if (
-    cause._tag === "ProjectNotFoundError" ||
-    cause._tag === "ProjectConflictError" ||
-    cause._tag === "ProjectInvalidError"
-  ) {
+  if (cause._tag === "ProjectInvalidError") {
+    return yield* failEnvironmentInvalidRequest("invalid_command").pipe(
+      Effect.mapError(
+        (error) =>
+          new EnvironmentRequestInvalidError({
+            code: error.code,
+            reason: error.reason,
+            detail: cause.detail,
+            traceId: error.traceId,
+          }),
+      ),
+    );
+  }
+  if (cause._tag === "ProjectNotFoundError" || cause._tag === "ProjectConflictError") {
     return yield* failEnvironmentInvalidRequest("invalid_command");
   }
   return yield* failEnvironmentInternal("project_mutation_failed", cause);
