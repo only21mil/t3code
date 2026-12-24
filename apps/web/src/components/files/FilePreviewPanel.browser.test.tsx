@@ -650,6 +650,48 @@ describe("source file scroll", () => {
     await vi.waitFor(lineIsCentered);
   });
 
+  it("does not reapply an old linked line after the user scrolls away", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["text"] });
+    const contents = Array.from({ length: 140 }, (_, i) => `Line ${i + 1}`).join("\n");
+    const hostFile = (reveal: { line: number; requestId: number } | null) => {
+      const relativePath = "/outside/notes.txt";
+      state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+      return (
+        <div style={{ height: 400, width: 500, display: "flex", flexDirection: "column" }}>
+          {filePreview(relativePath, null, reveal)}
+        </div>
+      );
+    };
+    const scroller = () => document.querySelector<HTMLElement>(".file-preview-virtualizer");
+    const row = (line: number) =>
+      document.querySelector("diffs-container")?.shadowRoot?.querySelector(`[data-line="${line}"]`);
+    const middle = (element: Element | null | undefined) => {
+      const rect = element?.getBoundingClientRect();
+      return rect ? (rect.top + rect.bottom) / 2 : Number.NaN;
+    };
+
+    await using screen = await render(hostFile({ line: 82, requestId: 1 }));
+    await vi.waitFor(() => expect(Math.abs(middle(row(82)) - middle(scroller()))).toBeLessThan(2));
+    scroller()!.dispatchEvent(new WheelEvent("wheel"));
+    scroller()!.scrollTop = 400;
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBe(400));
+
+    state.diffWorkersReady = false;
+    await screen.rerender(hostFile({ line: 82, requestId: 1 }));
+    await vi.waitFor(() => expect(scroller()).toBeNull());
+    state.diffWorkersReady = true;
+    await screen.rerender(hostFile({ line: 82, requestId: 1 }));
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBe(400));
+
+    await screen.rerender(hostFile({ line: 82, requestId: 2 }));
+    await vi.waitFor(() => expect(Math.abs(middle(row(82)) - middle(scroller()))).toBeLessThan(2));
+  });
+
   it.each([
     {
       label: "keeps a downward drag whose anchor stays mounted across a window shift",

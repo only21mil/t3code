@@ -765,6 +765,7 @@ interface FileRevealState {
 }
 
 const codeScrollPositions = createPositionMemory<number>();
+const codeHandledRevealRequests = createPositionMemory<number | null>();
 
 function useFileLineReveal(
   relativePath: string | null,
@@ -782,8 +783,8 @@ function useFileLineReveal(
     const state: FileRevealState = existingState ?? {
       frameId: null,
       cancelGuard: null,
-      handledRequestId: null,
-      latestRequestId: null,
+      handledRequestId: codeHandledRevealRequests.get(positionKey) ?? null,
+      latestRequestId: revealRequestId,
       scrollTop: codeScrollPositions.get(positionKey) ?? 0,
       scrollContainer: null,
       restoreFrameId: null,
@@ -809,13 +810,19 @@ function useFileLineReveal(
       // A view torn down before its restore ran never showed the saved offset, so keep it.
       const restorePending = state.restoreFrameId !== null;
       cancelPendingReveal();
-      if (scrollContainer && !restorePending) state.scrollTop = scrollContainer.scrollTop;
+      const currentScrollTop =
+        scrollContainer && !restorePending ? scrollContainer.scrollTop : state.scrollTop;
+      const stayedOnRevealedLine =
+        state.revealedScrollTop !== null && state.revealedScrollTop === currentScrollTop;
+      state.scrollTop = currentScrollTop;
       codeScrollPositions.set(positionKey, state.scrollTop);
       // A rebuilt CodeView estimates its line heights again, so a saved offset no longer points at
       // the line. Starting the worker pool rebuilds the viewer right after its first render.
-      if (state.revealedScrollTop !== null && state.revealedScrollTop === state.scrollTop) {
-        state.handledRequestId = null;
-      }
+      if (stayedOnRevealedLine) state.handledRequestId = null;
+      codeHandledRevealRequests.set(
+        positionKey,
+        stayedOnRevealedLine ? null : state.handledRequestId,
+      );
       state.revealedScrollTop = null;
       state.scrollContainer = null;
       return;
@@ -912,26 +919,28 @@ function useFileLineReveal(
       let framesLeft = REVEAL_GUARD_FRAMES;
       let guardFrameId: number | null = null;
       const view = scrollContainer.ownerDocument.defaultView ?? window;
-      const cancelGuard = () => {
+      const cancelGuard = (userInitiated = false) => {
+        if (userInitiated) state.revealedScrollTop = null;
         if (guardFrameId !== null) {
           cancelAnimationFrame(guardFrameId);
           guardFrameId = null;
         }
-        scrollContainer.removeEventListener("wheel", cancelGuard);
-        scrollContainer.removeEventListener("touchstart", cancelGuard);
-        scrollContainer.removeEventListener("pointerdown", cancelGuard, true);
-        view.removeEventListener("keydown", cancelGuard, true);
+        scrollContainer.removeEventListener("wheel", cancelUserReveal);
+        scrollContainer.removeEventListener("touchstart", cancelUserReveal);
+        scrollContainer.removeEventListener("pointerdown", cancelUserReveal, true);
+        view.removeEventListener("keydown", cancelUserReveal, true);
         if (state.cancelGuard === cancelGuard) state.cancelGuard = null;
       };
-      scrollContainer.addEventListener("wheel", cancelGuard, { passive: true });
-      scrollContainer.addEventListener("touchstart", cancelGuard, { passive: true });
+      const cancelUserReveal = () => cancelGuard(true);
+      scrollContainer.addEventListener("wheel", cancelUserReveal, { passive: true });
+      scrollContainer.addEventListener("touchstart", cancelUserReveal, { passive: true });
       // Capture gutter pointer events before Pierre stops propagation so comments can cancel the reveal
       // guard.
-      scrollContainer.addEventListener("pointerdown", cancelGuard, {
+      scrollContainer.addEventListener("pointerdown", cancelUserReveal, {
         passive: true,
         capture: true,
       });
-      view.addEventListener("keydown", cancelGuard, true);
+      view.addEventListener("keydown", cancelUserReveal, true);
       const holdTarget = () => {
         guardFrameId = null;
         framesLeft -= 1;
@@ -951,7 +960,7 @@ function useFileLineReveal(
         ) {
           scrollContainer.scrollTop = targetTop;
         }
-        if (scroller === "codeView") state.revealedScrollTop = scrollContainer.scrollTop;
+        state.revealedScrollTop = scrollContainer.scrollTop;
         guardFrameId = requestAnimationFrame(holdTarget);
       };
       guardFrameId = requestAnimationFrame(holdTarget);
