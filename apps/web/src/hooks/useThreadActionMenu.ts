@@ -4,7 +4,7 @@ import {
   ungrouped,
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { gitCommandErrorDetail, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
@@ -14,6 +14,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { prepareNewThreadOnBranch } from "@t3tools/client-runtime/state/new-thread-branch";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -51,6 +52,8 @@ import {
   readThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { vcsEnvironment } from "../state/vcs";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -71,7 +74,10 @@ function failureToast(title: string, error: unknown, m: M) {
     stackedThreadToast({
       type: "error",
       title,
-      description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+      description:
+        gitCommandErrorDetail(error) ??
+        thrownErrorMessage(error, m) ??
+        m(msg("An error occurred.")),
     }),
   );
 }
@@ -271,11 +277,34 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "new-thread-on-branch": {
+          const prepared = await prepareNewThreadOnBranch({
+            m,
+            registry: appAtomRegistry,
+            vcs: vcsEnvironment,
+            thread,
+            workspaceRoot: projectCwd,
+            showProgress: () => {
+              const toast = toastManager.add({
+                type: "loading",
+                title: m(msg("Switching branch")),
+              });
+              return () => toastManager.close(toast);
+            },
+          });
+          if (prepared === null) return;
+          if (prepared._tag === "Failure") {
+            if (!isAtomCommandInterrupted(prepared)) {
+              const error = squashAtomCommandFailure(prepared);
+              failureToast(m(msg("Could not switch branch")), error, m);
+            }
+            return;
+          }
+          const { branch, worktreePath } = prepared.value;
           const result = await settlePromise(() =>
             handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
-              branch: thread.branch,
-              worktreePath: thread.worktreePath,
-              envMode: thread.worktreePath ? "worktree" : "local",
+              branch,
+              worktreePath,
+              envMode: worktreePath ? "worktree" : "local",
               startFromOrigin: false,
             }),
           );

@@ -1,6 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,6 +18,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  switchError: null as Error | null,
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   show: vi.fn<
@@ -82,6 +84,21 @@ vi.mock("../state/threadWorkspace", () => ({
 vi.mock("../state/threadHandoff", () => ({
   openThreadHandoffDialog: () => {},
   readCanMoveThreads: () => false,
+}));
+vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: null }));
+vi.mock("../state/vcs", () => ({
+  vcsEnvironment: {
+    readRefs: { label: "read", run: () => Effect.succeed({ refs: [], nextCursor: null }) },
+    switchRef: {
+      label: "switch",
+      run: (_: unknown, { input }: { input: { cwd: string; refName: string } }) => {
+        state.effects.push(`switch ${input.cwd} to ${input.refName}`);
+        return state.switchError
+          ? Effect.fail(state.switchError)
+          : Effect.succeed({ refName: input.refName });
+      },
+    },
+  },
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
@@ -186,6 +203,7 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.switchError = null;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -201,6 +219,20 @@ describe("thread menu permissions", () => {
     choice.resolve(action);
     await state.completed.promise;
     expect(state.effects).toEqual([]);
+  });
+});
+
+describe("thread menu new thread on branch", () => {
+  it.each([
+    { switchError: null, opened: ["draft"] },
+    { switchError: new Error("local changes would be overwritten"), opened: [] },
+  ])("opens a draft only once the folder is on the branch", async ({ switchError, opened }) => {
+    state.granted.add("secondary");
+    state.switchError = switchError;
+    state.show.mockResolvedValue("new-thread-on-branch");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["switch /project to main", ...opened]);
   });
 });
 

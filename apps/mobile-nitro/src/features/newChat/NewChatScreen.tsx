@@ -176,11 +176,12 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   } = context;
   const { branchesResult, branchList, isGitRepo, currentBranch, workspaceMode, baseBranch } =
     context;
+  const { worktreePath } = context;
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const clone = useAtomValue(projectCloneAtom(environmentId, project?.id ?? null));
   const cloning = clone !== null && clone !== "pending" && clone.phase !== "done";
   const environmentReady = environmentId !== null && readEnvironmentReady(environmentId);
-  const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, navigation);
+  const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, worktreePath, navigation);
   const screenFocused = useIsFocused();
   // The model chip and picker read the draft's project for its default model. A pushed picker may
   // be choosing No project, so the fallback waits until this screen is focused again.
@@ -386,7 +387,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     worktree && draft.pullRequestReference
       ? sourceControlClients.parseChangeRequestUrl(draft.pullRequestReference)
       : null;
-  const shownBranch = worktree ? baseBranch : currentBranch;
+  const shownBranch = worktree || worktreePath ? baseBranch : currentBranch;
   const branchLabel =
     pullRequest !== null
       ? m(
@@ -455,8 +456,14 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const workspaceControls = (
     <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 2 }}>
       <InlineControl
-        icon={<WorkspaceIcon worktree={worktree} />}
-        label={worktree ? m(msg("New worktree")) : m(msg("Current checkout"))}
+        icon={<WorkspaceIcon worktree={worktree || worktreePath !== null} />}
+        label={
+          worktree
+            ? m(msg("New worktree"))
+            : worktreePath
+              ? m(msg("Current worktree"))
+              : m(msg("Current checkout"))
+        }
         {...(context.canWorktree
           ? {
               onPress: () => updateNewChat({ workspaceMode: worktree ? "local" : "worktree" }),

@@ -197,7 +197,7 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
   const [query, setQuery] = useState("");
   const pages = useBranchPages(project, sanitizeNewRefName(query.trim()));
   const [switching, setSwitching] = useState<string | null>(null);
-  const selected = worktree ? context.baseBranch : context.currentBranch;
+  const selected = worktree || context.worktreePath ? context.baseBranch : context.currentBranch;
 
   const select = async (branch: VcsRef) => {
     if (switching !== null || project === null) return;
@@ -208,6 +208,7 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
       return;
     }
     if (branch.current) {
+      updateNewChat({ worktreePath: null });
       navigation.goBack();
       return;
     }
@@ -223,6 +224,7 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
     );
     setSwitching(null);
     if (result._tag === "Success") {
+      updateNewChat({ worktreePath: null });
       navigation.goBack();
       return;
     }

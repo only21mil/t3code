@@ -25,7 +25,7 @@ import { rootNavigationRef } from "../../lib/rootNavigation";
 import { threadSelectionDeferral } from "../layout/deferred-navigation";
 import { useWorkspaceState } from "../../state/workspace";
 import { vcsEnvironment } from "../../state/vcs";
-import { checkoutNewTaskBranch } from "./checkout-new-task-branch";
+import { checkoutNewTaskBranch } from "@t3tools/client-runtime/state/new-thread-branch";
 import { resolveNewTaskBranchWorktreePath } from "./new-task-context-presentation";
 import {
   type BranchCheckoutResult,
@@ -43,8 +43,9 @@ import type { NewTaskDraftRouteParams } from "./thread-route-state";
 export type { NewTaskDraftRouteParams } from "./thread-route-state";
 
 const branchCheckouts = makeNewTaskBranchCheckouts({
-  run: (request) =>
+  run: async (request) =>
     checkoutNewTaskBranch({
+      m: await getMessages(),
       branch: {
         name: request.branch,
         current: false,

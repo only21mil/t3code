@@ -13,23 +13,23 @@ import {
 
 /**
  * The folder a thread works in, its worktree or its project's, and the project's name. A
- * new-thread draft has no thread yet, so its project's folder stands in, as apps/mobile's
+ * new-thread draft has no thread yet, so its worktree or project's folder stands in, as apps/mobile's
  * NewTaskFiles browses it.
  */
 export function useThreadWorkspace(threadRef: ScopedThreadRef) {
   const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const worktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const draftProjectId = useAtomValue(newChatDraftAtom, (draft) =>
-    draft?.threadId === threadRef.threadId ? draft.projectId : null,
+  const draft = useAtomValue(newChatDraftAtom, (draft) =>
+    draft?.threadId === threadRef.threadId ? draft : null,
   );
   const projectId =
-    shell?.projectId ?? thread?.projection.thread.projectId ?? draftProjectId ?? null;
+    shell?.projectId ?? thread?.projection.thread.projectId ?? draft?.projectId ?? null;
   const project = useAtomValue(projectAtomOrNone(threadRef.environmentId, projectId));
   const m = useMessages();
   return {
     thread,
-    cwd: worktreePath ?? project?.workspaceRoot ?? null,
+    cwd: worktreePath ?? draft?.worktreePath ?? project?.workspaceRoot ?? null,
     projectName: project?.title ?? m(msg("Files")),
   };
 }

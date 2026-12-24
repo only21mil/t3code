@@ -1,5 +1,6 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import { prepareNewThreadOnBranch } from "@t3tools/client-runtime/state/new-thread-branch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
@@ -18,6 +19,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";
+import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { readPreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -32,6 +34,7 @@ import {
   threadDropBusyAtom,
 } from "../../state/threadOrder.ts";
 import {
+  environmentProjects,
   environmentThreadShells,
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
@@ -39,7 +42,16 @@ import {
   steadyShellsHoldingEnvironmentIdsAtom,
   threadEnvironment,
 } from "../../state/threads.ts";
-import { alert, chooseOption, confirm, impactHaptic, pickDate, prompt } from "../../ui/uikit.ts";
+import { vcsEnvironment } from "../../state/vcs.ts";
+import {
+  alert,
+  chooseOption,
+  confirm,
+  impactHaptic,
+  pickDate,
+  prompt,
+  showToast,
+} from "../../ui/uikit.ts";
 import { showThreadUndoNotice } from "./threadUndoNotice.ts";
 
 // apps/mobile's useThreadListActions, as plain functions: Nitro's list rows call them from
@@ -67,7 +79,10 @@ const ACTION_FAILURES: Record<ListAction, string> = {
 
 function failureText(cause: Cause.Cause<unknown>, fallback: string): string {
   const error = Cause.squash(cause);
-  return error instanceof Error ? (errorDisplayMessage(error, m) ?? error.message) : fallback;
+  return (
+    gitCommandErrorDetail(error) ??
+    (error instanceof Error ? (errorDisplayMessage(error, m) ?? error.message) : fallback)
+  );
 }
 
 function configLoaded(thread: Thread) {
@@ -1636,4 +1651,46 @@ export async function confirmDeleteThreads(
   } finally {
     bulkDeleteInFlight = false;
   }
+}
+
+/**
+ * Readies a draft on the thread's branch, in its worktree or with the project folder switched to
+ * it; false, with the reason shown, when Git refused.
+ */
+export async function beginNewChatOnBranch(thread: Thread): Promise<boolean> {
+  const { environmentId, projectId } = thread;
+  const project = appAtomRegistry.get(
+    environmentProjects.projectAtom({ environmentId, projectId }),
+  );
+  const prepared = await prepareNewThreadOnBranch({
+    m,
+    registry: appAtomRegistry,
+    vcs: vcsEnvironment,
+    thread,
+    workspaceRoot: project?.workspaceRoot ?? null,
+    showProgress: () =>
+      showToast({
+        message: m(msg("Switching branch")),
+        actionTitle: "",
+        onAction: () => {},
+        onDismiss: () => {},
+      }),
+  });
+  if (prepared === null) return false;
+  if (prepared._tag === "Failure") {
+    alert(
+      m(msg("Could not switch branch")),
+      failureText(prepared.cause, m(msg("The branch could not be checked out."))),
+    );
+    return false;
+  }
+  beginNewChat();
+  updateNewChat({
+    environmentId,
+    projectId,
+    workspaceMode: "local",
+    baseBranch: prepared.value.branch,
+    worktreePath: prepared.value.worktreePath,
+  });
+  return true;
 }

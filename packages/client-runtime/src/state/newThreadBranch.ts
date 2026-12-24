@@ -1,23 +1,26 @@
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { VcsRef } from "@t3tools/client-runtime/state/vcs";
-import {
-  type AtomCommandResult,
-  mapAtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
 import type {
   VcsListRefsInput,
   VcsListRefsResult,
+  VcsRef,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
 } from "@t3tools/contracts/git";
 import { deriveLocalBranchNameFromRemoteRef } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { getMessages, msg } from "gt-react-native";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { type M, msg } from "gt-i18n";
+
+import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import { type AtomCommandResult, mapAtomCommandResult, runAtomCommand } from "./runtime.ts";
+import type { createVcsEnvironmentAtoms } from "./vcs.ts";
+
+type VcsEnvironment = ReturnType<typeof createVcsEnvironmentAtoms>;
 
 const VCS_REF_QUERY_MAX_LENGTH = 256;
 
 export async function checkoutNewTaskBranch<E>(input: {
+  readonly m: M;
   readonly branch: VcsRef;
   readonly project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> | null;
   readonly workspaceMode: "local" | "worktree";
@@ -30,7 +33,7 @@ export async function checkoutNewTaskBranch<E>(input: {
     readonly input: VcsSwitchRefInput;
   }) => Promise<AtomCommandResult<VcsSwitchRefResult, E>>;
 }): Promise<AtomCommandResult<VcsRef, E | Error>> {
-  const m = await getMessages();
+  const { m } = input;
   if (!input.project) {
     return AsyncResult.failure(
       Cause.fail(
@@ -105,6 +108,59 @@ export async function checkoutNewTaskBranch<E>(input: {
     isRemote: false,
     name: value.refName ?? input.branch.name,
     worktreePath: null,
+  }));
+}
+
+let latestRequest = 0;
+const folderCheckouts = new Map<string, Promise<unknown>>();
+
+/**
+ * Where "New thread on <branch>" runs: the thread's own worktree, else the project folder once it
+ * is on the branch, else the worktree that has it. A checkout cannot be undone, so each folder
+ * takes one at a time. Null once a newer request replaced this one.
+ */
+export async function prepareNewThreadOnBranch(input: {
+  readonly m: M;
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly vcs: {
+    readonly [K in "readRefs" | "switchRef"]: Pick<VcsEnvironment[K], "label" | "run">;
+  };
+  readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "branch" | "worktreePath">;
+  readonly workspaceRoot: string | null;
+  /** Called only when the branch takes a moment; returns what hides it. */
+  readonly showProgress: () => () => void;
+}) {
+  const { m, registry, vcs, thread, workspaceRoot } = input;
+  const { environmentId, branch, worktreePath } = thread;
+  const request = ++latestRequest;
+  if (worktreePath || branch === null) return AsyncResult.success({ branch, worktreePath });
+  const folder = JSON.stringify([environmentId, workspaceRoot]);
+  const checkout = (folderCheckouts.get(folder) ?? Promise.resolve()).then(() =>
+    request !== latestRequest
+      ? null
+      : checkoutNewTaskBranch({
+          m,
+          branch: { name: branch, current: false, isDefault: false, worktreePath: null },
+          project: workspaceRoot === null ? null : { environmentId, workspaceRoot },
+          workspaceMode: "local",
+          readRefs: (target) =>
+            runAtomCommand(registry, vcs.readRefs, target, { reportFailure: false }),
+          switchRef: (target) =>
+            runAtomCommand(registry, vcs.switchRef, target, { reportFailure: false }),
+        }),
+  );
+  folderCheckouts.set(folder, checkout);
+  let hideProgress: (() => void) | undefined;
+  // oxlint-disable-next-line effecttsgo/global-timers -- Menus call this outside an Effect runtime.
+  const timer = setTimeout(() => (hideProgress = input.showProgress()), 300);
+  const result = await checkout;
+  clearTimeout(timer);
+  hideProgress?.();
+  if (result === null || request !== latestRequest) return null;
+  return mapAtomCommandResult(result, (ref) => ({
+    branch: ref.name,
+    // A rebase holds the branch in the project folder without having it checked out.
+    worktreePath: ref.worktreePath === workspaceRoot ? null : (ref.worktreePath ?? null),
   }));
 }
 

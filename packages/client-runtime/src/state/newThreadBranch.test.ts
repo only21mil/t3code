@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the checkouts run on a real repository
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -5,11 +6,14 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { VcsListRefsInput } from "@t3tools/contracts/git";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import * as Effect from "effect/Effect";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Schema from "effect/Schema";
+import { mSource } from "gt-i18n";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { checkoutNewTaskBranch } from "./checkout-new-task-branch";
+import { checkoutNewTaskBranch, prepareNewThreadOnBranch } from "./newThreadBranch.ts";
+import { type AtomCommandResult, settlePromise, squashAtomCommandFailure } from "./runtime.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 let directory: string;
@@ -100,6 +104,7 @@ const refuseSwitch: CheckoutInput["switchRef"] = () => {
 
 function selectBranch(switchRef: CheckoutInput["switchRef"]) {
   return checkoutNewTaskBranch({
+    m: mSource,
     branch,
     project: { environmentId, workspaceRoot: cwd },
     workspaceMode: "local",
@@ -141,6 +146,7 @@ describe("new-task branch checkout", () => {
     await git("worktree", "add", previousWorktree, branch.name);
     await exec("git", ["-C", previousWorktree, "checkout", "-b", "other-branch"]);
     const result = await checkoutNewTaskBranch({
+      m: mSource,
       branch: { ...branch, current: true, worktreePath: previousWorktree },
       project: { environmentId, workspaceRoot: cwd },
       workspaceMode: "local",
@@ -172,6 +178,7 @@ describe("new-task branch checkout", () => {
     const worktreePath = NodePath.join(directory, "worktree");
     await git("worktree", "add", worktreePath, "feature/a");
     const result = await checkoutNewTaskBranch({
+      m: mSource,
       branch: { ...branch, worktreePath },
       project: { environmentId, workspaceRoot: cwd },
       workspaceMode: "local",
@@ -203,6 +210,7 @@ describe("new-task branch checkout", () => {
     await git("checkout", "main");
 
     const result = await checkoutNewTaskBranch({
+      m: mSource,
       branch: remoteBranch,
       project: { environmentId, workspaceRoot: cwd },
       workspaceMode: "local",
@@ -238,6 +246,7 @@ describe("new-task branch checkout", () => {
       let checkoutAttempted = false;
 
       const result = await checkoutNewTaskBranch({
+        m: mSource,
         branch: { ...branch, worktreePath: source === "picker" ? worktreePath : null },
         project: { environmentId, workspaceRoot: cwd },
         workspaceMode: "local",
@@ -272,4 +281,79 @@ describe("new-task branch checkout", () => {
       }
     },
   );
+});
+
+describe("new thread on a thread's branch", () => {
+  const valueOf = async <A, E>(command: Promise<AtomCommandResult<A, E>>) => {
+    const result = await command;
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    return result.value;
+  };
+  const prepare = async (branchName: string, threadWorktreePath: string | null = null) => {
+    const switched: string[] = [];
+    const result = await prepareNewThreadOnBranch({
+      m: mSource,
+      registry: AtomRegistry.make(),
+      vcs: {
+        readRefs: {
+          label: "read-refs",
+          run: (_, request) => Effect.promise(() => valueOf(readRefs(request))),
+        },
+        switchRef: {
+          label: "switch-ref",
+          run: (_, request) => {
+            switched.push(request.input.refName);
+            return Effect.promise(() => valueOf(switchRef(request)));
+          },
+        },
+      },
+      thread: { environmentId, branch: branchName, worktreePath: threadWorktreePath },
+      workspaceRoot: cwd,
+      showProgress: () => () => undefined,
+    });
+    const head = (await git("branch", "--show-current")).stdout.trim();
+    return { value: result?._tag === "Success" ? result.value : result?._tag, switched, head };
+  };
+
+  it("switches the project folder only when the branch is checked out nowhere", async () => {
+    expect(await prepare(branch.name, "/trees/own")).toEqual({
+      value: { branch: branch.name, worktreePath: "/trees/own" },
+      switched: [],
+      head: "main",
+    });
+    expect(await prepare("deleted")).toEqual({
+      value: "Failure",
+      switched: ["deleted"],
+      head: "main",
+    });
+    const inFolder = { branch: branch.name, worktreePath: null };
+    expect(await prepare(branch.name)).toEqual({
+      value: inFolder,
+      switched: [branch.name],
+      head: branch.name,
+    });
+    expect(await prepare(branch.name)).toEqual({
+      value: inFolder,
+      switched: [],
+      head: branch.name,
+    });
+    await git("checkout", "main");
+    const worktreePath = NodePath.join(directory, "worktree");
+    await git("worktree", "add", worktreePath, branch.name);
+    expect(await prepare(branch.name)).toEqual({
+      value: { branch: branch.name, worktreePath },
+      switched: [],
+      head: "main",
+    });
+  });
+
+  it("leaves the folder on the branch asked for last", async () => {
+    const [first, second] = await Promise.all([prepare(branch.name), prepare("main")]);
+    expect(first).toMatchObject({ value: undefined });
+    expect(second).toEqual({
+      value: { branch: "main", worktreePath: null },
+      switched: expect.any(Array),
+      head: "main",
+    });
+  });
 });

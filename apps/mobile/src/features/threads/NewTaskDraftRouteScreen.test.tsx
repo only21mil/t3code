@@ -73,7 +73,9 @@ vi.mock("./new-task-context-presentation", () => ({
 vi.mock("./new-task-flow-provider", () => ({
   useNewTaskFlow: () => harness,
 }));
-vi.mock("./checkout-new-task-branch", () => ({ checkoutNewTaskBranch: harness.checkout }));
+vi.mock("@t3tools/client-runtime/state/new-thread-branch", () => ({
+  checkoutNewTaskBranch: harness.checkout,
+}));
 // Main-comparison mocks: this screen no longer uses them, but main's screen
 // did (deferThreadSelectionUntil, useAtomCommand, useNavigation). They stay so
 // this test can run against main's screen and fail there for the right reason

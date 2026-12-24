@@ -1056,7 +1056,7 @@ export function useComposerWorkspace(
   const worktree = useAtomValue(
     hasThread ? environmentThreadDetails.worktreePathAtom(threadRef) : NO_WORKTREE,
   );
-  return { project, cwd: worktree ?? (project?.workspaceRoot || null) };
+  return { project, cwd: worktree ?? picks.draftWorktreePath ?? (project?.workspaceRoot || null) };
 }
 
 /**

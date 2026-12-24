@@ -33,15 +33,16 @@ const NO_STATUS = Atom.make(AsyncResult.initial<VcsStatusResult | null>()).pipe(
 );
 
 /**
- * apps/mobile's DraftThreadHeader git menu: the project checkout's branch and status with its
+ * apps/mobile's DraftThreadHeader git menu: the draft's checkout's branch and status with its
  * quick action. Review and More need a saved thread, so they wait for the first message.
  */
 export function useDraftGitMenu(
   project: EnvironmentProject | null,
+  worktreePath: string | null,
   navigation: StackNavigationProp<DetailRoutes>,
 ): HeaderMenu | null {
   const m = useMessages();
-  const cwd = project === null || project.workspaceRoot === "" ? null : project.workspaceRoot;
+  const cwd = worktreePath ?? (project?.workspaceRoot || null);
   const environmentId = project?.environmentId ?? null;
   const status = AsyncResult.getOrElse(
     useAtomValue<AsyncResult.AsyncResult<VcsStatusResult | null, unknown>>(

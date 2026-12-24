@@ -34,11 +34,11 @@ import { cn } from "../../lib/cn";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
+import { checkoutNewTaskBranch } from "@t3tools/client-runtime/state/new-thread-branch";
 import { useRefreshBranchesOnFocus } from "./use-refresh-branches-on-focus";
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import type { AppBarSearch } from "../../components/ui/AppBar";
 import { branchBadgeLabel, useNewTaskFlow } from "./new-task-flow-provider";
-import { checkoutNewTaskBranch } from "./checkout-new-task-branch";
 import { filterNewTaskBranches } from "./new-task-context-presentation";
 import { useDebouncedValue, usePaginatedBranches } from "../../state/queries";
 import { setPendingConnectionError } from "../../state/use-remote-environment-registry";
@@ -332,6 +332,7 @@ export function NewTaskBranchPickerRouteScreen() {
       event.preventDefault();
     });
     const result = await checkoutNewTaskBranch({
+      m,
       branch,
       project,
       workspaceMode: flow.workspaceMode,

@@ -122,8 +122,8 @@ export function useThreadPicks(ref: ThreadRef | null) {
   const config = useAtomValue(serverEnvironment.configValueAtom(ref?.environmentId ?? null));
   // A new-thread draft has no shell yet: its project and defaults stand in.
   const draft = useAtomValue(newChatDraftAtom);
-  const draftProjectId =
-    shell === null && draft !== null && draft.threadId === ref?.threadId ? draft.projectId : null;
+  const ownDraft = shell === null && draft?.threadId === ref?.threadId ? draft : null;
+  const draftProjectId = ownDraft?.projectId ?? null;
   const projectId = shell?.projectId ?? draftProjectId;
   const project = useAtomValue(
     ref && projectId
@@ -143,6 +143,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
   return {
     config,
     projectId,
+    draftWorktreePath: ownDraft?.worktreePath ?? null,
     options,
     selection,
     current,

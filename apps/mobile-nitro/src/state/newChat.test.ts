@@ -192,6 +192,29 @@ it("keeps the pull request when the draft switches back to a new worktree", asyn
   });
 });
 
+it("runs in the draft's existing worktree until another workspace is picked", async () => {
+  const inWorktree = {
+    workspaceMode: "local",
+    baseBranch: "feature-x",
+    worktreePath: "/trees/feature-x",
+  } as const;
+  updateNewChat(inWorktree);
+  await send();
+  expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({
+    workspaceMode: "local",
+    branch: "feature-x",
+    worktreePath: "/trees/feature-x",
+  });
+  updateNewChat({ workspaceMode: "worktree" });
+  updateNewChat({ workspaceMode: "local" });
+  await send();
+  expect(enqueueNewChat.mock.calls[1]?.[0]).toMatchObject({ branch: "main" });
+  expect(enqueueNewChat.mock.calls[1]?.[0].worktreePath).toBeUndefined();
+  updateNewChat(inWorktree);
+  updateNewChat({ projectId: ProjectId.make("other") });
+  expect(appAtomRegistry.get(newChatDraftAtom)?.worktreePath).toBeUndefined();
+});
+
 it("drops the pull request when the project cannot take a worktree", async () => {
   await send({ isGitRepo: false });
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ workspaceMode: "local" });
