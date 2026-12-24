@@ -1,6 +1,7 @@
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   wasBootstrapThreadDeleted,
@@ -49,6 +50,8 @@ import {
   asKnownContextRecord,
   fileContextReference,
   imageContextReference,
+  previewAnnotationContextReference,
+  previewAnnotationFromRecord,
   reviewCommentContextId,
   reviewCommentContextReference,
   reviewCommentFromRecord,
@@ -266,6 +269,7 @@ export async function rewindToMessage(input: {
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
     const chipsByAttachmentId = new Map<string, string>();
+    const restoredImagesByContextId = new Map<string, ComposerImageAttachment>();
     files.forEach((file, index) => {
       const attachment = {
         id: randomUUID(),
@@ -276,8 +280,9 @@ export async function rewindToMessage(input: {
       };
       const original = message.attachments?.[index];
       let reference;
+      let image: ComposerImageAttachment | undefined;
       if (original?.type === "image") {
-        const image = {
+        image = {
           ...attachment,
           type: "image" as const,
           previewUrl: URL.createObjectURL(file),
@@ -289,7 +294,20 @@ export async function rewindToMessage(input: {
         restoredFiles.push(restoredFile);
         reference = fileContextReference(restoredFile);
       }
-      if (original) chipsByAttachmentId.set(original.id, formatInlineContextReference(reference));
+      if (original) {
+        chipsByAttachmentId.set(original.id, formatInlineContextReference(reference));
+        if (image) {
+          for (const record of message.context?.records ?? []) {
+            if (
+              record.kind === "image" &&
+              "attachmentId" in record &&
+              record.attachmentId === original.id
+            ) {
+              restoredImagesByContextId.set(record.contextId, image);
+            }
+          }
+        }
+      }
     });
     // The sent text names attachments by their old chip ids; point those chips at the copies.
     const attachmentChips = new Map(
@@ -341,6 +359,23 @@ export async function rewindToMessage(input: {
         formatInlineContextReference(reviewCommentContextReference(restored)),
       );
     }
+    const previewAnnotations: PreviewAnnotationPayload[] = [];
+    for (const candidate of message.context?.records ?? []) {
+      const record = asKnownContextRecord(candidate);
+      if (record?.kind !== "preview-annotation") continue;
+      const screenshot = record.screenshotContextId
+        ? restoredImagesByContextId.get(record.screenshotContextId)
+        : undefined;
+      const imported = previewAnnotationFromRecord(record);
+      // Preview screenshots use the annotation id as their attachment id. Remint both together
+      // so a resent message links the annotation to the fresh restored image, never the old one.
+      const annotation = screenshot ? { ...imported, id: screenshot.id } : imported;
+      previewAnnotations.push(annotation);
+      attachmentChips.set(
+        record.contextId,
+        formatInlineContextReference(previewAnnotationContextReference(annotation)),
+      );
+    }
     const currentPrompt = store.getComposerDraft(draftTarget)?.prompt ?? "";
     const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
     const nextPrompt =
@@ -365,6 +400,11 @@ export async function rewindToMessage(input: {
     for (const comment of reviewComments) {
       if (restoredPrompt.includes(reviewCommentContextId(comment.id))) {
         store.addReviewComment(draftTarget, comment, { appendReference: false });
+      }
+    }
+    for (const annotation of previewAnnotations) {
+      if (restoredPrompt.includes(previewAnnotationContextReference(annotation).contextId)) {
+        store.addPreviewAnnotation(draftTarget, annotation, { appendReference: false });
       }
     }
     store.addImages(draftTarget, images, { allowDuplicates: true });

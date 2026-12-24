@@ -7,6 +7,8 @@ import {
   environmentContextReference,
   responseContextRecord,
   responseContextReference,
+  previewAnnotationContextRecord,
+  previewAnnotationContextReference,
   reviewCommentContextRecord,
   terminalContextRecord,
   threadContextReference,
@@ -459,7 +461,10 @@ describe("waitForRevertedMessage", () => {
     return { state, projection };
   }
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("restores the rewound message's mentions, terminal excerpts and review comments beside the existing draft", async () => {
     const { state, projection } = projectionAtom();
@@ -496,6 +501,19 @@ describe("waitForRevertedMessage", () => {
       text: "Verify the release date.",
       diff: "+New release note",
     });
+    const note = {
+      id: "note-only",
+      pageUrl: "http://localhost:5173/",
+      pageTitle: "Demo page",
+      comment: "Only a note, with the full comment restored.",
+      elements: [],
+      regions: [],
+      strokes: [],
+      styleChanges: [],
+      screenshot: null,
+      createdAt: "2026-03-29T00:00:00.000Z",
+    } as const;
+    const noteRecord = previewAnnotationContextRecord(note);
     useComposerDraftStore.getState().addThreadContexts(threadRef, [drafted]);
     const draftPrompt = useComposerDraftStore.getState().getComposerDraft(threadRef)!.prompt;
     const sentPrompt = ensureInlineContextReferences("Review", [
@@ -503,6 +521,7 @@ describe("waitForRevertedMessage", () => {
       environmentContextReference(machine),
       { kind: "terminal", contextId: excerpt.contextId, label: excerpt.label },
       { kind: "review-comment", contextId: review.contextId, label: review.label },
+      previewAnnotationContextReference(note),
     ]).trim();
 
     const result = await rewindToMessage({
@@ -514,7 +533,7 @@ describe("waitForRevertedMessage", () => {
         createdAt: "2026-03-29T00:00:10.000Z",
         updatedAt: "2026-03-29T00:00:10.000Z",
         text: sentPrompt,
-        context: { version: 1, records: [mentioned, machine, excerpt, review] },
+        context: { version: 1, records: [mentioned, machine, excerpt, review, noteRecord] },
       },
       environmentId: threadRef.environmentId,
       routeThreadRef: threadRef,
@@ -552,7 +571,96 @@ describe("waitForRevertedMessage", () => {
       environmentContexts: [machine],
       terminalContexts: [{ id: "excerpt", terminalId: "default", text: excerpt.text }],
       reviewComments: [{ id: "review", filePath: "notes.txt", text: review.text }],
+      previewAnnotations: [{ id: note.id, comment: note.comment }],
     });
+  });
+
+  it("restores a note-only preview annotation and rebinds its screenshot copy", async () => {
+    const { state, projection } = projectionAtom();
+    vi.spyOn(session, "readPreparedConnection").mockReturnValue({
+      httpBaseUrl: "http://localhost",
+    } as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Blob(["png"], { type: "image/png" }), { status: 200 })),
+    );
+    useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
+    const annotation = {
+      id: "annotation-with-shot",
+      pageUrl: "http://localhost:5173/",
+      pageTitle: "Demo page",
+      comment: "Keep this screenshot attached.",
+      elements: [],
+      regions: [],
+      strokes: [],
+      styleChanges: [],
+      screenshot: null,
+      createdAt: "2026-03-29T00:00:00.000Z",
+    } as const;
+    const image = {
+      type: "image" as const,
+      id: "old-shot",
+      name: "annotation.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+    };
+    const imageRecord = {
+      version: 1 as const,
+      kind: "image" as const,
+      contextId: "image_old-shot" as never,
+      label: image.name,
+      attachmentId: image.id,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+    };
+    const annotationRecord = previewAnnotationContextRecord(annotation, {
+      screenshotContextId: image.id,
+    });
+    const sentPrompt = formatInlineContextReference(previewAnnotationContextReference(annotation));
+    const result = await rewindToMessage({
+      message: {
+        id: messageId,
+        role: "user",
+        runId: projection.messages[0]!.runId,
+        streaming: false,
+        createdAt: "2026-03-29T00:00:10.000Z",
+        updatedAt: "2026-03-29T00:00:10.000Z",
+        text: sentPrompt,
+        attachments: [image],
+        context: { version: 1, records: [annotationRecord, imageRecord] },
+      },
+      environmentId: threadRef.environmentId,
+      routeThreadRef: threadRef,
+      threadId: threadRef.threadId,
+      turnCount: 1,
+      restoreFiles: false,
+      checkpoint: undefined,
+      draftTarget: threadRef,
+      composerHasPendingAttachments: false,
+      createAssetUrl: async () => AsyncResult.success({ relativeUrl: "/image.png", expiresAt: 0 }),
+      revertThreadCheckpoint: async () => {
+        appAtomRegistry.set(state, {
+          data: Option.some({
+            ...projection,
+            providerThreads: projection.providerThreads.map((providerThread) => ({
+              ...providerThread,
+              lastRunOrdinal: 1,
+            })),
+            runs: projection.runs.map((run) =>
+              run.ordinal > 1 ? { ...run, status: "rolled_back" as const } : run,
+            ),
+          }),
+        });
+        return AsyncResult.success(undefined);
+      },
+    });
+
+    expect(result.error).toBeNull();
+    const draft = useComposerDraftStore.getState().getComposerDraft(threadRef)!;
+    expect(draft.images).toHaveLength(1);
+    expect(draft.previewAnnotations[0]).toMatchObject({ id: draft.images[0]!.id });
+    expect(draft.prompt).toContain(`preview-annotation_${draft.images[0]!.id}`);
   });
 
   it("rejects with the projected reason when the rollback fails for good", async () => {
