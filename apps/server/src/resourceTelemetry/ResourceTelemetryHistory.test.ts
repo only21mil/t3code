@@ -135,6 +135,65 @@ function desktopSnapshot(): DesktopHostTelemetrySnapshot {
 }
 
 describe("buildResourceTelemetryHistory", () => {
+  it("sets current CPU and memory to zero when a process is absent from the newest sample", () => {
+    const first = snapshot(1, STARTED_AT_MS, 100, 0);
+    const second = snapshot(2, STARTED_AT_MS + 5_000, 200, 0);
+    const third = {
+      ...snapshot(3, STARTED_AT_MS + 10_000, 300, 0),
+      processes: snapshot(3, STARTED_AT_MS + 10_000, 300, 0).processes.filter(
+        (process) => process.pid !== CHILD_PID,
+      ),
+    };
+    const history = buildResourceTelemetryHistory({
+      readAt: DateTime.makeUnsafe(STARTED_AT_MS + 10_000),
+      windowMs: 60_000,
+      bucketMs: 10_000,
+      sampleIntervalMs: 5_000,
+      serverPid: SERVER_PID,
+      sidecarPid: Option.none(),
+      desktopSnapshot: Option.none(),
+      snapshots: [first, second, third],
+      health,
+    });
+    const child = history.topProcesses.find((process) => process.identity.pid === CHILD_PID);
+    expect(child).toMatchObject({
+      currentCpuPercent: 0,
+      currentRssBytes: 0,
+      avgCpuPercent: 1,
+      firstSeenAt: DateTime.makeUnsafe(STARTED_AT_MS),
+      lastSeenAt: DateTime.makeUnsafe(STARTED_AT_MS + 5_000),
+    });
+  });
+
+  it("keeps a living process current after one missed sample", () => {
+    const first = snapshot(1, STARTED_AT_MS, 100, 0);
+    const second = {
+      ...snapshot(2, STARTED_AT_MS + 5_000, 200, 0),
+      processes: snapshot(2, STARTED_AT_MS + 5_000, 200, 0).processes.filter(
+        (process) => process.pid !== CHILD_PID,
+      ),
+    };
+    const third = {
+      ...snapshot(3, STARTED_AT_MS + 10_000, 300, 0),
+      processes: snapshot(3, STARTED_AT_MS + 10_000, 300, 0).processes.map((process) =>
+        process.pid === CHILD_PID ? { ...process, cpuPercent: 42 } : process,
+      ),
+    };
+    const history = buildResourceTelemetryHistory({
+      readAt: DateTime.makeUnsafe(STARTED_AT_MS + 10_000),
+      windowMs: 60_000,
+      bucketMs: 10_000,
+      sampleIntervalMs: 5_000,
+      serverPid: SERVER_PID,
+      sidecarPid: Option.none(),
+      desktopSnapshot: Option.none(),
+      snapshots: [first, second, third],
+      health,
+    });
+    const child = history.topProcesses.find((process) => process.identity.pid === CHILD_PID);
+    expect(child).toMatchObject({ currentCpuPercent: 2, currentRssBytes: 1_024 });
+  });
+
   it("replays native snapshots on demand without applying current Electron metrics", () => {
     const history = buildResourceTelemetryHistory({
       readAt: DateTime.makeUnsafe(STARTED_AT_MS + 2_000),
