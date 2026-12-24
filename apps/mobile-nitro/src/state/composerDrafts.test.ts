@@ -15,7 +15,23 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 const { writeCacheFile, removeCacheFiles, environmentClears, unreadableDraft } = vi.hoisted(() => ({
-  unreadableDraft: { text: "Saved by another build", context: { version: 999 } },
+  unreadableDraft: {
+    text: "Saved by another build",
+    context: { version: 999 },
+    attachments: [
+      {
+        id: "unread",
+        kind: "file",
+        path: "composer-attachments/unread.txt",
+        name: "unread.txt",
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        width: 0,
+        height: 0,
+        thumbnailPath: "",
+      },
+    ],
+  },
   removeCacheFiles: vi.fn(async (_path: string) => {}),
   writeCacheFile: vi.fn(async (_name: string, _contents: string) => {}),
   environmentClears: [] as Array<(environmentId: string) => Promise<void> | void>,
@@ -158,6 +174,7 @@ it("keeps a draft it cannot read beside the one typed since, until its environme
 
   for (const clear of environmentClears) await clear("unread");
   expect((await savedDocument()).unreadableDrafts).toBeUndefined();
+  expect(removeCacheFiles).toHaveBeenCalledWith("composer-attachments/unread.txt");
 });
 
 it("keeps sent messages in the file, ahead of the next text, until they have left", async () => {
@@ -166,11 +183,11 @@ it("keeps sent messages in the file, ahead of the next text, until they have lef
     return JSON.parse(writeCacheFile.mock.lastCall![1]).drafts["env:sending"].text;
   };
   setComposerDraftText("env:sending", "Fix the login");
-  const firstSent = keepUnsentMessage("env:sending", "Fix the login", []);
+  const firstSent = keepUnsentMessage("env:sending", "Fix the login", [], []);
   clearComposerDraft("env:sending");
   expect(await savedText()).toBe("Fix the login");
 
-  const secondSent = keepUnsentMessage("env:sending", "Fix the logout", []);
+  const secondSent = keepUnsentMessage("env:sending", "Fix the logout", [], []);
   setComposerDraftText("env:sending", "Update the docs");
   expect(await savedText()).toBe("Fix the login\n\nFix the logout\n\nUpdate the docs");
 
@@ -201,7 +218,7 @@ it("drops a removed environment's unsent new chat, picks and files included", as
     thumbnailPath: "composer-attachments/thumbnail.png",
   };
   setNewChatTarget(target, { attachments: [photo] });
-  keepUnsentMessage("removed:waiting", "Fix the login", []);
+  keepUnsentMessage("removed:waiting", "Fix the login", [], []);
   await flushComposerDrafts();
   expect(writeCacheFile.mock.lastCall?.[1]).toContain("removed:unsent");
   expect(writeCacheFile.mock.lastCall?.[1]).toContain("removed:waiting");
