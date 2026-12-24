@@ -10,7 +10,11 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
@@ -19,7 +23,7 @@ import {
   EnvironmentAuthorizationError,
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
@@ -552,6 +556,49 @@ export function useThreadActions() {
     return archiveResult;
   };
 
+  /** Leaves a thread archived or deleted elsewhere for a new one in its project, and says why. */
+  const leaveRemovedThread = async (
+    target: ScopedThreadRef,
+    projectId: ProjectId,
+    archived: boolean,
+  ) => {
+    const goHome = () => router.navigate({ to: "/", replace: true });
+    const key = scopedThreadKey(target);
+    const projectRef = scopeProjectRef(target.environmentId, projectId);
+    const project = readProject(projectRef);
+    // This client's own archive and delete pick the next page and show their own notice.
+    const removedHere = ThreadUndo.isClaimed("archive", key) || ThreadUndo.isClaimed("delete", key);
+    if (removedHere || project === null || project.archivedAt != null) return goHome();
+    const unarchive = async () => {
+      toastManager.close(toastId);
+      const result = await unarchiveThread(target, { navigate: true });
+      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: m(msg("Failed to unarchive thread")),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+        }),
+      );
+    };
+    const canUnarchive =
+      archived && readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
+    const toastId = toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: m(archived ? msg("This thread was archived.") : msg("This thread was deleted.")),
+        ...(canUnarchive
+          ? { actionProps: { children: m(msg("Unarchive")), onClick: () => void unarchive() } }
+          : {}),
+      }),
+    );
+    const opened = await settlePromise(() =>
+      handleNewThread(readNewThreadProjectRef(projectRef), { replace: true }),
+    );
+    if (opened._tag === "Failure") await goHome();
+  };
+
   const deleteThread = async (
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
@@ -792,11 +839,13 @@ export function useThreadActions() {
     const stopWatchingHistory = router.history.subscribe(({ action }) => {
       if (action.type !== "REPLACE") navigatedDuringDelete = true;
     });
+    const action = ThreadUndo.begin("delete", scopedThreadKey(threadRef));
     const deleteResult = await deleteThreadMutation({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId },
     }).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
+      action.finish();
       return deleteResult;
     }
     expireThreadUndos(threadRef, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
@@ -842,6 +891,7 @@ export function useThreadActions() {
           : router.navigate({ to: "/", replace: true }),
       );
     }
+    action.finish();
 
     if (!shouldDeleteWorktree || !orphanedWorktreePath || !threadProject) {
       return deleteResult;
@@ -1295,6 +1345,7 @@ export function useThreadActions() {
   return {
     archiveThread,
     unarchiveThread,
+    leaveRemovedThread,
     deleteThread,
     confirmAndDeleteThread,
     settleThread,

@@ -7485,6 +7485,8 @@
   "23b9335e655cc1be": "Unarchive",
   "da15b6249d6f5e8c": ["Unarchive ", ["title"]],
   "ac6cda4a07280973": "Failed to unarchive thread",
+  "f73cbe6e97089f20": "This thread was archived.",
+  "4ed77e52e0fef492": "This thread was deleted.",
   "d63271c7d563fbea": "Delete",
   "a71dbfe78544267d": ["Delete ", ["title"]],
   "e2bc2d1444889418": "Archived thread action failed",

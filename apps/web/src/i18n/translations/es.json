@@ -8016,6 +8016,8 @@
   "23b9335e655cc1be": "Desarchivar",
   "da15b6249d6f5e8c": ["Desarchivar ", ["title"]],
   "ac6cda4a07280973": "No se pudo desarchivar el hilo",
+  "f73cbe6e97089f20": "Este hilo se archivó.",
+  "4ed77e52e0fef492": "Este hilo se eliminó.",
   "d63271c7d563fbea": "Eliminar",
   "a71dbfe78544267d": ["Eliminar ", ["title"]],
   "e2bc2d1444889418": "Falló la acción sobre el hilo archivado",

@@ -8068,6 +8068,8 @@
   "23b9335e655cc1be": "Désarchiver",
   "da15b6249d6f5e8c": ["Désarchiver ", ["title"]],
   "ac6cda4a07280973": "Échec du désarchivage du fil",
+  "f73cbe6e97089f20": "Ce fil a été archivé.",
+  "4ed77e52e0fef492": "Ce fil a été supprimé.",
   "d63271c7d563fbea": "Supprimer",
   "a71dbfe78544267d": ["Supprimer ", ["title"]],
   "e2bc2d1444889418": "Échec de l’action sur le fil archivé",

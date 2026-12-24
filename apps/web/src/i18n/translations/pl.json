@@ -8637,6 +8637,8 @@
   "23b9335e655cc1be": "Przywróć z archiwum",
   "da15b6249d6f5e8c": ["Przywróć ", ["title"], " z archiwum"],
   "ac6cda4a07280973": "Nie udało się przywrócić wątku z archiwum",
+  "f73cbe6e97089f20": "Ten wątek został zarchiwizowany.",
+  "4ed77e52e0fef492": "Ten wątek został usunięty.",
   "d63271c7d563fbea": "Usuń",
   "a71dbfe78544267d": ["Usuń ", ["title"]],
   "e2bc2d1444889418": "Akcja na zarchiwizowanym wątku nie powiodła się",

@@ -8257,6 +8257,8 @@
   "23b9335e655cc1be": "Aus dem Archiv holen",
   "da15b6249d6f5e8c": [["title"], " aus dem Archiv holen"],
   "ac6cda4a07280973": "Thread konnte nicht aus dem Archiv geholt werden",
+  "f73cbe6e97089f20": "Dieser Thread wurde archiviert.",
+  "4ed77e52e0fef492": "Dieser Thread wurde gelöscht.",
   "d63271c7d563fbea": "Löschen",
   "a71dbfe78544267d": [["title"], " löschen"],
   "e2bc2d1444889418": "Aktion für archivierten Thread fehlgeschlagen",

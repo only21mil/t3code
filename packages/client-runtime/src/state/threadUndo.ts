@@ -42,6 +42,11 @@ export function begin(kind: string, threadKey: string) {
   };
 }
 
+/** Whether this client started the action and it can still be undone or is still running. */
+export function isClaimed(kind: string, threadKey: string): boolean {
+  return currentActions.has(JSON.stringify([kind, threadKey]));
+}
+
 export function invalidate(kind: string, threadKey: string) {
   currentActions.delete(JSON.stringify([kind, threadKey]));
   notify();

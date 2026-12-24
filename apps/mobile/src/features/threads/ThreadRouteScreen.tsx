@@ -39,7 +39,13 @@ import {
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId, MessageId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  type ProjectId,
+  ThreadId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -429,15 +435,22 @@ function ThreadConnectionWaitScreen(props: {
   );
 }
 
-/** A thread that can't load opens a new task in its environment instead of a dead end. */
-function UnavailableThreadDraftRedirect(props: { readonly environmentId: EnvironmentId }) {
+/** A thread that can't load opens a new task in its project instead of a dead end. */
+function UnavailableThreadDraftRedirect(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
+}) {
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const projects = useProjects();
   const openDraft = useEffectEvent(() => {
     // A retained copy of this route in another tab can see focus in the same commit.
     if (!navigation.isFocused()) return;
-    const project = projects.find((candidate) => candidate.environmentId === props.environmentId);
+    const inEnvironment = projects.filter(
+      (candidate) => candidate.environmentId === props.environmentId,
+    );
+    const project =
+      inEnvironment.find((candidate) => candidate.id === props.projectId) ?? inEnvironment[0];
     navigation.dispatch(
       StackActions.replace("Thread", {
         draft: project
@@ -560,6 +573,11 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (nextShownThreadKey !== shownThreadKey) {
     setShownThreadKey(nextShownThreadKey);
   }
+  // Deleting a thread clears its data, so its project is kept for the new task that replaces it.
+  const [shownProjectId, setShownProjectId] = useState<ProjectId | null>(null);
+  if (routeThreadShown && selectedThread.projectId !== shownProjectId) {
+    setShownProjectId(selectedThread.projectId);
+  }
   const [unreachableThreadKey, setUnreachableThreadKey] = useState<string | null>(null);
   const attemptWait = routeThreadShown
     ? null
@@ -680,7 +698,9 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
       threadWasShown: shownThreadKey === routeThreadKey,
     })
   ) {
-    return <UnavailableThreadDraftRedirect environmentId={environmentId} />;
+    return (
+      <UnavailableThreadDraftRedirect environmentId={environmentId} projectId={shownProjectId} />
+    );
   }
 
   return withInspectorHeader(

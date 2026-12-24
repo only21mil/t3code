@@ -7,10 +7,11 @@ import {
   visibilityParentKey,
 } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
@@ -22,6 +23,7 @@ import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+import { useThreadActions } from "../hooks/useThreadActions";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
@@ -102,6 +104,16 @@ export function ThreadRouteView({
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
+  // A thread deleted elsewhere takes its data with it, so the route remembers its project.
+  const [shown, setShown] = useState<{ threadKey: string; projectId: ProjectId } | null>(null);
+  const routeThreadKey = serverThreadRef === null ? null : scopedThreadKey(serverThreadRef);
+  if (
+    routeThreadKey !== null &&
+    serverThreadShell !== null &&
+    (shown?.threadKey !== routeThreadKey || shown.projectId !== serverThreadShell.projectId)
+  ) {
+    setShown({ threadKey: routeThreadKey, projectId: serverThreadShell.projectId });
+  }
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
@@ -180,7 +192,17 @@ export function ThreadRouteView({
     unlistedThreadDetail.error,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
+  const { leaveRemovedThread } = useThreadActions();
+  const leaveMissingThread = useEffectEvent((threadRef: ScopedThreadRef) => {
+    if (shown === null || shown.threadKey !== routeThreadKey) {
+      void navigate({ to: "/", replace: true });
+      return;
+    }
+    const archived = unlistedThread?.archivedAt != null && unlistedThread.deletedAt === null;
+    void leaveRemovedThread(threadRef, shown.projectId, archived);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and leaves the route once a server thread is confirmed missing
   useEffect(() => {
     if (target.kind !== "server" || !bootstrapComplete) {
       return;
@@ -189,11 +211,9 @@ export function ThreadRouteView({
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
-      if (!background && !navigating) {
-        void navigate({ to: "/", replace: true });
-      }
+      if (!background && !navigating) leaveMissingThread(target.threadRef);
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [background, bootstrapComplete, navigating, renderState, target]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;

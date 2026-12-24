@@ -7757,6 +7757,8 @@
   "23b9335e655cc1be": "Avarkivera",
   "da15b6249d6f5e8c": ["Avarkivera ", ["title"]],
   "ac6cda4a07280973": "Det gick inte att avarkivera tråden",
+  "f73cbe6e97089f20": "Den här tråden har arkiverats.",
+  "4ed77e52e0fef492": "Den här tråden har tagits bort.",
   "d63271c7d563fbea": "Ta bort",
   "a71dbfe78544267d": ["Ta bort ", ["title"]],
   "e2bc2d1444889418": "Åtgärden för den arkiverade tråden misslyckades",
