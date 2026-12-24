@@ -217,13 +217,18 @@ export const make = Effect.gen(function* () {
     if (phase === "done") yield* scheduleRemoval(projectId);
   });
 
+  /**
+   * Removes a partial checkout only here, before the attempt settles: afterwards the folder can
+   * hold a repository the user put there. A server shutdown leaves the folder as it is.
+   */
   const cloneWatchingForStall = Effect.fn("ProjectCloneTracker.cloneWatchingForStall")(function* (
     projectId: ProjectId,
     tracked: TrackedClone,
   ) {
     const pulses = yield* Queue.sliding<void>(1);
+    let startedEmpty = false;
     yield* watchForStall(projectId, pulses).pipe(Effect.forkScoped);
-    return yield* repositories.cloneRepository(
+    const clone = repositories.cloneRepository(
       {
         remoteUrl: tracked.input.cloneUrl,
         destinationPath: tracked.input.destinationPath,
@@ -233,7 +238,13 @@ export const make = Effect.gen(function* () {
         onProgress: (update) =>
           Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
         timeoutMs: null,
+        onDestinationEmpty: Effect.sync(() => void (startedEmpty = true)),
       },
+    );
+    return yield* Effect.onExit(clone, (exit) =>
+      Exit.isFailure(exit) && startedEmpty && cloneScope.state._tag !== "Closed"
+        ? repositories.discardClone(tracked.input.destinationPath)
+        : Effect.void,
     );
   }, Effect.scoped);
 
@@ -396,9 +407,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* Fiber.interrupt(tracked.fiber!);
           const after = yield* get(projectId);
-          if (after?.phase === "done") return;
           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
         }),
       );
       return true;
@@ -415,7 +424,6 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* repositories.discardClone(tracked.input.destinationPath);
       const startedAt = yield* nowIso;
       yield* modify(projectId, (entry) => ({
         ...entry,
@@ -443,12 +451,6 @@ export const make = Effect.gen(function* () {
     const tracked = current.get(projectId);
     if (!tracked) return;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
-    // Git may have finished while the interrupt was landing; the project
-    // is going away either way, but a complete checkout is the user's.
-    const after = yield* get(projectId);
-    if (after?.phase !== "done") {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
-    }
     yield* clearRetention(projectId);
     yield* remove(projectId);
   });
@@ -531,7 +533,11 @@ function bootstrapProjectId(bootstrap: unknown): ProjectId | null {
 
 function describeCloneFailure(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
-  if (isSourceControlRepositoryError(error)) return error.detail;
+  if (isSourceControlRepositoryError(error)) {
+    return error.detail === SourceControlRepositoryService.DESTINATION_NOT_EMPTY
+      ? "The folder isn't empty. Empty it and retry, or remove this project and add the folder as a project."
+      : error.detail;
+  }
   return error instanceof Error && error.message.trim().length > 0
     ? error.message
     : "The repository could not be cloned.";

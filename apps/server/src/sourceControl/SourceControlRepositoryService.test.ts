@@ -516,6 +516,28 @@ it.effect("discards only a directory git wrote to", () =>
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("calls a clone destination its own only when the folder starts empty", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-owned-" });
+    yield* fs.makeDirectory(path.join(parent, "empty"));
+    yield* fs.makeDirectory(path.join(parent, "mine", ".git"), { recursive: true });
+    const owned: Array<string> = [];
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    const clone = (name: string) =>
+      service.cloneRepository(
+        { remoteUrl: CLONE_URLS.sshUrl, destinationPath: path.join(parent, name) },
+        { onDestinationEmpty: Effect.sync(() => void owned.push(name)) },
+      );
+    yield* clone("empty");
+    yield* clone("missing");
+    const error = yield* Effect.flip(clone("mine"));
+    assert.include(error.detail, "not empty");
+    assert.deepStrictEqual(owned, ["empty", "missing"]);
+  }).pipe(Effect.provide(Layer.mergeAll(layer({}), NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("redacts query tokens and userinfo containing '@' from reported URLs", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -55,13 +55,24 @@ function makeRepositoryService(
   );
 }
 
+const cloneFailure = (detail: string) =>
+  Effect.fail(
+    new SourceControlRepositoryError({
+      operation: "cloneRepository",
+      provider: SourceControlProviderKind.make("unknown"),
+      detail,
+    }),
+  );
+
 function makeHarness(options?: {
   readonly prepare?: SourceControlRepositoryService.SourceControlRepositoryService["Service"]["prepareClone"];
   readonly clone?: SourceControlRepositoryService.SourceControlRepositoryService["Service"]["cloneRepository"];
+  readonly discard?: Effect.Effect<void, SourceControlRepositoryError>;
 }) {
   const created: Array<{ projectId: ProjectId; workspaceRoot: string }> = [];
   const cloned: Array<ProjectId> = [];
   const discarded: Array<string> = [];
+  const folder = { occupied: false };
   const hooks: ProjectCloneTracker.ProjectCloneHooks = {
     createProject: (input) =>
       Effect.sync(() => {
@@ -73,12 +84,26 @@ function makeHarness(options?: {
     Layer.provide(
       makeRepositoryService({
         ...(options?.prepare === undefined ? {} : { prepareClone: options.prepare }),
-        ...(options?.clone === undefined ? {} : { cloneRepository: options.clone }),
-        discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
+        ...(options?.clone === undefined
+          ? {}
+          : {
+              cloneRepository: (input, cloneOptions) =>
+                Effect.suspend(() =>
+                  folder.occupied
+                    ? cloneFailure(SourceControlRepositoryService.DESTINATION_NOT_EMPTY)
+                    : (cloneOptions?.onDestinationEmpty ?? Effect.void).pipe(
+                        Effect.andThen(options.clone!(input, cloneOptions)),
+                      ),
+                ),
+            }),
+        discardClone: (destination) =>
+          Effect.sync(() => void discarded.push(destination)).pipe(
+            Effect.andThen(options?.discard ?? Effect.void),
+          ),
       }),
     ),
   );
-  return { layer, hooks, created, cloned, discarded };
+  return { layer, hooks, created, cloned, discarded, folder };
 }
 
 const awaitPhase = (
@@ -170,11 +195,53 @@ describe("ProjectCloneTracker", () => {
       yield* tracker.start({ ...startInput, protocol: "ssh" }, harness.hooks);
       const failed = yield* awaitPhase(tracker, projectId, "failed");
       expect(failed).toMatchObject({ phase: "failed", error: "fatal: repository not found" });
+      expect(harness.discarded).toEqual(["/workspace/t3code"]);
 
       expect(yield* tracker.retry(projectId)).toBe(true);
       expect(harness.discarded).toEqual(["/workspace/t3code"]);
       expect((yield* awaitPhase(tracker, projectId, "done")).phase).toBe("done");
       expect(protocols).toEqual(["ssh", "ssh"]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
+    "Retry, Cancel and Remove keep a repository the user put in a failed clone's folder",
+    () => {
+      const harness = makeHarness({ clone: () => cloneFailure("fatal: repository not found") });
+      return Effect.gen(function* () {
+        const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+        yield* tracker.start(startInput, harness.hooks);
+        yield* awaitPhase(tracker, projectId, "failed");
+        harness.discarded.length = 0;
+        harness.folder.occupied = true;
+
+        yield* tracker.retry(projectId);
+        const refused = yield* awaitPhase(tracker, projectId, "failed");
+        yield* tracker.cancel(projectId);
+        yield* tracker.discard(projectId);
+        expect(harness.discarded).toEqual([]);
+        expect(refused.error).toContain("remove this project and add the folder as a project");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("a cancelled clone whose clean-up fails says so and is not deleted again", () => {
+    const hanging = hangingClone();
+    const harness = makeHarness({
+      clone: hanging.clone,
+      discard: cloneFailure("The partial clone could not be removed."),
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, harness.hooks);
+      yield* Deferred.await(hanging.started);
+      yield* tracker.cancel(projectId);
+      expect(yield* tracker.get(projectId)).toMatchObject({
+        phase: "failed",
+        error: "The partial clone could not be removed.",
+      });
+      yield* tracker.discard(projectId);
+      expect(harness.discarded).toEqual(["/workspace/t3code"]);
     }).pipe(Effect.provide(harness.layer));
   });
 
