@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { classifyGitFailure, gitFailureDetail } from "../vcs/GitVcsDriverCore.ts";
 import * as ProjectService from "./ProjectService.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
@@ -207,9 +208,8 @@ function namedProjectReadme(name: string): string {
 }
 
 function describeCommitFailure(stderr: string): string {
-  if (/identity unknown|tell me who you are|no (name|email) was given/i.test(stderr)) {
-    return "Git has no name or email on this machine. Set user.name and user.email, then commit.";
-  }
+  const reason = classifyGitFailure(stderr);
+  if (reason === "identity_unknown") return gitFailureDetail(reason);
   const lines = stderr
     .split("\n")
     .map((line) => line.trim())
@@ -484,6 +484,7 @@ const make = Effect.gen(function* () {
         operation: "ManagedProjectFolders.commit",
         cwd,
         args: ["commit", "--message", "Initial commit"],
+        env: { LANGUAGE: "C" },
         allowNonZeroExit: true,
         timeoutMs: 30_000,
       })
