@@ -197,7 +197,7 @@ const DiffFileCollapseToggle = memo(function DiffFileCollapseToggle({
               (entry) => {
                 if (entry.isIntersecting) onLoadFile(filePath);
               },
-              { rootMargin: "600px" },
+              { root: node.closest(".diff-render-surface"), rootMargin: "600px" },
             );
           }}
           data-diff-file-key={fileKey}

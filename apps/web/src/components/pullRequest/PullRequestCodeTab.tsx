@@ -1127,7 +1127,7 @@ function PullRequestCodeTab({
       (entry) => {
         if (entry.isIntersecting) loadNextSlice();
       },
-      { rootMargin: "240px" },
+      { root: node.closest(".diff-render-surface"), rootMargin: "240px" },
     );
   };
 

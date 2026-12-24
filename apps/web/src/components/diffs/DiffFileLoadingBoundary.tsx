@@ -14,6 +14,7 @@ export function DiffFileLoadingBoundary({ load, count }: { load: () => void; cou
   const observe = (node: HTMLDivElement | null) => {
     if (!node) return;
     return observeIntersection(node, (entry) => setIsNear(entry.isIntersecting), {
+      root: node.closest(".diff-render-surface"),
       rootMargin: "600px",
     });
   };
