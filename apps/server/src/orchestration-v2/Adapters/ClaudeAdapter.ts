@@ -9155,6 +9155,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...commandDescription(nativeToolInput),
                   ...claudeSavedOutput(input.output),
                   ...(outputText.length === 0 ? {} : { output: outputText }),
+                  ...(input.status === "completed" && exitCode === undefined
+                    ? { outputIndicatesFailure: false }
+                    : {}),
                   ...(exitCode === undefined ? {} : { exitCode }),
                 }
               : itemType === "file_change"
