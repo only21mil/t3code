@@ -28,7 +28,7 @@ import {
   mergeAttributes,
 } from "@tiptap/core";
 import { isHistoryTransaction } from "@tiptap/pm/history";
-import { canJoin, findWrapping } from "@tiptap/pm/transform";
+import { canJoin, canSplit, findWrapping } from "@tiptap/pm/transform";
 import { BulletList, ListItem, OrderedList } from "@tiptap/extension-list";
 import { Strike, inputRegex as strikeInputRegex } from "@tiptap/extension-strike";
 import { TaskItem } from "@tiptap/extension-task-item";
@@ -1649,29 +1649,58 @@ export function splitOrLiftListItem(editor: Editor, prepare: Command): boolean {
   const itemType = listItemTypeAt($from);
   if (!itemType) return false;
   const emptyItem = $from.parent.content.size === 0;
+  const initialFromItem = listItemTypeAt(editor.state.selection.$from);
+  const initialToItem = listItemTypeAt(editor.state.selection.$to);
+  const initialCrossesItem =
+    !editor.state.selection.empty &&
+    initialFromItem !== null &&
+    editor.state.selection.$from.parent.content.size > 0 &&
+    (initialToItem === null ||
+      editor.state.selection.$from.node(-1) !== editor.state.selection.$to.node(-1));
   const move: Command = ({ commands, tr }) => {
+    const selection = tr.selection;
+    const fromItem = listItemTypeAt(selection.$from);
+    const toItem = listItemTypeAt(selection.$to);
+    const targetChecked =
+      toItem === "taskItem" ? selection.$to.node(-1).attrs.checked === true : undefined;
+    const crossesItem =
+      !selection.empty &&
+      fromItem !== null &&
+      selection.$from.parent.content.size > 0 &&
+      (toItem === null || selection.$from.node(-1) !== selection.$to.node(-1));
+    if (crossesItem) tr.deleteSelection();
     const $pos = tr.selection.$from;
     const checkbox = itemType === "listItem" ? leadingCheckboxLength($pos.parent) : 0;
     const task = checkbox > 0 && $pos.parentOffset >= checkbox;
     const emptyTask = task && checkbox === $pos.parent.content.size;
-    const empty = emptyItem || emptyTask;
+    const empty = (crossesItem ? $pos.parent.content.size === 0 : emptyItem) || emptyTask;
     // Lift before clearing the checkbox: liftListItem reads positions through tr.mapping.
     const before = empty && $pos.sameParent(tr.selection.$to) ? $pos : null;
     const moved =
       (!emptyTask &&
-        commands.splitListItem(
-          itemType,
-          itemType === "taskItem" ? { checked: false } : { space: " " },
-        )) ||
+        (crossesItem
+          ? canSplit(tr.doc, $pos.pos, 2) && (tr.split($pos.pos, 2), true)
+          : commands.splitListItem(
+              itemType,
+              itemType === "taskItem" ? { checked: false } : { space: " " },
+            ))) ||
       (empty && commands.liftListItem(itemType));
     if (!moved) return false;
+    if (crossesItem && targetChecked !== undefined && itemType === "taskItem") {
+      const secondPos = tr.selection.$from.before(-1);
+      const second = tr.selection.$from.node(-1);
+      tr.setNodeMarkup(secondPos, undefined, { ...second.attrs, checked: targetChecked });
+    }
     if (emptyTask) tr.delete(tr.selection.$from.start(), tr.selection.$from.end());
     alignListItemWithSiblings(tr, itemType);
     if (before && before.depth > tr.selection.$from.depth) renumberAdoptedOrderedList(tr, before);
     if (task && !empty) tr.insertText("[ ] ", tr.selection.from);
     return true;
   };
-  return editor.can().command(move) && editor.chain().command(prepare).command(move).run();
+  return (
+    (initialCrossesItem || editor.can().command(move)) &&
+    editor.chain().command(prepare).command(move).run()
+  );
 }
 
 export function convertBulletItemToTask(

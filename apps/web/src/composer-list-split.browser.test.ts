@@ -96,6 +96,55 @@ describe("blocks that a list item or quote cannot hold", () => {
 });
 
 describe("Enter in a list item", () => {
+  it("deletes a selection across bullet items before splitting", () => {
+    using editor = makeEditor("- one\n- two\n- three");
+    let from = -1;
+    let to = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isText || node.text === undefined) return;
+      if (from < 0 && node.text.includes("ne")) from = pos + node.text.indexOf("ne");
+      if (to < 0 && node.text.includes("tw")) to = pos + node.text.indexOf("tw") + 2;
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)),
+    );
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    editor.commands.insertContent("z");
+    expect(storedDraft(editor)).toBe("- o\n- zo\n- three");
+  });
+
+  it("deletes through the paragraph below before splitting", () => {
+    using editor = makeEditor("- one\n- two\nbelow");
+    let from = -1;
+    let to = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isText || node.text === undefined) return;
+      if (from < 0 && node.text.includes("ne")) from = pos + node.text.indexOf("ne");
+      if (to < 0 && node.text === "below") to = pos + node.nodeSize;
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)),
+    );
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("- o\n- ");
+  });
+
+  it("keeps the destination task checkbox when a selection crosses tasks", () => {
+    using editor = makeEditor("- [x] aa\n- [ ] bb\n- [ ] cc");
+    let from = -1;
+    let to = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isText || node.text === undefined) return;
+      if (from < 0 && node.text.includes("aa")) from = pos + 1;
+      if (to < 0 && node.text.includes("bb")) to = pos + 1;
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)),
+    );
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toContain("- [ ] b");
+  });
+
   it.each([
     [
       "8. Plan\n9. Build\n   - Test\n     - Deep",
