@@ -1,4 +1,5 @@
 import {
+  attachmentProblemsText,
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
@@ -430,7 +431,7 @@ export async function pickComposerFiles(input: {
       input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
     );
     const attachments: DraftComposerAttachment[] = [];
-    let error: string | null = null;
+    const problems: string[] = [];
     let exceededAttachmentLimit = false;
     for (const file of result.assets) {
       if (attachments.length >= remainingSlots) {
@@ -480,15 +481,17 @@ export async function pickComposerFiles(input: {
         }
         attachments.push(await ownedComposerImageAttachment({ fileUri, name, mimeType }));
       } catch (cause) {
-        error = errorDisplayMessage(cause, m) ?? m(msg`Could not read '${{ name }}'.`);
+        problems.push(errorDisplayMessage(cause, m) ?? m(msg`Could not read '${{ name }}'.`));
       }
     }
     if (exceededAttachmentLimit) {
-      error = m(
-        msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
+      problems.push(
+        m(
+          msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
+        ),
       );
     }
-    return { files: attachments, error };
+    return { files: attachments, error: attachmentProblemsText(problems, m) };
   } finally {
     await removeDocumentPickerCacheFiles(stagedUris);
   }
@@ -609,19 +612,21 @@ async function prepareComposerMedia(
 ) {
   const m = await getMessages();
   const attachments: DraftComposerAttachment[] = [];
-  let error: string | null = null;
+  const problems: string[] = [];
 
   for (const asset of assets) {
     if (attachments.length >= remainingSlots) {
-      error = m(
-        msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments per message.`,
+      problems.push(
+        m(
+          msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments per message.`,
+        ),
       );
       break;
     }
     const mimeType = asset.mimeType?.toLowerCase();
     if (asset.type === "video" || mimeType?.startsWith("video/")) {
       if (maxVideoBytes === undefined) {
-        error = m(msg("Video attachments are unavailable here."));
+        problems.push(m(msg("Video attachments are unavailable here.")));
         continue;
       }
       try {
@@ -637,14 +642,15 @@ async function prepareComposerMedia(
           }),
         );
       } catch (cause) {
-        error =
+        problems.push(
           errorDisplayMessage(cause, m) ??
-          m(msg`Could not read '${{ name: asset.fileName ?? "video" }}'.`);
+            m(msg`Could not read '${{ name: asset.fileName ?? "video" }}'.`),
+        );
       }
       continue;
     }
     if (asset.type !== "image" && !mimeType?.startsWith("image/")) {
-      error = m(msg`Unsupported file type for '${{ name: asset.fileName ?? "image" }}'.`);
+      problems.push(m(msg`Unsupported file type for '${{ name: asset.fileName ?? "image" }}'.`));
       continue;
     }
 
@@ -693,13 +699,13 @@ async function prepareComposerMedia(
         };
       }
     } catch {
-      error = m(msg`Failed to read '${{ name }}'.`);
+      problems.push(m(msg`Failed to read '${{ name }}'.`));
       continue;
     }
 
     try {
       if (image.sizeBytes <= 0 || image.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-        error = m(msg`'${{ name }}' exceeds the 10 MB attachment limit.`);
+        problems.push(m(msg`'${{ name }}' exceeds the 10 MB attachment limit.`));
         continue;
       }
       const fileUri = await persistComposerAttachmentFile(
@@ -711,16 +717,13 @@ async function prepareComposerMedia(
         await ownedComposerImageAttachment({ fileUri, name: image.name, mimeType: image.mimeType }),
       );
     } catch (cause) {
-      error = errorDisplayMessage(cause, m) ?? m(msg`Failed to read '${{ name }}'.`);
+      problems.push(errorDisplayMessage(cause, m) ?? m(msg`Failed to read '${{ name }}'.`));
     } finally {
       if (image.uri !== asset.uri) await removeTemporaryCapture(image.uri);
     }
   }
 
-  return {
-    attachments,
-    error,
-  };
+  return { attachments, error: attachmentProblemsText(problems, m) };
 }
 
 function mimeTypeFromUri(uri: string): string {
@@ -779,7 +782,7 @@ export async function convertPastedFilesToAttachments(input: {
   const m = await getMessages();
   const { File } = await import("expo-file-system");
   const attachments: DraftComposerFileAttachment[] = [];
-  let error: string | null = null;
+  const problems: string[] = [];
   for (const uri of input.uris) {
     const file = new File(uri);
     const name = pastedFileName(uri) ?? file.name;
@@ -797,7 +800,7 @@ export async function convertPastedFilesToAttachments(input: {
         }),
       );
     } catch (cause) {
-      error = errorDisplayMessage(cause, m) ?? m(msg`Could not read '${{ name }}'.`);
+      problems.push(errorDisplayMessage(cause, m) ?? m(msg`Could not read '${{ name }}'.`));
     } finally {
       try {
         if (file.exists) file.delete();
@@ -806,7 +809,7 @@ export async function convertPastedFilesToAttachments(input: {
       }
     }
   }
-  return { attachments, error };
+  return { attachments, error: attachmentProblemsText(problems, m) };
 }
 
 /** Leave out existingCount when the draft store caps after its duplicate check. */
@@ -826,7 +829,7 @@ export async function convertPastedImagesToAttachments(input: {
       ? Number.POSITIVE_INFINITY
       : PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount;
   const attachments: DraftComposerImageAttachment[] = [];
-  let error: string | null = null;
+  const problems: string[] = [];
 
   for (const [index, uri] of input.uris.entries()) {
     const temporaryUris = isOwnedPastedImageUri(uri) ? [uri] : [];
@@ -879,10 +882,11 @@ export async function convertPastedImagesToAttachments(input: {
       }
       const sizeBytes = estimateBase64ByteSize(base64);
       if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-        error =
+        problems.push(
           sizeBytes > 0
             ? m(msg("A pasted image exceeds the 10 MB attachment limit."))
-            : m(msg("Could not read a pasted image."));
+            : m(msg("Could not read a pasted image.")),
+        );
         continue;
       }
       const extension = mimeType.split("/")[1] ?? "png";
@@ -903,7 +907,7 @@ export async function convertPastedImagesToAttachments(input: {
       );
     } catch (cause) {
       console.warn("Failed to read pasted image", uri, cause);
-      error = m(msg("Could not read a pasted image."));
+      problems.push(m(msg("Could not read a pasted image.")));
     } finally {
       for (const temporaryUri of temporaryUris) {
         try {
@@ -918,5 +922,5 @@ export async function convertPastedImagesToAttachments(input: {
     }
   }
 
-  return { attachments, error };
+  return { attachments, error: attachmentProblemsText(problems, m) };
 }

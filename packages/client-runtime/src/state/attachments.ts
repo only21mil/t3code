@@ -319,6 +319,26 @@ export function uploadTooLargeMessage(
       );
 }
 
+const MAX_ATTACHMENT_PROBLEMS_SHOWN = 5;
+
+/** What could not be attached, each reason once: the first few, then how many more files. */
+export function attachmentProblemsText(
+  problems: ReadonlyArray<string>,
+  resolve: M,
+  separator = "\n\n",
+): string | null {
+  const shown = [...new Set(problems)].slice(0, MAX_ATTACHMENT_PROBLEMS_SHOWN);
+  const count = problems.filter((problem) => !shown.includes(problem)).length;
+  if (count > 0) {
+    shown.push(
+      resolve(
+        msg`${plural({ count }, { one: part`${{ count }} more file could not be attached.`, other: part`${{ count }} more files could not be attached.` })}`,
+      ),
+    );
+  }
+  return shown.join(separator) || null;
+}
+
 /**
  * The type a previewed file is added to a draft with: what its source reported, except that an
  * image reported as nothing or as a generic type takes the type its first bytes show.

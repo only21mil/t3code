@@ -5,12 +5,17 @@ import type {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { mSource } from "gt-i18n";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { AtomCommand } from "./runtime.ts";
-import { previewFileMimeType, runAttachmentUploadCycle } from "./attachments.ts";
+import {
+  attachmentProblemsText,
+  previewFileMimeType,
+  runAttachmentUploadCycle,
+} from "./attachments.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;
@@ -124,4 +129,15 @@ describe("previewFileMimeType", () => {
       previewFileMimeType({ kind: "video", reportedType: "application/octet-stream", head: png }),
     ).toBe("application/octet-stream");
   });
+});
+
+it("names the first few files that could not be attached and counts the rest", () => {
+  const problems = Array.from({ length: 30 }, (_, index) => `'${index + 1}.zip' is too large.`);
+  const text = (count: number) => attachmentProblemsText(problems.slice(0, count), mSource, "\n");
+  expect(text(0)).toBeNull();
+  expect(text(5)).toBe(problems.slice(0, 5).join("\n"));
+  expect(text(6)).toBe([...problems.slice(0, 5), "1 more file could not be attached."].join("\n"));
+  expect(text(30)).toBe(
+    [...problems.slice(0, 5), "25 more files could not be attached."].join("\n"),
+  );
 });
