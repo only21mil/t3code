@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 
 import { act, render, stubGlobal, type Screen } from "../../../test/render";
@@ -82,5 +82,29 @@ describe("MediaVideoPlayer", () => {
       <MediaVideoPlayer src="/asset/changed-renewed/clip.mp4" label="clip" revision="file-2" />,
     );
     await expectVideoSrc(screen, "/asset/changed/clip.mp4");
+  });
+
+  it("does not pause picture-in-picture when the tab is hidden", async () => {
+    await using screen = await render(<MediaVideoPlayer src="/clip.mp4" label="clip" />);
+    const video = screen.getByLabelText("clip").element() as HTMLVideoElement;
+    const pause = vi.spyOn(video, "pause");
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "pictureInPictureElement", {
+      configurable: true,
+      get: () => video,
+    });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(pause).not.toHaveBeenCalled();
+      Object.defineProperty(document, "pictureInPictureElement", {
+        configurable: true,
+        value: null,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(pause).toHaveBeenCalledOnce();
+    } finally {
+      delete (document as unknown as Record<string, unknown>).hidden;
+      delete (document as unknown as Record<string, unknown>).pictureInPictureElement;
+    }
   });
 });

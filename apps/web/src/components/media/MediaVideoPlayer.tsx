@@ -82,7 +82,8 @@ export function MediaVideoPlayer({
       const fullscreen =
         document.fullscreenElement?.contains(video) ||
         ("webkitDisplayingFullscreen" in video && video.webkitDisplayingFullscreen === true);
-      if (document.hidden && !fullscreen) video.pause();
+      if (document.hidden && !fullscreen && document.pictureInPictureElement !== video)
+        video.pause();
     };
     document.addEventListener("visibilitychange", pauseWhenHidden);
     document.addEventListener("fullscreenchange", pauseWhenHidden);
