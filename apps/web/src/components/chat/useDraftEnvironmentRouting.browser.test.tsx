@@ -375,6 +375,32 @@ it.each([
   },
 );
 
+it("keeps the selected base when the destination has no readable branches", async () => {
+  const { a, b, draftId, input, store } = fanoutSetup();
+  resources.refs = [];
+  store.setDraftThreadContext(draftId, {
+    branch: "main",
+    envMode: "worktree",
+    workspaceExplicit: true,
+    environmentSelection: "auto",
+    loadBalancedEnvironmentId: a,
+  });
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{ ...input, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(true));
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentId: b,
+    envMode: "worktree",
+    branch: "main",
+  });
+});
+
 it("sends a fresh draft when the picker fills its base during the wait", async () => {
   const { a, draftId, input, store } = fanoutSetup();
   store.clearDraftThread(draftId);
