@@ -379,8 +379,8 @@ export function useComposerAttachmentIntake(input: {
           toKindScopedComposerContextId("image", id),
         ]),
       );
-      const chip = collectComposerContextReferences(promptRef.current).find(({ contextId }) =>
-        contextIds.has(contextId),
+      const chip = collectComposerContextReferences(promptRef.current, contextIds).find(
+        ({ contextId }) => contextIds.has(contextId),
       );
       return chip && { start: chip.start, end: chip.start, keepsCaret: true };
     };
