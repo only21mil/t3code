@@ -2984,6 +2984,47 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
       // Folders with checkpoints of their own are another restore's to change.
       const scope = [".", ...excludedPathspecs(input.excludePaths)];
+      // Untracked paths a capture leaves out because Git cannot read them, from the repository's
+      // top. Only its warnings name the folders; a link is read itself, not what it points to.
+      const unreadable = Effect.gen(function* () {
+        const untracked = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scope],
+          env: { LC_ALL: "C" },
+          maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+        });
+        const files = yield* Effect.filter(
+          splitNullSeparatedGitStdoutPaths(untracked),
+          (file) =>
+            fileSystem.access(path.join(input.cwd, file), { readable: true }).pipe(
+              Effect.catch(() => fileSystem.readLink(path.join(input.cwd, file))),
+              Effect.isFailure,
+            ),
+          { concurrency: 16 },
+        );
+        const folders = untracked.stderr.matchAll(/^warning: could not open directory '(.+)': /gm);
+        const entries = Array.from(folders, (match) => match[1]!);
+        if (files.length === 0) return entries;
+        const showPrefix = { operation, cwd: input.cwd, args: ["rev-parse", "--show-prefix"] };
+        const prefix = (yield* execute(showPrefix)).stdout.replace(/\n$/, "");
+        return [...entries, ...files.map((file) => prefix + file)];
+      });
+      const locked = (yield* unreadable).filter((entry) => entry.endsWith("/"));
+      if (locked.length > 0) {
+        const lsTree = ["ls-tree", "--full-tree", "--name-only", "-z", commitOid, "--", ...locked];
+        const held = yield* execute({ operation, cwd: input.cwd, args: lsTree });
+        const [first] = splitNullSeparatedGitStdoutPaths(held);
+        if (first !== undefined) {
+          return yield* new VcsProcessExitError({
+            operation,
+            command: "git restore",
+            cwd: input.cwd,
+            exitCode: 0,
+            detail: `Cannot open '${path.dirname(first)}', which has files to restore.`,
+          });
+        }
+      }
 
       const tracked = yield* execute({
         operation,
@@ -3139,14 +3180,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
       }
-      const clean = execute({
-        operation,
-        cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", "--", ...scope],
-        env: { LC_ALL: "C" },
-        allowNonZeroExit: true,
-        onSpawn,
-      });
+      // Unlike a pathspec, an ignore pattern also keeps what is deep inside an untracked folder.
+      const keepUnreadable = Effect.map(unreadable, (entries) =>
+        entries.flatMap((entry) => ["-e", `/${entry.replace(/[\\*?[\] ]/g, "\\$&")}`]),
+      );
+      const clean = Effect.flatMap(keepUnreadable, (keep) =>
+        execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, "clean", "-fd", ...keep, "--", ...scope],
+          env: { LC_ALL: "C" },
+          allowNonZeroExit: true,
+          onSpawn,
+        }),
+      );
       let cleaned = yield* clean;
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
@@ -3162,7 +3209,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", "--", ...scope],
+          args: [...longPaths, "clean", "-dn", ...(yield* keepUnreadable), "--", ...scope],
           env: { LC_ALL: "C" },
         });
         if (/^Would remove /m.test(remaining.stdout)) {

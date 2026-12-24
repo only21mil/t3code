@@ -1977,6 +1977,85 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+// Root can read everything.
+it.effect.skipIf(process.getuid?.() === 0)(
+  "restores beside untracked paths Git cannot read, at any depth",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      for (const subfolder of ["", "packages/app"]) {
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-rewind-locked-" });
+        const cwd = path.join(root, subfolder);
+        const { checkpointRef } = yield* makeCheckpointFixture(driver, root);
+        const at = (name: string) => path.join(cwd, name);
+        const write = Effect.fn(function* (name: string, contents = "data\n") {
+          yield* fileSystem.makeDirectory(path.dirname(at(name)), { recursive: true });
+          yield* fileSystem.writeFileString(at(name), contents);
+        });
+        const lock = (name: string) =>
+          Effect.acquireRelease(fileSystem.chmod(at(name), 0), () =>
+            fileSystem.chmod(at(name), 0o755).pipe(Effect.ignore),
+          );
+        const restore = driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef });
+
+        yield* write("work.txt", "before\n");
+        yield* write("later/data", "before\n");
+        yield* write("pgdata/data");
+        yield* write("secret.txt");
+        yield* lock("pgdata");
+        yield* lock("secret.txt");
+        yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+        yield* write("work.txt", "after\n");
+        yield* write("later/data", "after\n");
+        yield* write("agent/made.txt");
+        yield* write("agent/näme [1] x/data");
+        yield* write("agent/näme 1 x/data");
+        yield* write("agent/secret*.txt");
+        yield* write("agent/secret1.txt");
+        yield* write(".gitignore", "hidden\n");
+        yield* write("hidden/data");
+        yield* fileSystem.makeDirectory(at("empty"));
+        yield* fileSystem.symlink(at("secret.txt"), at("agent/link"));
+        const unreadable = ["agent/näme [1] x", "agent/secret*.txt", "hidden", "empty"];
+        yield* Effect.forEach(unreadable, lock);
+
+        // The checkpoint has files in this one, so leaving it alone would not be a rewind.
+        yield* lock("later");
+        const refused = yield* restore.pipe(Effect.flip);
+        assert.include(refused.message, "later");
+        assert.strictEqual(yield* fileSystem.readFileString(at("work.txt")), "after\n");
+        assert.isTrue(yield* fileSystem.exists(at("agent/made.txt")));
+        yield* fileSystem.chmod(at("later"), 0o755);
+
+        assert.isTrue(yield* restore);
+        assert.strictEqual(yield* fileSystem.readFileString(at("work.txt")), "before\n");
+        assert.sameMembers(
+          (yield* fileSystem.readDirectory(cwd)).filter(
+            (name) => ![".git", "file.txt"].includes(name),
+          ),
+          ["work.txt", "later", "pgdata", "secret.txt", "agent", "hidden", "empty"],
+        );
+        // What the agent made and can be read is gone, right beside what cannot.
+        assert.sameMembers(yield* fileSystem.readDirectory(at("agent")), [
+          "näme [1] x",
+          "secret*.txt",
+        ]);
+        assert.strictEqual(yield* fileSystem.readFileString(at("later/data")), "before\n");
+
+        // A readable folder that cannot be emptied is still an error.
+        yield* write("stuck/data");
+        yield* Effect.acquireRelease(fileSystem.chmod(at("stuck"), 0o555), () =>
+          fileSystem.chmod(at("stuck"), 0o755).pipe(Effect.ignore),
+        );
+        const failed = yield* restore.pipe(Effect.flip);
+        assert.include(failed.message, "stuck");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("a timed-out first checkpoint prepares blobs without publishing a stale snapshot", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
