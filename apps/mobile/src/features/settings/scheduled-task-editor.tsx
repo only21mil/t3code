@@ -108,6 +108,7 @@ export function useScheduledTaskEditor() {
   const readEditor = () => readScheduledTaskEditor(voiceOwnerKey, defaultEditor);
   return {
     editor,
+    initial,
     voiceOwnerKey,
     readEditor,
     setEditor,

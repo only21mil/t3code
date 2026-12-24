@@ -112,6 +112,7 @@ import {
 import {
   discardScheduledTaskEditor,
   markScheduledTaskEditorSaved,
+  rebaseScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
 import {
   formatNextScheduledTaskRun,
@@ -701,11 +702,16 @@ function TaskForm({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
-  const { readEditor } = useScheduledTaskEditor();
+  const { initial, readEditor } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
+  const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft atom takes the task's live updates
+  useEffect(() => {
+    if (liveTask && liveTask !== draft.task) rebaseScheduledTaskEditor(environmentId, liveTask);
+  }, [environmentId, liveTask, draft.task]);
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = useProjects()
     .filter(
@@ -786,9 +792,8 @@ function TaskForm({
       automaticBaseRefLoading
     )
       return;
-    const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
     const sendWebhookSettings = cannotInheritWebhookSettings(
-      draft.task?.schedule.type,
+      draft.task === null ? undefined : initial?.draft.schedule.mode,
       liveTask?.schedule.type,
     );
     // Preserve signatures edited on other clients by sending the task's current value.
@@ -860,7 +865,10 @@ function TaskForm({
       schedule,
       enabled: draft.enabled,
       threadId: draft.threadId,
-      ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
+      // A thread bound elsewhere during the edit is not the user's to drop.
+      ...(draft.threadId === null && draft.task && initial?.draft.threadId != null
+        ? { unbindThread: true }
+        : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       ...(draft.sendMode === (draft.task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy:

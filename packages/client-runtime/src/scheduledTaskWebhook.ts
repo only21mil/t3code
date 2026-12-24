@@ -183,7 +183,7 @@ export function webhookFilterDraftsChanged(
  * included.
  */
 export function cannotInheritWebhookSettings(
-  openedType: ScheduledTaskSchedule["type"] | undefined,
+  openedType: ScheduledTaskSchedule["type"] | "fixed" | undefined,
   liveType: ScheduledTaskSchedule["type"] | undefined,
 ): boolean {
   return liveType !== undefined && !(openedType === "webhook" && liveType === "webhook");

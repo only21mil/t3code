@@ -23,6 +23,11 @@ import {
   type WebhookDedupeDraft,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import {
+  rebaseDraft,
+  WEBHOOK_DRAFT_GROUPS,
+  type LinkedDraftFields,
+} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { weekdayShortLabel as sharedWeekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -131,8 +136,6 @@ export interface DraftState extends WebhookDedupeDraft {
   readonly weekdays: ReadonlySet<number>;
   readonly projectId: string;
   readonly threadId: string;
-  /** The thread the form opened with, so a save can tell a cleared destination from an unbound one. */
-  readonly savedThreadId: string;
   readonly threadMode: ScheduledTaskThreadMode;
   readonly sendMode: ScheduledTaskSendMode;
   readonly workspaceMode: WorkspaceMode;
@@ -342,7 +345,6 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     weekdays,
     projectId: task.projectId,
     threadId: task.threadId ?? "",
-    savedThreadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
     sendMode: task.sendMode,
     ...workspaceDraft(task.workspaceStrategy),
@@ -367,6 +369,38 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     filters,
     savedFilters: filters,
   };
+}
+
+const LINKED_DRAFT_FIELDS: ReadonlyArray<LinkedDraftFields<DraftState>> = [
+  {
+    by: "projectId",
+    groups: [
+      ["projectId", "threadId", "threadMode"],
+      ["workspaceMode", "baseRef", "startFromOrigin", "existingWorktreePath"],
+    ],
+  },
+  {
+    by: "scheduleMode",
+    groups: [
+      ["scheduleMode"],
+      ["timeOfDay", "weekdays"],
+      ["runAt", "savedRunAt"],
+      ["intervalMinutes"],
+      [
+        "signatureEnabled",
+        "signatureHeader",
+        "signatureEncoding",
+        "signaturePrefix",
+        "signatureSecret",
+      ],
+      ...WEBHOOK_DRAFT_GROUPS,
+    ],
+  },
+];
+
+/** Takes a live update of the task being edited: what the user changed stays, the rest follows. */
+export function rebaseTaskDraft(base: DraftState, draft: DraftState, task: ScheduledTask) {
+  return rebaseDraft(LINKED_DRAFT_FIELDS, base, draft, taskToDraft(task));
 }
 
 /** Leaves the thread but keeps the mode. Matches MCP: new threads stay out of the shared checkout. */

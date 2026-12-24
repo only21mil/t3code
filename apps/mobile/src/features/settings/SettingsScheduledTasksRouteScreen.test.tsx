@@ -244,6 +244,19 @@ describe("scheduled task batched edits", () => {
       }),
     });
   });
+  it("keeps what another device saved in fields not edited here", async () => {
+    mocks.tasks = mocks.tasks.map((task) => ({ ...task, enabled: false, prompt: "New prompt" }));
+    act(() => button("Interval").click());
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        enabled: false,
+        prompt: "New prompt",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+      }),
+    });
+  });
   it("keeps a fixed time on a DST spring-forward day in the phone's zone", () => {
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!editor) throw new Error("Missing editor");

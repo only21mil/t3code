@@ -16,6 +16,7 @@ import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope"
 import {
   changeDraftProject,
   matchesScheduledTaskScope,
+  rebaseTaskDraft,
   scheduleFromDraft,
   taskToDraft,
 } from "./scheduledTasksSettings.logic";
@@ -121,6 +122,31 @@ const legacyTask: ScheduledTask = {
 };
 
 describe("fixed-time scheduled tasks", () => {
+  it("keeps a pause, prompt and days saved elsewhere, and a time edited here with its days", () => {
+    const daily: ScheduledTask = {
+      ...legacyTask,
+      schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
+    };
+    const live: ScheduledTask = {
+      ...daily,
+      enabled: false,
+      prompt: "Saved on the phone",
+      schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [0, 6] },
+    };
+    const opened = taskToDraft(daily);
+    const renamed = rebaseTaskDraft(opened, { ...opened, title: "Renamed" }, live).draft;
+    expect(renamed).toMatchObject({
+      title: "Renamed",
+      prompt: "Saved on the phone",
+      enabled: false,
+    });
+    expect(scheduleFromDraft(renamed)).toEqual(live.schedule);
+
+    const retimed = rebaseTaskDraft(opened, { ...opened, timeOfDay: "10:00" }, live).draft;
+    expect(retimed.enabled).toBe(false);
+    expect(scheduleFromDraft(retimed)).toEqual({ ...daily.schedule, timeOfDay: "10:00" });
+  });
+
   it("restores the saved thread and checkout when the project changes back", () => {
     const task: ScheduledTask = {
       ...legacyTask,
