@@ -9,6 +9,7 @@ import {
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
 import {
+  attachmentProblemsText,
   clampFileAttachmentUploadBytes,
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
@@ -755,7 +756,7 @@ async function importPastedImages(
           : null;
     if (problem !== null) {
       rejected.push(picked);
-      if (!problems.includes(problem)) problems.push(problem);
+      problems.push(problem);
       continue;
     }
     accepted.push({ ...picked, name, kind, id: randomUUID() });
@@ -772,7 +773,8 @@ async function importPastedImages(
   if (kept.length > 0) {
     setDraft(input.key, input.environmentId, [...current, ...kept]);
   }
-  if (problems.length > 0) fail(problems.join("\n\n"));
+  const problem = attachmentProblemsText(problems, mNow, mNow(ATTACHMENT_LIMIT_MESSAGE));
+  if (problem) fail(problem);
 }
 
 /**
@@ -979,14 +981,15 @@ async function importPickedAttachments(
       accepted.push({ ...picked, kind, id: randomUUID() });
     } else {
       rejected.push(picked);
-      if (!problems.includes(problem)) problems.push(problem);
+      problems.push(problem);
     }
   }
   discardAttachmentFiles(rejected);
   if (accepted.length > 0) {
     setDraft(key, environmentId, [...current, ...accepted]);
   }
-  if (problems.length > 0) void showAlert(title, problems.join("\n\n"));
+  const problemText = attachmentProblemsText(problems, mNow, mNow(ATTACHMENT_LIMIT_MESSAGE));
+  if (problemText) void showAlert(title, problemText);
 }
 
 /**

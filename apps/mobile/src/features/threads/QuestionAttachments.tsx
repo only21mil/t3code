@@ -156,7 +156,12 @@ export function QuestionAttachments(props: {
         append: (attachments) => append(key, attachments),
       });
       if (result.error || result.rejected > 0)
-        Dialog.alert(gt`Could not attach file`, result.error ?? gt`Too many attachments.`);
+        Dialog.alert(
+          gt`Could not attach file`,
+          [result.error, result.rejected > 0 && gt`Too many attachments.`]
+            .filter(Boolean)
+            .join("\n\n"),
+        );
     });
     if (AsyncResult.isFailure(picked)) {
       const error = squashAtomCommandFailure(picked);

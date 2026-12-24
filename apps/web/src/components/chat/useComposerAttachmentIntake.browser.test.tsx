@@ -628,6 +628,17 @@ it("falls back to local file paths when files exceed attachment limits", async (
     threadId,
     "'huge.png' is too large to attach, even after compression.",
   );
+
+  // Every reason is named with the limit first, also one found only while an image is prepared.
+  compression.prepare.mockResolvedValue({ ok: false, reason: "unreadable" });
+  const refused = [unpathedHugePng, oversizedFile("empty.txt", 0), validPng, pastedImage(1)];
+  await act(() => intake.stageComposerAttachments(refused));
+  expect(setThreadError.mock.lastCall?.[1].split("\n")).toEqual([
+    `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files per message.`,
+    "'huge.png' is too large to attach, even after compression.",
+    "'empty.txt' is empty or could not be read.",
+    "'image.png' could not be read as an image.",
+  ]);
 });
 
 it("adds a pasted file whose held match was removed while a path fallback ran", async () => {

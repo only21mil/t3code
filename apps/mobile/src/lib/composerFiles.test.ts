@@ -652,19 +652,18 @@ describe("composer file attachments", () => {
   it("rejects files that exceed the environment's advertised upload limit", async () => {
     mocks.pickFile.mockResolvedValue({
       canceled: false,
-      assets: [
-        {
-          uri: "file:///downloads/archive.zip",
-          name: "archive.zip",
-          mimeType: "application/zip",
-          size: 2 * 1024 * 1024,
-        },
-      ],
+      assets: ["archive.zip", "backup.zip"].map((name) => ({
+        uri: `file:///downloads/${name}`,
+        name,
+        mimeType: "application/zip",
+        size: 2 * 1024 * 1024,
+      })),
     });
 
     await expect(pickComposerFiles({ existingCount: 0, maxBytes: 1024 * 1024 })).resolves.toEqual({
       files: [],
-      error: "'archive.zip' exceeds the 1 MB attachment limit.",
+      error:
+        "'archive.zip' exceeds the 1 MB attachment limit.\n\n'backup.zip' exceeds the 1 MB attachment limit.",
     });
     expect(mocks.copy).not.toHaveBeenCalled();
   });
@@ -741,11 +740,15 @@ describe("pasted files", () => {
     const uri = `${directory}/${id}-Q3%20report%20100%25.pdf`;
     expect([uri, `${directory}/${id}.png`].map(isPastedFileUri)).toEqual([true, false]);
 
-    const result = await convertPastedFilesToAttachments({ uris: [uri], maxBytes: 10 });
+    const result = await convertPastedFilesToAttachments({
+      uris: [uri],
+      maxBytes: 10,
+      imageProblems: ["Could not read a pasted image."],
+    });
 
     expect(result).toMatchObject({
       attachments: [{ type: "file", name: "Q3 report 100%.pdf", sizeBytes: 5 }],
-      error: null,
+      error: "Could not read a pasted image.",
     });
     expect(mocks.delete).toHaveBeenCalledWith(uri);
   });
