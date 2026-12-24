@@ -313,12 +313,16 @@ const make = Effect.gen(function* () {
                 if (lockedThread.deletedAt !== null || lockedThread.historyOrigin !== "v1_import") {
                   return "thread-diverged" as const;
                 }
-                const changed = thread.messages.flatMap((message, index) =>
+                const history =
+                  runs.length === 0 && stored.length > thread.messages.length
+                    ? (thread.fileOrderHistory ?? thread)
+                    : thread;
+                const changed = history.messages.flatMap((message, index) =>
                   stored[index]?.role === message.role && stored[index]?.text === message.text
                     ? []
                     : messageEvents({ threadId, index, message }),
                 );
-                if (changed.length === 0 && stored.length === thread.messages.length) {
+                if (changed.length === 0 && stored.length === history.messages.length) {
                   yield* persistRuntime;
                   yield* runtimes.recordImportedTranscript({ threadId, source });
                   return "imported" as const;
@@ -339,14 +343,14 @@ const make = Effect.gen(function* () {
                   });
                   return holdsAll ? ("existing" as const) : ("thread-diverged" as const);
                 }
-                if (stored.length > thread.messages.length) return "thread-diverged" as const;
+                if (stored.length > history.messages.length) return "thread-diverged" as const;
                 const events = [
-                  ...(thread.omittedMessageCount > 0
+                  ...(history.omittedMessageCount > 0
                     ? [
                         historyTruncatedEvent({
                           threadId,
                           at: lockedThread.createdAt,
-                          omittedMessageCount: thread.omittedMessageCount,
+                          omittedMessageCount: history.omittedMessageCount,
                         }),
                       ]
                     : []),

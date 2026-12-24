@@ -101,6 +101,9 @@ const MAX_IMPORT_HISTORY_BYTES = 32 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORT_TRANSCRIPTS = 100;
 const MAX_IMPORT_RECORDS = 100_000;
+// Keep branch-link bookkeeping bounded for very large Claude transcripts.
+const MAX_CLAUDE_LINK_BYTES = 16 * 1024 * 1024;
+const CLAUDE_LINK_OVERHEAD_BYTES = 128;
 
 /**
  * open() of a file under macOS privacy protection waits on a consent prompt
@@ -123,6 +126,8 @@ const TranscriptContentBlock = Schema.Struct({
 });
 
 const TranscriptMessage = Schema.Struct({
+  // Claude splits one assistant reply into records that share this message id.
+  id: Schema.optional(Schema.String),
   role: Schema.optional(Schema.String),
   content: Schema.optional(Schema.Union([Schema.String, Schema.Array(TranscriptContentBlock)])),
   model: Schema.optional(Schema.String),
@@ -137,6 +142,10 @@ const TranscriptRecord = Schema.Struct({
   // Pi entries form a tree through id/parentId; session_info entries carry its name.
   id: Schema.optional(Schema.String),
   parentId: Schema.optional(Schema.NullOr(Schema.String)),
+  // Claude entries form a tree through uuid/parentUuid.
+  uuid: Schema.optional(Schema.String),
+  parentUuid: Schema.optional(Schema.NullOr(Schema.String)),
+  logicalParentUuid: Schema.optional(Schema.NullOr(Schema.String)),
   name: Schema.optional(Schema.String),
   timestamp: Schema.optional(Schema.String),
   cwd: Schema.optional(Schema.String),
@@ -256,6 +265,8 @@ export interface AgentSessionThread {
   readonly updatedAt: string;
   readonly messages: ReadonlyArray<AgentSessionThreadMessage>;
   readonly omittedMessageCount: number;
+  /** File-order history retained for re-imports of an already imported rewound session. */
+  readonly fileOrderHistory?: Pick<AgentSessionThread, "messages" | "omittedMessageCount">;
 }
 
 export type AgentSessionRecentThread =
@@ -618,6 +629,56 @@ function deriveTitle(source: AgentSessionSource, text: string): string | undefin
   return graphemePrefix(line, 100).trim() || undefined;
 }
 
+// Claude keeps rewound turns in the file. Follow the newest conversation record back through
+// parentUuid and retain records on that chain. The bounded map avoids making large imports grow
+// without limit, and an unknown link falls back to the existing file-order behavior.
+function createClaudeBranchTracker() {
+  let links:
+    | Map<string, { parent: string | undefined; messageId: string | undefined; retained: boolean }>
+    | undefined = new Map();
+  let head: string | undefined;
+  let sawParentLink = false;
+  let bytes = 0;
+  return {
+    add(record: DecodedTranscriptRecord, retained: boolean) {
+      if (links === undefined || record.uuid === undefined || record.isSidechain === true) return;
+      const uuid = record.uuid;
+      const parent = record.parentUuid ?? record.logicalParentUuid ?? undefined;
+      sawParentLink ||= record.parentUuid !== undefined || record.logicalParentUuid !== undefined;
+      const messageId = record.type === "assistant" ? record.message?.id : undefined;
+      links.set(uuid, { parent, messageId, retained });
+      if (claudeRole(record) !== undefined) head = uuid;
+      bytes +=
+        CLAUDE_LINK_OVERHEAD_BYTES +
+        2 * (uuid.length + (parent?.length ?? 0) + (messageId?.length ?? 0));
+      if (bytes > MAX_CLAUDE_LINK_BYTES) links = undefined;
+    },
+    activeBranch(): ReadonlySet<string> | undefined {
+      if (links === undefined || !sawParentLink) return undefined;
+      const branch = new Set<string>();
+      const messageIds = new Set<string>();
+      for (let uuid = head; uuid !== undefined && !branch.has(uuid);) {
+        const link = links.get(uuid);
+        if (link === undefined) return undefined;
+        branch.add(uuid);
+        if (link.messageId !== undefined) messageIds.add(link.messageId);
+        uuid = link.parent;
+      }
+      let rewound = false;
+      for (const [uuid, link] of links) {
+        if (branch.has(uuid)) continue;
+        // Other content blocks of an assistant reply share its message id.
+        if (link.messageId !== undefined && messageIds.has(link.messageId)) branch.add(uuid);
+        else if (link.retained) rewound = true;
+      }
+      return rewound ? branch : undefined;
+    },
+  };
+}
+
+const onClaudeBranch = (branch: ReadonlySet<string>, record: DecodedTranscriptRecord) =>
+  record.uuid === undefined || branch.has(record.uuid);
+
 // Pi keeps abandoned branches in the file; its active branch runs from the last entry to the root.
 function activePiBranch(
   records: ReadonlyArray<DecodedTranscriptRecord>,
@@ -663,7 +724,19 @@ export function parseAgentSessionTranscript(
     input.source === "claudeAgent"
       ? records.reduce(foldClaudeFields, emptyClaudeFields)
       : emptyClaudeFields;
-  const thread = parseAgentSessionRecords(input, records, claudeFields, 0);
+  const claudeBranchTracker = createClaudeBranchTracker();
+  if (input.source === "claudeAgent") {
+    for (const record of records) {
+      claudeBranchTracker.add(record, shouldRetainDecodedRecord(input.source, record));
+    }
+  }
+  const claudeBranch =
+    input.source === "claudeAgent" ? claudeBranchTracker.activeBranch() : undefined;
+  const visibleRecords =
+    claudeBranch === undefined
+      ? records
+      : records.filter((record) => onClaudeBranch(claudeBranch, record));
+  const thread = parseAgentSessionRecords(input, visibleRecords, claudeFields, 0);
   return thread === "empty" ? null : thread;
 }
 
@@ -1598,6 +1671,7 @@ export const make = Effect.gen(function* () {
     source: AgentSessionSource,
     decompressionBudget: { bytesRemaining: number },
     prefix?: { readonly endByteOffset: number; readonly historyBytes: number },
+    claudeBranch?: ReadonlySet<string>,
   ) {
     const compressed = isCompressedTranscript(filePath);
     const readToEnd = compressed && prefix === undefined;
@@ -1620,6 +1694,7 @@ export const make = Effect.gen(function* () {
             const readChunk = yield* transcriptChunkReader(file, filePath);
             const records: Array<DecodedTranscriptRecord> = [];
             const claudeHistory = createClaudeHistoryWindow();
+            const claudeBranches = createClaudeBranchTracker();
             let cwd = Option.none<string>();
             let claudeFields = emptyClaudeFields;
             let historyBytes = prefix?.historyBytes ?? 0;
@@ -1654,9 +1729,15 @@ export const make = Effect.gen(function* () {
                 if (source === "claudeAgent") {
                   claudeFields = foldClaudeFields(claudeFields, decoded.value);
                 }
-                if (shouldRetainDecodedRecord(source, decoded.value)) {
+                const retained = shouldRetainDecodedRecord(source, decoded.value);
+                if (source === "claudeAgent" && claudeBranch === undefined) {
+                  claudeBranches.add(decoded.value, retained);
+                }
+                if (retained) {
                   if (source === "claudeAgent") {
-                    historyBytes += recordBytes - claudeHistory.push(decoded.value, recordBytes);
+                    if (claudeBranch === undefined || onClaudeBranch(claudeBranch, decoded.value)) {
+                      historyBytes += recordBytes - claudeHistory.push(decoded.value, recordBytes);
+                    }
                   } else if (
                     source === "pi" &&
                     decoded.value.type === "message" &&
@@ -1726,6 +1807,7 @@ export const make = Effect.gen(function* () {
               ? {
                   records: source === "claudeAgent" ? claudeHistory.records() : records,
                   droppedMessageCount: claudeHistory.droppedMessageCount(),
+                  claudeBranch: claudeBranches.activeBranch(),
                   cwd,
                   claudeFields,
                   historyBytes,
@@ -2657,18 +2739,19 @@ export const make = Effect.gen(function* () {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "limit" });
           }
           bytesRemaining -= identity.size;
-          const snapshot = yield* readTranscript(
+          const fileOrder = yield* readTranscript(
             transcript.filePath,
             identity,
             candidate.source,
             decompressionBudget,
           );
-          if (snapshot === "limit") {
+          if (fileOrder === "limit") {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "limit" });
           }
-          if (snapshot === null) {
+          if (fileOrder === null) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "unreadable" });
           }
+          let snapshot = fileOrder;
 
           if (Option.isNone(snapshot.cwd)) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "unreadable" });
@@ -2684,6 +2767,27 @@ export const make = Effect.gen(function* () {
             });
           }
           const worktree = yield* rootWorktree(path.resolve(expandedCwd));
+
+          const { claudeBranch } = snapshot;
+          if (candidate.source === "claudeAgent" && claudeBranch !== undefined) {
+            if (snapshot.droppedMessageCount === 0) {
+              snapshot = {
+                ...snapshot,
+                records: snapshot.records.filter((record) => onClaudeBranch(claudeBranch, record)),
+              };
+            } else if (identity.size <= bytesRemaining) {
+              bytesRemaining -= identity.size;
+              const activeBranch = yield* readTranscript(
+                transcript.filePath,
+                identity,
+                candidate.source,
+                decompressionBudget,
+                undefined,
+                claudeBranch,
+              );
+              if (activeBranch !== null && activeBranch !== "limit") snapshot = activeBranch;
+            }
+          }
 
           const historyBase =
             candidate.source === "codex"
@@ -2752,10 +2856,40 @@ export const make = Effect.gen(function* () {
             return Option.some<AgentSessionRecentThread>({ _tag: "Duplicate", source });
           }
           importedSessions.add(sessionKey);
+          const fileOrderThread =
+            candidate.source === "claudeAgent" && claudeBranch !== undefined
+              ? parseAgentSessionRecords(
+                  {
+                    source: candidate.source,
+                    providerInstanceId: candidate.providerInstanceId,
+                    fallbackSessionId: path.basename(
+                      transcript.filePath,
+                      isCompressedTranscript(transcript.filePath)
+                        ? COMPRESSED_TRANSCRIPT_SUFFIX
+                        : ".jsonl",
+                    ),
+                    lastActiveAtMs: transcript.mtimeMs,
+                  },
+                  fileOrder.records,
+                  fileOrder.claudeFields,
+                  fileOrder.droppedMessageCount,
+                )
+              : null;
+          const importedThread = {
+            ...parsedThread,
+            ...(savedTitle === undefined ? {} : { title: savedTitle }),
+            ...(fileOrderThread === null || fileOrderThread === "empty"
+              ? {}
+              : {
+                  fileOrderHistory: {
+                    messages: fileOrderThread.messages,
+                    omittedMessageCount: fileOrderThread.omittedMessageCount,
+                  },
+                }),
+          };
           return Option.some<AgentSessionRecentThread>({
             _tag: "Importable",
-            thread:
-              savedTitle === undefined ? parsedThread : { ...parsedThread, title: savedTitle },
+            thread: importedThread,
             source,
             worktree,
           });

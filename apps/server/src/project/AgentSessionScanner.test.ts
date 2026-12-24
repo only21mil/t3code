@@ -1339,6 +1339,68 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("imports only the active Claude rewind branch", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-");
+        const record = (uuid: string, parentUuid: string | null, fields: object) =>
+          encodeTranscriptRecord({
+            uuid,
+            parentUuid,
+            cwd: workspace,
+            sessionId: "claude-rewound",
+            timestamp: "2026-08-24T11:00:00.000Z",
+            ...fields,
+          });
+        const user = (uuid: string, parentUuid: string | null, content: string) =>
+          record(uuid, parentUuid, { type: "user", message: { role: "user", content } });
+        const assistant = (uuid: string, parentUuid: string, content: string, id = uuid) =>
+          record(uuid, parentUuid, {
+            type: "assistant",
+            message: { id, role: "assistant", content: [{ type: "text", text: content }] },
+          });
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-selected", "claude-rewound.jsonl"),
+          contents: [
+            user("u1", null, "Build the app"),
+            assistant("a1", "u1", "Started"),
+            record("compact", null, { type: "system", logicalParentUuid: "a1" }),
+            user("u2", "compact", "ABANDONED: use MongoDB"),
+            assistant("a2", "u2", "ABANDONED REPLY"),
+            ...Array.from({ length: 205 }, (_, index) =>
+              assistant(
+                `abandoned-${index}`,
+                index === 0 ? "u2" : `abandoned-${index - 1}`,
+                `ABANDONED REPLY ${index}`,
+              ),
+            ),
+            user("u3", "compact", "Use Postgres"),
+            assistant("a3", "u3", "Using Postgres"),
+          ].join("\n"),
+          mtimeMs: nowMs - 60_000,
+        });
+
+        const [thread] = yield* runRecentThreads({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: workspace,
+        });
+        expect(thread).toMatchObject({
+          title: "Build the app",
+          messages: [
+            { role: "user", text: "Build the app" },
+            { role: "assistant", text: "Started" },
+            { role: "user", text: "Use Postgres" },
+            { role: "assistant", text: "Using Postgres" },
+          ],
+        });
+      }),
+    );
+
     it.effect("keeps the provider instance that owns a custom session home", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
