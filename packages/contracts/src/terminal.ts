@@ -391,6 +391,8 @@ export const TerminalSummary = Schema.Struct({
   hasRunningSubprocess: Schema.Boolean,
   label: Schema.String.check(Schema.isMaxLength(128)),
   updatedAt: Schema.String,
+  // A submitted line may have started a program that no check has seen; absent from older servers.
+  processCheckPending: Schema.optional(Schema.Boolean),
 });
 export type TerminalSummary = typeof TerminalSummary.Type;
 
