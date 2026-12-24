@@ -499,40 +499,56 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
           input.involvement === "assigned" && input.assignee !== undefined
             ? input.viewer.toLowerCase()
             : null;
-        return yield* read({
-          cwd: input.cwd,
-          host: input.host,
-          operation: "listIssues",
-          path: `projects/${projectPath(input.scope)}/issues?${query([
-            ["state", input.state === "open" ? "opened" : input.state],
-            ...involvementParams(input),
-            // GitLab's own `search` matches title and description, URL-encoded like every other
-            // value here, so no text in it can become a parameter of its own.
-            ...(text.length === 0 ? [] : [["search", text] as const]),
-            ...(input.labels === undefined || input.labels.length === 0
-              ? []
-              : [["labels", input.labels.join(",")] as const]),
-            ...(input.assignee === undefined
-              ? []
-              : [["assignee_username", input.assignee] as const]),
-            ["order_by", input.sort === "created" ? "created_at" : "updated_at"],
-            ["sort", "desc"],
-            ["with_labels_details", "true"],
-            ["per_page", String(perPage)],
-            ["page", String(page)],
-          ])}`,
-          decode: decodeIssueListJson,
-        }).pipe(
-          Effect.map((list) => ({
-            items:
-              alsoAssignedTo === null
-                ? list.items
-                : list.items.filter((issue) =>
-                    issue.assignees.some((actor) => actor.login.toLowerCase() === alsoAssignedTo),
-                  ),
-            nextCursor: list.rawCount < perPage ? null : String(page + 1),
-          })),
-        );
+        const number = /^#?([1-9]\d{0,8})$/.exec(text)?.[1];
+        const list = (extra: ReadonlyArray<readonly [string, string]>) =>
+          read({
+            cwd: input.cwd,
+            host: input.host,
+            operation: "listIssues",
+            path: `projects/${projectPath(input.scope)}/issues?${query([
+              ["state", input.state === "open" ? "opened" : input.state],
+              ...involvementParams(input),
+              ...extra,
+              ...(input.labels === undefined || input.labels.length === 0
+                ? []
+                : [["labels", input.labels.join(",")] as const]),
+              ...(input.assignee === undefined
+                ? []
+                : [["assignee_username", input.assignee] as const]),
+              ["order_by", input.sort === "created" ? "created_at" : "updated_at"],
+              ["sort", "desc"],
+              ["with_labels_details", "true"],
+              ["per_page", String(perPage)],
+              ["page", String(page)],
+            ])}`,
+            decode: decodeIssueListJson,
+          });
+        // GitLab's text search does not match an issue's iid. Read the exact iid on the first page,
+        // then merge it with the regular text page so filters and pagination keep their meaning.
+        const numberPageResult =
+          number === undefined || page !== 1
+            ? Effect.succeed(null)
+            : Effect.result(list([["iids[]", number]]));
+        const textPage = list(text.length === 0 ? [] : [["search", text]]);
+        const [numberResult, textResults] = yield* Effect.all([numberPageResult, textPage], {
+          concurrency: "unbounded",
+        });
+        // Older GitLab installations may reject `iids[]`; text search remains useful in that case.
+        const exactPage =
+          numberResult === null || Result.isFailure(numberResult) ? null : numberResult.success;
+        const seen = new Set<string>();
+        const items = [...(exactPage?.items ?? []), ...textResults.items].filter((issue) => {
+          if (seen.has(issue.key)) return false;
+          seen.add(issue.key);
+          return (
+            alsoAssignedTo === null ||
+            issue.assignees.some((actor) => actor.login.toLowerCase() === alsoAssignedTo)
+          );
+        });
+        return {
+          items,
+          nextCursor: textResults.rawCount < perPage ? null : String(page + 1),
+        };
       }),
 
       getIssueSummaries: Effect.fn("GitLabIssueTracker.getIssueSummaries")(function* (input) {

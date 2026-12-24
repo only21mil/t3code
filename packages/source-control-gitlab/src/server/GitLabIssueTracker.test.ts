@@ -437,6 +437,132 @@ describe("GitLabIssueTracker", () => {
     }),
   );
 
+  it.effect("finds a numeric issue without dropping text matches or filters", () =>
+    Effect.gen(function* () {
+      const paths: string[] = [];
+      const textMatch = { ...ISSUE, iid: 43, title: "Another matching issue" };
+      const api = yield* tracker((args) => {
+        const path = args[1]!;
+        paths.push(path);
+        if (path.includes("iids[]=42")) return encode([ISSUE]);
+        return encode(path.includes("page=2") ? [textMatch] : [ISSUE, textMatch]);
+      });
+
+      const first = yield* api.listIssues({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        labels: ["bug"],
+        assignee: "theo",
+        query: "42",
+        sort: "updated",
+        limit: 2,
+      });
+      expect(first.items.map((issue) => issue.key)).toEqual(["42", "43"]);
+      const exactPath = paths.find((path) => path.includes("iids[]=42"));
+      const textPath = paths.find((path) => path.includes("search=42"));
+      expect(exactPath).toContain("state=opened&iids[]=42");
+      expect(exactPath).toContain("labels=bug&assignee_username=theo");
+      expect(textPath).toContain("state=opened&search=42");
+      expect(textPath).not.toContain("iids[]");
+
+      const second = yield* api.listIssues({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        query: "#42",
+        sort: "updated",
+        limit: 2,
+        cursor: "2",
+      });
+      expect(second.items.map((issue) => issue.key)).toEqual(["43"]);
+      expect(paths[2]).toContain("state=opened&search=%2342");
+      expect(paths[2]).not.toContain("iids[]");
+    }),
+  );
+
+  it.effect("keeps every text result when the exact issue fills a full first page", () =>
+    Effect.gen(function* () {
+      const textMatches = [
+        { ...ISSUE, iid: 43, title: "Text match one" },
+        { ...ISSUE, iid: 44, title: "Text match two" },
+      ];
+      const api = yield* tracker((args) =>
+        args[1]!.includes("iids[]=42") ? encode([ISSUE]) : encode(textMatches),
+      );
+      const page = yield* api.listIssues({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        query: "42",
+        sort: "updated",
+        limit: 2,
+      });
+      expect(page.items.map((issue) => issue.key)).toEqual(["42", "43", "44"]);
+      expect(page.nextCursor).toBe("2");
+    }),
+  );
+
+  it.effect("keeps text results when the exact issue read fails", () =>
+    Effect.gen(function* () {
+      const cliError = new GitLabCli.GitLabCliCommandError({
+        operation: "execute",
+        command: "glab",
+        cwd: "/w",
+        cause: new Error("old GitLab server"),
+      });
+      const api = yield* GitLabIssueTracker.make.pipe(
+        Effect.provide(
+          Layer.mock(GitLabCli.GitLabCli)({
+            execute: (input) =>
+              input.args[1]?.includes("iids[]=42")
+                ? Effect.fail(cliError)
+                : Effect.succeed(TestSourceControlHost.processOutput(encode([ISSUE]))),
+          }),
+        ),
+      );
+      const page = yield* api.listIssues({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        query: "42",
+        sort: "updated",
+        limit: 25,
+      });
+      expect(page.items.map((issue) => issue.key)).toEqual(["42"]);
+    }),
+  );
+
+  it.effect("returns an empty page when a numeric issue does not exist", () =>
+    Effect.gen(function* () {
+      const paths: string[] = [];
+      const api = yield* tracker((args) => {
+        paths.push(args[1]!);
+        return encode([]);
+      });
+      const page = yield* api.listIssues({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        query: "#999999999",
+        sort: "updated",
+        limit: 25,
+      });
+      expect(page).toEqual({ items: [], nextCursor: null });
+      expect(paths[0]).toContain("iids[]=999999999");
+    }),
+  );
+
   it.effect.each([
     { reason: "only the batch is too large", limit: 512, expected: ["8474", "8475", "8476"] },
     { reason: "one issue is too large on its own", limit: 256, expected: ["8475", "8476"] },
