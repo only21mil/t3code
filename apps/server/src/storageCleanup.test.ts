@@ -17,9 +17,12 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Sqlite from "./persistence/Sqlite.ts";
+import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
+import * as CheckpointService from "./orchestration-v2/CheckpointService.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
   CheckpointScopeId,
+  CommandId,
   EventId,
   ProjectId,
   ProviderSessionId,
@@ -39,11 +42,14 @@ import {
   type StorageCleanupSettings,
 } from "@t3tools/contracts/settings";
 import type { TerminalSummary } from "@t3tools/contracts/terminal";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -59,6 +65,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
+import { workspaceFoldersTestLayer } from "../testkit/CheckpointFixtures.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
@@ -739,6 +746,41 @@ const runCleanupTest = <A, E>(
 const legacyCheckpointRef = (threadId: string, turn: number) =>
   `refs/t3/checkpoints/${Base64Url.encode(threadId)}/turn/${turn}`;
 
+const layerFailingRewinds = CheckpointService.layer.pipe(
+  Layer.provide(
+    Layer.effect(
+      CheckpointStore.CheckpointStore,
+      Effect.map(CheckpointStore.CheckpointStore, (store) => ({
+        ...store,
+        restoreCheckpoint: () => Effect.succeed(false),
+      })),
+    ),
+  ),
+  Layer.provide(CheckpointStore.layer),
+  Layer.provide(VcsDriverRegistry.layer),
+  Layer.provide(VcsProcess.layer),
+  Layer.provide(Layer.merge(IdAllocator.layer, workspaceFoldersTestLayer())),
+  Layer.provide(NodeCrypto.layer),
+);
+
+/** Neither rewinds the folder nor puts it back, so its copy of the folder stays. */
+const failRewind = Effect.fn("test.failRewind")(function* (
+  scopeId: CheckpointScopeId,
+  cwd: string,
+) {
+  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+  const ref = yield* checkpointRefForScopeOrdinal({
+    scopeId,
+    ordinalWithinScope: 0,
+  });
+  const scope = { id: scopeId, cwd };
+  const checkpoint = { ordinalWithinScope: 0, ref, status: "ready" as const };
+  const requestId = CommandId.make("command:rewind");
+  yield* Effect.flip(
+    checkpoints.restore({ requestId, targets: [{ scope, checkpoint }], scopes: [scope] }),
+  );
+}, Effect.provide(layerFailingRewinds));
+
 const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(function* (
   sqlOverride?: SqlClient.SqlClient,
   storageCleanup: StorageCleanupSettings = DEFAULT_SERVER_SETTINGS.storageCleanup,
@@ -798,7 +840,12 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
           legacyCheckpointRef(id, 0),
         ];
     for (const ref of refs) yield* command(repo, ["update-ref", ref, "HEAD"]);
-    return refs;
+    if (options.legacyOnly) return refs;
+    const planted = yield* listRefs();
+    yield* failRewind(scopeId, worktree);
+    const copies = (yield* listRefs()).filter((ref) => !planted.includes(ref));
+    expect(copies).toHaveLength(1);
+    return [...copies, ...refs];
   });
   const listRefs = () =>
     git
@@ -907,7 +954,10 @@ describe("checkpoint ref cleanup", () => {
         yield* command(repo, ["commit", "-m", "add submodule"]);
         const nested = `${repo}/nested`;
         const scopeId = CheckpointScopeId.make("scope:nested");
-        const ref = yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 });
+        const ref = yield* checkpointRefForScopeOrdinal({
+          scopeId,
+          ordinalWithinScope: 0,
+        });
         yield* command(nested, ["update-ref", ref, "HEAD"]);
         yield* addThread("deleted", { deleted: true, legacyOnly: true });
         yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes ${sql.insert({
