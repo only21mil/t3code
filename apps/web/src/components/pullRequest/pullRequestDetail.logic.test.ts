@@ -22,6 +22,7 @@ import {
 
 import {
   buildAddSelectionToAgentHandoff,
+  buildAskAboutGuideStopHandoff,
   resolveThreadPanelPullRequestAction,
   buildPullRequestCommentContext,
   buildFixFindingHandoff,
@@ -558,6 +559,39 @@ describe("asking about a change rather than working on it", () => {
     ]);
     expect(handoff.reviewComments[0]?.text).not.toContain("Do not change any code");
     expect(handoff.reviewComments[1]?.text).toBe("");
+  });
+
+  it("keeps long requests typed by the reader", () => {
+    const request = "x".repeat(1_246);
+    const selection = buildAddSelectionToAgentHandoff({
+      ...base,
+      comment: {
+        id: "pull-request-selection:page.tsx:12:18",
+        sectionId: "pull-request:42",
+        sectionTitle: "PR #42 review",
+        filePath: "apps/web/src/page.tsx",
+        startIndex: 11,
+        endIndex: 17,
+        rangeLabel: "L12-L18",
+        text: "",
+        diff: "+const answer = 42;",
+      },
+      request,
+    });
+    const guide = buildAskAboutGuideStopHandoff({
+      ...base,
+      stop: {
+        index: 0,
+        title: "Prompt flow",
+        summary: "The guide summary",
+        attention: null,
+        excerpts: [],
+      },
+      question: request,
+    });
+
+    expect(selection.prompt).toBe(request);
+    expect(guide.prompt).toBe(request);
   });
 });
 

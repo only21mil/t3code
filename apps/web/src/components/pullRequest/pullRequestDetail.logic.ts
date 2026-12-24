@@ -1539,7 +1539,7 @@ export function buildAddSelectionToAgentHandoff(input: {
   readonly request: string;
 }): FixFindingsHandoff {
   return {
-    prompt: bounded(input.request),
+    prompt: input.request,
     reviewComments: [
       pullRequestContextComment(input, []),
       {
@@ -1582,7 +1582,7 @@ export function buildAskAboutGuideStopHandoff(input: {
       `- ${excerpt.path} lines ${excerpt.start}-${excerpt.end}${excerpt.side === "old" ? " (removed; numbered as in the base branch)" : ""}`,
   );
   return {
-    prompt: bounded(input.question),
+    prompt: input.question,
     reviewComments: [
       pullRequestContextComment(input, ANSWER_INSTRUCTIONS),
       {
