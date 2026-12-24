@@ -197,7 +197,9 @@ function focusPreviewPage(runtimeTabId: string) {
   if (
     active &&
     active !== document.body &&
-    !active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]")
+    (!active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]") ||
+      active.matches("input:not([type=button]):not([type=submit]):not([type=reset]), textarea") ||
+      (active instanceof HTMLElement && active.isContentEditable))
   ) {
     return;
   }

@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 
 import type { PreviewableServer } from "./useDiscoveredLocalServers";
 
@@ -238,6 +238,21 @@ function view(onSendAnnotation?: ComponentProps<typeof PreviewView>["onSendAnnot
   );
 }
 
+function panelView() {
+  return render(<div data-preview-panel-mode="inline">{view()}</div>);
+}
+
+function mountPageStandIn(): { panel: HTMLElement; webview: HTMLElement } {
+  const panel = document.querySelector<HTMLElement>("[data-preview-panel-mode]")!;
+  const viewport = document.createElement("div");
+  viewport.setAttribute("data-preview-viewport", TEST_RUNTIME_TAB_ID);
+  const webview = document.createElement("webview");
+  webview.setAttribute("tabindex", "0");
+  viewport.append(webview);
+  panel.append(viewport);
+  return { panel, webview };
+}
+
 // The mocked modules and stores are shared by the whole file, so every test starts by
 // resetting them.
 function setup() {
@@ -333,5 +348,61 @@ describe("PreviewView", () => {
     await expect
       .element(page.getByRole("button", { name: "Float preview over chat" }))
       .toBeEnabled();
+  });
+
+  it("keeps the real Find field focused while a load settles", async () => {
+    setup();
+    let resolveNavigation!: () => void;
+    mocks.navigate.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (resolveNavigation = resolve)),
+    );
+    await using _screen = await panelView();
+    mountPageStandIn();
+    const { dispatchPreviewAction } = await import("./previewActionBus");
+    const address = page.getByRole("textbox", { name: "Search or enter URL" });
+    await userEvent.fill(address, "https://slow.example");
+    await userEvent.keyboard("{Enter}");
+    await act(() => dispatchPreviewAction("find"));
+    const find = page.getByRole("searchbox", { name: "Find in page" });
+    await find.fill("hel");
+    resolveNavigation();
+    await vi.waitFor(() => expect(document.activeElement).toBe(find.element()));
+    await userEvent.keyboard("lo");
+    expect((find.element() as HTMLInputElement).value).toBe("hello");
+  });
+
+  it("focuses the page after an address is submitted without further typing", async () => {
+    setup();
+    await using _screen = await panelView();
+    const { webview } = mountPageStandIn();
+    const address = page.getByRole("textbox", { name: "Search or enter URL" });
+    await userEvent.fill(address, "https://slow.example");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
+  });
+
+  it("does not let an older load move focus after a newer load starts", async () => {
+    setup();
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    mocks.navigate
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (resolveFirst = resolve)))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (resolveSecond = resolve)));
+    await using _screen = await panelView();
+    mountPageStandIn();
+    const address = page.getByRole("textbox", { name: "Search or enter URL" });
+    await userEvent.fill(address, "https://first.example");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.fill(address, "https://second.example");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(address);
+    await userEvent.keyboard("/typing");
+    expect(document.activeElement).toBe(address.element());
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(2));
+    resolveFirst();
+    await act(async () => {});
+    expect(document.activeElement).toBe(address.element());
+    expect((address.element() as HTMLInputElement).value).toBe("/typing");
+    resolveSecond();
   });
 });
