@@ -78,6 +78,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isSameRepository } from "@t3tools/client-runtime/state/project-grouping";
 import { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { readRefExists, type VcsRef } from "@t3tools/client-runtime/state/vcs";
 import {
@@ -91,11 +92,7 @@ import {
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskLocalWorkspaceSelection,
 } from "./new-task-context-presentation";
-import {
-  isSameRepository,
-  resolveEnvironmentProjectMatch,
-  workspaceFolderName,
-} from "./new-task-project-selection";
+import { resolveEnvironmentProjectMatch, workspaceFolderName } from "./new-task-project-selection";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
 import { resolveNewThreadRuntimeMode } from "./thread-settings-options";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
@@ -310,7 +307,6 @@ export function NewTaskFlowProvider(
     routeDraftResolution.kind === "open" ? routeDraftResolution.flow : storedFlowState;
   const {
     environmentId: selectedEnvironmentIdOverride,
-    projectKey: selectedProjectKey,
     draftKey: activeDraftKey,
     submitting,
     expandedProvider,
@@ -341,6 +337,9 @@ export function NewTaskFlowProvider(
             project.environmentId === draftStamp.environmentId &&
             project.id === draftStamp.projectId,
         );
+  const selectedProjectKey = stampedProject
+    ? scopedProjectKey(stampedProject.environmentId, stampedProject.id)
+    : flowState.projectKey;
   const selectedEnvironmentId =
     stampedProject?.environmentId ??
     (selectedEnvironmentIdOverride !== null &&

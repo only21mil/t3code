@@ -1,4 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { isSameRepository } from "@t3tools/client-runtime/state/project-grouping";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
@@ -29,6 +30,7 @@ import { randomUUID } from "../platform/native.ts";
 import {
   type DraftAttachment,
   draftAttachmentsAtom,
+  moveDraftAttachments,
   readDraftAttachments,
   restoreDraftAttachments,
 } from "./composerAttachments.ts";
@@ -36,6 +38,9 @@ import {
   type ComposerDraft,
   composerDraftsAtom,
   forgetNewChatTarget,
+  moveComposerDraft,
+  readComposerDraft,
+  setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -43,7 +48,11 @@ import { readNewChatSeed } from "./newThreadProject.ts";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
-import { takeReviewComments, waitForReviewCommentsLoaded } from "./reviewComments.ts";
+import {
+  moveReviewComments,
+  takeReviewComments,
+  waitForReviewCommentsLoaded,
+} from "./reviewComments.ts";
 import {
   enqueueNewChat,
   pendingTasksAtom as queuedTasksAtom,
@@ -194,6 +203,52 @@ export async function restoreUnsentNewChats(): Promise<void> {
     }
   }
   appAtomRegistry.set(unsentNewChatsReadyAtom, true);
+}
+
+/** Moves a removed checkout's unsent chats, with their files and picks, to one that is left. */
+export async function moveUnsentNewChats(
+  removed: EnvironmentProject,
+  target: EnvironmentProject,
+): Promise<void> {
+  await restoreUnsentNewChats();
+  const open = appAtomRegistry.get(newChatDraftAtom);
+  const tasks = appAtomRegistry.get(pendingTasksAtom(undefined));
+  Atom.batch(() => {
+    for (const task of tasks) {
+      if (
+        !("draft" in task) ||
+        task.environmentId !== removed.environmentId ||
+        task.projectId !== removed.id
+      ) {
+        continue;
+      }
+      const { pullRequestReference: _pullRequest, ...otherRepository } = task.draft;
+      const moved = {
+        ...(isSameRepository(removed, target)
+          ? task.draft
+          : { ...otherRepository, baseBranch: null }),
+        // The target machine may hold another unsent chat under this id, left there by a switch.
+        threadId: ThreadId.make(randomUUID()),
+        environmentId: target.environmentId,
+        projectId: target.id,
+        repositories: null,
+      };
+      const key = `${moved.environmentId}:${moved.threadId}`;
+      const picks = readComposerDraft(task.draftKey).newChatPicks ?? { attachments: [] };
+      moveComposerDraft(task.draftKey, key);
+      forgetNewChatTarget(task.draftKey);
+      setNewChatTarget(moved, picks);
+      moveDraftAttachments(task.draftKey, key, moved.environmentId);
+      moveReviewComments(task.draft, moved);
+      appAtomRegistry.set(
+        composerSettingsAtom(moved),
+        appAtomRegistry.get(composerSettingsAtom(task.draft)),
+      );
+      if (open?.threadId === task.draft.threadId && open.environmentId === task.environmentId) {
+        appAtomRegistry.set(newChatDraftAtom, moved);
+      }
+    }
+  });
 }
 
 const sending = new Map<ThreadId, Promise<unknown>>();

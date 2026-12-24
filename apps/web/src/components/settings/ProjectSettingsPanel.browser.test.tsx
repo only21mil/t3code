@@ -49,6 +49,7 @@ const state = vi.hoisted(() => ({
     >(),
   confirm: vi.fn<() => Promise<boolean>>(),
   releaseUploads: vi.fn(),
+  deleteUpload: vi.fn(),
   clearDraft: vi.fn(),
   toast: vi.fn(),
   refreshFavicon: vi.fn(),
@@ -121,9 +122,19 @@ vi.mock(import("~/localApi"), async (original) => ({
   ...(await original()),
   readLocalApi: (() => ({ dialogs: { confirm: state.confirm } })) as never,
 }));
-vi.mock(import("~/lib/composerDraftUploads"), async (original) => ({
+vi.mock(import("~/lib/composerDraftUploads"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    releaseProjectDraftUploads: (...args) => {
+      state.releaseUploads(...args);
+      actual.releaseProjectDraftUploads(...args);
+    },
+  };
+});
+vi.mock(import("@t3tools/client-runtime/state/attachments"), async (original) => ({
   ...(await original()),
-  releaseProjectDraftUploads: state.releaseUploads,
+  deletePendingAttachmentUpload: ({ attachmentId }) => state.deleteUpload(attachmentId),
 }));
 // No toaster is mounted in these tests; the guard's error toast is read at this seam.
 vi.mock(import("../ui/toast"), async (original) => {
@@ -147,6 +158,7 @@ vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
@@ -470,6 +482,66 @@ describe("project settings permissions", () => {
       });
       expect(useComposerDraftStore.getState().getComposerDraft(id)?.prompt).toBe(prompt);
     }
+  });
+
+  it.each([
+    { left: "a checkout on the same machine", machine: remoteId, keeps: "uploads" },
+    { left: "a checkout on another machine", machine: primaryId, keeps: "recording" },
+    { left: "none of its checkouts", machine: null, keeps: "nothing" },
+  ] as const)("keeps $keeps of an unsent message when $left is left", async (scenario) => {
+    setup();
+    const { machine, keeps } = scenario;
+    const [primaryProject, removed] = state.projects;
+    // Listed first, so a move has to prefer the machine that holds the uploads.
+    state.projects = [
+      primaryProject!,
+      removed!,
+      ...(machine === remoteId
+        ? [{ ...removed!, id: ProjectId.make("clone"), workspaceRoot: "/work/clone" }]
+        : []),
+    ];
+    const recording = new File(["voice"], `recording-${keeps}.wav`, { type: "audio/wav" });
+    saveVoiceRecording(recording);
+    const drafts = useComposerDraftStore.getState();
+    const draftId = DraftId.make(`draft-${keeps}`);
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, removed!.id),
+      draftId,
+    );
+    // As a reload leaves them: the upload's id, no bytes.
+    drafts.addFiles(
+      draftId,
+      ["spec.pdf", recording.name].map((name) => ({
+        type: "file",
+        id: `${keeps}-${name}`,
+        name,
+        mimeType: "application/octet-stream",
+        sizeBytes: recording.size,
+        file: null,
+        uploadedAttachmentId: `upload-${name}`,
+        uploadEnvironmentId: remoteId,
+      })),
+    );
+    await using screen = await mountPanel();
+
+    await userEvent.click(
+      machine === null ? removeAll(screen) : removeCheckout(screen, "/work/remote"),
+    );
+    await vi.waitFor(() =>
+      expect(state.clearDraft).toHaveBeenCalledTimes(machine === null ? 2 : 1),
+    );
+
+    const uploads = ["upload-spec.pdf", `upload-${recording.name}`];
+    expect(state.deleteUpload.mock.calls.flat()).toEqual(keeps === "uploads" ? [] : uploads);
+    const saved = await readVoiceRecording({ name: recording.name, sizeBytes: recording.size });
+    expect(saved === null).toBe(keeps === "nothing");
+    if (machine === null) return;
+    expect(drafts.getDraftSession(draftId)?.environmentId).toBe(machine);
+    // Without an upload the composer restores the recording and asks for the file again.
+    expect(
+      drafts.getComposerDraft(draftId)?.files.map((file) => file.uploadedAttachmentId),
+    ).toEqual(keeps === "uploads" ? uploads : [undefined, undefined]);
   });
 
   it("rechecks every removal target after confirmation before deleting or clearing drafts", async () => {

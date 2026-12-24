@@ -171,6 +171,19 @@ function resolveProjectGroupingMode(
   );
 }
 
+/** Both projects have a known repository identity, and it is the same one. */
+export function isSameRepository(
+  left: Pick<EnvironmentProject, "repositoryIdentity"> | null,
+  right: Pick<EnvironmentProject, "repositoryIdentity"> | null,
+): boolean {
+  return (
+    left?.repositoryIdentity != null &&
+    right?.repositoryIdentity != null &&
+    repositoryGroupingKeyOf(left.repositoryIdentity) ===
+      repositoryGroupingKeyOf(right.repositoryIdentity)
+  );
+}
+
 function deriveRepositoryScopedKey(
   project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
   groupingMode: SidebarProjectGroupingMode,

@@ -7,6 +7,7 @@ import type { M } from "gt-i18n";
 
 export function planProjectRemoval<
   Thread extends Pick<EnvironmentThreadShell, "id" | "environmentId" | "projectId" | "lineage">,
+  Checkout extends Pick<EnvironmentProject, "id" | "environmentId">,
 >(
   options: {
     readonly members: ReadonlyArray<
@@ -14,8 +15,8 @@ export function planProjectRemoval<
         readonly environmentLabel?: string | null;
       }
     >;
-    readonly groupMemberCount: number;
-    readonly hasOtherMembers: boolean;
+    /** Every checkout of the project, `members` included. */
+    readonly checkouts: ReadonlyArray<Checkout>;
     readonly displayName: string;
     readonly threads: ReadonlyArray<Thread>;
     /** The members' threads this client does not hold: older settled threads its shell left out. */
@@ -25,7 +26,7 @@ export function planProjectRemoval<
   },
   resolve: M = mSource,
 ) {
-  const { members, groupMemberCount, hasOtherMembers, displayName, threads } = options;
+  const { members, checkouts, displayName, threads } = options;
   const memberKeys = new Set(members.map((member) => `${member.environmentId}:${member.id}`));
   const projectThreads = threads.filter((thread) =>
     memberKeys.has(`${thread.environmentId}:${thread.projectId}`),
@@ -34,8 +35,7 @@ export function planProjectRemoval<
   const threadCount =
     projectThreads.filter((thread) => isListedThreadLineage(thread.lineage)).length +
     (options.unloadedThreadCount ?? 0);
-  const isWholeGroup = members.length === groupMemberCount;
-  const targetKind = hasOtherMembers || !isWholeGroup ? "checkout" : "project";
+  const targetKind = members.length < checkouts.length ? "checkout" : "project";
   const singleMember = members.length === 1 ? members[0]! : null;
   const targetLabel = singleMember?.title ?? displayName;
   const confirmationMessage = [
@@ -83,7 +83,7 @@ export function planProjectRemoval<
             msg("Any archived threads are deleted from T3 Code. Provider sessions are kept."),
           ),
         ]),
-    isWholeGroup && !hasOtherMembers
+    targetKind === "project"
       ? resolve(msg("This removes only the project entries, not the files on disk."))
       : resolve(msg("Other entries in this grouped project are unaffected.")),
     resolve(msg("This action cannot be undone.")),
@@ -111,5 +111,15 @@ export function planProjectRemoval<
         };
   };
 
-  return { projectThreads, isWholeGroup, targetKind, confirmationMessage, confirmedThreads };
+  let left = checkouts;
+  /** Call once a member is gone: the checkout its unsent work moves to, if any is left by then. */
+  const nextCheckout = (removed: Pick<EnvironmentProject, "id" | "environmentId">) => {
+    left = left.filter(
+      (checkout) => checkout.environmentId !== removed.environmentId || checkout.id !== removed.id,
+    );
+    // Uploads stay usable only on their own machine, so prefer another checkout there.
+    return left.find((checkout) => checkout.environmentId === removed.environmentId) ?? left[0];
+  };
+
+  return { projectThreads, targetKind, confirmationMessage, confirmedThreads, nextCheckout };
 }

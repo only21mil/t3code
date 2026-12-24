@@ -28,12 +28,7 @@ import { projectEnvironment } from "../../state/projects";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
-import {
-  clearComposerDraft,
-  composerDraftsAtom,
-  findNewTaskDraftKeys,
-  waitForComposerDraftsLoaded,
-} from "../../state/use-composer-drafts";
+import { moveOrClearNewTaskDrafts } from "../../state/use-composer-drafts";
 import {
   readEnvironmentScope,
   useEnvironmentScope,
@@ -248,8 +243,7 @@ function ProjectOverviewContent(props: {
             (entry) => entry.environmentId === member.environmentId,
           )?.label,
         })),
-        groupMemberCount: props.members.length,
-        hasOtherMembers: props.hasOtherMembers,
+        checkouts: allMembers,
         displayName,
         threads,
         unloadedThreadCount: readUnloadedThreadCount(members, threads),
@@ -292,21 +286,9 @@ function ProjectOverviewContent(props: {
               }
               return;
             }
-            await waitForComposerDraftsLoaded()
-              .then(() => {
-                for (const draftKey of findNewTaskDraftKeys(
-                  appAtomRegistry.get(composerDraftsAtom),
-                  {
-                    environmentId: member.environmentId,
-                    projectId: member.id,
-                  },
-                )) {
-                  clearComposerDraft(draftKey);
-                }
-              })
-              .catch((error) => {
-                console.warn("[project-removal] could not clear composer drafts", error);
-              });
+            await moveOrClearNewTaskDrafts(member, plan.nextCheckout(member)).catch((error) => {
+              console.warn("[project-removal] could not move or clear composer drafts", error);
+            });
           }
           // Nothing is left to show once the whole project is gone.
           if (plan.targetKind === "project") props.onProjectRemoved(projectKey);

@@ -41,7 +41,9 @@ import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Option from "effect/Option";
 import { lazyScopedThreadKeySet, parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isSameRepository } from "@t3tools/client-runtime/state/project-grouping";
 import type {
+  EnvironmentProject,
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
@@ -2411,6 +2413,34 @@ export function findNewTaskDraftKeys(
       (right.project?.createdAt ?? "").localeCompare(left.project?.createdAt ?? ""),
     )
     .map(([key]) => key);
+}
+
+type DraftCheckout = Pick<EnvironmentProject, "environmentId" | "id" | "repositoryIdentity">;
+
+/** Moves a removed checkout's unsent tasks to `target`; without one they go with the checkout. */
+export async function moveOrClearNewTaskDrafts(
+  removed: DraftCheckout,
+  target: DraftCheckout | undefined,
+): Promise<void> {
+  await waitForComposerDraftsLoaded();
+  const from = { environmentId: removed.environmentId, projectId: removed.id };
+  for (const draftKey of findNewTaskDraftKeys(appAtomRegistry.get(composerDraftsAtom), from)) {
+    if (target === undefined) {
+      clearComposerDraft(draftKey);
+      continue;
+    }
+    const { attachments } = getComposerDraftSnapshot(draftKey);
+    const sameRepository = isSameRepository(target, removed);
+    retargetNewTaskDraft(
+      draftKey,
+      { environmentId: target.environmentId, projectId: target.id },
+      { keepPullRequestWorkspace: sameRepository, keepWorktreeBase: sameRepository },
+    );
+    // Another machine cannot use the old uploads; the phone still has the files.
+    if (target.environmentId !== removed.environmentId) {
+      scheduleUnusedComposerAttachmentCleanup(attachments);
+    }
+  }
 }
 
 export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {

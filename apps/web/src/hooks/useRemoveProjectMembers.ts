@@ -5,7 +5,10 @@ import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
 
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
+import {
+  releaseProjectDraftUploads,
+  releaseUploadsBeforeMachineMove,
+} from "../lib/composerDraftUploads";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
@@ -33,21 +36,19 @@ export function useRemoveProjectMembers() {
 
   return async (
     members: ReadonlyArray<SidebarProjectGroupMember>,
-    group: Pick<SidebarProjectSnapshot, "displayName" | "memberProjects">,
+    group: Pick<SidebarProjectSnapshot, "displayName">,
     allMembers: ReadonlyArray<SidebarProjectGroupMember>,
   ): Promise<boolean> => {
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return false;
     const api = readLocalApi();
     if (!api) return false;
 
-    const hasOtherMembers = group.memberProjects.length < allMembers.length;
     const threads = readThreadShells();
-    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads } =
+    const { projectThreads, targetKind, confirmationMessage, confirmedThreads, nextCheckout } =
       planProjectRemoval(
         {
           members,
-          groupMemberCount: group.memberProjects.length,
-          hasOtherMembers,
+          checkouts: allMembers,
           displayName: group.displayName,
           threads,
           unloadedThreadCount: readUnloadedThreadCount(members, threads),
@@ -66,13 +67,6 @@ export function useRemoveProjectMembers() {
     if (checkProjectConnection(members, gt`Failed to remove project`, resolveMessage)) return false;
 
     const draftStore = useComposerDraftStore.getState();
-    const remainingMember = allMembers.find(
-      (candidate) =>
-        !members.some(
-          (member) =>
-            member.environmentId === candidate.environmentId && member.id === candidate.id,
-        ),
-    );
     for (const member of members) {
       if (checkProjectAccess([member], gt`Failed to remove project`, resolveMessage)) return false;
       const memberThreads = projectThreads.filter(
@@ -99,10 +93,7 @@ export function useRemoveProjectMembers() {
       }
       const projectRef = scopeProjectRef(member.environmentId, member.id);
       await waitForProjectRemoval(projectRef);
-      releaseProjectDraftUploads(
-        projectRef,
-        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
-      );
+      const remainingMember = nextCheckout(member);
       // A checkout holds its ordinary draft plus one draft per thread group; move them all.
       if (remainingMember) {
         const drafts = Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey);
@@ -111,6 +102,9 @@ export function useRemoveProjectMembers() {
             continue;
           }
           if (draft.promotedTo) continue;
+          if (remainingMember.environmentId !== member.environmentId) {
+            releaseUploadsBeforeMachineMove(DraftId.make(draftId));
+          }
           draftStore.setDraftThreadContext(DraftId.make(draftId), {
             projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
             environmentSelection: "manual",
@@ -118,9 +112,14 @@ export function useRemoveProjectMembers() {
           });
         }
       }
+      // After the move, so only drafts that go with the checkout lose their files.
+      releaseProjectDraftUploads(
+        projectRef,
+        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+      );
       draftStore.clearProjectDraftThreadId(projectRef);
     }
 
-    return isWholeGroup && !hasOtherMembers;
+    return targetKind === "project";
   };
 }

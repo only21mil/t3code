@@ -211,6 +211,7 @@ import {
   mergeComposerDraftContentState,
   migrateLegacyNewTaskDraft,
   modelOptionMemoryAtom,
+  moveOrClearNewTaskDrafts,
   releaseUnusedComposerAttachmentFiles,
   removeComposerDraftsForEnvironment,
   replaceComposerDraftAttachments,
@@ -1751,6 +1752,102 @@ describe("mobile composer drafts", () => {
       },
       uploadedOnTarget,
     ]);
+  });
+
+  it("moves a removed checkout's unsent task to a remaining checkout, and clears it with the last", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => outboxLoad.mockRestore());
+    const environmentId = EnvironmentId.make("environment-1");
+    const checkout = (machine: string, id: string, repository = "github.com/acme/repo") => ({
+      environmentId: EnvironmentId.make(machine),
+      id: ProjectId.make(id),
+      repositoryIdentity: {
+        canonicalKey: repository,
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: `https://${repository}.git`,
+        },
+      },
+    });
+    const refOf = (project: ReturnType<typeof checkout>) => ({
+      environmentId: project.environmentId,
+      projectId: project.id,
+    });
+    const removed = checkout("environment-1", "removed");
+    const sameMachine = checkout("environment-1", "clone");
+    const otherMachine = checkout("environment-2", "remote");
+    const otherRepository = checkout("environment-2", "fork", "github.com/acme/fork");
+    const file = {
+      id: "file-1",
+      type: "file" as const,
+      name: "plan.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 42,
+      fileUri: "file:///documents/t3-composer-attachments/plan.pdf",
+    };
+    const uploaded = {
+      ...file,
+      uploadedAttachmentId: "upload-1",
+      uploadEnvironmentId: environmentId,
+    };
+    const pullRequest = {
+      mode: "worktree" as const,
+      branch: "feature/pr-head",
+      worktreePath: null,
+      pullRequestReference: "https://github.com/acme/repo/pull/42",
+    };
+    const base = { mode: "worktree" as const, branch: "release", worktreePath: null };
+    const key = createNewTaskDraft(refOf(removed));
+    const waiting = createNewTaskDraft(refOf(sameMachine));
+    appAtomRegistry.set(composerDraftsAtom, {
+      [key]: {
+        ...getComposerDraftSnapshot(key),
+        text: "my long unsent plan",
+        attachments: [uploaded],
+        workspaceSelection: { ...pullRequest, worktreePath: "/removed/worktrees/pr-42" },
+      },
+      [waiting]: {
+        ...getComposerDraftSnapshot(waiting),
+        text: "already here",
+        workspaceSelection: base,
+      },
+    });
+
+    await moveOrClearNewTaskDrafts(removed, sameMachine);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "my long unsent plan",
+      attachments: [uploaded],
+      project: refOf(sameMachine),
+      workspaceSelection: pullRequest,
+    });
+    expect(getComposerDraftSnapshot(waiting).text).toBe("already here");
+
+    await moveOrClearNewTaskDrafts(sameMachine, otherMachine);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "my long unsent plan",
+      project: refOf(otherMachine),
+      workspaceSelection: pullRequest,
+    });
+    expect(getComposerDraftSnapshot(waiting).workspaceSelection).toEqual(base);
+    expect(getComposerDraftSnapshot(key).attachments).toEqual([file]);
+    await vi.waitFor(() =>
+      expect(composerAttachmentCleanupMocks.releaseUploads.mock.calls).toEqual([
+        [environmentId, ["upload-1"]],
+      ]),
+    );
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    await moveOrClearNewTaskDrafts(otherMachine, otherRepository);
+    expect(getComposerDraftSnapshot(key).text).toBe("my long unsent plan");
+    expect(getComposerDraftSnapshot(key).workspaceSelection).toBeUndefined();
+    expect(getComposerDraftSnapshot(waiting).workspaceSelection).toBeUndefined();
+
+    await moveOrClearNewTaskDrafts(otherRepository, undefined);
+    expect(appAtomRegistry.get(composerDraftsAtom)).toEqual({});
+    await vi.waitFor(() =>
+      expect(composerAttachmentCleanupMocks.remove).toHaveBeenCalledWith(file.fileUri),
+    );
   });
 
   it("merges shared content into a project draft without duplicating retries", () => {
