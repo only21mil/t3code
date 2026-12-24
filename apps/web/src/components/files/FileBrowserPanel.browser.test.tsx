@@ -13,9 +13,10 @@ const entries: readonly ProjectEntry[] = [
   { path: "README.md", kind: "file" },
 ];
 const loadingDirectories: ReadonlySet<string> = new Set();
+const loadDirectory = (_path?: string) => Promise.resolve();
 const directory: {
   entries: readonly ProjectEntry[];
-  load: () => Promise<void>;
+  load: (path: string) => Promise<void>;
   refresh: () => void;
   revalidate: (directoryPath: string) => void;
   ready: boolean;
@@ -24,7 +25,7 @@ const directory: {
   loadingDirectories: ReadonlySet<string>;
 } = {
   entries,
-  load: () => Promise.resolve(),
+  load: loadDirectory,
   refresh: () => {},
   revalidate: () => {},
   ready: true,
@@ -73,6 +74,7 @@ function withDirectoryListing(listing: readonly ProjectEntry[]): Disposable {
   return {
     [Symbol.dispose]: () => {
       directory.entries = entries;
+      directory.load = loadDirectory;
       directory.ready = true;
     },
   };
@@ -245,6 +247,46 @@ describe("FileBrowserPanel", () => {
       expect(findTreeRow("my notes.md")).not.toBeNull();
       expect(findTreeRow("README.md")).toBeNull();
     });
+  });
+
+  it("loads an ignored folder when it is opened by hand during search", async () => {
+    using _listing = withDirectoryListing([
+      { path: "dist", kind: "directory", ignored: true },
+      { path: "README.md", kind: "file" },
+    ]);
+    const load = vi.fn(async (path: string) => {
+      if (path === "dist") {
+        directory.entries = [
+          { path: "dist", kind: "directory", ignored: true },
+          { path: "dist/output.js", kind: "file", ignored: true },
+          { path: "README.md", kind: "file" },
+        ];
+      }
+    });
+    directory.load = load;
+    const renderPanel = () => (
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-ignored-folder")}
+        cwd="/repo-ignored-folder"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />
+    );
+    await using screen = await render(renderPanel());
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.fill(search, "dist");
+    await vi.waitFor(() => expect(findTreeRow("dist/")).not.toBeNull());
+    expect(load).not.toHaveBeenCalled();
+
+    findTreeRow("dist/")!.click();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith("dist"));
+    await screen.rerender(renderPanel());
+
+    expect(load).toHaveBeenCalledTimes(1);
+    await expect.element(search).toHaveValue("dist");
   });
 
   it("keeps an open search accurate when a very large folder listing arrives", async () => {
