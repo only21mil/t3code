@@ -1,12 +1,18 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeSearchText } from "@t3tools/shared/searchRanking";
 
-/** Matches a thread link picker's query in the reader's locale, or with accents folded away. */
+import { threadTitleMatchesQuery } from "./state/threadSearch.ts";
+
+/**
+ * Matches a thread link picker's query word by word like the server search, or as a whole phrase in
+ * the reader's locale or with accents folded away.
+ */
 export function threadLinkMatcher(query: string, locale?: string) {
   const localQuery = query.trim().toLocaleLowerCase(locale);
   if (localQuery === "") return () => true;
   const foldedQuery = normalizeSearchText(query);
   return (text: string) =>
+    threadTitleMatchesQuery(text, query) ||
     text.toLocaleLowerCase(locale).includes(localQuery) ||
     normalizeSearchText(text).includes(foldedQuery);
 }
