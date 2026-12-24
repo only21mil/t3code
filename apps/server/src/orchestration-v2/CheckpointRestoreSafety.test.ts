@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   CheckpointScopeId,
+  CommandId,
   EventId,
   NodeId,
   ProjectId,
@@ -66,6 +67,7 @@ import {
 
 const NOW = DateTime.makeUnsafe("2026-09-20T00:00:00.000Z");
 const DRIVER = ProviderDriverKind.make("codex");
+const requestId = CommandId.make("command:rewind");
 
 const makeIsolationStoreLayer = () => {
   const databaseLayer = SqlitePersistence.layerMemory;
@@ -492,15 +494,15 @@ it.effect.each([
       });
 
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const target = { threadId, providerThreadId, checkpointId, scopeId };
+      const rewind = { ...target, requestId, restoreFiles };
       if (rejected) {
-        const error = yield* service
-          .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
-          .pipe(Effect.flip);
+        const error = yield* Effect.flip(service.execute(rewind));
         assert.equal(error.reason, "shared-workspace");
         assert.equal(providerRollbackCalls, 0);
         assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
       } else {
-        yield* service.execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles });
+        yield* service.execute(rewind);
         assert.equal(providerRollbackCalls, 1);
         assert.equal(yield* fs.exists(otherFile), !restoreFiles);
       }
@@ -986,6 +988,7 @@ it.effect(
 
         const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
         yield* service.execute({
+          requestId,
           threadId,
           providerThreadId,
           checkpointId,
