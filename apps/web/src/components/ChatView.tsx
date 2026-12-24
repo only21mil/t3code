@@ -294,6 +294,7 @@ import {
   useEnvironmentSettings,
 } from "../hooks/useSettings";
 import { useDeadlinePassed, useNowAfter, useNowAfterDeadlines } from "../hooks/useDeadline";
+import { useLocalDay } from "../hooks/useLocalDay";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
@@ -3194,6 +3195,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const localDayMs = useLocalDay();
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
@@ -3236,6 +3238,7 @@ export default function ChatView(props: ChatViewProps) {
                     ?.name ?? defaultSelection.model,
                 resetsAt: fallback.resetsAt,
                 timestampFormat,
+                nowMs: localDayMs,
                 onUseDefault: () =>
                   onProviderModelSelectStable(defaultSelection.instanceId, defaultSelection.model),
                 onDismiss: () => setDismissedFallbackWindow(fallbackWindow),

@@ -89,6 +89,7 @@ export function modelFallbackBannerItem(
     defaultModelName,
     resetsAt,
     timestampFormat,
+    nowMs,
     onUseDefault,
     onDismiss,
   }: {
@@ -97,6 +98,7 @@ export function modelFallbackBannerItem(
     readonly defaultModelName: string;
     readonly resetsAt: string | null;
     readonly timestampFormat: TimestampFormat;
+    readonly nowMs: number;
     readonly onUseDefault: () => void;
     readonly onDismiss: () => void;
   },
@@ -110,13 +112,7 @@ export function modelFallbackBannerItem(
     description: resetsAt
       ? resolve(
           msg`${{ provider: defaultProviderName }} is out of usage · resets ${{
-            time: formatUpcomingTimestamp(
-              resetsAt,
-              timestampFormat,
-              Date.now(),
-              undefined,
-              resolve,
-            ),
+            time: formatUpcomingTimestamp(resetsAt, timestampFormat, nowMs, undefined, resolve),
           }}`,
         )
       : resolve(msg`${{ provider: defaultProviderName }} is out of usage`),

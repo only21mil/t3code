@@ -94,6 +94,20 @@ export function durationClock(startedAtMs: number): ClockStore<number> {
   };
 }
 
+let localDay = { key: "", nowMs: 0 };
+
+/**
+ * An instant in the current local day. It stays the same, and notifies nobody, until that day or
+ * the time zone changes. Intl names both, since Hermes keeps Date's old zone until a cold start.
+ */
+export const localDayTick: ClockStore<number> = makeTickStore(() => {
+  const nowMs = Date.now();
+  const formatter = new Intl.DateTimeFormat("en-US");
+  const key = `${formatter.format(nowMs)} ${formatter.resolvedOptions().timeZone}`;
+  if (key !== localDay.key) localDay = { key, nowMs };
+  return localDay.nowMs;
+}, 60_000);
+
 /** ISO timestamp truncated to the minute (`YYYY-MM-DDTHH:mm`). */
 export const minuteTick: ClockStore<string> = makeTickStore(
   () => new Date().toISOString().slice(0, 16),

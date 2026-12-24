@@ -16,6 +16,7 @@ import {
 import { GaugeIcon } from "lucide-react";
 import { useState } from "react";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
+import { useLocalDay } from "../../hooks/useLocalDay";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { Button, InlineButton } from "../ui/button";
@@ -37,6 +38,7 @@ type RecoveryProps = {
   timestampFormat: TimestampFormat;
   resetPassed?: boolean;
   displayPassed?: boolean;
+  nowMs?: number;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
 };
 
@@ -82,8 +84,9 @@ export function useUsageLimitRecoveryBannerItem(
   const displayAt = props === null ? null : limitRecoveryScheduleState(props).displayAt;
   const resetPassed = useDeadlinePassed(props === null ? null : parseEpochMs(props.resetAt));
   const displayPassed = useDeadlinePassed(parseEpochMs(displayAt));
+  const nowMs = useLocalDay();
   if (props === null) return null;
-  return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed }, resolve);
+  return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed, nowMs }, resolve);
 }
 
 function usageLimitRecoveryBannerItem(
@@ -104,7 +107,7 @@ function usageLimitRecoveryBannerItem(
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
-    ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
+    ? formatUpcomingTimestamp(shownAt, timestampFormat, props.nowMs, undefined, resolve)
     : null;
   const resetDescription =
     props.isRetry && displayPassed

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { localDayTick } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -66,7 +67,16 @@ import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -199,8 +209,8 @@ function shortDateTimeFormat(): Intl.DateTimeFormat {
 }
 
 /** apps/mobile's message timestamp: time for today, with the day and month before that. */
-export function formatMessageTime(iso: string): string {
-  return formatMessageTimestamp(iso);
+function useMessageTime(iso: string): string {
+  return useSyncExternalStore(localDayTick.subscribe, () => formatMessageTimestamp(iso));
 }
 
 // apps/mobile's workRowSymbolName.
@@ -598,6 +608,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   const m = useMessages();
   const { threadRef, toggleRow } = useActions();
   const { message } = props.entry;
+  const time = useMessageTime(message.createdAt);
   const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
   const bubbleViews = useState(() => new Map<string, NativeView>())[0];
   const modelSwitch =
@@ -701,7 +712,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
               </Pressable>
             ) : null}
             <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-              {formatMessageTime(message.createdAt)}
+              {time}
             </Text>
             {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
           </View>
@@ -719,6 +730,7 @@ const UserMessage = memo(function UserMessage(props: {
   const m = useMessages();
   const { threadRef } = useActions();
   const { message } = props.entry;
+  const time = useMessageTime(message.createdAt);
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
   const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
@@ -883,7 +895,7 @@ const UserMessage = memo(function UserMessage(props: {
         ) : null}
         <View layout={USER_META_LAYOUT}>
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-            {formatMessageTime(message.createdAt)}
+            {time}
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>
@@ -902,6 +914,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   const m = useMessages();
   const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
   const { message } = props.entry;
+  const time = useMessageTime(message.updatedAt);
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
   const itemId = message.projectedItem?.item.id;
@@ -974,7 +987,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
             <ForkButton threadRef={threadRef} projectedItem={message.projectedItem} />
           ) : null}
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-            {formatMessageTime(message.updatedAt)}
+            {time}
           </Text>
         </View>
       ) : null}

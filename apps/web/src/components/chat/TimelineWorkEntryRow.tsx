@@ -70,6 +70,8 @@ import { workEntryDisplayLabel, workEntryReadOutput } from "./MessagesTimeline.l
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { useLocalDay } from "../../hooks/useLocalDay";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
 import { ThreadNameLink } from "./ThreadNameLink";
@@ -406,12 +408,25 @@ export function ViewedImagesTimelineRow({
   );
 }
 
+// The viewer's local time; naming the zone keeps it unambiguous. The zone is read here, on each
+// new `nowMs`, because the compiler would cache it for the life of the row.
+function limitResetTime(
+  resetAt: string,
+  timestampFormat: TimestampFormat,
+  nowMs: number,
+  resolve: MessageResolver,
+): string {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return `${formatUpcomingTimestamp(resetAt, timestampFormat, nowMs, timeZone, resolve)} (${timeZone})`;
+}
+
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel, groupAnchorKey } = props;
   const ctx = use(TimelineRowCtx);
   const serverIcon = useMcpServerIcon(workEntry.toolSource?.key);
   const gt = useGT();
   const m = useMessages();
+  const localDayMs = useLocalDay();
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(
@@ -510,12 +525,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const warning = item.failure.class === "usage_limit";
     const resetAt = item.failure.resetAt;
     const verificationUrl = item.failure.verificationUrl;
-    // The reset time is the viewer's local time; naming the zone keeps it
-    // unambiguous. Both read the zone now, since the device's can change.
-    const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const resetTime = resetAt
-      ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone, m)} (${timeZone})`
-      : null;
+    const resetTime = resetAt ? limitResetTime(resetAt, timestampFormat, localDayMs, m) : null;
     const label = warning
       ? resetTime
         ? gt`Usage limit reached. Retry after ${{ resetTime }}.`

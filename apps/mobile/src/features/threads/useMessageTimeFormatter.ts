@@ -1,6 +1,7 @@
 import { requireNativeModule } from "expo";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
+import { localDayTick } from "@t3tools/client-runtime/clock";
 import { createMessageTimeFormatter } from "@t3tools/shared/messageTimestamp";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 
@@ -20,5 +21,10 @@ export function useMessageTimeFormatter() {
     });
     return () => subscription.remove();
   }, []);
-  return useMemo(() => createMessageTimeFormatter(is24Hour, locale), [is24Hour, locale]);
+  const dayMs = useSyncExternalStore(localDayTick.subscribe, localDayTick.getSnapshot);
+  // The feed redraws its cached rows when this function changes, so each day gets a new one.
+  return useMemo(() => {
+    const format = createMessageTimeFormatter(is24Hour, locale);
+    return (input: string) => format(input, Math.max(dayMs, Date.now()));
+  }, [is24Hour, locale, dayMs]);
 }

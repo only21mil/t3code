@@ -1,8 +1,7 @@
-import { useMessages } from "gt-react";
 import { createContext, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
-import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
+import { useMessageTime } from "../../hooks/useLocalDay";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const MESSAGE_HEADING_LEVEL = 3;
@@ -25,7 +24,7 @@ export function TimelineRowTimestamp({
   className?: string;
   alwaysVisible?: boolean;
 }) {
-  const m = useMessages();
+  const { time, tooltip } = useMessageTime(createdAt, timestampFormat);
   return (
     <SharedTooltipTrigger
       holdPositionOnExit={!alwaysVisible}
@@ -38,9 +37,22 @@ export function TimelineRowTimestamp({
           )}
         />
       }
-      label={formatChatTimestampTooltip(createdAt, timestampFormat, m)}
+      label={tooltip}
     >
-      {formatDayAwareTimestamp(createdAt, timestampFormat, undefined, undefined, m)}
+      {time}
+    </SharedTooltipTrigger>
+  );
+}
+
+/** The time beside a message's actions. It follows the day itself, so the row does not redraw. */
+export function MessageTime(props: { isoDate: string; timestampFormat: TimestampFormat }) {
+  const { time, tooltip } = useMessageTime(props.isoDate, props.timestampFormat);
+  return (
+    <SharedTooltipTrigger
+      render={<p className="text-muted-foreground text-xs tabular-nums" />}
+      label={tooltip}
+    >
+      {time}
     </SharedTooltipTrigger>
   );
 }

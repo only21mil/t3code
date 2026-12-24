@@ -3242,3 +3242,20 @@ it("fills a secret request field that holds only whitespace from a composer past
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
 });
+
+it("relabels rows already on screen as yesterday's when the day changes", async () => {
+  setup();
+  const at = (time: string) => new Date(time).toISOString();
+  using _timers = fakeTimers({ now: new Date("2026-12-23T23:59:30") });
+  const sent = { createdAt: at("2026-12-23T16:40:00"), updatedAt: at("2026-12-23T16:40:00") };
+  await using screen = await renderTimeline(
+    [message("Question", sent, "user"), message("Answer", { ...sent, role: "assistant" }, "reply")],
+    { timestampFormat: "24-hour" },
+  );
+  const times = () => screen.text().match(/(yesterday at )?16:40/g);
+  await act(() => void vi.advanceTimersByTime(1_000));
+  expect(times()).toEqual(["16:40", "16:40"]);
+
+  await act(() => void vi.advanceTimersByTime(29_000));
+  expect(times()).toEqual(["yesterday at 16:40", "yesterday at 16:40"]);
+});
