@@ -155,6 +155,23 @@ const TERMINAL_ENV_BLOCKLIST = new Set([
   "ZELLIJ_SESSION_NAME",
   "ZELLIJ_PANE_ID",
 ]);
+const NPM_TERMINAL_ENV_BLOCKLIST = new Set([
+  // npm's launch metadata and Node-prefix values must not become terminal settings.
+  // npm_config_* values such as registry and cache remain available to respect user choices.
+  "init_cwd",
+  "npm_command",
+  "npm_execpath",
+  "npm_lifecycle_event",
+  "npm_lifecycle_script",
+  "npm_node_execpath",
+  "npm_config_globalconfig",
+  "npm_config_global_prefix",
+  "npm_config_local_prefix",
+  "npm_config_node_gyp",
+  "npm_config_npm_version",
+  "npm_config_prefix",
+  "npm_config_user_agent",
+]);
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
@@ -2033,7 +2050,11 @@ function toSessionKey(threadId: string, terminalId: string): string {
   return `${threadId}\u0000${terminalId}`;
 }
 
-function shouldExcludeTerminalEnvKey(key: string): boolean {
+function shouldExcludeTerminalEnvKey(
+  key: string,
+  npmLauncher: boolean,
+  platform: NodeJS.Platform,
+): boolean {
   const normalizedKey = key.toUpperCase();
   if (normalizedKey.startsWith("T3CODE_")) {
     return true;
@@ -2041,7 +2062,23 @@ function shouldExcludeTerminalEnvKey(key: string): boolean {
   if (normalizedKey.startsWith("VITE_")) {
     return true;
   }
-  return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
+  if (TERMINAL_ENV_BLOCKLIST.has(normalizedKey)) return true;
+  if (!npmLauncher) return false;
+  if (normalizedKey === "INIT_CWD") return true;
+  const npmKey = platform === "win32" ? normalizedKey.toLowerCase() : key;
+  return NPM_TERMINAL_ENV_BLOCKLIST.has(npmKey) || npmKey.startsWith("npm_package_");
+}
+
+function isNpmLauncherEnvironment(baseEnv: NodeJS.ProcessEnv): boolean {
+  const values = new Map(
+    Object.entries(baseEnv).map(([key, value]) => [key.toLowerCase(), value] as const),
+  );
+  const npmExecPath = values.get("npm_execpath");
+  return (
+    npmExecPath !== undefined &&
+    /(?:^|[\\/])npm-cli\.js$/i.test(npmExecPath) &&
+    (values.get("npm_command") !== undefined || values.get("npm_lifecycle_event") !== undefined)
+  );
 }
 
 // Unset names are applied as a set (case-insensitively on Windows), so order and duplicates
@@ -2066,10 +2103,11 @@ function createTerminalSpawnEnv(
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
+  const npmLauncher = isNpmLauncherEnvironment(baseEnv);
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
-    if (shouldExcludeTerminalEnvKey(key)) continue;
+    if (shouldExcludeTerminalEnvKey(key, npmLauncher, platform)) continue;
     if (unset.has(envName(key))) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();
