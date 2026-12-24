@@ -309,14 +309,17 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
     },
   });
   let busy = other;
+  let reading: Promise<unknown> = Promise.resolve();
   using _resources = answerRpc(WS_METHODS.serverGetHostResources, (_input, environmentId) =>
-    Effect.succeed({
-      sampledAt: 0,
-      cpuUtilization: environmentId === busy ? 0.9 : 0.1,
-      cpuCount: 8,
-      availableMemoryBytes: 8_000,
-      totalMemoryBytes: 16_000,
-    }),
+    Effect.promise(() => reading).pipe(
+      Effect.as({
+        sampledAt: 0,
+        cpuUtilization: environmentId === busy ? 0.9 : 0.1,
+        cpuCount: 8,
+        availableMemoryBytes: 8_000,
+        totalMemoryBytes: 16_000,
+      }),
+    ),
   );
   const launchedOn: EnvironmentId[] = [];
   using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (_input, environmentId) => {
@@ -380,13 +383,16 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
   const workspace = { envMode: "local", startFromOrigin: false } as const;
   const store = useComposerDraftStore.getState();
   const changedNotice = page.getByText(/^Draft changed while preparing this message/);
-  for (const sendsAgain of [false, true]) {
-    const switched = DraftId.make(`draft-project-switch-${sendsAgain}`);
+  for (const during of ["auto-balance", "workspace-default", "second-send"] as const) {
+    const balances = during === "auto-balance";
+    const sendsAgain = during === "second-send";
+    const switched = DraftId.make(`draft-project-switch-${during}`);
     const loaded = Promise.withResolvers<typeof workspace>();
     store.setProjectDraftThreadId(projectRef, switched, {
-      threadId: ThreadId.make(`thread-project-switch-${sendsAgain}`),
+      threadId: ThreadId.make(`thread-project-switch-${during}`),
       envMode: "local",
-      environmentSelection: "manual",
+      environmentSelection: balances ? "auto" : "manual",
+      loadBalancedEnvironmentId: balances ? ENVIRONMENT_ID : null,
     });
     // A model picked by hand moves along, so the switch itself is no edit.
     store.setModelSelection(
@@ -394,7 +400,8 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
       { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
       { explicit: true },
     );
-    trackPendingWorkspaceDefault(switched, projectRef, workspace, loaded.promise);
+    if (balances) reading = loaded.promise;
+    else trackPendingWorkspaceDefault(switched, projectRef, workspace, loaded.promise);
     const firstWait = readPendingWorkspaceDefault(switched);
     await app.router.navigate({ to: "/draft/$draftId", params: { draftId: switched } });
     await expect.element(editor).toHaveTextContent("");
@@ -417,7 +424,7 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
       // The second send went out, so the first has nothing to report.
       expect(changedNotice.query()).toBeNull();
     } else {
-      // The picked project's own workspace setting is not known yet, so nothing may start in it.
+      // The message was meant for the first project, so nothing may start in the picked one.
       await expect.element(changedNotice).toBeVisible();
       expect(launchedOn).toEqual([other]);
     }

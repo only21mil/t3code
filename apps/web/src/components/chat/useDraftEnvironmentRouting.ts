@@ -309,7 +309,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     }
     return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
       const current = readCurrentRouting();
-      if (!current) return false;
+      if (!current) return "changed";
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
