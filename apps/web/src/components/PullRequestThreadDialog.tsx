@@ -348,7 +348,11 @@ export function PullRequestThreadDialog({
             </div>
           ) : null}
 
-          {errorMessage ? <p className="text-destructive text-xs">{errorMessage}</p> : null}
+          {errorMessage ? (
+            <p role="alert" className="text-destructive text-xs">
+              {errorMessage}
+            </p>
+          ) : null}
         </DialogPanel>
         <DialogFooter>
           <Button
