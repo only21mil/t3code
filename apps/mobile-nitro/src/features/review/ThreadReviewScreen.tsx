@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  isReviewFileViewed,
+  reviewFileKeys,
+  toggleReviewFileViewed,
+  type ReviewViewedFiles,
+} from "@t3tools/client-runtime/review-viewed-files";
 import { deriveThreadCheckpointSummaries } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
 import { buildCheckpointDiffTargets } from "@t3tools/client-runtime/state/threads";
@@ -254,7 +260,18 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [collapsedComments, setCollapsedComments] = useState<ReadonlySet<string>>(new Set());
   // Like apps/mobile's review sheet, viewed marks are the reader's own and last for the screen.
-  const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set());
+  const [viewed, setViewed] = useState<ReviewViewedFiles>(new Map());
+  const parsedFiles = parsed.kind === "files" ? parsed.files : [];
+  // A refresh renames every file id, so what the reader closed or viewed is kept by key.
+  const fileKeys = reviewFileKeys(parsedFiles).map((key) => `${sectionKey}:${key}`);
+  const fileKeyOf = (fileId: string) =>
+    fileKeys[parsedFiles.findIndex((file) => file.id === fileId)] ?? fileId;
+  const collapsedIds = parsedFiles
+    .filter((_, index) => collapsed.has(fileKeys[index]!))
+    .map((file) => file.id);
+  const viewedIds = parsedFiles
+    .filter((file, index) => isReviewFileViewed(viewed.get(fileKeys[index]!), file))
+    .map((file) => file.id);
   const handle = useRef<ReviewDiffHandle | null>(null);
 
   const scope =
@@ -384,7 +401,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
     setSelectedFileId(fileId);
     setCollapsed((current) => {
       const next = new Set(current);
-      next.delete(fileId);
+      next.delete(fileKeyOf(fileId));
       return next;
     });
     handle.current?.scrollToFile(fileId);
@@ -399,7 +416,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       m(msg("Jump to file")),
       data.files.map((file) => ({
         title: `${file.path}  +${file.additions} −${file.deletions}`,
-        selected: viewed.has(file.id),
+        selected: viewedIds.includes(file.id),
       })),
     ).then((index) => {
       const file = data.files[index];
@@ -407,7 +424,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       scrollToChangedFile(file.id);
     });
   };
-  const filesRevision = `${sectionKey}:${data.files.length}:${viewed.size}:${selectedFileId ?? ""}`;
+  const filesRevision = `${sectionKey}:${data.files[0]?.id}:${viewedIds.join()}:${selectedFileId ?? ""}`;
   const inspectorConfig: SplitInspectorConfig | null =
     !canUseInspector || data.files.length === 0
       ? null
@@ -422,7 +439,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               render: () => (
                 <ChangedFilesInspectorPane
                   files={data.files}
-                  viewedIds={viewed}
+                  viewedIds={new Set(viewedIds)}
                   selectedFileId={selectedFileId}
                   onSelectFile={scrollToChangedFile}
                 />
@@ -527,8 +544,8 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               ? data.files.find((file) => file.path === target.path)?.id
               : undefined
           }
-          collapsedFileIds={[...collapsed]}
-          viewedFileIds={[...viewed]}
+          collapsedFileIds={collapsedIds}
+          viewedFileIds={viewedIds}
           selectedRowIds={selectedRowIds}
           collapsedCommentIds={[...collapsedComments]}
           wordWrap={wordWrap}
@@ -539,13 +556,16 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           onToggleComment={(commentId) =>
             setCollapsedComments((current) => toggled(current, commentId))
           }
-          onToggleFile={(fileId) => setCollapsed((current) => toggled(current, fileId))}
+          onToggleFile={(fileId) => setCollapsed((current) => toggled(current, fileKeyOf(fileId)))}
           onToggleViewedFile={(fileId) => {
-            const marking = !viewed.has(fileId);
-            setViewed((current) => toggled(current, fileId));
+            const file = parsedFiles.find((candidate) => candidate.id === fileId);
+            if (file === undefined) return;
+            const key = fileKeyOf(fileId);
+            const marking = !viewedIds.includes(fileId);
+            setViewed((current) => toggleReviewFileViewed(current, key, file));
             // Marking a file viewed closes it; unmarking opens it again.
             setCollapsed((current) =>
-              marking === current.has(fileId) ? current : toggled(current, fileId),
+              marking === current.has(key) ? current : toggled(current, key),
             );
           }}
           onPullToRefresh={refresh}

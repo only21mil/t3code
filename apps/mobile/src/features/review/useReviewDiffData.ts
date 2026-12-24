@@ -1,6 +1,7 @@
 import { msg, useLocale, useMessages } from "gt-react-native";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
+import { cutFileContentHash } from "@t3tools/client-runtime/review-viewed-files";
 
 import { parseReviewInlineComments, relocateDraftReviewComments } from "./reviewCommentSelection";
 import { setComposerDraftContext, setComposerDraftText } from "../../state/use-composer-drafts";
@@ -83,6 +84,7 @@ function getCachedReviewFile(
       rows: [],
       cacheKey: `${diffHash}:${stat.path}`,
     }),
+    fingerprint: stat.fingerprint,
     id: stat.path,
     path: stat.path,
     previousPath: stat.previousPath,
@@ -91,6 +93,7 @@ function getCachedReviewFile(
     ...(patch?._tag === "Success"
       ? patch.value.source.truncated
         ? {
+            contentHash: cutFileContentHash({ ...stat, contentHash: loaded?.contentHash }),
             notice: resolve(
               msg("File preview exceeds the size limit. Counts include all changes."),
             ),

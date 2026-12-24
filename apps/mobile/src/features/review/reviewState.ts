@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createReviewDiffCache } from "@t3tools/client-runtime/review-diff-reuse";
+import type { ReviewViewedFiles } from "@t3tools/client-runtime/review-viewed-files";
 import * as Atom from "effect/reactivity/Atom";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -44,10 +45,11 @@ const reviewRevealedLargeFileIdsByThreadKeyAtom = Atom.family((threadKey: string
   ),
 );
 
-const reviewViewedFileIdsByThreadKeyAtom = Atom.family((threadKey: string) =>
-  Atom.make(EMPTY_REVIEW_SECTION_FILE_IDS).pipe(
+const EMPTY_REVIEW_VIEWED_FILES: Readonly<Record<string, ReviewViewedFiles | undefined>> = {};
+const reviewViewedFilesByThreadKeyAtom = Atom.family((threadKey: string) =>
+  Atom.make(EMPTY_REVIEW_VIEWED_FILES).pipe(
     Atom.keepAlive,
-    Atom.withLabel(`mobile:review:viewed-file-ids:${threadKey}`),
+    Atom.withLabel(`mobile:review:viewed-files:${threadKey}`),
   ),
 );
 
@@ -70,7 +72,7 @@ export interface ReviewCacheForThread {
   readonly revealedLargeFileIdsBySection: Readonly<
     Record<string, ReadonlyArray<string> | undefined>
   >;
-  readonly viewedFileIdsBySection: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+  readonly viewedFilesBySection: Readonly<Record<string, ReviewViewedFiles | undefined>>;
 }
 
 function buildThreadKey(input: {
@@ -106,16 +108,14 @@ export function useReviewCacheForThread(input: {
       ? reviewRevealedLargeFileIdsByThreadKeyAtom(threadKey)
       : EMPTY_REVIEW_SECTION_FILE_IDS_ATOM,
   );
-  const viewedFileIdsBySection = useAtomValue(
-    threadKey ? reviewViewedFileIdsByThreadKeyAtom(threadKey) : EMPTY_REVIEW_SECTION_FILE_IDS_ATOM,
-  );
+  const viewedFilesBySection = useAtomValue(reviewViewedFilesByThreadKeyAtom(threadKey ?? ""));
 
   return {
     threadKey,
     selectedSectionId,
     expandedFileIdsBySection,
     revealedLargeFileIdsBySection,
-    viewedFileIdsBySection,
+    viewedFilesBySection,
   };
 }
 
@@ -149,12 +149,12 @@ export function updateReviewExpandedFileIds(
   });
 }
 
-export function updateReviewViewedFileIds(
+export function updateReviewViewedFiles(
   threadKey: string,
   sectionId: string,
-  update: (current: ReadonlyArray<string> | undefined) => ReadonlyArray<string> | undefined,
+  update: (current: ReviewViewedFiles | undefined) => ReviewViewedFiles,
 ): void {
-  const atom = reviewViewedFileIdsByThreadKeyAtom(threadKey);
+  const atom = reviewViewedFilesByThreadKeyAtom(threadKey);
   const current = appAtomRegistry.get(atom);
   const nextValue = update(current[sectionId]);
   appAtomRegistry.set(atom, {

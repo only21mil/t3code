@@ -1,6 +1,7 @@
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import type { ChangeTypes, FileDiffMetadata } from "@pierre/diffs/types";
 import { createReviewMetadataCache } from "@t3tools/client-runtime/review-diff-reuse";
+import { markCutFile, reviewFileContentHash } from "@t3tools/client-runtime/review-viewed-files";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { turnChanges, turnHasChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import type { ReviewDiffPreviewSource } from "@t3tools/contracts/review";
@@ -77,6 +78,10 @@ export type ReviewRenderableRow = ReviewRenderableHunkRow | ReviewRenderableLine
 export interface ReviewRenderableFile {
   readonly id: string;
   readonly cacheKey: string;
+  /** The host's identity for the file's contents, when it sent one. */
+  readonly fingerprint?: string | undefined;
+  /** Identifies the file's own patch; missing until that is loaded. */
+  readonly contentHash?: string;
   readonly notice?: string;
   readonly noticeTone?: "warning";
   /** The notice row reports taps, as for loading a withheld file's diff. */
@@ -549,6 +554,7 @@ function mapRenderableFile(
   return {
     id,
     cacheKey,
+    contentHash: reviewFileContentHash(file),
     path,
     previousPath,
     changeType: file.type,
@@ -813,9 +819,12 @@ export function applyReviewDiffMetadata(
     : previewDiff.notice;
   const files = selectedSection?.files;
   const version = selectedSection?.source?.diffHash ?? files;
-  return reuseReviewDiffMetadata(previewDiff, version, notice, () =>
-    withReviewDiffMetadata(previewDiff, files, notice),
-  );
+  return reuseReviewDiffMetadata(previewDiff, version, notice, () => {
+    const diff = withReviewDiffMetadata(previewDiff, files, notice);
+    return selectedSection?.truncated && diff.kind === "files"
+      ? { ...diff, files: markCutFile(diff.files) }
+      : diff;
+  });
 }
 
 function withReviewDiffMetadata(
@@ -839,7 +848,9 @@ function withReviewDiffMetadata(
   }
   const shown = previewDiff.files.map((file) => {
     const stat = stats.get(file.path);
-    return stat ? { ...file, additions: stat.additions, deletions: stat.deletions } : file;
+    if (!stat) return file;
+    const { additions, deletions, fingerprint } = stat;
+    return { ...file, additions, deletions, fingerprint };
   });
   return { ...previewDiff, ...totals, files: shown, fileCount: files.length, notice };
 }
