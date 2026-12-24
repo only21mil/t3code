@@ -1303,14 +1303,35 @@ it.layer(
       const shell = ptyAdapter.processes[0]!;
       const terminated = yield* Deferred.make<void>();
       shell.onKill = (signal) => {
-        if (signal === "SIGTERM") Deferred.doneUnsafe(terminated, Effect.void);
+        if (signal === "SIGTERM") {
+          Deferred.doneUnsafe(terminated, Effect.void);
+          shell.emitExit({ exitCode: 0, signal: 0 });
+        }
       };
 
       yield* manager.close({ threadId: "thread-1" });
+      yield* TestClock.adjust("1 millis");
       yield* Deferred.await(terminated);
 
       expect(shell.killSignals).toEqual(signals);
-      shell.emitExit({ exitCode: 0, signal: 0 });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("does not escalate a shell that exits after SIGHUP", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5).pipe(
+        Effect.provide(layerWithHostPlatform("linux")),
+      );
+      yield* manager.open(openInput());
+      const shell = ptyAdapter.processes[0]!;
+      shell.onKill = (signal) => {
+        if (signal === "SIGHUP") shell.emitExit({ exitCode: 0, signal: 0 });
+      };
+
+      yield* manager.close({ threadId: "thread-1" });
+      yield* TestClock.adjust("250 millis");
+
+      expect(shell.killSignals).toEqual(["SIGHUP"]);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -2551,6 +2572,7 @@ it.layer(
         if (signal === "SIGTERM") Deferred.doneUnsafe(sigterm, Effect.void);
       };
       yield* manager.close({ threadId: "thread-1" });
+      yield* TestClock.adjust("250 millis");
       yield* Deferred.await(sigterm);
 
       const shutdown = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);

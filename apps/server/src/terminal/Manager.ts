@@ -2892,6 +2892,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   ) {
     // Subscribe before SIGTERM to catch immediate exits; Effect.ensuring releases even on interruption, unlike JS finally.
     const exited = Deferred.makeUnsafe<void>();
+    let remainingKillGraceMs = processKillGraceMs;
     const unsubscribeExit = process.onExit(() => {
       Deferred.doneUnsafe(exited, Effect.void);
     });
@@ -2899,6 +2900,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       // Interactive shells ignore SIGTERM but pass SIGHUP to their background jobs, skipping nohup'd and disowned ones.
       // Windows ignores the signal and node-pty kills the whole tree there.
       if (platform !== "win32") {
+        const hangupGraceMs = Math.min(250, remainingKillGraceMs);
         yield* Effect.sync(() => {
           try {
             process.kill("SIGHUP");
@@ -2906,6 +2908,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             // The SIGTERM below reports a shell that can no longer be signalled.
           }
         });
+        const hungUp = yield* Deferred.await(exited).pipe(Effect.timeoutOption(hangupGraceMs));
+        if (Option.isSome(hungUp)) return;
+        remainingKillGraceMs -= hangupGraceMs;
       }
       const terminated = yield* Effect.try({
         try: () => process.kill("SIGTERM"),
@@ -2933,7 +2938,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const exitedBeforeGrace = yield* Deferred.await(exited).pipe(
         Effect.as(true),
         Effect.timeoutOrElse({
-          duration: processKillGraceMs,
+          duration: remainingKillGraceMs,
           orElse: () => Effect.succeed(false),
         }),
       );
