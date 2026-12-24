@@ -967,6 +967,7 @@ export const layer: Layer.Layer<
         const snapshots: Array<
           Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead"> & {
             readonly putIndexBack: Effect.Effect<void>;
+            readonly kept: ReadonlyArray<CheckpointRef>;
           }
         > = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
@@ -995,23 +996,20 @@ export const layer: Layer.Layer<
                 const preRewindRef = yield* scopeRef(target.scope.id, "pre-rewind").pipe(
                   Effect.provideService(Digest.Digest, crypto),
                 );
-                // One an earlier failed rewind left is still the only copy of how the folder was.
-                const kept = yield* checkpointStore.hasCheckpointRef({
-                  cwd: target.scope.cwd,
-                  checkpointRef: preRewindRef,
-                });
-                // Next to a kept snapshot, the index may be what the earlier attempt left behind.
-                const putIndexBack = kept
-                  ? Effect.void
-                  : yield* checkpointStore.saveIndex(folder.cwd);
-                if (!kept) {
-                  yield* checkpointStore.captureCheckpoint({
-                    ...folder,
-                    checkpointRef: preRewindRef,
-                  });
-                  yield* Cache.invalidate(preparationAttempts, folder.cwd);
+                // Each one an earlier failed rewind left is the only copy of how the folder was
+                // then, so this rewind saves the folder under the next free name.
+                const kept: CheckpointRef[] = [];
+                let checkpointRef = preRewindRef;
+                while (
+                  yield* checkpointStore.hasCheckpointRef({ cwd: folder.cwd, checkpointRef })
+                ) {
+                  kept.push(checkpointRef);
+                  checkpointRef = CheckpointRef.make(`${preRewindRef}-${kept.length + 1}`);
                 }
-                snapshots.push({ ...folder, checkpointRef: preRewindRef, putIndexBack });
+                const putIndexBack = yield* checkpointStore.saveIndex(folder.cwd);
+                yield* checkpointStore.captureCheckpoint({ ...folder, checkpointRef });
+                yield* Cache.invalidate(preparationAttempts, folder.cwd);
+                snapshots.push({ ...folder, checkpointRef, putIndexBack, kept });
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
                 const restored = yield* checkpointStore.restoreCheckpoint({
@@ -1052,7 +1050,7 @@ export const layer: Layer.Layer<
               { discard: true },
             ),
           ),
-          Effect.ensuring(
+          Effect.onExit((exit) =>
             Effect.suspend(() =>
               Effect.forEach(
                 snapshots.filter((snapshot) => !unrecovered.has(snapshot.checkpointRef)),
@@ -1061,7 +1059,10 @@ export const layer: Layer.Layer<
                     snapshot.cwd,
                     checkpointStore.deleteCheckpointRefs({
                       cwd: snapshot.cwd,
-                      checkpointRefs: [snapshot.checkpointRef],
+                      checkpointRefs: [
+                        snapshot.checkpointRef,
+                        ...(Exit.isSuccess(exit) ? snapshot.kept : []),
+                      ],
                     }),
                   ).pipe(Effect.ignore),
                 { discard: true },

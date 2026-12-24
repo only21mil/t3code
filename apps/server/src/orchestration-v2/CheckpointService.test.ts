@@ -20,11 +20,16 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -525,3 +530,113 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
     }).pipe(Effect.provide(layerTest));
   }),
 );
+
+it.live("a failed rewind never loses the work done since an earlier failed one", () => {
+  // Restores run on real Git. "target" fails the rewind after its files are already restored, and
+  // "put-back" also fails putting the folder back.
+  let failing: "nothing" | "target" | "put-back" = "nothing";
+  const layerProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
+  const layerStore = Layer.effect(
+    CheckpointStore.CheckpointStore,
+    Effect.map(CheckpointStore.CheckpointStore, (store) => ({
+      ...store,
+      restoreCheckpoint: (input: CheckpointStore.RestoreCheckpointInput) => {
+        const isPutBack = input.checkpointRef.includes("/pre-rewind");
+        const fails = isPutBack ? failing === "put-back" : failing !== "nothing";
+        const restored = isPutBack && fails ? Effect.void : store.restoreCheckpoint(input);
+        return restored.pipe(Effect.as(!fails));
+      },
+    })),
+  ).pipe(
+    Layer.provide(CheckpointStore.layer),
+    Layer.provide(VcsDriverRegistry.layer),
+    Layer.provide(layerProcess),
+    Layer.provide(NodeServices.layer),
+  );
+  const layerTest = CheckpointService.layer.pipe(
+    Layer.provide(Layer.mergeAll(IdAllocator.layer, layerNoTrackedFolders, layerStore)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerProcess)),
+  );
+
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const cwd = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-rewind-retry-" }),
+    );
+    const git = (...args: ReadonlyArray<string>) =>
+      vcsProcess
+        .run({ operation: "rewind-retry-test", command: "git", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const work = (contents: string) =>
+      fileSystem.writeFileString(path.join(cwd, "a.txt"), contents);
+    const folder = fileSystem.readFileString(path.join(cwd, "a.txt"));
+    // Every saved copy of the folder by name, with the work it holds.
+    const copies = Effect.gen(function* () {
+      const refs = yield* git("for-each-ref", "--format=%(refname)", "refs/t3");
+      const saved: Record<string, string> = {};
+      for (const ref of refs.split("\n").filter((name) => name.includes("/pre-rewind"))) {
+        saved[ref.slice(ref.lastIndexOf("/") + 1)] = yield* git("show", `${ref}:a.txt`);
+      }
+      return saved;
+    });
+    yield* git("init", "-b", "main");
+    yield* git("config", "user.email", "rewind@example.test");
+    yield* git("config", "user.name", "Rewind");
+    yield* work("start");
+    yield* git("add", ".");
+    yield* git("commit", "-m", "initial");
+
+    const scope = scopeFor("rewind-retry", cwd);
+    yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+    const ref = yield* CheckpointService.checkpointRefForScopeOrdinal({
+      scopeId: scope.id,
+      ordinalWithinScope: 0,
+    });
+    const rewind = (fails: typeof failing) => {
+      failing = fails;
+      return checkpoints
+        .restore({
+          targets: [{ scope, checkpoint: { ordinalWithinScope: 0, ref, status: "ready" } }],
+          scopes: [scope],
+        })
+        .pipe(
+          Effect.result,
+          Effect.map((result) => result._tag),
+        );
+    };
+
+    yield* work("first");
+    assert.strictEqual(yield* rewind("put-back"), "Failure");
+    assert.strictEqual(yield* folder, "start");
+    assert.deepEqual(yield* copies, { "pre-rewind": "first" });
+
+    // This put-back works: the newer work and its staging return, and the older copy stays.
+    yield* work("second, staged");
+    yield* git("add", "a.txt");
+    yield* work("second");
+    const staged = yield* git("ls-files", "--stage");
+    assert.strictEqual(yield* rewind("target"), "Failure");
+    assert.strictEqual(yield* folder, "second");
+    assert.strictEqual(yield* git("ls-files", "--stage"), staged);
+    assert.deepEqual(yield* copies, { "pre-rewind": "first" });
+
+    // Two more in a row that cannot put the folder back each keep their own copy.
+    assert.strictEqual(yield* rewind("put-back"), "Failure");
+    yield* work("third");
+    assert.strictEqual(yield* rewind("put-back"), "Failure");
+    assert.deepEqual(yield* copies, {
+      "pre-rewind": "first",
+      "pre-rewind-2": "second",
+      "pre-rewind-3": "third",
+    });
+
+    assert.strictEqual(yield* rewind("nothing"), "Success");
+    assert.strictEqual(yield* folder, "start");
+    assert.deepEqual(yield* copies, {});
+    // The checkpoint itself is still there to rewind to.
+    assert.strictEqual(yield* rewind("nothing"), "Success");
+  }).pipe(Effect.scoped, Effect.provide(layerTest));
+});
