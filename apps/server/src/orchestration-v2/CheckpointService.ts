@@ -716,12 +716,7 @@ export const layer: Layer.Layer<
           ),
         );
 
-    const captureSummarized = (
-      input: Parameters<CheckpointServiceV2Shape["capture"]>[0] & {
-        /** The commit a clean folder matches, which then needs no staging to snapshot. */
-        readonly cleanHead?: string;
-      },
-    ) =>
+    const captureSummarized = (input: Parameters<CheckpointServiceV2Shape["capture"]>[0]) =>
       withCaptureLock(input.scope.cwd, input.capturesBeforeLock, (capturesBeforeLock) =>
         Effect.gen(function* () {
           const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
@@ -769,37 +764,22 @@ export const layer: Layer.Layer<
           // would only time out again while its own queued messages wait behind it.
           const lastCapture = lastCaptures.get(input.scope.cwd);
           const skipRepeatedCapture =
-            input.cleanHead === undefined &&
-            ((lastCapture !== undefined &&
+            (lastCapture !== undefined &&
               lastCapture.timedOut &&
               lastCapture.count > capturesBeforeLock) ||
-              (yield* FiberMap.has(preparations, input.scope.cwd)));
-          // `range` is undefined when the capture did not read the previous checkpoint itself.
-          type Captured = {
-            readonly status: "ready" | "missing" | "error";
-            readonly range?: CheckpointStore.CheckpointRange | null;
-          };
-          const snapshot: Effect.Effect<Captured, CheckpointStoreError | Cause.TimeoutError> =
-            input.cleanHead === undefined
-              ? captureWorkspaceCheckpoint({
-                  cwd: input.scope.cwd,
-                  checkpointRef,
-                  ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
-                  ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
-                }).pipe(Effect.map((range) => ({ status: "ready" as const, range })))
-              : checkpointStore
-                  .captureHeadCheckpoint({
-                    cwd: input.scope.cwd,
-                    checkpointRef,
-                    head: input.cleanHead,
-                  })
-                  .pipe(Effect.as({ status: "ready" as const }));
-          const captured: Captured = skipRepeatedCapture
+            (yield* FiberMap.has(preparations, input.scope.cwd));
+          const captured = skipRepeatedCapture
             ? yield* Effect.logWarning(
                 "orchestration V2 checkpoint capture skipped after a capture timed out in its folder",
                 { scopeId: input.scope.id, checkpointRef },
               ).pipe(Effect.as({ status: "error" as const }))
-            : yield* snapshot.pipe(
+            : yield* captureWorkspaceCheckpoint({
+                cwd: input.scope.cwd,
+                checkpointRef,
+                ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
+                ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
+              }).pipe(
+                Effect.map((range) => ({ status: "ready" as const, range })),
                 Effect.catchTags({
                   VcsUnsupportedOperationError: () =>
                     Effect.succeed({ status: "missing" as const }),
@@ -833,32 +813,15 @@ export const layer: Layer.Layer<
           }
 
           const { range } = captured;
-          const previousExists =
-            range !== undefined
-              ? range !== null
-              : yield* checkpointStore
-                  .hasCheckpointRef({
-                    cwd: input.scope.cwd,
-                    checkpointRef: previousCheckpointRef,
-                  })
-                  .pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
-                        scopeId: input.scope.id,
-                        checkpointRef: previousCheckpointRef,
-                        cause: String(cause),
-                      }).pipe(Effect.as(false)),
-                    ),
-                  );
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,
             toCheckpointRef: checkpointRef,
-            ...(range === undefined || range === null ? {} : { range }),
+            ...(range === null ? {} : { range }),
           };
           // A pull or rebase can change thousands of files the turn did not write.
           const files =
-            !previousExists || range?.unchanged === true
+            range === null || range.unchanged
               ? []
               : yield* Effect.all([
                   checkpointStore.diffCheckpoints({
@@ -1243,7 +1206,6 @@ export const layer: Layer.Layer<
         capturedAt: input.capturedAt,
         capturesBeforeLock,
         ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
-        ...(start.cleanHead === null ? {} : { cleanHead: start.cleanHead }),
       });
       if (checkpoint.status !== "ready") {
         repositoryStates.delete(id);
