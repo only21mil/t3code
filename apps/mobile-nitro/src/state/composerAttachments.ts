@@ -13,6 +13,9 @@ import {
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
   fileAttachmentTooLargeMessage,
+  insertInAddedOrder,
+  nextAttachmentAddition,
+  rankAttachments,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
 } from "@t3tools/client-runtime/state/attachments";
@@ -94,15 +97,16 @@ const pendingImportsAtom = Atom.family((_key: string) => Atom.make<ReadonlyArray
 
 // A picker can dismiss before its files have been copied into the draft.
 function trackImport<Input extends { readonly key: string }, Result>(
-  run: (input: Input, isCurrent: () => boolean) => Promise<Result>,
+  run: (input: Input, isCurrent: () => boolean, addition: number) => Promise<Result>,
 ) {
   return async (input: Input) => {
     const pending = pendingImportsAtom(input.key);
     const release = appAtomRegistry.mount(pending);
     const id = Symbol();
+    const addition = nextAttachmentAddition();
     appAtomRegistry.update(pending, (ids) => [...ids, id]);
     try {
-      return await run(input, () => appAtomRegistry.get(pending).includes(id));
+      return await run(input, () => appAtomRegistry.get(pending).includes(id), addition);
     } finally {
       appAtomRegistry.update(pending, (ids) => ids.filter((other) => other !== id));
       release();
@@ -383,6 +387,15 @@ function setDraft(
 
 export function readDraftAttachments(key: string): ReadonlyArray<DraftAttachment> {
   return appAtomRegistry.get(draftsAtom)[key]?.attachments ?? EMPTY;
+}
+
+function addToDraft(
+  { key, environmentId }: { readonly key: string; readonly environmentId: EnvironmentId },
+  added: ReadonlyArray<DraftAttachment>,
+  addition: number,
+) {
+  rankAttachments(added, addition);
+  setDraft(key, environmentId, insertInAddedOrder(readDraftAttachments(key), added));
 }
 
 export function removeDraftAttachment(key: string, environmentId: EnvironmentId, id: string): void {
@@ -688,6 +701,7 @@ async function importPastedImages(
     readonly onFailure: () => void;
   },
   isCurrent: () => boolean,
+  addition: number,
 ): Promise<void> {
   const title = mNow(msg("Could not paste images"));
   const fail = (message: string) => {
@@ -745,7 +759,7 @@ async function importPastedImages(
   }
   discardAttachmentFiles(rejected);
   if (kept.length > 0) {
-    setDraft(input.key, input.environmentId, [...current, ...kept]);
+    addToDraft(input, kept, addition);
   }
   if (problems.length > 0) fail(problems.join("\n\n"));
 }
@@ -885,6 +899,7 @@ async function importPickedAttachments(
     readonly readExistingCount: () => number;
   },
   isCurrent: () => boolean,
+  addition: number,
 ): Promise<void> {
   const { key, environmentId, source } = input;
   const title =
@@ -959,7 +974,7 @@ async function importPickedAttachments(
   }
   discardAttachmentFiles(rejected);
   if (accepted.length > 0) {
-    setDraft(key, environmentId, [...current, ...accepted]);
+    addToDraft(input, accepted, addition);
   }
   if (problems.length > 0) void showAlert(title, problems.join("\n\n"));
 }
@@ -977,6 +992,7 @@ async function importSharedAttachments(
     readonly fileURLs: ReadonlyArray<string>;
   },
   isCurrent: () => boolean,
+  addition: number,
 ): Promise<{ readonly addedCount: number; readonly warnings: ReadonlyArray<string> }> {
   if (input.fileURLs.length === 0) return { addedCount: 0, warnings: [] };
   const remaining = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - readDraftAttachments(input.key).length;
@@ -1040,7 +1056,7 @@ async function importSharedAttachments(
   }
   discardAttachmentFiles(rejected);
   if (accepted.length > 0) {
-    setDraft(input.key, input.environmentId, [...readDraftAttachments(input.key), ...accepted]);
+    addToDraft(input, accepted, addition);
   }
   return { addedCount: accepted.length, warnings };
 }

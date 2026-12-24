@@ -15,9 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { T3UIKit } from "app-t3uikit";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  addPastedImages,
   addPastedTextAttachment,
   clearDraftAttachments,
   draftImportsPending,
@@ -33,6 +35,7 @@ import {
   setNewChatTarget,
 } from "./composerDrafts.ts";
 
+const ids = vi.hoisted(() => ({ last: 0 }));
 const { registry, phaseAtoms, configAtoms, runAttachmentUploadCycle, uploadCacheFile } = vi.hoisted(
   () => ({
     registry: { current: undefined as unknown },
@@ -49,7 +52,7 @@ vi.mock("./preferences.ts", () => ({
   readPreferences: () => ({ resizeImageAttachments: true }),
 }));
 vi.mock("../platform/native.ts", () => ({
-  randomUUID: () => "id",
+  randomUUID: () => `id-${++ids.last}`,
   t3Platform: () => ({
     readCacheFile: async () => undefined,
     writeCacheFile: async () => {},
@@ -186,6 +189,38 @@ it("sends a folded paste as pasted text, and a picked file without a source", as
   expect(readDraftAttachments("queued-edit").map(({ name }) => name)).toEqual([
     "pasted-text-2.txt",
   ]);
+});
+
+it("keeps pasted images in the order they were added, whichever is copied first", async () => {
+  const { environmentId } = environment("image-order", "reconnecting", null);
+  const copies = new Map<string, () => void>();
+  vi.mocked(T3UIKit).mockImplementation(function () {
+    return {
+      importAttachmentFiles: ([name = ""]: ReadonlyArray<string>) =>
+        new Promise((resolve) => {
+          const picked = { kind: "image", path: name, name, mimeType: "image/png", sizeBytes: 1 };
+          copies.set(name, () => resolve({ attachments: [picked], failedNames: [] }));
+        }),
+    } as unknown as T3UIKit;
+  });
+  const paste = (name: string) =>
+    addPastedImages({
+      key: "image-order",
+      environmentId,
+      existingCount: 0,
+      fileURLs: [name],
+      providerFailed: false,
+      onFailure: () => {},
+    });
+  const names = () => readDraftAttachments("image-order").map(({ name }) => name);
+  const photo = paste("photo.png");
+  const shot = paste("shot.png");
+  copies.get("shot.png")!();
+  await shot;
+  expect(names()).toEqual(["shot.png"]);
+  copies.get("photo.png")!();
+  await photo;
+  expect(names()).toEqual(["photo.png", "shot.png"]);
 });
 
 it("keeps a new chat queued when its upload hits a temporary server error", async () => {
