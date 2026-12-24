@@ -110,7 +110,7 @@ vi.mock("expo-file-system", () => ({
     create(): void {}
   },
   FileMode: { ReadOnly: "r", WriteOnly: "w" },
-  Paths: { document: "file:///documents" },
+  Paths: { document: "file:///documents", cache: { uri: "file:///cache" } },
 }));
 
 vi.mock("expo-crypto", () => ({
@@ -122,7 +122,14 @@ vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
 
-import { convertPastedImagesToAttachments } from "./composerImages";
+const picked = vi.hoisted(() => ({
+  assets: [] as Array<{ uri: string; name: string; mimeType: string; size: number }>,
+}));
+vi.mock("expo-document-picker", () => ({
+  getDocumentAsync: async () => ({ canceled: false, assets: picked.assets }),
+}));
+
+import { convertPastedImagesToAttachments, pickComposerFiles } from "./composerImages";
 
 const STORED = "file:///documents/t3-composer-attachments/attachment-id";
 
@@ -246,6 +253,20 @@ describe("native pasted image cleanup", () => {
     };
     expect(context.resize).not.toHaveBeenCalled();
   });
+});
+
+it("names every picked file it could not attach", async () => {
+  picked.assets = ["one.zip", "two.zip", "fine.zip"].map((name) => {
+    const uri = `file:///cache/${name}`;
+    const size = name === "fine.zip" ? 3 : 3000;
+    files.set(uri, { base64: "A".repeat((size * 4) / 3), deleted: false });
+    return { uri, name, mimeType: "application/zip", size };
+  });
+  const result = await pickComposerFiles({ existingCount: 0, maxBytes: 1000 });
+  expect(result.files.map(({ name }) => name)).toEqual(["fine.zip"]);
+  expect(result.error).toBe(
+    "'one.zip' exceeds the 1000 bytes attachment limit.\n\n'two.zip' exceeds the 1000 bytes attachment limit.",
+  );
 });
 
 describe("composerStripAttachments", () => {

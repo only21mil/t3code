@@ -9,6 +9,7 @@ import {
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
 import {
+  attachmentProblemsText,
   clampFileAttachmentUploadBytes,
   createAttachmentEnvironmentAtoms,
   deletePendingAttachmentUpload,
@@ -772,7 +773,8 @@ async function importPastedImages(
   if (kept.length > 0) {
     setDraft(input.key, input.environmentId, [...current, ...kept]);
   }
-  if (problems.length > 0) fail(problems.join("\n\n"));
+  const problem = attachmentProblemsText(problems, mNow);
+  if (problem) fail(problem);
 }
 
 /**
@@ -986,7 +988,8 @@ async function importPickedAttachments(
   if (accepted.length > 0) {
     setDraft(key, environmentId, [...current, ...accepted]);
   }
-  if (problems.length > 0) void showAlert(title, problems.join("\n\n"));
+  const problemText = attachmentProblemsText(problems, mNow);
+  if (problemText) void showAlert(title, problemText);
 }
 
 /**
