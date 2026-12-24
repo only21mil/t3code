@@ -7505,24 +7505,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     const [stagedDeletionsStdout, indexValue] = yield* Effect.all(
       [
-        isolated
-          ? Effect.succeed("")
-          : runGitStdoutWithOptions(
-              "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.stagedDeletions",
-              cwd,
-              [
-                ...gitConfigArgs,
-                "diff",
-                "--cached",
-                "--no-renames",
-                "--name-only",
-                "--diff-filter=D",
-                "-z",
-                "HEAD",
-                "--",
-              ],
-              { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
-            ),
+        runGitStdoutWithOptions(
+          "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.stagedDeletions",
+          cwd,
+          [
+            ...gitConfigArgs,
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--diff-filter=D",
+            "-z",
+            "HEAD",
+            "--",
+          ],
+          { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+        ),
         isolated || knownIndexPath !== undefined
           ? Effect.succeed(knownIndexPath ?? "")
           : runGitStdout("GitVcsDriver.readUnifiedWorkingTreeReviewDiff.indexPath", cwd, [
@@ -7533,12 +7532,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ],
       { concurrency: 2 },
     );
-    const stagedDeletions = new Set(stagedDeletionsStdout.split("\0").filter(Boolean));
-    // Staged deletions never enter the index, so their worktree copies must not spend the budget.
+    const stagedDeletions = new Map<string, string>();
+    const rawFields = stagedDeletionsStdout.split("\0");
+    for (let index = 0; index + 1 < rawFields.length; index++) {
+      const field = rawFields[index]!;
+      if (!field.startsWith(":") || !field.endsWith(" D")) continue;
+      stagedDeletions.set(rawFields[++index]!, field.split(" ")[2]!);
+    }
+    // Compare staged deletion blobs without adding unchanged copies to the review index.
     // A nested repository (listed with a trailing slash) with no commits cannot be indexed:
     // Git before 2.53 fails the add, and later versions accept it and then fail every diff.
     const candidates = yield* Effect.filter(
-      untrackedPaths.filter((relativePath) => !stagedDeletions.has(relativePath)),
+      untrackedPaths,
       (relativePath) =>
         relativePath.endsWith("/")
           ? executeGit(
@@ -7554,28 +7559,78 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       candidates,
       (relativePath) =>
         fileSystem.lstat(path.resolve(cwd, relativePath)).pipe(
+          // Opening is the only check that also sees Windows ACLs. Only a list of files can leave
+          // one out: totals cannot be partial, and an isolated read names its files.
+          Effect.tap((info) =>
+            allowPartial && !isolated && info.type === "File"
+              ? Effect.scoped(fileSystem.open(path.resolve(cwd, relativePath)))
+              : Effect.void,
+          ),
           Effect.map((info) => ({
             relativePath,
+            type: info.type,
             size: info.type === "File" ? Number(info.size) : 0,
           })),
-          // A path deleted since ls-files listed it would fail the whole intent-to-add.
+          // A path deleted since ls-files listed it would fail the whole intent-to-add, and one
+          // Git cannot open fails the whole diff, so it is left out like an oversized file.
           Effect.catchTags({
             PlatformError: (error) =>
-              Effect.succeed(error.reason._tag === "NotFound" ? null : { relativePath, size: 0 }),
+              Effect.succeed(
+                error.reason._tag === "NotFound"
+                  ? null
+                  : { relativePath, type: "Unknown", size: REVIEW_UNTRACKED_MAX_BYTES + 1 },
+              ),
           }),
         ),
       { concurrency: 16 },
     );
-    const sizes = stats.filter((stat) => stat !== null);
     // Smallest first, so which files fit does not depend on how their names sort.
+    const sizes = stats
+      .filter((stat) => stat !== null)
+      .toSorted((left, right) => left.size - right.size);
+    const probePaths: string[] = [];
+    let probeBytes = 0;
+    for (const { relativePath, type, size } of sizes) {
+      if (type !== "File" || !stagedDeletions.has(relativePath) || relativePath.includes("\n"))
+        continue;
+      probeBytes += size;
+      if (probeBytes > REVIEW_UNTRACKED_MAX_BYTES) break;
+      probePaths.push(relativePath);
+    }
+    let changedStagedDeletions = new Set<string>();
+    if (probePaths.length > 0) {
+      const hashes = yield* executeGit(
+        "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.stagedDeletionHashes",
+        cwd,
+        [...gitConfigArgs, "hash-object", "--stdin-paths"],
+        {
+          stdin: `${probePaths.join("\n")}\n`,
+          allowNonZeroExit: true,
+          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+        },
+      );
+      const values = hashes.stdout.trimEnd().split("\n");
+      if (hashes.exitCode === 0 && values.length === probePaths.length) {
+        changedStagedDeletions = new Set(
+          probePaths.filter(
+            (relativePath, index) => values[index] !== stagedDeletions.get(relativePath),
+          ),
+        );
+      }
+    }
+    // Leave unchanged copies out of intent-to-add so the staged deletion stays visible.
+    const reviewSizes = sizes.filter(
+      ({ relativePath }) =>
+        !stagedDeletions.has(relativePath) || changedStagedDeletions.has(relativePath),
+    );
     const pathsToAdd: string[] = [];
     let bytes = 0;
-    for (const { relativePath, size } of sizes.toSorted((left, right) => left.size - right.size)) {
+    for (const { relativePath, size } of reviewSizes) {
       bytes += size;
       if (bytes > REVIEW_UNTRACKED_MAX_BYTES) break;
       pathsToAdd.push(relativePath);
     }
-    const omitted = pathsToAdd.length < sizes.length;
+    const omitted = pathsToAdd.length < reviewSizes.length;
     if (pathsToAdd.length === 0 || (omitted && !allowPartial)) return { env: undefined, omitted };
 
     const prefix = `t3code-review-index-${process.pid}-`;
@@ -7668,38 +7723,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const listUntrackedReviewPaths = (
     cwd: string,
     pathArgs: ReadonlyArray<string>,
-    isolated: boolean,
     gitConfigArgs: ReadonlyArray<string> = [],
-  ) => {
-    const listUntracked = (withTree: boolean) =>
-      executeGit(
-        "GitVcsDriver.review.listUntracked",
-        cwd,
-        [
-          ...gitConfigArgs,
-          "ls-files",
-          "--others",
-          "--exclude-standard",
-          ...(withTree ? ["--with-tree=HEAD"] : []),
-          "-z",
-          "--",
-          ...pathArgs,
-        ],
-        { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, allowNonZeroExit: withTree },
-      );
-    // An isolated index skips prepareReviewIndex's staged-deletion read, so --with-tree drops them
-    // here. It fails only without a HEAD, where nothing can be a staged deletion.
-    return (
-      isolated
-        ? listUntracked(true).pipe(
-            Effect.filterOrElse(
-              (result) => result.exitCode === 0,
-              () => listUntracked(false),
-            ),
-          )
-        : listUntracked(false)
+  ) =>
+    executeGit(
+      "GitVcsDriver.review.listUntracked",
+      cwd,
+      [...gitConfigArgs, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathArgs],
+      { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
     ).pipe(Effect.map(splitNullSeparatedGitStdoutPaths));
-  };
 
   const prepareUntrackedReviewIndexOrReason = Effect.fn("prepareUntrackedReviewIndex")(function* (
     cwd: string,
@@ -7716,7 +7747,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const isolated = listed !== undefined || (onlyPath !== undefined && pathArgs.length === 1);
     const untracked =
       listed ??
-      (yield* listUntrackedReviewPaths(cwd, pathArgs, isolated, gitConfigArgs).pipe(
+      (yield* listUntrackedReviewPaths(cwd, pathArgs, gitConfigArgs).pipe(
         Effect.catchTags({
           GitCommandError: (error) =>
             Effect.succeed({ unavailable: `Could not list untracked files: ${error.detail}` }),
@@ -9584,11 +9615,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const listed =
       maybeUntracked.length === 0
         ? []
-        : yield* listUntrackedReviewPaths(
-            repository.worktreeRoot,
-            reviewPathspecs(maybeUntracked),
-            true,
-          );
+        : yield* listUntrackedReviewPaths(repository.worktreeRoot, reviewPathspecs(maybeUntracked));
     // ls-files lists a nested repository with a trailing slash; its diff path has none.
     const untracked = new Map(listed.map((path) => [path.replace(/\/$/, ""), path]));
     return {
