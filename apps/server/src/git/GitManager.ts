@@ -3001,7 +3001,6 @@ export const make = Effect.gen(function* () {
     filePaths?: readonly string[],
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
-    expectedBranch?: string,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -3095,7 +3094,8 @@ export const make = Effect.gen(function* () {
     const committed = yield* gitCore
       .commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
-        ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+        // Another thread or a terminal can switch the checkout while the message is generated.
+        expectedBranch: branch,
         stage: {
           ...(filePaths ? { filePaths } : {}),
           ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
@@ -5003,8 +5003,6 @@ export const make = Effect.gen(function* () {
       const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
       const createdBranch = yield* Ref.make<string | undefined>(undefined);
       const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
-      // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
-      const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
       const prepare = Effect.fn("runStackedAction.prepare")(function* () {
         const initialStatus = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
@@ -5141,7 +5139,6 @@ export const make = Effect.gen(function* () {
                   input.filePaths,
                   options?.progressReporter,
                   progress.actionId,
-                  stepBranch,
                 ),
               ),
             )
@@ -5183,8 +5180,8 @@ export const make = Effect.gen(function* () {
                   pushCurrentBranch(
                     input.cwd,
                     currentBranch,
-                    // The request is opened for the pushed branch, so push it by name.
-                    stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
+                    // Push the branch the action started on, not one checked out since.
+                    currentBranch ?? undefined,
                   ),
                 ),
               )
