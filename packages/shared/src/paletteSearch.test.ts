@@ -341,6 +341,24 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
     );
   });
 
+  it("does not let a filler word in a title hide an unrelated match", () => {
+    expect(rankTitles("fix the sidebar lag", [thread("Update the docs")])).toEqual([]);
+    const branch = thread("Update the docs", { branch: "fix-the-sidebar-lag" });
+    expect(
+      scoreThreadSearch(foldSearchQuery("fix the sidebar lag"), branch, NOW)?.explain?.(),
+    ).toEqual({
+      field: "branch",
+      label: "Branch",
+      text: "fix-the-sidebar-lag",
+      ranges: [
+        { start: 0, end: 3 },
+        { start: 4, end: 7 },
+        { start: 8, end: 15 },
+        { start: 16, end: 19 },
+      ],
+    });
+  });
+
   it("matches a query in double quotes only as whole words together, as typed", () => {
     const threads = [
       thread("Fix sidebar lag"),

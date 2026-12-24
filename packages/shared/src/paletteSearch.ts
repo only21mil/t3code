@@ -971,6 +971,8 @@ interface SearchFieldsMatch {
   readonly contextOnly: boolean;
   /** Source ranges matched in the first field, for highlighting. */
   readonly primaryRanges: ReadonlyArray<SearchRange>;
+  /** A non-filler token matched in the title field. */
+  readonly primaryMeaningful?: boolean;
 }
 
 function preparedField(weighted: WeightedSearchField): SearchField {
@@ -1176,6 +1178,7 @@ function matchExactPhrase(
     strong: true,
     contextOnly,
     primaryRanges: primaryRange ? [primaryRange] : EMPTY_RANGES,
+    primaryMeaningful: true,
   };
 }
 
@@ -1215,6 +1218,7 @@ function matchSearchFields(
   let notWhole = false;
   let strong = true;
   let contextOnly = true;
+  let primaryMeaningful = false;
   for (let tokenIndex = 0; tokenIndex < preparedTokens.length; tokenIndex++) {
     const token = preparedTokens[tokenIndex]!;
     let best = 0;
@@ -1257,6 +1261,7 @@ function matchSearchFields(
     strong &&= atWordStart;
     if (inContent && !(fillerOptional && token.isFiller)) contextOnly = false;
     if (hasTokenPrimary) {
+      if (!token.isFiller) primaryMeaningful = true;
       if (!hasSinglePrimary && primaryRanges === null) {
         hasSinglePrimary = true;
         singlePrimaryStart = tokenPrimaryStart;
@@ -1308,6 +1313,7 @@ function matchSearchFields(
     strong,
     contextOnly,
     primaryRanges: resolvedRanges,
+    primaryMeaningful,
   };
 }
 
@@ -2600,7 +2606,10 @@ export function scoreThreadSearch(
   // that cannot (its words spread over unrelated fields) is a coincidence and
   // is left out; a single word always sits in the field that matched it, so
   // its hint waits until the row is shown.
-  const titleShowsMatch = match.primaryRanges.length > 0;
+  const titleShowsMatch =
+    match.primaryRanges.length > 0 &&
+    (match.primaryMeaningful === true ||
+      pq.fieldQueryTokens.preparedTokens.every((token) => token.isFiller));
   const checkHint = !titleShowsMatch && referenceMatch === null && !linkedHint && pq.fieldHasSpace;
   const checkedHint = checkHint ? matchHint(pq.fieldQuery, thread, typos) : undefined;
   if (checkHint && checkedHint === undefined) return null;
