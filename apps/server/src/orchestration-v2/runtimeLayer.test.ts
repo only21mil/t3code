@@ -49,10 +49,11 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2Run,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2RuntimeRequest,
+import {
+  QUEUED_MESSAGE_CHANGED,
+  type OrchestrationV2Run,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -122,6 +123,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 
 const layerProjectSetupScriptRunnerNoScript = Layer.succeed(
   ProjectSetupScriptRunner.ProjectSetupScriptRunner,
@@ -754,7 +756,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
   );
 
   it.effect.each(["no fork", "a live fork"] as const)(
-    "a queued edit's cleanup keeps a file earlier history still shows, with %s",
+    "a queued edit never replaces newer text and keeps a file earlier history still shows, with %s",
     (fork) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -879,14 +881,25 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           status: "queued",
           attachments: [shared, dropped],
         });
-        yield* orchestrator.dispatch({
-          type: "queued-run.edit",
-          commandId: CommandId.make(`${key}:edit`),
-          threadId,
-          runId: queuedRunId,
-          text: "Send queued work without files",
-          attachments: [],
-        });
+        const edit = (name: string, text: string, expectedText: string) =>
+          orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`${key}:${name}`),
+            threadId,
+            runId: queuedRunId,
+            text,
+            expectedText,
+            attachments: [],
+          });
+        const edited = "Send queued work without files";
+        yield* edit("edit", edited, "Send queued work");
+        // A second device whose edit began before that one.
+        const refused = yield* Effect.flip(edit("stale", "Older words", "Send queued work"));
+        assert.equal(userFacingDispatchErrorMessage(refused), QUEUED_MESSAGE_CHANGED);
+        // The first save sent again because its answer was lost.
+        yield* edit("resent", edited, "Send queued work");
+        const { messages } = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(messages.find(({ runId }) => runId === queuedRunId)?.text, edited);
         yield* worker.drain();
 
         assert.isFalse(yield* fileSystem.exists(filePath(dropped)));

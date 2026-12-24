@@ -4087,6 +4087,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     text: Schema.String,
+    // The stored text the edit started from: refused if it changed since. Absent always replaces.
+    expectedText: Schema.optional(Schema.String),
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
@@ -5036,6 +5038,9 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   (item) => (item.kind === "snapshot" ? "projection" : undefined),
 );
 export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStreamItem.Type;
+
+/** Refusal of a `queued-run.edit` whose `expectedText` is out of date; clients match on it. */
+export const QUEUED_MESSAGE_CHANGED = "This message was changed on another device.";
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",

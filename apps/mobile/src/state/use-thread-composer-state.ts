@@ -119,6 +119,7 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { queuedEditRefusal } from "@t3tools/client-runtime/queued-run-edit";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
@@ -665,6 +666,7 @@ export function useThreadComposerState(input: {
         threadId: thread.id,
         runId: edit.runId,
         text: restoreAttachmentOnlyBootstrapPrompt(text, payload.attachments.length > 0),
+        expectedText: edit.storedText,
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
@@ -682,7 +684,8 @@ export function useThreadComposerState(input: {
       if (!finishSave(false)) return;
       Dialog.alert(
         resolve(msg("Could not save the queued message")),
-        resolve(msg("It may have already started. Your edit is still in the composer.")),
+        queuedEditRefusal(result.cause, resolve) ??
+          resolve(msg("It may have already started. Your edit is still in the composer.")),
       );
       return;
     }

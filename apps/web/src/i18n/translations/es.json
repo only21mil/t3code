@@ -230,6 +230,7 @@
   "282ea8ade30077e7": "Tú",
   "f9365a94ba556723": [["count", "plural", { "one": [["label"], ", ", ["count"], " capa de la pila hasta #", ["number"]], "other": [["label"], ", ", ["count"], " capas de la pila hasta #", ["number"]] }]],
   "fdd298e5952bda51": "Responde a la pregunta para editar los mensajes en cola",
+  "4ff3d5121ae182f7": "Este mensaje se modificó en otro dispositivo, así que tu edición no se guardó. Copia tu texto, cancela y vuelve a editar el mensaje.",
   "84207cfdd492fd97": "Contexto, sin código",
   "79ffc779b271fe0b": [["count", "plural", { "one": [["count"], " archivo"], "other": [["count"], " archivos"] }]],
   "ea21c65daf87e2cb": "Escribe un nombre para esta vista.",

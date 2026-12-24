@@ -30,6 +30,7 @@ import {
   type ThreadGroup,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
+  QUEUED_MESSAGE_CHANGED,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2AppThread,
@@ -14957,6 +14958,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "A guest's message cannot be edited. Cancel it instead.",
+      });
+    }
+    // A save that landed but looked failed is sent again with the same text, and loses nothing.
+    if (
+      command.expectedText !== undefined &&
+      queuedMessage.text !== command.expectedText &&
+      queuedMessage.text !== command.text
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: QUEUED_MESSAGE_CHANGED,
       });
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);

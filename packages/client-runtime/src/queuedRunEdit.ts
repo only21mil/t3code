@@ -7,6 +7,8 @@ import type { M } from "gt-i18n";
  * owns the edit's save, because a save outlives the view that started it.
  */
 import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { QUEUED_MESSAGE_CHANGED } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -77,6 +79,21 @@ export function queuedRunEditBlockedReason(
 ): string | null {
   return input.openQuestionCount > 0
     ? resolve(msg("Answer the question to edit queued messages"))
+    : null;
+}
+
+/** What to say when the server refused a save over another device's edit; null for other failures. */
+export function queuedEditRefusal(
+  cause: Cause.Cause<unknown>,
+  resolve: M = mSource,
+): string | null {
+  const error = Cause.squash(cause);
+  return error instanceof Error && error.message === QUEUED_MESSAGE_CHANGED
+    ? resolve(
+        msg(
+          "This message was changed on another device, so your edit was not saved. Copy your text, then cancel and edit the message again.",
+        ),
+      )
     : null;
 }
 

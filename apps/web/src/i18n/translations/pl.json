@@ -236,6 +236,7 @@
     ]
   ],
   "fdd298e5952bda51": "Odpowiedz na pytanie, aby edytować wiadomości w kolejce",
+  "4ff3d5121ae182f7": "Ta wiadomość została zmieniona na innym urządzeniu, więc Twoja edycja nie została zapisana. Skopiuj swój tekst, anuluj i edytuj wiadomość ponownie.",
   "84207cfdd492fd97": "Kontekst, bez kodu",
   "79ffc779b271fe0b": [["count", "plural", { "few": [["count"], " pliki"], "many": [["count"], " plików"], "one": [["count"], " plik"], "other": [["count"], " plików"] }]],
   "ea21c65daf87e2cb": "Podaj nazwę dla tego widoku.",

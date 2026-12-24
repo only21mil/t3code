@@ -4,7 +4,9 @@ import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/ba
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { QUEUED_MESSAGE_CHANGED } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Cause from "effect/Cause";
 import { useImperativeHandle, useLayoutEffect, useRef, type RefObject } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -37,10 +39,19 @@ interface RunStatus {
   readonly userMessageId?: MessageId;
 }
 
+type EditResult =
+  | { readonly _tag: "Success" }
+  | { readonly _tag: "Failure"; readonly cause: Cause.Cause<unknown> };
+
+const editFailure = (message: string): EditResult => ({
+  _tag: "Failure",
+  cause: Cause.fail(new Error(message)),
+});
+
 const mocks = await vi.hoisted(async () => {
   const { Atom } = await import("effect/reactivity");
   return {
-    editQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" | "Failure" }>>(),
+    editQueuedRun: vi.fn<(value: unknown) => Promise<EditResult>>(),
     promoteQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" }>>(),
     promoteCommand: {},
     cancelQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" | "Failure" }>>(),
@@ -290,6 +301,28 @@ describe("useQueuedRunEdit", () => {
     expect(setThreadError).toHaveBeenCalledExactlyOnceWith(THREAD_A.threadId, null);
     expect(resetCursorState).toHaveBeenCalledOnce();
     expect(composer.promptRef.current).toBe("");
+  });
+
+  it("keeps the typed text and says why when another device changed the message", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue(editFailure(QUEUED_MESSAGE_CHANGED));
+    const stored = { id: MessageId.make("message-1"), text: "original" };
+    await using _screen = await render(view(THREAD_A, "queued", hook, [stored]));
+    await beginChangedEdit(hook);
+    const setThreadError = vi.fn();
+    await act(() => requireHook(hook).saveEdit(savedContent("changed"), setThreadError));
+
+    expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ text: "changed", expectedText: "original" }),
+      }),
+    );
+    expect(setThreadError).toHaveBeenCalledExactlyOnceWith(
+      THREAD_A.threadId,
+      expect.stringContaining("changed on another device, so your edit was not saved"),
+    );
+    expect(promptOf(requireHook(hook).draftTarget)).toBe("changed");
+    expect(requireHook(hook).editingRunId).toBe(RUN);
   });
 
   it("saves an edited code fragment with its first line's indentation", async () => {
@@ -697,7 +730,7 @@ describe("useQueuedRunEdit", () => {
       { id: RUN, status: "queued" },
       { id: RUN_2, status: "queued" },
     ]);
-    let finishSave: (result: { readonly _tag: "Success" | "Failure" }) => void = () => {};
+    let finishSave: (result: EditResult) => void = () => {};
     mocks.editQueuedRun.mockReturnValue(
       new Promise((resolve) => {
         finishSave = resolve;
@@ -712,7 +745,7 @@ describe("useQueuedRunEdit", () => {
     await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
     // The server applied the edit; the projection or the user moves on before its acknowledgement.
     await scenario.act({ hook, screen });
-    finishSave({ _tag: scenario.reply ?? "Success" });
+    finishSave(scenario.reply ? editFailure("Network error") : { _tag: "Success" });
     await act(() => saved);
 
     expect(setThreadError.mock.calls).toEqual(

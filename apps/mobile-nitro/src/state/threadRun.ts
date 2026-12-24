@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   makeQueuedRunEditStore,
+  queuedEditRefusal,
   makeQueuedRunsAtom,
   resolveQueuedEditExit,
 } from "@t3tools/client-runtime/queued-run-edit";
@@ -257,6 +258,7 @@ export interface QueuedRunEdit {
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly originalText: string;
+  readonly storedText?: string | undefined;
   /** Includes files whose chips the user deleted; read `keptQueuedEditAttachments` instead. */
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
   readonly context?: OrchestrationMessageContext | undefined;
@@ -543,6 +545,7 @@ export async function saveQueuedRunEdit(
       threadId: ref.threadId,
       runId: edit.runId,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
+      expectedText: edit.storedText,
       ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
       edit: {
         messageId: edit.messageId,
@@ -569,6 +572,7 @@ export async function saveQueuedRunEdit(
     return null;
   }
   return finish(false)
-    ? mNow(msg("It may have already started. Your edit is still in the composer."))
+    ? (queuedEditRefusal(result.cause, mNow) ??
+        mNow(msg("It may have already started. Your edit is still in the composer.")))
     : null;
 }
