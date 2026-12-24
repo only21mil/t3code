@@ -214,6 +214,7 @@ describe("CursorAdapter", () => {
         .map((event) => event.plan)
         .filter((plan) => plan.kind === "todo_list");
       assert.equal(plans.length, 3);
+      assert.equal(new Set(plans.map((plan) => plan.id)).size, 1);
       assert.deepEqual(
         plans.map((plan) => plan.steps.map((step) => step.text)),
         [
@@ -225,6 +226,43 @@ describe("CursorAdapter", () => {
       assert.deepEqual(
         plans[1]?.steps.map((step) => step.status),
         ["completed", "running"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("keeps one task-list identity per run", () =>
+    Effect.gen(function* () {
+      const args = (content: string) => ({
+        todos: [{ content, status: "completed" }],
+      });
+      const { harness, thread } = yield* openCursorHarness({
+        onSend: Effect.fn("CursorTodoIdentity.onSend")(function* ({ emitDelta, agentId, runId }) {
+          const first = args("first");
+          const second = args("second");
+          yield* emitDelta(toolOk("todo-1", "updateTodos", first, { ...first, totalCount: 1 }));
+          yield* emitDelta(toolOk("todo-2", "updateTodos", second, { ...second, totalCount: 1 }));
+          return {
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          };
+        }),
+      });
+
+      assert.equal((yield* thread.turn("First run.")).terminal.status, "completed");
+      assert.equal((yield* thread.turn("Resumed run.")).terminal.status, "completed");
+      const plans = harness
+        .eventsOf("plan.updated")
+        .map((event) => event.plan)
+        .filter((plan) => plan.kind === "todo_list");
+      assert.equal(plans.length, 4);
+      assert.equal(plans[0]?.id, plans[1]?.id);
+      assert.equal(plans[2]?.id, plans[3]?.id);
+      assert.notEqual(plans[0]?.id, plans[2]?.id);
+      assert.deepEqual(
+        plans.map((plan) => plan.steps[0]?.text),
+        ["first", "second", "first", "second"],
       );
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );

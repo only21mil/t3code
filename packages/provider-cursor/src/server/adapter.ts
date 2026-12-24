@@ -1964,7 +1964,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly completed: boolean;
           readonly failed: boolean;
         }) {
-          const nativeItemId = `todos:${input.callId}`;
+          const nativeItemId = `todos:${input.context.run.runId}`;
           const now = yield* DateTime.now;
           const planId = yield* resolvePlanId(input.context, nativeItemId);
           const ordinal = yield* resolveItemOrdinal(input.context, nativeItemId);
