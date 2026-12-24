@@ -482,6 +482,7 @@ describe("v2 thread shell lists", () => {
     const idsOf = (...pendingBackgroundTasks: ReadonlyArray<typeof older>) =>
       Object.keys(show({ ...child("a"), pendingBackgroundTasks }).get(root.id)?.ids ?? {});
     const both = idsOf(older, wait("newer", "2026-12-07T11:00:00.000Z"));
+    expect(both).toHaveLength(2);
     expect(both).toEqual(expect.arrayContaining(idsOf(older)));
 
     // Nor does a wait bring a question along, unless only the user can answer that too.
