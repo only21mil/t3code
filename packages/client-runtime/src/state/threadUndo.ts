@@ -50,6 +50,7 @@ export function invalidate(kind: string, threadKey: string) {
 export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
+  | { readonly action: "settle"; readonly settledAt?: string }
   /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
   | { readonly action: "pin"; readonly orderKey?: string | null }
   | { readonly action: "reorderActive"; readonly orderKey: string }
@@ -62,6 +63,8 @@ export type ThreadUndoSource = {
   readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
   readonly unsettledAt?: string | null;
+  readonly settledOverride?: "settled" | "active" | null;
+  readonly settledAt?: string | null;
 } & Partial<ThreadSnoozeShell>;
 
 export function planThreadUndo(
@@ -86,6 +89,12 @@ export function planThreadUndo(
   if (action === "snooze") {
     if (snoozedUntil != null) {
       return [{ action: "snooze", snoozedUntil }];
+    }
+    // Snoozing un-settled it. Settling clears the snooze.
+    if (thread?.settledOverride === "settled") {
+      return [
+        { action: "settle", ...(thread.settledAt == null ? {} : { settledAt: thread.settledAt }) },
+      ];
     }
     return [{ action: "unsnooze" }];
   }

@@ -2782,7 +2782,7 @@ it.effect("replays a thread.create receipt without changing the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("explicit settle clears snooze atomically and stays idempotent after re-snoozing", () =>
+it.effect("settle clears a snooze, a snooze un-settles, and Undo restores the settle time", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -2812,13 +2812,23 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
         threadId,
         snoozedUntil: DateTime.formatIso(snoozedUntil),
       });
+      const snoozedAt = yield* DateTime.now;
       assert.deepInclude(yield* projections.getThread(threadId), {
         snoozedUntil,
-        snoozedAt: yield* DateTime.now,
+        snoozedAt,
+        settledAt: null,
+        ...(round === 1
+          ? { settledOverride: null }
+          : { settledOverride: "active", unsettledAt: snoozedAt }),
       });
       yield* TestClock.adjust("1 second");
       const commandId = CommandId.make(`settle-snoozed-${round}`);
-      yield* orchestrator.dispatch({ type: "thread.settle", commandId, threadId });
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId,
+        threadId,
+        ...(round === 1 ? {} : { settledAt }),
+      });
       const expected = {
         settledOverride: "settled",
         settledAt,

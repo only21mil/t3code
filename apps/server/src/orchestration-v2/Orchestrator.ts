@@ -6269,6 +6269,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Re-snoozing acknowledges the latest wake even at the same time; commandId deduplicates retries.
           return {
             ...thread,
+            // As pinning does: a settled thread would wake back into Settled, where nobody sees it.
+            ...(thread.settledOverride === "settled"
+              ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
+              : {}),
             snoozedUntil,
             limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
             snoozedAt: now,

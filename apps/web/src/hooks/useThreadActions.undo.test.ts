@@ -294,6 +294,22 @@ describe("settle and snooze Undo", () => {
   });
 });
 
+describe("Undo of a snooze of a settled thread", () => {
+  it("settles it again at its old time instead of waking it", async () => {
+    using stack = new DisposableStack();
+    const settledAt = "2026-01-01T00:00:00.000Z";
+    Object.assign(threadShell, { settledOverride: "settled", settledAt });
+    stack.defer(() => Object.assign(threadShell, { settledOverride: null, settledAt: null }));
+    await useThreadActions().snoozeThread(target, "2100-01-01T00:00:00.000Z");
+    await currentUndo()();
+    expect(commands.settle).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, settledAt },
+    });
+    expect(commands.unsnooze).not.toHaveBeenCalled();
+  });
+});
+
 describe("Undo of a snooze that replaced an earlier wake time", () => {
   const earlierWake = "2100-01-08T00:00:00.000Z";
   const newWake = "2100-01-01T00:00:00.000Z";

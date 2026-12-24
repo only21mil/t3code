@@ -346,6 +346,13 @@ describe("planThreadUndo snooze restoration", () => {
 
     const expired = makeShell({ snoozedUntil: PAST_WAKE, snoozedAt: SNOOZED_AT });
     expect(planThreadUndo("snooze", expired, { now: NOW })).toEqual([{ action: "unsnooze" }]);
+    expect(
+      planThreadUndo(
+        "snooze",
+        { ...expired, settledOverride: "settled", settledAt: PAST_WAKE },
+        { now: NOW },
+      ),
+    ).toEqual([{ action: "settle", settledAt: PAST_WAKE }]);
   });
 
   it("restores a pinned thread's active order before its pin when undoing settle", () => {

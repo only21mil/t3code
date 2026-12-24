@@ -216,6 +216,22 @@ async function runUndoPlan(
           });
         case "unsnooze":
           return unsnoozeThread(thread);
+        case "settle": {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            threadEnvironment.settle,
+            {
+              environmentId: thread.environmentId,
+              input: {
+                threadId: thread.id,
+                ...(step.settledAt === undefined ? {} : { settledAt: step.settledAt }),
+              },
+            },
+            { reportFailure: false },
+          );
+          if (result._tag === "Failure") throw Cause.squash(result.cause);
+          return true;
+        }
         case "pin":
           return pinThread(thread, step.orderKey);
         case "reorderActive": {

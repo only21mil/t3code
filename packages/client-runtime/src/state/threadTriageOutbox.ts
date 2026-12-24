@@ -300,7 +300,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     const stored = yield* update((current) => {
       const sameThread = (entry: PendingThreadTriage) =>
         entry.environmentId === environmentId && entry.threadId === thread.id;
-      // One change per thread. A snooze cannot replace a settle, which online it keeps.
+      // One change per thread. A snooze does not replace a queued settle: it fails as not connected.
       return action.type === "snooze" && current.find(sameThread)?.action.type === "settle"
         ? current
         : [

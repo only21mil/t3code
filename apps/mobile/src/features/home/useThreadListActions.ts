@@ -365,6 +365,17 @@ export function useThreadListActions(): {
             });
           case "unsnooze":
             return unsnoozeThread(thread);
+          case "settle": {
+            const result = await settleMutation({
+              environmentId: thread.environmentId,
+              input: {
+                threadId: thread.id,
+                ...(step.settledAt === undefined ? {} : { settledAt: step.settledAt }),
+              },
+            });
+            if (result._tag === "Failure") throw Cause.squash(result.cause);
+            return true;
+          }
           case "pin":
             return pinThread(thread, step.orderKey);
           case "reorderActive": {
