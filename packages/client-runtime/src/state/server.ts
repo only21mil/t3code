@@ -6,7 +6,7 @@ import {
   thrownErrorMessage,
   withI18nMessage,
 } from "../errors/translatable.ts";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -1406,6 +1406,10 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const scheduledTasksLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:scheduled-tasks:live",
+    tag: WS_METHODS.scheduledTasksSubscribe,
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -1738,10 +1742,37 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
-    scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:scheduled-tasks:live",
-      tag: WS_METHODS.scheduledTasksSubscribe,
-    }),
+    scheduledTasksLive,
+    /**
+     * A line for the delete question of threads with scheduled tasks, else "". A server that is
+     * slow, too old or refuses the read never holds the question back.
+     */
+    deletedTasksLine: async (
+      registry: AtomRegistry.AtomRegistry,
+      threads: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ThreadId }>,
+      m: M,
+    ): Promise<string> => {
+      const found = await Effect.runPromise(
+        Effect.forEach(
+          threads,
+          ({ environmentId, id }) => {
+            const atom = scheduledTasksLive({ environmentId, input: {} });
+            return AtomRegistry.mount(registry, atom).pipe(
+              Effect.andThen(AtomRegistry.getResult(registry, atom)),
+              Effect.scoped,
+              Effect.map(({ tasks }) => tasks.some((task) => task.threadId === id)),
+              Effect.timeout("500 millis"),
+              Effect.catchCause(() => Effect.succeed(false)),
+            );
+          },
+          { concurrency: "unbounded" },
+        ),
+      );
+      if (!found.includes(true)) return "";
+      return threads.length === 1
+        ? `\n${m(msg("Its scheduled tasks are also deleted."))}`
+        : `\n${m(msg("Their scheduled tasks are also deleted."))}`;
+    },
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,

@@ -36,7 +36,8 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
-import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
@@ -222,11 +223,12 @@ export default function SideThreadPane(props: {
     if (confirmThreadDelete) {
       const api = readLocalApi();
       if (!api) return;
-      const confirmed = await settlePromise(() =>
+      const confirmed = await settlePromise(async () =>
         api.dialogs.confirm(
           [
             gt`Delete side chat "${{ title: shell.title }}"?`,
-            gt`This permanently clears its conversation history.`,
+            gt`This permanently clears its conversation history.` +
+              (await serverEnvironment.deletedTasksLine(appAtomRegistry, [shell], m)),
           ].join("\n"),
           { variant: "destructive" },
         ),

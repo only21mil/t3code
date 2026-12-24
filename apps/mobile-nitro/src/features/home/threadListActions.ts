@@ -21,7 +21,7 @@ import { m } from "../../i18n/messages.ts";
 import { readPreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, readEnvironmentScope } from "../../state/server.ts";
+import { environmentSession, readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import {
   connectedEnvironmentIdsAtom,
   environmentServerConfigsAtom,
@@ -346,11 +346,13 @@ export function archiveThread(thread: Thread) {
 export async function confirmDeleteThread(thread: Thread) {
   const live = liveThread(thread);
   if (!checkPermission(live, m(ACTION_FAILURE_TITLES.delete))) return false;
+  const message = m(
+    msg`“${{ title: live.title }}” will be permanently deleted, including its terminal history.`,
+  );
+  const tasks = await serverEnvironment.deletedTasksLine(appAtomRegistry, [live], m);
   const confirmed = await confirm({
     title: m(msg("Delete thread?")),
-    message: m(
-      msg`“${{ title: live.title }}” will be permanently deleted, including its terminal history.`,
-    ),
+    message: message + tasks,
     confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
   });
@@ -1568,7 +1570,7 @@ export async function confirmDeleteThreads(
                 },
               )}`,
             ),
-      message:
+      message: [
         only !== null
           ? m(
               msg`“${{ title: only.title }}” will be permanently deleted, including its terminal history.`,
@@ -1582,6 +1584,8 @@ export async function confirmDeleteThreads(
                 },
               )}`,
             ),
+        await serverEnvironment.deletedTasksLine(appAtomRegistry, targets, m),
+      ].join(""),
       confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
       destructive: true,
     });

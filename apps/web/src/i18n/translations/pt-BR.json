@@ -1058,6 +1058,8 @@
     "."
   ],
   "bea831d808c58a30": "Falha ao atualizar o servidor:",
+  "b3be33ecb5a27c1c": "As tarefas agendadas da thread também são excluídas.",
+  "de89e56bdefea03b": "As tarefas agendadas dessas threads também são excluídas.",
   "806f44c2bf6a1aa6": "Ferramentas do T3 Code",
   "4794fd5ae2302a97": ["Sempre permitidas: ", ["count"]],
   "7d58eea9b7b3617b": "Não foi possível sincronizar os dados do ambiente.",

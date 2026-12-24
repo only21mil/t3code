@@ -17,7 +17,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
@@ -250,7 +250,7 @@ function useThreadActionExecutor(
 }
 
 // Hookless use* functions skip compilation, leaving their returned handlers unstable.
-function confirmThreadDeletion(
+async function confirmThreadDeletion(
   m: M,
   executeAction: (action: ThreadListAction, thread: EnvironmentThreadShell) => Promise<boolean>,
   thread: EnvironmentThreadShell,
@@ -260,9 +260,10 @@ function confirmThreadDeletion(
   const message = m(
     msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
   );
+  const tasks = await serverEnvironment.deletedTasksLine(appAtomRegistry, [thread], m);
   Dialog.confirm({
     title,
-    message,
+    message: message + tasks,
     confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
     onConfirm: () => {
@@ -1614,7 +1615,7 @@ export function useThreadListActions(): {
     return succeededCount;
   };
 
-  const confirmDeleteThreads = (
+  const confirmDeleteThreads = async (
     inputThreads: ReadonlyArray<EnvironmentThreadShell>,
     onDeleted?: (deletedKeys: ReadonlySet<string>) => void,
     onSettled?: (deletedKeys: ReadonlySet<string>) => void,
@@ -1653,7 +1654,7 @@ export function useThreadListActions(): {
                 },
               )}`,
             ),
-      message:
+      message: [
         only !== null
           ? m(
               msg`“${{ title: only.title }}” will be permanently deleted, including its terminal history.`,
@@ -1667,6 +1668,8 @@ export function useThreadListActions(): {
                 },
               )}`,
             ),
+        await serverEnvironment.deletedTasksLine(appAtomRegistry, targets, m),
+      ].join(""),
       confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
       destructive: true,
       onCancel: () => {

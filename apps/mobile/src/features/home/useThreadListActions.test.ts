@@ -27,7 +27,7 @@ const state = vi.hoisted(() => ({
     environmentId: string;
     input: { threadId: string; orderKey?: string; snoozedUntil?: string; reason?: string };
   }[],
-  dialogs: [] as { onConfirm: () => void; onCancel?: () => void }[],
+  dialogs: [] as { message?: string; onConfirm: () => void; onCancel?: () => void }[],
   alerts: [] as {
     title: string;
     buttons?: { text: string; onPress?: () => void }[];
@@ -80,6 +80,7 @@ vi.mock("../../state/presentation", () => ({
 }));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
+  serverEnvironment: { deletedTasksLine: async () => "\nTheir scheduled tasks." },
 }));
 vi.mock("../../state/atom-registry", async () => {
   const registry = (await import("effect/reactivity")).AtomRegistry.make();
@@ -276,6 +277,8 @@ describe("thread list operation permissions", () => {
     const draft = { text: "unsent", attachments: [] };
     appAtomRegistry.set(composerDraftsAtom, { "primary:thread": draft, "primary:other": draft });
     useThreadListActions().confirmDeleteThread(makeThread());
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
+    expect(state.dialogs[0]?.message).toMatch(/history\.\nTheir scheduled tasks\.$/);
     const confirm = state.dialogs[0]?.onConfirm;
     expect(confirm).toBeTypeOf("function");
     state.scopes.get(primaryEnvironmentId)!.clear();
@@ -590,7 +593,9 @@ describe("bulk thread actions", () => {
       },
       (keys) => resolvePartialSettled?.(keys),
     );
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
     const firstDialog = state.dialogs.at(-1);
+    expect(firstDialog?.message).toMatch(/history\.\nTheir scheduled tasks\.$/);
     expect(firstDialog?.onConfirm).toBeTypeOf("function");
 
     state.scopes.get(otherEnvironmentId)!.clear();
@@ -618,6 +623,7 @@ describe("bulk thread actions", () => {
       resolveDeniedSettled = resolve;
     });
     actions.confirmDeleteThreads([retryTarget], undefined, (keys) => resolveDeniedSettled?.(keys));
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(2));
     const deniedDialog = state.dialogs.at(-1);
     state.scopes.get(primaryEnvironmentId)!.clear();
     deniedDialog!.onConfirm();
@@ -630,6 +636,7 @@ describe("bulk thread actions", () => {
       resolveRetrySettled = resolve;
     });
     actions.confirmDeleteThreads([retryTarget], undefined, (keys) => resolveRetrySettled?.(keys));
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(3));
     const retryDialog = state.dialogs.at(-1);
     expect(retryDialog).not.toBe(deniedDialog);
     retryDialog!.onConfirm();
@@ -835,20 +842,19 @@ describe("bulk thread actions", () => {
     actions.confirmDeleteThreads([first], undefined, () => {
       settledCount += 1;
     });
-    expect(state.dialogs).toHaveLength(1);
 
-    // Second invocation while first dialog is open is ignored without opening another dialog.
+    // Second invocation while first dialog is opening or open is ignored without opening another dialog.
     actions.confirmDeleteThreads([first], undefined, () => {
       settledCount += 1;
     });
-    expect(state.dialogs).toHaveLength(1);
     expect(settledCount).toBe(1);
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
 
     // Cancelling releases the guard so a subsequent delete opens cleanly.
     state.dialogs[0]?.onCancel?.();
     expect(settledCount).toBe(2);
 
     actions.confirmDeleteThreads([first]);
-    expect(state.dialogs).toHaveLength(2);
+    await vi.waitFor(() => expect(state.dialogs).toHaveLength(2));
   });
 });
