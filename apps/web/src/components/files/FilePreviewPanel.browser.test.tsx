@@ -648,6 +648,16 @@ describe("source file scroll", () => {
     state.diffWorkersReady = true;
     await screen.rerender(hostFile({ line: 82, requestId: 1 }));
     await vi.waitFor(lineIsCentered);
+
+    // Another panel tab unmounts the whole panel; the reader's own place outlives it.
+    scroller()!.dispatchEvent(new WheelEvent("wheel"));
+    scroller()!.scrollTop = 400;
+    await vi.waitFor(() => expect(row(82)).toBeNull());
+    await screen.rerender(<div />);
+    await screen.rerender(hostFile({ line: 82, requestId: 1 }));
+    await vi.waitFor(() => expect(scroller()?.scrollTop).toBe(400));
+    await screen.rerender(hostFile({ line: 82, requestId: 2 }));
+    await vi.waitFor(lineIsCentered);
   });
 
   it.each([

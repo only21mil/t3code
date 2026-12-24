@@ -41,6 +41,7 @@ const filePreviewDialogAtom = makeThreadOverlayAtom<{
   readonly line: number | undefined;
   readonly revealRequestId: number;
 }>("file-preview-dialog");
+/** Counts down: the side panel counts up, and both share a file's saved position. */
 let lastRevealRequestId = 0;
 
 interface Opener {
@@ -111,7 +112,7 @@ export function openFileLinkFromChat(
   panels.markUserAction(hostRef);
   appAtomRegistry.set(filePreviewDialogAtom, {
     threadKey: scopedThreadKey(hostRef),
-    value: { relativePath, line, revealRequestId: ++lastRevealRequestId },
+    value: { relativePath, line, revealRequestId: --lastRevealRequestId },
   });
 }
 
