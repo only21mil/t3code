@@ -503,14 +503,87 @@ describe("GitLabIssueTracker", () => {
         calls.push(path);
         if (input.stdin !== undefined) bodies.push(input.stdin);
         if (path === "users?username=theo") return encode([{ id: 2, username: "theo" }]);
+        if (path.startsWith("projects/acme%2Fweb/issues?iids[]=42&per_page=1")) {
+          return encode([{ ...ISSUE, description: "" }]);
+        }
         if (path.startsWith("users?username=")) return "[]";
         return "{}";
       });
       const target = { cwd: "/w", host: "gitlab.com", scope: "acme/web", key: "42" };
       // The issue's own assignee comes back by login; a newly picked one by id.
       yield* api.update!({ ...target, assignees: ["theo", "7"] });
-      expect(calls).toEqual(["users?username=theo", "projects/acme%2Fweb/issues/42"]);
+      expect(calls).toEqual([
+        "projects/acme%2Fweb/issues?iids[]=42&per_page=1",
+        "users?username=theo",
+        "projects/acme%2Fweb/issues/42",
+      ]);
       expect(JSON.parse(bodies.at(-1)!)).toEqual({ assignee_ids: [2, 7] });
+      const error = yield* Effect.flip(api.update!({ ...target, assignees: ["nobody"] }));
+      expect(error.reason).toBe("failed");
+    }),
+  );
+
+  it.effect("keeps numeric usernames distinct from picked account ids", () =>
+    Effect.gen(function* () {
+      const bodies: Array<{ readonly path: string; readonly body: unknown }> = [];
+      const api = yield* tracker((args, input) => {
+        const path = args[1]!;
+        if (path.includes("issues?iids[]=42&per_page=1")) {
+          return encode([
+            {
+              ...ISSUE,
+              assignees: [
+                { id: 57, username: "100234", name: "Ana" },
+                { id: 58, username: "bob", name: "Bob" },
+              ],
+            },
+          ]);
+        }
+        if (path === "users?username=100234") return encode([{ id: 57, username: "100234" }]);
+        if (path === "users?username=bob") return encode([{ id: 58, username: "bob" }]);
+        if (path === "users?username=nobody") return "[]";
+        if (input.stdin !== undefined) bodies.push({ path, body: JSON.parse(input.stdin) });
+        return path.includes("/issues") && path.endsWith("/42")
+          ? "{}"
+          : encode({
+              iid: 99,
+              title: "New",
+              web_url: "https://gitlab/issues/99",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            });
+      });
+      const target = { cwd: "/w", host: "gitlab.com", scope: "acme/web", key: "42" };
+
+      // The existing numeric login is a username, while 58 is a newly picked account id.
+      yield* api.update!({ ...target, assignees: ["100234", "58"] });
+      expect(bodies.at(-1)).toEqual({
+        path: "projects/acme%2Fweb/issues/42",
+        body: { assignee_ids: [57, 58] },
+      });
+
+      // Removing the numeric login leaves the one retained username resolved by login.
+      yield* api.update!({ ...target, assignees: ["bob"] });
+      expect(bodies.at(-1)).toEqual({
+        path: "projects/acme%2Fweb/issues/42",
+        body: { assignee_ids: [58] },
+      });
+
+      // Agent-created issue assignees are usernames and resolve before the write.
+      yield* api.create!({
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        title: "New",
+        body: "",
+        labels: [],
+        assignees: ["bob"],
+      });
+      expect(bodies.at(-1)).toEqual({
+        path: "projects/acme%2Fweb/issues",
+        body: { title: "New", description: "", labels: "", assignee_ids: [58] },
+      });
+
       const error = yield* Effect.flip(api.update!({ ...target, assignees: ["nobody"] }));
       expect(error.reason).toBe("failed");
     }),

@@ -296,18 +296,22 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
     };
 
     /**
-     * GitLab writes assignees by numeric id, which is what the candidates carry as `id`. An issue
-     * names the people it already has by username, so a kept assignee is looked up.
+     * GitLab writes assignees by numeric id. Picker additions carry that id, while an issue's
+     * existing assignees and agent input carry usernames. A numeric username already on the issue
+     * therefore takes precedence over the id interpretation.
      */
     const assigneeIds = (
       input: { readonly cwd: string; readonly host: string },
       operation: string,
       assignees: ReadonlyArray<string>,
+      usernames: ReadonlySet<string> = new Set(),
+      allUsernames = false,
     ): Effect.Effect<ReadonlyArray<number>, IssueTrackerError> =>
-      Effect.forEach(assignees, (assignee) =>
-        /^[1-9]\d*$/.test(assignee)
-          ? Effect.succeed(Number(assignee))
-          : read({
+      Effect.forEach(assignees, (assignee) => {
+        const username =
+          allUsernames || usernames.has(assignee.toLowerCase()) || !/^[1-9]\d*$/.test(assignee);
+        return username
+          ? read({
               cwd: input.cwd,
               host: input.host,
               operation,
@@ -319,7 +323,36 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
                   ? Effect.fail(refused(operation, `GitLab has no user named ${assignee}.`))
                   : Effect.succeed(id),
               ),
-            ),
+            )
+          : Effect.succeed(Number(assignee));
+      });
+
+    const currentAssigneeLogins = (
+      input: {
+        readonly cwd: string;
+        readonly host: string;
+        readonly scope: string;
+        readonly key: string;
+      },
+      operation: string,
+    ) =>
+      read({
+        cwd: input.cwd,
+        host: input.host,
+        operation,
+        path: `projects/${projectPath(input.scope)}/issues?${query([
+          ["iids[]", input.key],
+          ["per_page", "1"],
+        ])}`,
+        decode: decodeIssueDetailListJson,
+      }).pipe(
+        Effect.flatMap((issue) =>
+          issue === null
+            ? Effect.fail(notFound(operation))
+            : Effect.succeed(
+                new Set(issue.assignees.map((assignee) => assignee.login.toLowerCase())),
+              ),
+        ),
       );
 
     const paged = (path: string, page: number) =>
@@ -724,7 +757,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
       },
 
       create: (input) =>
-        assigneeIds(input, "create", input.assignees).pipe(
+        assigneeIds(input, "create", input.assignees, new Set(), true).pipe(
           Effect.flatMap((assignee_ids) =>
             read({
               cwd: input.cwd,
@@ -762,29 +795,30 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
           ),
         ),
 
-      update: (input) =>
-        Effect.all([
-          issuePath(input, "update"),
+      update: Effect.fn("GitLabIssueTracker.update")(function* (input) {
+        const { path } = yield* issuePath(input, "update");
+        const assignee_ids =
           input.assignees === undefined
-            ? Effect.void
-            : assigneeIds(input, "update", input.assignees),
-        ]).pipe(
-          Effect.flatMap(([{ path }, assignee_ids]) =>
-            write({
-              cwd: input.cwd,
-              host: input.host,
-              operation: "update",
-              path,
-              method: "PUT",
-              body: {
-                ...(input.title === undefined ? {} : { title: input.title }),
-                ...(input.body === undefined ? {} : { description: input.body }),
-                ...(input.labels === undefined ? {} : { labels: input.labels.join(",") }),
-                ...(assignee_ids === undefined ? {} : { assignee_ids }),
-              },
-            }),
-          ),
-        ),
+            ? undefined
+            : yield* currentAssigneeLogins(input, "update").pipe(
+                Effect.flatMap((current) =>
+                  assigneeIds(input, "update", input.assignees!, current),
+                ),
+              );
+        yield* write({
+          cwd: input.cwd,
+          host: input.host,
+          operation: "update",
+          path,
+          method: "PUT",
+          body: {
+            ...(input.title === undefined ? {} : { title: input.title }),
+            ...(input.body === undefined ? {} : { description: input.body }),
+            ...(input.labels === undefined ? {} : { labels: input.labels.join(",") }),
+            ...(assignee_ids === undefined ? {} : { assignee_ids }),
+          },
+        });
+      }),
 
       setState: (input) => {
         const wanted = ISSUE_STATES.find((state) => state.name === input.state);
