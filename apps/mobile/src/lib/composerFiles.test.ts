@@ -741,7 +741,11 @@ describe("pasted files", () => {
     const uri = `${directory}/${id}-Q3%20report%20100%25.pdf`;
     expect([uri, `${directory}/${id}.png`].map(isPastedFileUri)).toEqual([true, false]);
 
-    const result = await convertPastedFilesToAttachments({ uris: [uri], maxBytes: 10 });
+    const result = await convertPastedFilesToAttachments({
+      uris: [uri],
+      maxBytes: 10,
+      imageProblems: [],
+    });
 
     expect(result).toMatchObject({
       attachments: [{ type: "file", name: "Q3 report 100%.pdf", sizeBytes: 5 }],

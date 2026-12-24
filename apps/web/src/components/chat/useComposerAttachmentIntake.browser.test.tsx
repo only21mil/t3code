@@ -394,6 +394,84 @@ it("keeps an edited copy of a file restored after reload without its bytes", asy
   expect(await Promise.all(files.map((file) => file.file?.text()))).toEqual([undefined, "gold"]);
 });
 
+it("names every file it could not attach, and each reason once", async () => {
+  const target = DraftId.make("intake-refused-files");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  compression.prepare
+    .mockReset()
+    .mockImplementation(async (file: File) =>
+      file.name.startsWith("broken")
+        ? { ok: false, reason: "unreadable" }
+        : { ok: true, file, recompressed: false },
+    );
+  const setThreadError = vi.fn();
+  let intake!: Intake;
+  await using _screen = await render(
+    <Harness
+      input={{
+        activeThreadId: ThreadId.make("thread"),
+        activePendingProgress: null,
+        activePendingIsResponding: false,
+        pendingUserInputs: [],
+        supportsQuestionAttachments: false,
+        isLiteralPendingAnswer: false,
+        projectSelectionRequired: false,
+        questionAttachmentTarget: null,
+        attachmentTargetKey: target,
+        attachmentDraftTarget: target,
+        fileStagingLimit: 10,
+        indirectUploadRoute: null,
+        promptRef: { current: "" },
+        composerImagesRef: { current: [] },
+        composerFilesRef: { current: [] },
+        composerEditorRef: { current: null },
+        isRevertingCheckpointRef: { current: false },
+        setThreadError,
+        countReservedAttachments: () => 0,
+        addComposerImage: (image) => store.addImages(target, [image]),
+        addComposerImagesToDraft: (images) => store.addImages(target, images),
+        addComposerFilesToDraft: (files, options) => store.addFiles(target, files, options),
+        removeComposerImageFromDraft: () => {},
+        insertAttachmentReferences: () => false,
+      }}
+      ready={(value) => {
+        intake = value;
+      }}
+    />,
+  );
+  const file = (name: string, type: string, text = "abc") => new File([text], name, { type });
+  await act(() =>
+    intake.addComposerAttachments([
+      file("empty.txt", "text/plain", ""),
+      file("empty.txt", "text/plain", ""),
+      file("big.txt", "text/plain", "eleven bytes"),
+      file("design.psd", "image/vnd.adobe.photoshop"),
+      file("broken-1.png", "image/png"),
+      file("broken-2.png", "image/png", "abcd"),
+      file("fine.png", "image/png"),
+      file("fine.txt", "text/plain"),
+    ]),
+  );
+  expect(setThreadError.mock.lastCall?.[1].split("\n")).toEqual([
+    "'empty.txt' is empty or could not be read.",
+    expect.stringContaining("'big.txt' exceeds the"),
+    expect.stringContaining("'design.psd' is not a supported image type."),
+    "'broken-1.png' could not be read as an image.",
+    "'broken-2.png' could not be read as an image.",
+    "More files could not be attached.",
+  ]);
+  const draft = store.getComposerDraft(target);
+  expect([...draft!.images, ...draft!.files].map(({ name }) => name)).toEqual([
+    "fine.png",
+    "fine.txt",
+  ]);
+
+  setThreadError.mockClear();
+  await act(() => intake.addComposerAttachments([file("also-fine.txt", "text/plain")]));
+  expect(setThreadError.mock.calls).toEqual([[ThreadId.make("thread"), null]]);
+});
+
 it("names folded pastes from the draft's current files", async () => {
   const target = DraftId.make("intake-folded-paste-names");
   const store = useComposerDraftStore.getState();
