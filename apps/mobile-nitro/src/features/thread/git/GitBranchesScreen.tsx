@@ -12,6 +12,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../../i18n/messages.ts";
+import { useIsOnTop } from "../../../lib/screenState.ts";
 import type { DetailRoutes } from "../../../routes.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { vcsEnvironment } from "../../../state/vcs.ts";
@@ -38,6 +39,7 @@ export function GitBranchesScreen() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const isOnTop = useIsOnTop();
   const params = useRoute().params as DetailRoutes["GitBranches"];
   const [threadRef] = useState(() => ({
     environmentId: params.environmentId,
@@ -107,7 +109,7 @@ export function GitBranchesScreen() {
   const [worktreeBranch, setWorktreeBranch] = useState("");
 
   const finish = (result: unknown) => {
-    if (result !== null) returnToThread(navigation, threadRef);
+    if (result !== null && isOnTop()) returnToThread(navigation, threadRef);
   };
 
   return (

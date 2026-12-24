@@ -9,6 +9,7 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useIsOnTop } from "../../lib/screenState.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { environmentSession } from "../../state/server.ts";
@@ -23,6 +24,7 @@ export function EnvironmentScreen() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
+  const isOnTop = useIsOnTop();
   const { environmentId } = useRoute().params as SettingsRoutes["Environment"];
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const sessionResult = useAtomValue(environmentSession.sessionStateAtom(environmentId));
@@ -71,7 +73,9 @@ export function EnvironmentScreen() {
           presentation={presentation}
           expanded={expanded}
           onToggle={() => setExpanded((value) => !value)}
-          onRemoved={() => navigation.goBack()}
+          onRemoved={() => {
+            if (isOnTop()) navigation.goBack();
+          }}
         />
         <ToggleRow
           title={m(msg({ context: "verb, keep the environment at the top" })`Pin`)}

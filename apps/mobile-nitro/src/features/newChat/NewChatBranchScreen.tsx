@@ -13,6 +13,7 @@ import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useIsOnTop } from "../../lib/screenState.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { type NewChatDraft, newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -189,7 +190,14 @@ function BranchRow(props: {
 function BranchPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
-  const navigation = useNavigation();
+  const { goBack } = useNavigation();
+  const isOnTop = useIsOnTop();
+  // Switching waits for Git, and this page may be closed by then.
+  const navigation = {
+    goBack: () => {
+      if (isOnTop()) goBack();
+    },
+  };
   const context = useNewChatContext(props.draft);
   const { project, workspaceMode } = context;
   const worktree = workspaceMode === "worktree";

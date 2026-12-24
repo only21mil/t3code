@@ -48,7 +48,7 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useLocale, useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
 import type { SettingsRoutes } from "../../routes.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { useIsFocused, useIsOnTop } from "../../lib/screenState.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import {
   preferencesAtom,
@@ -1082,6 +1082,7 @@ export function CloudVoiceScreen() {
   const m = useMessages();
   const theme = useTheme();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
+  const isOnTop = useIsOnTop();
   const { environmentId } = useRoute().params as SettingsRoutes["CloudVoice"];
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const grant = useAtomValue(voiceGrantAtom);
@@ -1258,8 +1259,10 @@ export function CloudVoiceScreen() {
                     confirmTitle: m(msg`Use ${{ provider: label }}`),
                   }).then((confirmed) => {
                     if (confirmed) {
-                      void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(() =>
-                        navigation.goBack(),
+                      void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(
+                        () => {
+                          if (isOnTop()) navigation.goBack();
+                        },
                       );
                     }
                   });
@@ -1305,9 +1308,9 @@ export function CloudVoiceScreen() {
         return;
       }
       if (grantChanges) {
-        void commitGrant(() => chooseVoiceDestination(environmentId, provider, model)).then(() =>
-          navigation.goBack(),
-        );
+        void commitGrant(() => chooseVoiceDestination(environmentId, provider, model)).then(() => {
+          if (isOnTop()) navigation.goBack();
+        });
       } else {
         navigation.goBack();
       }

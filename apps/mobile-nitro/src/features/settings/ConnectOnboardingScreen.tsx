@@ -7,6 +7,7 @@ import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useIsOnTop } from "../../lib/screenState.ts";
 import { cloudAccountAtom, relayEnvironmentDiscovery } from "../../state/cloud.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -22,6 +23,7 @@ export function ConnectOnboardingScreen() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation();
+  const isOnTop = useIsOnTop();
   const account = useAtomValue(cloudAccountAtom);
   const cloud = [...useAtomValue(environmentPresentations.presentationsAtom).values()].filter(
     (presentation) => hasRelayRoute(presentation.entry),
@@ -39,7 +41,7 @@ export function ConnectOnboardingScreen() {
   // Saved before dismissing, so a quick sign-out and sign-in cannot outrun the write.
   const dontShowAgain = async () => {
     if (account !== null) await optOutOfConnectOnboarding(account.userId).catch(() => undefined);
-    navigation.goBack();
+    if (isOnTop()) navigation.goBack();
   };
 
   return (

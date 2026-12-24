@@ -18,7 +18,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { useIsFocused, useIsOnTop } from "../../lib/screenState.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import {
@@ -138,6 +138,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const insets = useSafeArea("left", "right", "top");
   const bottomInset = useBottomInset();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const isOnTop = useIsOnTop();
   const [submitting, setSubmitting] = useState(false);
   const [openingScratch, setOpeningScratch] = useState(false);
   // The Duo's keyboard (folded, or unfolded in landscape) leaves no room for the hero, so its pickers move above the draft
@@ -347,7 +348,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         return result.failure;
       }
       if (result.queued || environmentId === null) {
-        navigation.goBack();
+        if (isOnTop()) navigation.goBack();
       } else {
         // The stack holds the replace while the draft's editor keeps the keyboard up.
         dismissKeyboard();
