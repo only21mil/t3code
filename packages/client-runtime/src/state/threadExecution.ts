@@ -698,6 +698,21 @@ export function limitRecoveryOwnsSnooze(input: {
   );
 }
 
+/** The server refuses recovery changes while the thread is settled or a request is pending. */
+export function canScheduleLimitRecovery(input: {
+  readonly settled: boolean;
+  readonly requestPending: boolean;
+  readonly resetAt: string | null;
+  readonly stoppedAt: string;
+}): boolean {
+  return (
+    !input.settled &&
+    !input.requestPending &&
+    input.resetAt !== null &&
+    Date.parse(input.resetAt) > Date.parse(input.stoppedAt)
+  );
+}
+
 export function threadLimitNoticeResetAt(thread: EnvironmentThreadShell, nowMs: number) {
   return usageLimitNoticeResetAt({
     runId: thread.latestRun?.runId,

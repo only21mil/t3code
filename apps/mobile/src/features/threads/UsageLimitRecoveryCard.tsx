@@ -3,6 +3,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  canScheduleLimitRecovery,
   limitRecoveryOwnsSnooze,
   threadLimitNoticeResetAt,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -42,13 +43,12 @@ export function UsageLimitRecoveryCard({
   const recovery = thread.limitRecovery;
   const nowMs = useNowAfter(thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : null);
   const resetAt = threadLimitNoticeResetAt(thread, nowMs);
-  const canSchedule =
-    thread.settledOverride !== "settled" &&
-    resetAt !== null &&
-    Date.parse(resetAt) >
-      Date.parse(
-        thread.latestRun?.completedAt ?? thread.latestRun?.requestedAt ?? thread.updatedAt,
-      );
+  const canSchedule = canScheduleLimitRecovery({
+    settled: thread.settledOverride === "settled",
+    requestPending: thread.source.pendingRuntimeRequest !== null,
+    resetAt,
+    stoppedAt: thread.latestRun?.completedAt ?? thread.latestRun?.requestedAt ?? thread.updatedAt,
+  });
   const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
   const scheduled =
     recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;

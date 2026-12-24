@@ -51,6 +51,7 @@ function failedThread(
     latestRun: { runId: "run-1", completedAt: new Date(0).toISOString() },
     limitRecovery: null,
     runtime: { status: "failed", lastErrorClass, lastErrorCode, usageLimitResetAt: resetAt },
+    source: { pendingRuntimeRequest: null },
   } as unknown as EnvironmentThreadShell;
 }
 
@@ -84,5 +85,34 @@ describe("UsageLimitRecoveryCard", () => {
     expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
       actions,
     );
+  });
+
+  it("offers no resume while a question is open, and offers it again once answered", () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    const resetAt = new Date(DAY_MS).toISOString();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    const show = (autoResume: boolean, questionOpen: boolean) => {
+      const thread = {
+        ...failedThread(resetAt),
+        limitRecovery: { runId: "run-1", resetAt, autoResume },
+        source: { pendingRuntimeRequest: questionOpen ? { kind: "user_input" } : null },
+      } as unknown as EnvironmentThreadShell;
+      act(() =>
+        root.render(
+          <UsageLimitRecoveryCard thread={thread} environmentId={"env-1" as EnvironmentId} />,
+        ),
+      );
+      const text = container.querySelector("span")?.textContent ?? "";
+      const actions = [...container.querySelectorAll("button")].map((button) => button.textContent);
+      return [text.match(/Resets|Resumes/)?.[0], ...actions];
+    };
+
+    expect(show(false, true)).toEqual(["Resets"]);
+    expect(show(false, false)).toEqual(["Resets", "Resume at reset", "Snooze until reset"]);
+    expect(show(true, true)).toEqual(["Resets"]);
+    expect(show(true, false)).toEqual(["Resumes", "Cancel auto-resume", "Snooze until reset"]);
   });
 });

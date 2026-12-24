@@ -8,7 +8,10 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { deadlineStore } from "@t3tools/client-runtime/clock";
-import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  canScheduleLimitRecovery,
+  limitRecoveryOwnsSnooze,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -52,12 +55,7 @@ function limitRecoveryScheduleState(
     "runId" | "resetAt" | "stoppedAt" | "settled" | "requestPending" | "recovery" | "snoozedUntil"
   >,
 ) {
-  // The server refuses recovery changes while a request is pending.
-  const canSchedule =
-    !props.settled &&
-    !props.requestPending &&
-    props.resetAt !== null &&
-    Date.parse(props.resetAt) > Date.parse(props.stoppedAt);
+  const canSchedule = canScheduleLimitRecovery(props);
   const resumes =
     canSchedule &&
     props.recovery?.runId === props.runId &&
