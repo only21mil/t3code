@@ -53,6 +53,9 @@ export function startBackgroundThreadAnnouncements(
         key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
         title: thread.title,
         ...resolveBackgroundThreadRequest(thread),
+        subagentRequestIds: registry
+          .get(environmentThreadShells.pendingSubagentRequestsAtom(thread.environmentId))
+          .get(thread.id)?.ids,
         runId: thread.latestRun?.runId ?? null,
         runStatus: resolveBackgroundThreadRunStatus(thread),
         activeRunId: thread.runtime?.activeRunId ?? null,

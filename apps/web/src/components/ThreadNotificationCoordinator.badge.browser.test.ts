@@ -108,7 +108,7 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
-const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const noRequestsAtom = Atom.make<ReadonlyMap<string, object>>(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -287,9 +287,15 @@ it("notifies for a request added while a cursor-only snapshot keeps the thread l
     ...initial,
     snapshot: Option.map(initial.snapshot, (value) => ({ ...value, snapshotSequence: 1 })),
   });
-  registry.set(noRequestsAtom, new Map([["thread", "approval"]]));
+  const ask = (ids: object) =>
+    registry.set(noRequestsAtom, new Map([["thread", { kind: "approval", ids }]]));
+  ask({ first: true });
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent[0]?.title).toBe("Approval needed");
+
+  // A second subagent asks while the first still waits.
+  ask({ first: true, second: true });
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
 });
 
 it.each(["hasPendingApprovals"] as const)(
