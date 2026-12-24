@@ -299,10 +299,12 @@ export default function FileBrowserPanel({
           return;
         }
         if (clicked === "open-in-new-tab") {
+          treeSelectionPathRef.current = relativePath;
           onOpenFile(panelPath(relativePath), "kept");
           return;
         }
         if (clicked === "open-preview") {
+          treeSelectionPathRef.current = relativePath;
           onOpenFilePreview?.(panelPath(relativePath));
           return;
         }
@@ -626,11 +628,8 @@ export default function FileBrowserPanel({
     const selectedItem = model.getItem(selectedTreePath);
     if (!selectedItem) return;
 
-    // Reveal only external selections; tree selections are visible and re-revealing would close search.
-    const selectedInTree = model
-      .getSelectedPaths()
-      .some((path) => path.replace(/\/$/, "") === selectedPath);
-    if (selectedInTree && treeSelectionPathRef.current === selectedPath) {
+    // Reveal only external selections; tree-originated actions are visible and re-revealing would close search.
+    if (treeSelectionPathRef.current === selectedPath) {
       treeSelectionPathRef.current = null;
       handledRevealRef.current = revealRequest;
       followedRevealRef.current = null;

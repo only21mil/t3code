@@ -247,6 +247,65 @@ describe("FileBrowserPanel", () => {
     });
   });
 
+  it("keeps a search open when a result opens in a new tab", async () => {
+    let selectedPath: string | null = null;
+    const onOpenFile = vi.fn((path: string) => {
+      selectedPath = path;
+    });
+    const renderPanel = () => (
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-open-new-tab")}
+        cwd="/repo-open-new-tab"
+        projectName="repo"
+        selectedPath={selectedPath}
+        selectedPathRevealId={1}
+        onOpenFile={onOpenFile}
+        workspaceMutationId={null}
+      />
+    );
+    using _choice = chooseContextMenuItem("open-in-new-tab");
+    await using screen = await render(renderPanel());
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "README");
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+
+    openContextMenu(findTreeRow("README.md")!);
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("README.md", "kept"));
+    await screen.rerender(renderPanel());
+
+    await expect.element(search).toHaveValue("README");
+  });
+
+  it("keeps a search open when a result opens in preview", async () => {
+    let selectedPath: string | null = null;
+    const onOpenFilePreview = vi.fn((path: string) => {
+      selectedPath = path;
+    });
+    const renderPanel = () => (
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files-open-preview")}
+        cwd="/repo-open-preview"
+        projectName="repo"
+        selectedPath={selectedPath}
+        selectedPathRevealId={1}
+        onOpenFile={() => {}}
+        onOpenFilePreview={onOpenFilePreview}
+        workspaceMutationId={null}
+      />
+    );
+    using _choice = chooseContextMenuItem("open-preview");
+    await using screen = await render(renderPanel());
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "README");
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+
+    openContextMenu(findTreeRow("README.md")!);
+    await vi.waitFor(() => expect(onOpenFilePreview).toHaveBeenCalledWith("README.md"));
+    await screen.rerender(renderPanel());
+
+    await expect.element(search).toHaveValue("README");
+  });
+
   it("keeps an open search accurate when a very large folder listing arrives", async () => {
     const renderPanel = () => (
       <FileBrowserPanel
