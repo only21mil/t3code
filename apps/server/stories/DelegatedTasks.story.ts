@@ -76,6 +76,90 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect("does not wake a parent for a task owned by a rewound run", () => {
+    const parent = Thread.ref("rewound-task-parent");
+    const child = Thread.ref("rewound-task-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "delegate it")),
+      Story.turnStarts(parent, "delegate it"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+
+      // The child keeps running and its result remains readable after the rewind.
+      Story.emit(Provider.assistantMessage(child, "FOUND_BUG_42")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(parent, (projection) => {
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          ["completed", "rolled_back"],
+        );
+        assert.equal(projection.subagents[0]?.status, "completed");
+        assert.equal(projection.subagents[0]?.result, "FOUND_BUG_42");
+      }),
+    );
+  });
+
+  it.effect("does not wake an edited turn with a rewound task result", () => {
+    const parent = Thread.ref("edited-rewound-task-parent");
+    const child = Thread.ref("edited-rewound-task-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "delegate it")),
+      Story.turnStarts(parent, "delegate it"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+
+      Story.when(Thread.send(parent, "EDITED do it yourself")),
+      Story.turnStarts(parent, /EDITED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "OLD_TASK_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(parent, (projection) => {
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          ["completed", "rolled_back", "completed"],
+        );
+        assert.equal(projection.subagents[0]?.result, "OLD_TASK_RESULT");
+      }),
+    );
+  });
+
+  it.effect("still wakes for a delegated task from a run left in the conversation", () => {
+    const parent = Thread.ref("kept-task-parent");
+    const child = Thread.ref("kept-task-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "turn 2")),
+      Story.turnStarts(parent, "turn 2"),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      // Rewind only turn 2. The task belongs to turn 1 and must retain its wake.
+      Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+      Story.emit(Provider.assistantMessage(child, "KEPT_TASK_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /Delegated task \[completed\]/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["completed", "rolled_back", "completed"]),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

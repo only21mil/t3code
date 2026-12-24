@@ -634,9 +634,18 @@ export const layer: Layer.Layer<
             );
           }
           const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
+          const rolledBackRunIds = new Set(freshContext.runsToRollback.map((run) => run.id));
+          const rolledBackTasks = (yield* projections.getThreadRecords(
+            input.threadId,
+            ["subagents"],
+            {
+              subagentRunIds: [...rolledBackRunIds],
+            },
+          )).subagents;
           for (const run of freshContext.runsToRollback) {
             const rootNode =
               run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
+            const tasks = rolledBackTasks.filter((task) => task.runId === run.id);
             events.push(
               yield* makeEvent({
                 type: "run.updated",
@@ -645,7 +654,20 @@ export const layer: Layer.Layer<
                 ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
                 providerInstanceId: run.providerInstanceId,
                 occurredAt: now,
-                payload: { ...run, status: "rolled_back", completedAt: now },
+                payload: {
+                  ...run,
+                  status: "rolled_back",
+                  completedAt: now,
+                  ...(run.delegatedCompletion === undefined && tasks.length === 0
+                    ? {}
+                    : {
+                        delegatedCompletion: {
+                          ...(run.delegatedCompletion ?? { nextGeneration: 1 }),
+                          disposition: "stopped" as const,
+                          delivery: null,
+                        },
+                      }),
+                },
               }),
             );
             if (rootNode !== undefined) {
@@ -658,6 +680,30 @@ export const layer: Layer.Layer<
                   providerInstanceId: run.providerInstanceId,
                   occurredAt: now,
                   payload: { ...rootNode, status: "rolled_back", completedAt: now },
+                }),
+              );
+            }
+            for (const task of tasks) {
+              if (
+                task.completionDelivery?.state === "acknowledged" ||
+                task.completionDelivery?.state === "delivered" ||
+                task.completionDelivery?.state === "disposed"
+              )
+                continue;
+              events.push(
+                yield* makeEvent({
+                  type: "subagent.updated",
+                  threadId: input.threadId,
+                  ...(task.runId === null ? {} : { runId: task.runId }),
+                  nodeId: task.id,
+                  driver: task.driver,
+                  providerInstanceId: task.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    ...task,
+                    completionDelivery: { state: "disposed" as const, observedByRunId: null },
+                    updatedAt: now,
+                  },
                 }),
               );
             }
