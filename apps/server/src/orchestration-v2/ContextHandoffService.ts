@@ -502,7 +502,7 @@ function limitContextExcerpts(
     });
   }
   if (size <= limit) return records;
-  const share = Math.floor(limit / count);
+  const share = Math.max(1, Math.floor(limit / count));
   return records.map((record) =>
     mapContextExcerpts(record, (excerpt, keep) => {
       if (excerpt.length <= share) return excerpt;
@@ -524,7 +524,8 @@ function escapeHandoffJson(value: Record<string, string>): string {
 function withContextSources(
   item: OrchestrationV2TurnItem,
   attachmentsDir: string,
-  excerptLimit: number,
+  historyBudget: number,
+  excerptLimit = Math.floor(historyBudget / 8),
 ): OrchestrationV2TurnItem {
   if (item.type !== "user_message") return item;
   const text =
@@ -532,6 +533,10 @@ function withContextSources(
       text: item.text,
       records: limitContextExcerpts(item.context?.records ?? [], excerptLimit),
     }) + pastedTextSources(item, attachmentsDir);
+  // Line numbers and escaping can still outgrow the budget; the history header needs about 2 KB of it.
+  if (excerptLimit > 0 && Buffer.byteLength(JSON.stringify(text)) > historyBudget - 2_048) {
+    return withContextSources(item, attachmentsDir, historyBudget, Math.floor(excerptLimit / 8));
+  }
   return text === item.text ? item : { ...item, text };
 }
 
@@ -561,7 +566,6 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
     );
-    const excerptLimit = Math.floor(historyBudget / 8);
 
     const prepareLegacyImport = Effect.fn("orchestrationV2.contextHandoff.prepareLegacyImport")(
       function* (input: {
@@ -594,7 +598,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
             const message = historicalMessage(
-              limitCommandOutput(withContextSources(item, attachmentsDir, excerptLimit)),
+              limitCommandOutput(withContextSources(item, attachmentsDir, historyBudget)),
             );
             return message === null ? [] : [message];
           }),
@@ -667,7 +671,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
             const message = historicalMessage(
-              limitCommandOutput(withContextSources(item, attachmentsDir, excerptLimit)),
+              limitCommandOutput(withContextSources(item, attachmentsDir, historyBudget)),
             );
             return message === null ? [] : [message];
           }),
@@ -748,7 +752,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         messages: input.items.flatMap((item) => {
           if ("skipped" in item || "unread" in item) return [];
           const message = historicalMessage(
-            limitCommandOutput(withContextSources(item, attachmentsDir, excerptLimit)),
+            limitCommandOutput(withContextSources(item, attachmentsDir, historyBudget)),
           );
           if (message === null) return [];
           const run = item.runId === null ? undefined : runsById.get(item.runId);
