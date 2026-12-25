@@ -1830,6 +1830,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  /** Moves a Plan thread to Build with the turn it starts. Steering a running turn changes no mode. */
+  leavesPlanMode: Schema.optional(Schema.Literal(true)),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
@@ -4047,6 +4049,7 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    leavesPlanMode: Schema.optional(Schema.Literal(true)),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,

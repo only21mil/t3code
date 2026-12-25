@@ -2337,6 +2337,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
+  // An agent's tool limits follow its thread's mode, so a Plan thread turns to Build only with the
+  // turn a message starts: any earlier, the Plan turn still running could act as Build. Until a
+  // Plan turn has finished there is no plan to answer, so the message's own turn plans.
+  const leavePlanModeEvent = (
+    { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+    message: Pick<OrchestrationV2ConversationMessage, "leavesPlanMode">,
+    now: DateTime.Utc,
+  ) =>
+    message.leavesPlanMode !== true ||
+    thread.interactionMode !== "plan" ||
+    !runs.some((run) => run.status === "completed")
+      ? undefined
+      : {
+          type: "thread.interaction-mode-updated" as const,
+          threadId: thread.id,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...thread, interactionMode: "default" as const, updatedAt: now },
+        };
+
   // Detaching kills background work running inside the provider process.
   // Probe even with an empty roster: Claude's native subagents never reach
   // pendingBackgroundTasks. Sessions shared across threads probe per thread.
@@ -4096,6 +4116,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
       const thread = yield* threadWithLastResult(projection, queuedMessage);
+      const leavesPlanMode = leavePlanModeEvent(
+        { thread, runs: projection.runs },
+        queuedMessage,
+        now,
+      );
       yield* writeSystemEvents(
         [
           ...(thread === projection.thread
@@ -4109,6 +4134,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   payload: thread,
                 },
               ]),
+          ...(leavesPlanMode === undefined ? [] : [leavesPlanMode]),
           ...(selectionChanged
             ? [
                 {
@@ -4120,7 +4146,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
                   payload: {
-                    ...thread,
+                    ...(leavesPlanMode?.payload ?? thread),
                     providerInstanceId: queuedRun.providerInstanceId,
                     modelSelection: queuedRun.modelSelection,
                     updatedAt: now,
@@ -4755,6 +4781,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+        ...(message.leavesPlanMode === undefined ? {} : { leavesPlanMode: message.leavesPlanMode }),
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
@@ -4774,6 +4801,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause,
           }),
         ),
+        // Another sender's message; the limit of whoever sends now must not refuse it.
+        Effect.provideService(DispatchModeLimit, undefined),
       );
     }
   });
@@ -8252,6 +8281,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
+    readonly leavesPlanMode?: OrchestrationV2ConversationMessage["leavesPlanMode"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly askingProviderThreadId?: OrchestrationV2ConversationMessage["askingProviderThreadId"];
@@ -8415,6 +8445,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { scheduledTaskId: input.scheduledTaskId }),
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+          ...(input.leavesPlanMode === undefined ? {} : { leavesPlanMode: input.leavesPlanMode }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: input.messageId,
           threadId: input.command.threadId,
@@ -8888,6 +8919,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...currentRootNode, status: "interrupted", completedAt: now },
       });
     }
+    // A steer keeps Plan even where the provider can only take it by restarting the turn.
+    const leavesPlanMode = input.forceRestart
+      ? leavePlanModeEvent(input.projection, input, now)
+      : undefined;
+    if (leavesPlanMode !== undefined) yield* emitEvent(leavesPlanMode);
     if (selectionChanged) {
       yield* emitEvent({
         type: providerInstanceChanged
@@ -8897,7 +8933,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...input.projection.thread,
+          ...(leavesPlanMode?.payload ?? input.projection.thread),
           providerInstanceId: input.modelSelection.instanceId,
           modelSelection: input.modelSelection,
           updatedAt: now,
@@ -10144,6 +10180,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.leavesPlanMode === undefined ? {} : { leavesPlanMode: command.leavesPlanMode }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         forceRestart: dispatchMode.type === "restart_active",
         stopRuledOut: dispatchMode.targetRunId === runWithoutStop,
@@ -10494,6 +10531,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.leavesPlanMode === undefined ? {} : { leavesPlanMode: command.leavesPlanMode }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -10671,6 +10709,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
+    const leavesPlanMode = leavePlanModeEvent(projection, command, now);
+    if (leavesPlanMode !== undefined) {
+      projection = applyToProjection(projection, yield* emit(events, command)(leavesPlanMode));
+    }
     if (
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
@@ -10942,6 +10984,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.leavesPlanMode === undefined ? {} : { leavesPlanMode: command.leavesPlanMode }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -11828,6 +11871,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { scheduledTaskId: command.scheduledTaskId }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+      ...(command.leavesPlanMode === undefined ? {} : { leavesPlanMode: command.leavesPlanMode }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: command.messageId,
       threadId: command.threadId,
@@ -15230,6 +15274,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.linkedSender === undefined
         ? {}
         : { linkedSender: queuedMessage.linkedSender }),
+      ...(queuedMessage.leavesPlanMode === undefined
+        ? {}
+        : { leavesPlanMode: queuedMessage.leavesPlanMode }),
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
@@ -20652,6 +20699,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
         ),
       );
+    }
+
+    // A message that turns the thread to Build can wait in the queue or have started just now.
+    // Behind it, or written into it, a Plan caller's text would run as Build.
+    if (
+      limit?.interactionMode === "plan" &&
+      (command.type === "message.dispatch" ||
+        command.type === "queued-run.edit" ||
+        command.type === "queued-run.reorder")
+    ) {
+      const { thread, runs, messages } = yield* loadProjectionForCommand(
+        command,
+        ["runs", "messages"],
+        { runStatuses: ["queued"], recentCommandRuns: { keepRunIds: [] } },
+      );
+      const queued = new Set(runs.map((run) => run.userMessageId));
+      const turnsToBuild = messages.some(
+        (message) => message.leavesPlanMode && queued.has(message.id),
+      );
+      yield* refuseAboveDispatchModeLimit(command, thread.id, {
+        ...thread,
+        ...(turnsToBuild ? { interactionMode: "default" as const } : {}),
+      });
     }
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(

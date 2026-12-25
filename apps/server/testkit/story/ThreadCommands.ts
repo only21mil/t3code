@@ -123,6 +123,7 @@ interface SendOptions {
   readonly explicitQueue?: true;
   readonly idleCompaction?: "onReturn";
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
+  readonly leavesPlanMode?: true;
 }
 
 const dispatchMessage = (
@@ -152,6 +153,7 @@ const dispatchMessage = (
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
+  ...(options.leavesPlanMode === undefined ? {} : { leavesPlanMode: options.leavesPlanMode }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",

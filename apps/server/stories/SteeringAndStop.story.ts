@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -939,6 +944,93 @@ describe("Regressions: Steering & Stop Safety", () => {
       Story.runs(t, ["interrupted", "running"]),
     );
   });
+
+  const planAnswer = { createdBy: "agent", creationSource: "mcp", leavesPlanMode: true } as const;
+  const planTurn = (t: ThreadId) => [
+    Story.when(Thread.create(t, { interactionMode: "plan" })),
+    Story.when(Thread.send(t, "plan")),
+    ...Story.turnStarts(t, "plan"),
+  ];
+  const modes = (t: ThreadId, thread: string, turns: ReadonlyArray<string>) =>
+    Story.projection(t, (p) => {
+      assert.equal(p.thread.interactionMode, thread);
+      assert.deepEqual(
+        p.attempts.flatMap((attempt) => attempt.startedModes?.interactionMode ?? []),
+        [...turns],
+      );
+    });
+
+  it.effect.each(["started", "queued", "restarted"] as const)(
+    "[#43485] an agent's answer to a plan, %s, turns the thread to Build with its turn",
+    (delivery) => {
+      const t = Thread.ref(`plan-answer-${delivery}`);
+      return story(
+        ...planTurn(t),
+        ...(delivery === "started"
+          ? [Story.emit(Provider.turnCompleted(t)), Story.when(Thread.send(t, "go", planAnswer))]
+          : delivery === "queued"
+            ? [
+                Story.when(Thread.queue(t, "go", planAnswer)),
+                modes(t, "plan", ["plan"]),
+                Story.emit(Provider.turnCompleted(t)),
+              ]
+            : [
+                Story.emit(Provider.turnCompleted(t)),
+                Story.when(Thread.send(t, "plan more")),
+                ...Story.turnStarts(t, /plan more$/),
+                Story.when(Thread.restart(t, "go", planAnswer)),
+                ...Story.turnInterrupts(t),
+              ]),
+        ...Story.turnStarts(t, /go$/),
+        modes(t, "default", ["plan", ...(delivery === "restarted" ? ["plan"] : []), "default"]),
+      );
+    },
+  );
+
+  it.effect("[#43485] an agent's message plans until a Plan turn has finished", () => {
+    const t = Thread.ref("plan-answer-unplanned");
+    return story(
+      Story.when(Thread.create(t, { interactionMode: "plan" })),
+      Story.when(Thread.send(t, "plan", planAnswer)),
+      ...Story.turnStarts(t, /plan$/),
+      Story.when(Thread.restart(t, "plan this instead", planAnswer)),
+      ...Story.turnInterrupts(t),
+      ...Story.turnStarts(t, /instead$/),
+      Story.emit(Provider.turnFailed(t, { message: "provider disconnected" })),
+      Story.when(Thread.send(t, "try again", planAnswer)),
+      ...Story.turnStarts(t, /again$/),
+      modes(t, "plan", ["plan", "plan", "plan"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "go", planAnswer)),
+      ...Story.turnStarts(t, /go$/),
+      modes(t, "default", ["plan", "plan", "plan", "default"]),
+    );
+  });
+
+  it.effect(
+    "[#43485] an answer that joins a Plan turn changes no mode until it needs a turn",
+    () => {
+      const t = Thread.ref("plan-answer-steered");
+      const joins = (text: RegExp) => [
+        Story.call(Provider.steerTurn, { threadId: t, text }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+        modes(t, "plan", ["plan"]),
+      ];
+      return story(
+        ...planTurn(t),
+        Story.when(Thread.steer(t, "go", planAnswer)),
+        ...joins(/go$/),
+        Story.when(Thread.queue(t, "go now", planAnswer), Thread.promoteQueued(t)),
+        ...joins(/go now$/),
+
+        // The turn ended before it read either answer.
+        Story.emit(Provider.turnCompleted(t)),
+        ...Story.turnStarts(t, /go$/),
+        modes(t, "default", ["plan", "default"]),
+      );
+    },
+  );
 
   it.effect("a linked agent's queued command only holds back its own auto sends", () => {
     const target = Thread.ref("target");

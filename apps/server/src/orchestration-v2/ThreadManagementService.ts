@@ -161,7 +161,10 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      const { leavesPlanMode: _leavesPlanMode, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
@@ -1167,11 +1170,20 @@ const make = Effect.gen(function* () {
         );
     }
 
+    // Clients leave Plan mode with every message a person sends; an agent's answer to a plan does
+    // the same, unless the agent may not run Build turns itself. Scheduled and server prompts are
+    // nobody's answer.
+    const leavesPlanMode =
+      target.thread.interactionMode === "plan" &&
+      input.createdBy === "agent" &&
+      input.scheduledTaskId === undefined &&
+      (yield* DispatchModeLimit)?.interactionMode !== "plan";
     const dispatched = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,
       threadId: input.threadId,
       messageId: input.messageId,
+      ...(leavesPlanMode ? { leavesPlanMode } : {}),
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),

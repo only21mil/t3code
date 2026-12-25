@@ -13,6 +13,7 @@ import {
   ProviderTurnId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -23,6 +24,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -57,6 +59,7 @@ import {
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -184,6 +187,25 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+
+  const message: OrchestrationV2Command = {
+    type: "message.dispatch",
+    createdBy: "agent",
+    creationSource: "mcp",
+    commandId: CommandId.make("command:forged"),
+    threadId: ThreadId.make("thread:forged"),
+    messageId: MessageId.make("message:forged"),
+    text: "Forged",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    leavesPlanMode: true,
+  };
+  expect(
+    ThreadManagementService.withCreationProvenance(message, {
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  ).not.toHaveProperty("leavesPlanMode");
 });
 
 it.effect(
@@ -388,6 +410,220 @@ it.effect.each([
       }
     }
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("only an agent's answer to a finished plan moves a Plan thread out of Plan", () => {
+  const projectId = ProjectId.make("project:plan-answer");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const answer = Effect.fnUntraced(function* (
+      name: string,
+      limit: ProviderInteractionMode,
+      send: Partial<ThreadManagementService.ThreadManagementSendInput> = {},
+      planTurn: "finished" | "running" | "none" = "finished",
+    ) {
+      const threadId = ThreadId.make(`thread:plan-answer:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Plan",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      if (planTurn !== "none") {
+        const { run, now } = yield* startRunningTurn(threadId);
+        if (planTurn === "finished") {
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:planned`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+          });
+        }
+      }
+      yield* threads
+        .sendToThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make(`${threadId}:send`),
+          messageId: MessageId.make(`${threadId}:send`),
+          text: "Approved, please implement it",
+          attachments: [],
+          mode: "auto",
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...send,
+        })
+        .pipe(
+          Effect.provideService(DispatchModeLimit, {
+            runtimeMode: "full-access",
+            interactionMode: limit,
+          }),
+        );
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      return thread.interactionMode;
+    });
+
+    expect(yield* answer("build", "default")).toBe("default");
+    expect(yield* answer("plan-only", "plan")).toBe("plan");
+    expect(
+      yield* answer("scheduled", "default", { scheduledTaskId: ScheduledTaskId.make("task:plan") }),
+    ).toBe("plan");
+    expect(yield* answer("workflow", "default", { createdBy: "system" })).toBe("plan");
+    expect(yield* answer("idle launch", "default", {}, "none")).toBe("plan");
+    expect(yield* answer("queued", "default", { mode: "queue" }, "running")).toBe("plan");
+    // Text a Plan caller puts behind that waiting answer, or into it, would run as Build.
+    const threadId = ThreadId.make("thread:plan-answer:queued");
+    const asPlanCaller = Effect.provideService(DispatchModeLimit, {
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+    });
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const refusals = [
+      yield* threads
+        .sendToThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make("plan-caller:send"),
+          messageId: MessageId.make("plan-caller:send"),
+          text: "Also do this",
+          attachments: [],
+          mode: "queue",
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(asPlanCaller, Effect.flip),
+      yield* threads
+        .dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("plan-caller:edit"),
+          threadId,
+          runId: runs.find((run) => run.status === "queued")!.id,
+          text: "Do this instead",
+        })
+        .pipe(asPlanCaller, Effect.flip),
+    ];
+    expect(refusals.map((refusal) => refusal._tag)).toEqual([
+      "OrchestratorThreadAboveModeLimitError",
+      "OrchestratorThreadAboveModeLimitError",
+    ]);
+    yield* threads
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("plan-caller:rename"),
+        threadId,
+        title: "Still planning",
+      })
+      .pipe(asPlanCaller);
+  }).pipe(Effect.provide(makeLayer()));
+});
+
+it.effect("a Plan caller's send keeps the unread steers of a Build agent it runs into", () => {
+  const projectId = ProjectId.make("project:plan-caller-race");
+  const threadId = ThreadId.make("thread:plan-caller-race");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("race:create"),
+      threadId,
+      projectId,
+      title: "Plan",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const steers = ["race:go", "race:and-this"].map((id) =>
+      makeMessage(threadId, MessageId.make(id), now, {
+        role: "user",
+        runId: run.id,
+        text: id,
+        createdBy: "agent",
+        creationSource: "mcp",
+        leavesPlanMode: true,
+      }),
+    );
+    yield* eventSink.write({
+      // The run-end reaction skips this prefix, so the send below always comes first.
+      commandId: CommandId.make("command:runtime-reconcile:race"),
+      events: [
+        ...steers.flatMap((message, index) => [
+          messageUpdatedEvent(`${message.id}:message`, message),
+          turnItemUpdatedEvent(
+            `${message.id}:item`,
+            makeTurnItem(
+              threadId,
+              IdAllocator.derive.userTurnItem({ messageId: message.id }),
+              now,
+              {
+                type: "user_message",
+                runId: run.id,
+                ordinal: 50 + index,
+                status: "pending",
+                completedAt: null,
+                createdBy: "agent",
+                creationSource: "mcp",
+                messageId: message.id,
+                inputIntent: "steer",
+                text: message.text,
+                attachments: [],
+              },
+            ),
+          ),
+        ]),
+        runEvent("race:planned", "run.updated", { ...run, status: "completed", completedAt: now }),
+      ],
+    });
+
+    const refused = yield* threads
+      .sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make("race:plan-caller"),
+        messageId: MessageId.make("race:plan-caller"),
+        text: "Also plan this",
+        attachments: [],
+        mode: "auto",
+        createdBy: "agent",
+        creationSource: "mcp",
+      })
+      .pipe(
+        Effect.provideService(DispatchModeLimit, {
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+        }),
+        Effect.flip,
+      );
+    expect(refused._tag).toBe("OrchestratorThreadAboveModeLimitError");
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    expect(runs.map((candidate) => [candidate.userMessageId, candidate.status])).toEqual([
+      [run.userMessageId, "completed"],
+      ["race:go", "starting"],
+      ["race:and-this", "queued"],
+    ]);
+  }).pipe(Effect.provide(makeLayer()));
 });
 
 it.effect("sendToThread steer starts one turn when no turn is running", () => {

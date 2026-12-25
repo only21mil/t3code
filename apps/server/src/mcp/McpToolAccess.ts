@@ -295,7 +295,7 @@ const escalationDenied = (refusal: DispatchModeRefusal) =>
       refusal.mode === "runtime"
         ? "runtime_mode_escalation_denied"
         : "interaction_mode_escalation_denied",
-    message: `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's. Its user changed it while this call ran.`,
+    message: `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode${refusal.mode === "interaction" ? ", or will with a message queued there" : ""}, above this caller's.`,
   });
 
 export interface StartedModes {
