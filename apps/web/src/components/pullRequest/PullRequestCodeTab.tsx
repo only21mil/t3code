@@ -2198,6 +2198,7 @@ function PullRequestCodeTab({
             renderHeaderMetadata={renderHeaderMetadata}
             renderAnnotation={renderAnnotation}
             unsafeCSSExtra={pullRequestCodeTabCss}
+            endRoom={64}
           />
         </div>
         {fileTreeOpen ? (
@@ -2218,6 +2219,7 @@ function PullRequestCodeTab({
                   other: "Pull request",
                 },
               )} #${{ number: detail.number }} files`}
+              className="pb-16"
               entries={fileTreeEntries}
               expansionKey={scopeKey}
               onSelectFile={revealFile}
