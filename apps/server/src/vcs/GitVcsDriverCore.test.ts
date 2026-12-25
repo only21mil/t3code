@@ -6954,11 +6954,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const driver = yield* GitVcsDriver.GitVcsDriver;
         const pathService = yield* Path.Path;
         yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "old.txt", "a\nb\nc\n");
+        yield* writeTextFile(cwd, "dropped.txt", "d\ne\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "add files"]);
         yield* git(cwd, ["checkout", "-b", "feature/totals"]);
         yield* writeTextFile(cwd, "README.md", "# test\ncommitted\n");
+        yield* git(cwd, ["rm", "dropped.txt"]);
         yield* git(cwd, ["commit", "-am", "commit edit"]);
         yield* writeTextFile(cwd, "nested/untracked.txt", "one\ntwo\n");
         yield* writeTextFile(cwd, "new [1].txt", "literal\n");
+        // Against the merge base these two are a rename and an edit, not new files.
+        NodeFS.renameSync(pathService.join(cwd, "old.txt"), pathService.join(cwd, "moved.txt"));
+        yield* writeTextFile(cwd, "dropped.txt", "d\ne\nf\n");
 
         const nested = pathService.join(cwd, "nested");
         const alias = pathService.join(yield* makeTmpDir(), "alias");
@@ -6971,12 +6979,24 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         assert.deepStrictEqual(status.branchChanges, {
           baseRef: "main",
-          insertions: 4,
+          insertions: 5,
           deletions: 0,
         });
+        assert.deepStrictEqual(status.workingTree.files, [
+          { path: "dropped.txt", insertions: 3, deletions: 0 },
+          { path: "moved.txt", insertions: 3, deletions: 0 },
+          { path: "nested/", insertions: 2, deletions: 0 },
+          { path: "new [1].txt", insertions: 1, deletions: 0 },
+          { path: "old.txt", insertions: 0, deletions: 3 },
+        ]);
         yield* driver.ensureRemote({ cwd: alias, preferredName: "origin", url: cwd });
         assert.isTrue((yield* driver.statusDetailsLocal(alias)).hasOriginRemote);
-        assert.isUndefined((yield* driver.statusDetailsLocal(cwd)).branchChanges);
+        const light = yield* driver.statusDetailsLocal(cwd);
+        assert.isUndefined(light.branchChanges);
+        // Repository rows show these totals from either read.
+        for (const { workingTree } of [light, status]) {
+          assert.deepInclude(workingTree, { insertions: 0, deletions: 3 });
+        }
       }),
     );
 
@@ -7217,10 +7237,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const nestedCwd = path.join(cwd, "nested");
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
-        const status = yield* driver.statusDetails(nestedCwd);
+        const status = yield* driver.statusDetailsLocal(nestedCwd, {
+          includeBranchChanges: true,
+        });
 
         assert.deepEqual(status.workingTree.files, [
-          { path: "nested/new.txt", insertions: 0, deletions: 0 },
+          { path: "nested/new.txt", insertions: 1, deletions: 0 },
           { path: "nested/tracked.txt", insertions: 1, deletions: 0 },
           { path: "README.md", insertions: 1, deletions: 0 },
         ]);
