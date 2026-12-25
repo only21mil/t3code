@@ -21,7 +21,8 @@ export interface MentionModel {
   readonly driver: string;
 }
 
-const SKILL_SIGN = /\p{Sc}[A-Za-z0-9]/u;
+/** A `$skill` mention under any currency sign, as apps/mobile recognises them. */
+export const SKILL_SIGN = /\p{Sc}[\p{L}0-9]/u;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // apps/mobile's accents (lib/composerChipPresentation.ts, lib/contextChipIcons.generated.ts).
@@ -120,7 +121,7 @@ export function mentionLinkPattern(
   const patterns: string[] = [];
   if (skills.length > 0) {
     patterns.push(
-      `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${alternatives(skills.map((skill) => skill.name))})(?![A-Za-z0-9_-])`,
+      `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${alternatives(skills.map((skill) => skill.name))})(?![\\p{L}\\p{N}_-])`,
     );
   }
   if (models.length > 0) {

@@ -146,6 +146,22 @@ describe("workspace provider snapshots", () => {
     );
   });
 
+  it("shows a chip for a name like `révision` only where the provider starts that skill", () => {
+    const skills = ["review", "révision", "next.js-review"].map((name) => ({
+      name,
+      path: `/${name}/SKILL.md`,
+      enabled: true,
+    }));
+    const shown = (driver: string) =>
+      resolveProviderMentionSkillsForCwd(
+        { ...provider, driver: ProviderDriverKind.make(driver), skills },
+        null,
+        [],
+      );
+    expect(shown("claudeAgent")).toBe(skills);
+    expect(shown("codex")).toEqual([skills[0]]);
+  });
+
   it("keeps the machine snapshot before this cwd has a provider snapshot", () => {
     expect(resolveProviderSkillsForCwd(provider, "/workspace/project-b")).toEqual(provider.skills);
     expect(resolveProviderSlashCommandsForCwd(provider, null)).toEqual(provider.slashCommands);

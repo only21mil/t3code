@@ -1,5 +1,5 @@
 import type { ServerProviderSkill } from "@t3tools/contracts/server";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import { SKILL_MENTION_HINT, skillMentionPattern } from "@t3tools/shared/composerInlineTokens";
 
 /**
  * Claude expands one skill per message only when `/name` starts the text block.
@@ -8,7 +8,7 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
  */
 
 export function hasClaudeSkillMention(text: string): boolean {
-  return !text.matchAll(SKILL_MENTION_PATTERN).next().done;
+  return SKILL_MENTION_HINT.test(text);
 }
 
 export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
@@ -26,7 +26,7 @@ export function planClaudeSkillDispatch(
   /** Mentions before this offset, such as inline handoff history, stay plain text. */
   mentionsFrom = 0,
 ): ClaudeSkillDispatch | undefined {
-  const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
+  const mentions = [...prompt.matchAll(skillMentionPattern(skills.keys()))].flatMap((match) => {
     const name = match[2] ?? "";
     const skill = skills.get(name);
     const start = (match.index ?? 0) + (match[1]?.length ?? 0);

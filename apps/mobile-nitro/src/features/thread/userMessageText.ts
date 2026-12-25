@@ -6,6 +6,8 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 
+import { SKILL_SIGN } from "./mentionLinks.logic.ts";
+
 // Anything markdown would draw differently from plain text: inline syntax, links and bare URLs,
 // mail addresses, model mentions, list items, setext underlines and rules, indented code.
 const MARKDOWN_HINT =
@@ -14,8 +16,6 @@ const MARKDOWN_SYNTAX = /[\\`*_~[\]<>#|&$]/g;
 // A label is literal text, so one that opens like a list item (`1. `, `- `), or is all a rule
 // (`---`) or a setext underline (`===`), has that marker escaped. `-config.ts` is left alone.
 const LIST_MARKER = /^(\s*)(?:(\d+)([.)])(?=\s|$)|([-+](?=\s|$)|[-=](?=[-=\s]*$)))/;
-// A `$skill` mention under any currency sign, as apps/mobile recognises them.
-const SKILL_MENTION = /\p{Sc}[A-Za-z0-9]/u;
 const MAX_CACHED = 256;
 
 const EMPTY_ATTACHMENT_IDS: ReadonlySet<string> = new Set();
@@ -78,7 +78,7 @@ const cache = new Map<string, string>();
  * breaks stay as written: the bubble's view keeps them (`preserveSoftBreaks`).
  */
 export function userMessageMarkdown(source: string, shown: string): string | null {
-  if (!MARKDOWN_HINT.test(shown) && !SKILL_MENTION.test(shown)) return null;
+  if (!MARKDOWN_HINT.test(shown) && !SKILL_SIGN.test(shown)) return null;
   let markdown = cache.get(source);
   if (markdown === undefined) {
     if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value!);

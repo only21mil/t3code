@@ -12,6 +12,7 @@ import {
 import * as Atom from "effect/reactivity/Atom";
 
 import { deadlineStore } from "./clock.ts";
+import { isPlainSkillName } from "@t3tools/shared/composerInlineTokens";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { getProviderClient } from "./providerClients.ts";
 import type { RetainedSkillMentions } from "./state/environmentServers.ts";
@@ -191,9 +192,22 @@ export type ProviderMentionSkill = Pick<ServerProviderSkill, "name"> &
 /**
  * The skills sent messages show as chips. A provider that lists skills per folder has none before
  * the folder's scan answers, so the names kept from its last scan stand in until then. Never offer
- * these as commands: the folder's own skills and overrides are not known yet.
+ * these as commands: the folder's own skills and overrides are not known yet. A chip says the skill
+ * started, so names the provider would only get as text are left out.
  */
 export function resolveProviderMentionSkillsForCwd(
+  provider: ServerProvider,
+  cwd: string | null | undefined,
+  retained: ReadonlyArray<RetainedSkillMentions>,
+): ReadonlyArray<ProviderMentionSkill> {
+  const skills = listProviderMentionSkills(provider, cwd, retained);
+  return getProviderClient(provider.driver)?.startsSkillsOfAnyName ||
+    skills.every((skill) => isPlainSkillName(skill.name))
+    ? skills
+    : skills.filter((skill) => isPlainSkillName(skill.name));
+}
+
+function listProviderMentionSkills(
   provider: ServerProvider,
   cwd: string | null | undefined,
   retained: ReadonlyArray<RetainedSkillMentions>,

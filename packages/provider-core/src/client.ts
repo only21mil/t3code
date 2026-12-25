@@ -54,6 +54,8 @@ export interface ProviderClientDefinition {
   readonly acpRegistryAgentIds?: ReadonlyArray<string>;
   /** `true` when a command sharing a skill's name runs natively, so composers offer it over the skill. */
   readonly nativeCommandsShadowSkills?: boolean;
+  /** `true` when `$name` also starts skills like `révision` or `next.js-review`; see `isPlainSkillName`. */
+  readonly startsSkillsOfAnyName?: boolean;
 }
 
 export function defineProviderClient<const Definition extends ProviderClientDefinition>(
