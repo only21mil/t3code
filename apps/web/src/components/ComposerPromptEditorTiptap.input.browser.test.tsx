@@ -236,6 +236,20 @@ it.each([{ mark: "italic", key: "i", marker: "*" }])(
   },
 );
 
+it.each([{ richText: true, composing: false, text: "*", expected: "*word*" }])(
+  "replaces or surrounds selected text: %j",
+  async ({ richText, composing, text, expected }) => {
+    await using screen = await mountEditor("word", richText);
+    const { editor } = screen;
+    await act(async () => {
+      editor.commands.setTextSelection({ from: 1, to: 5 });
+      if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+      typeText(editor, 1, 5, text);
+    });
+    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
+  },
+);
+
 it.each([
   ["a software keyboard", "Unidentified", ""],
   ["a hardware keyboard", "Enter", "Enter"],
@@ -475,19 +489,39 @@ it.each([
   },
 );
 
-it.each([{ richText: true, composing: false, text: "*", expected: "*word*" }])(
-  "replaces or surrounds selected text: %j",
-  async ({ richText, composing, text, expected }) => {
-    await using screen = await mountEditor("word", richText);
-    const { editor } = screen;
-    await act(async () => {
-      editor.commands.setTextSelection({ from: 1, to: 5 });
-      if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
-      typeText(editor, 1, 5, text);
-    });
-    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
-  },
-);
+it.each([
+  ["a bracket", "word", "(", "(word)"],
+  ["an asterisk", "word", "*", "*word*"],
+  ["a code block with an @ word", "```\necho @prod next\n```", "(", "```\n(echo @prod next)\n```"],
+  [
+    "a selected file chip stays unwrapped",
+    `before ${formatInlineContextReference({ kind: "file", contextId: "file_a", label: "a.ts" })} after`,
+    "[",
+    "[",
+  ],
+])("wraps the whole draft after Select All with $0", async (_name, value, text, expected) => {
+  await using screen = await mountEditor(value);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.selectAll();
+    typeText(editor, editor.state.selection.from, editor.state.selection.to, text);
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
+it("undoes a Select All wrapper in one step", async () => {
+  await using screen = await mountEditor("word");
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.selectAll();
+    typeText(editor, editor.state.selection.from, editor.state.selection.to, "(");
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("(word)");
+  await act(async () => {
+    editor.commands.undo();
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("word");
+});
 
 it("collects a typed draft's context references once per keystroke", async () => {
   const chip = (id: string) => `[${id}](t3-context://v1/thread/${id})`;
