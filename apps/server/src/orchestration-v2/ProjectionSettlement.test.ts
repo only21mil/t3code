@@ -536,7 +536,7 @@ it.effect("a settle script that starts leaves its worktree to be set up again", 
       const sql = yield* SqlClient.SqlClient;
       const fs = yield* FileSystem.FileSystem;
       // Scripts run one at a time, oldest settlement first.
-      const [starts, refused] = yield* Effect.forEach([1, 2, 3], (hours) =>
+      const [starts, refused, overtaken] = yield* Effect.forEach([1, 2, 3], (hours) =>
         Effect.gen(function* () {
           const worktreePath = yield* fs.makeTempDirectoryScoped();
           yield* fs.writeFileString(`${worktreePath}/.git`, "gitdir: .");
@@ -550,8 +550,15 @@ it.effect("a settle script that starts leaves its worktree to be set up again", 
           return { threadId, settledAt, done };
         }),
       );
+      let coveredOnDelete: Effect.Effect<void> = Effect.void;
+      const settlement = ThreadSettlementService.make.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          remove: (...args) => Effect.andThen(fs.remove(...args), coveredOnDelete),
+        }),
+      );
       yield* Effect.gen(function* () {
-        yield* (yield* ThreadSettlementService.make).start();
+        yield* (yield* settlement).start();
         assert.isTrue(yield* (yield* Queue.take(calls)).canWriteCommand!);
         assert.isFalse(yield* fs.exists(starts!.done));
         // A new thread's setup succeeds while the script still runs.
@@ -565,8 +572,11 @@ it.effect("a settle script that starts leaves its worktree to be set up again", 
         assert.isFalse(yield* second.canWriteCommand!);
         yield* Queue.offer(written, false);
         yield* Queue.offer(exits, 0);
-        yield* Queue.take(calls);
+        const third = yield* Queue.take(calls);
         assert.isTrue(yield* fs.exists(refused!.done));
+        // Another shell covers the settlement while the record is being deleted.
+        coveredOnDelete = pending.settle(overtaken!.threadId, overtaken!.settledAt);
+        assert.isFalse(yield* third.canWriteCommand!);
       }).pipe(Effect.provide(PendingSettleScripts.layer));
     }).pipe(Effect.provide(dependencies));
   }),

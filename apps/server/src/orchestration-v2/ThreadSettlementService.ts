@@ -976,6 +976,13 @@ export const make = Effect.gen(function* () {
       const primary = { at: settledAtMs, pendingWrites: 1, waiting: false };
       // The script can undo the setup, so the next thread in the worktree runs it again.
       let clearSetup: Effect.Effect<void> = Effect.void;
+      // A newer settlement can already be queued while this shell still holds the slot.
+      const mayStart = Effect.sync(
+        () =>
+          settleActions.get(threadId) === primary &&
+          primary.pendingWrites > 0 &&
+          pendingSettleScripts.isQueued(threadId, settledAt),
+      );
       // A ready shell can check permission before runForThread returns.
       settleActions.set(threadId, primary);
       const run = yield* projectScripts
@@ -985,17 +992,11 @@ export const make = Effect.gen(function* () {
           worktreePath,
           trigger: "settle",
           observeCompletion: {},
-          // A newer settlement can already be queued while this shell still holds the slot.
-          canWriteCommand: Effect.sync(
-            () =>
-              settleActions.get(threadId) === primary &&
-              primary.pendingWrites > 0 &&
-              pendingSettleScripts.isQueued(threadId, settledAt),
-          ).pipe(
-            Effect.tap((starts) => {
-              if (!starts) return Effect.void;
+          canWriteCommand: mayStart.pipe(
+            Effect.flatMap((starts) => {
+              if (!starts) return Effect.succeed(false);
               clearSetup = clearSetupMarks(fileSystem, path, worktreePath);
-              return clearSetup;
+              return Effect.andThen(clearSetup, mayStart);
             }),
           ),
         })

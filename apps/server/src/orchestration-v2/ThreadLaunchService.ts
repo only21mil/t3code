@@ -1257,6 +1257,16 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      // Made before the script can start, so whatever undoes this setup also finds its mark.
+      const runningMark =
+        permitted && !setupDone && marks !== null
+          ? yield* fileSystem.makeDirectory(marks.folder).pipe(
+              Effect.ignore, // Already there when a setup ran before.
+              Effect.andThen(fileSystem.makeTempFileScoped({ directory: marks.folder })),
+              Effect.tapError((cause) => Effect.logWarning("setup mark not written", { cause })),
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
       const setup =
         worktreePath === null || !permitted || setupDone
           ? ({ status: "no-script" } as const)
@@ -1298,17 +1308,11 @@ const make = Effect.gen(function* () {
           },
         }));
         if (setup.completion) {
-          if (marks !== null)
-            yield* fileSystem.makeDirectory(marks.folder).pipe(
-              Effect.ignore, // Already there when a setup ran before.
-              Effect.andThen(fileSystem.writeFileString(marks.running, "")),
-              Effect.ignore({ log: true }),
-            );
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
             // Fails when a settle script or newer commits undid the setup meanwhile.
-            if (completion.exitCode === 0 && marks !== null)
-              yield* fileSystem.rename(marks.running, marks.done).pipe(Effect.ignore);
+            if (completion.exitCode === 0 && marks !== null && runningMark !== null)
+              yield* fileSystem.rename(runningMark, marks.done).pipe(Effect.ignore);
             if (completion.skipped) {
               yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
               return;
