@@ -217,6 +217,7 @@ const FETCHED_OBJECTS_REPACK_TIMEOUT = Duration.minutes(5);
 // Git's defaults for `gc.autoPackLimit` and `gc.auto`.
 const FETCHED_OBJECTS_PACK_LIMIT = 50;
 const FETCHED_OBJECTS_LOOSE_LIMIT = 6_700;
+const AHEAD_COUNT_MAX_COMMITS = 1_000;
 
 const STATUS_UPSTREAM_REFRESH_FAILURE_BASE_COOLDOWN = Duration.seconds(30);
 const STATUS_UPSTREAM_REFRESH_FAILURE_MAX_COOLDOWN = Duration.minutes(15);
@@ -4261,15 +4262,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
+  const countAheadWithoutRemoteBase = Effect.fn("countAheadWithoutRemoteBase")(function* (
+    cwd: string,
+    head = "HEAD",
+  ) {
+    const result = yield* executeGit(
+      "GitVcsDriver.computeAheadCountWithoutRemoteBase",
+      cwd,
+      ["rev-list", "--count", `--max-count=${AHEAD_COUNT_MAX_COMMITS}`, head, "--not", "--remotes"],
+      { allowNonZeroExit: true },
+    );
+    if (result.exitCode !== 0) return 0;
+    const parsed = Number.parseInt(result.stdout.trim(), 10);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  });
+
   const computeAheadCountAgainstBase = Effect.fn("computeAheadCountAgainstBase")(function* (
     cwd: string,
     refName: string,
     head = "HEAD",
+    options?: { readonly allowRemoteFallback?: boolean },
+    onBase?: (hasBase: boolean) => void,
   ) {
     const base = yield* resolveBaseBranchForNoUpstream(cwd, refName);
     if (!base) {
-      return 0;
+      onBase?.(false);
+      return options?.allowRemoteFallback === true && (yield* hasAnyRemote(cwd))
+        ? yield* countAheadWithoutRemoteBase(cwd, head)
+        : 0;
     }
+    onBase?.(true);
 
     const result = yield* executeGit(
       "GitVcsDriver.computeAheadCountAgainstBase",
@@ -4369,6 +4391,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       upstreamRef = (yield* resolveCurrentUpstream(cwd, currentUpstreamRef))?.upstreamRef ?? null;
     }
     let aheadCount = 0;
+    let hasComparisonBase = false;
     let behindCount = 0;
 
     if (upstreamRef) {
@@ -4406,6 +4429,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         cwd,
         branch,
         statusBranch ? headRef : "HEAD",
+        { allowRemoteFallback: true },
+        (hasBase) => {
+          hasComparisonBase = hasBase;
+        },
       ).pipe(Effect.orElseSucceed(() => 0));
     }
 
@@ -4417,12 +4444,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       branch !== null &&
       (branch === defaultBranch ||
         (defaultBranch === null && (branch === "main" || branch === "master")));
-    const aheadOfDefaultCount =
-      branch && !isDefaultBranch && includeAheadOfDefault
-        ? upstreamRef === null
+    let aheadOfDefaultCount = 0;
+    if (branch && !isDefaultBranch && includeAheadOfDefault) {
+      const count =
+        upstreamRef === null
           ? aheadCount
-          : yield* computeAheadCountAgainstBase(cwd, branch).pipe(Effect.orElseSucceed(() => 0))
-        : 0;
+          : yield* computeAheadCountAgainstBase(cwd, branch, "HEAD", undefined, (hasBase) => {
+              hasComparisonBase = hasBase;
+            });
+      if (hasComparisonBase) aheadOfDefaultCount = count;
+    }
 
     return {
       isRepo: true,
@@ -4763,14 +4794,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (inputs === null) return null;
       const { details, remoteBase } = inputs;
       const needsBaseCount =
-        remoteBase !== null && (!details.hasUpstream || !details.isDefaultBranch);
+        (remoteBase !== null && (!details.hasUpstream || !details.isDefaultBranch)) ||
+        (remoteBase === null && details.hasPrimaryRemote && !details.hasUpstream);
       const baseAheadCount = needsBaseCount
-        ? yield* executeGit(
-            "GitVcsDriver.computeAheadCountAgainstBase",
-            cwd,
-            ["rev-list", "--count", "--end-of-options", `${remoteBase}..HEAD`],
-            { allowNonZeroExit: true },
-          ).pipe(Effect.map((result) => (result.exitCode === 0 ? Number(result.stdout.trim()) : 0)))
+        ? remoteBase !== null
+          ? yield* executeGit(
+              "GitVcsDriver.computeAheadCountAgainstBase",
+              cwd,
+              ["rev-list", "--count", "--end-of-options", `${remoteBase}..HEAD`],
+              { allowNonZeroExit: true },
+            ).pipe(
+              Effect.map((result) => (result.exitCode === 0 ? Number(result.stdout.trim()) : 0)),
+            )
+          : details.hasUpstream
+            ? 0
+            : yield* countAheadWithoutRemoteBase(cwd).pipe(Effect.orElseSucceed(() => 0))
         : 0;
       return {
         inputStamp: inputs.stamp,
@@ -4784,7 +4822,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         details: {
           ...details,
           aheadCount: details.hasUpstream ? details.aheadCount : baseAheadCount,
-          aheadOfDefaultCount: details.isDefaultBranch ? 0 : baseAheadCount,
+          aheadOfDefaultCount: details.isDefaultBranch || remoteBase === null ? 0 : baseAheadCount,
         },
       };
     },
