@@ -239,8 +239,8 @@ export function resolveTranscriptCommit(
     const left = text.slice(Math.max(0, leftBase - 3), caret);
     const right = text.slice(caret, caret + 3);
     const leftEdge = auto
-      ? /(?:(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9]\p{M}*|[.!?,:;)\]}'"।॥؟،؛۔])$/u
-      : /(?:\p{L}|\p{M}|\p{N}|[.!?,:;)\]}'"।॥؟،؛۔])$/u;
+      ? /(?:(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9]\p{M}*|[.!?,:;)\]}'"।॥؟،؛۔„‘’])$/u
+      : /(?:\p{L}|\p{M}|\p{N}|[.!?,:;)\]}'"।॥؟،؛۔„‘’])$/u;
     const rightEdge = auto
       ? /^(?:[([{'"]|(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9])/u
       : /^[\p{L}\p{M}\p{N}([{'"]/u;
@@ -253,22 +253,29 @@ export function resolveTranscriptCommit(
       ? /(?:[^\s\p{Ps}\p{Pi}](?:[“”»›…]|\p{Zs}[»›])|[«‹])$/u
       : /[^\s\p{Ps}\p{Pi}](?:[“”«»‹›…]|[\u00A0\u202F][»›])$/u;
     const opensQuote = french
-      ? /^(?:[“”«»‹›„]|[«‹]\p{Zs})[\p{L}\p{N}]/u
-      : /^(?:[“”«»‹›„]|[«‹][\u00A0\u202F])[\p{L}\p{N}]/u;
+      ? /^(?:[“”«»‹›„‘]|[«‹]\p{Zs})[\p{L}\p{N}]/u
+      : /^(?:[“”«»‹›„‘]|[«‹][\u00A0\u202F])[\p{L}\p{N}]/u;
     const leftNeedsBoundary =
       (!auto ||
         /^(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]/u.test(
           replacement,
         )) &&
       (leftEdge.test(left) || (closesQuote.test(left) && !/^\p{P}/u.test(replacement))) &&
-      (!right || /^\s/.test(right));
+      (!right ||
+        /^\s/.test(right) ||
+        (!/^\p{Po}/u.test(replacement) &&
+          !/^:(?::|\/)/u.test(right) &&
+          /^[.!?,;:)\]}…।॥؟،؛۔‘’“”«»‹›](?![\p{L}\p{N}])/u.test(right)));
     const rightNeedsBoundary =
       (!auto ||
         /(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]\p{M}*$/u.test(
           replacement,
         )) &&
       (rightEdge.test(right) || opensQuote.test(right)) &&
-      (!left || /\s$/.test(left));
+      (!left ||
+        /\s$/.test(left) ||
+        (/(?:\(|\[|\{|["'„‘’“”«»‹›])$/u.test(left) &&
+          !(/^["'„‘’“”«»‹›]/u.test(right) && /["'„‘’“”«»‹›]$/u.test(left))));
     insertion = `${leftNeedsBoundary ? " " : ""}${replacement}${rightNeedsBoundary ? " " : ""}`;
   }
 
