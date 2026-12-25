@@ -130,6 +130,7 @@ import {
   uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
+import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
@@ -192,12 +193,13 @@ function focusPreviewWebview(runtimeTabId: string) {
     ?.focus();
 }
 
-function focusPreviewPage(runtimeTabId: string) {
-  const active = document.activeElement;
+function focusPreviewPage(runtimeTabId: string, ownerDocument: Document = document) {
+  const active = ownerDocument.activeElement;
   if (
     active &&
-    active !== document.body &&
-    !active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]")
+    active !== ownerDocument.body &&
+    (!active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]") ||
+      isEditableFocused(active))
   ) {
     return;
   }
@@ -212,6 +214,7 @@ export function PreviewView({
   onSendAnnotation,
 }: Props) {
   const gt = useGT();
+  const view = useOwnerWindow();
   const messages = useMessages();
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const [find, setFind] = useState<{ tabId: string; requestId: number } | null>(null);
@@ -351,7 +354,7 @@ export function PreviewView({
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
       rememberPreviewUrl(threadRef, resolvedUrl);
-      focusPreviewPage(runtimeTabId);
+      focusPreviewPage(runtimeTabId, view.document);
       return activeProfileId;
     }
     const openPanel = startPanelOpen();
@@ -475,7 +478,7 @@ export function PreviewView({
   // Otherwise focus falls to the body and the next find shortcut misses the preview.
   const closeFind = () => {
     setFind(null);
-    if (runtimeTabId) focusPreviewPage(runtimeTabId);
+    if (runtimeTabId) focusPreviewWebview(runtimeTabId);
   };
 
   const handleZoomIn = () => {
@@ -964,7 +967,6 @@ export function PreviewView({
   }, [runtimeTabId]);
 
   // Subscribe only while visible; ChatView always owns URL-aware toggle-panel handling.
-  const view = useOwnerWindow();
   const onPreviewAction = useEffectEvent(
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
       switch (action) {
