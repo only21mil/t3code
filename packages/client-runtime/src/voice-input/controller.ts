@@ -255,20 +255,30 @@ export function resolveTranscriptCommit(
     const opensQuote = french
       ? /^(?:[“”«»‹›„]|[«‹]\p{Zs})[\p{L}\p{N}]/u
       : /^(?:[“”«»‹›„]|[«‹][\u00A0\u202F])[\p{L}\p{N}]/u;
+    // Beside a mark, only add a space that is sure to separate two words: a dictated mark or number
+    // ("v2") may belong to its neighbor, and a quote before the caret may be an opening one.
+    const separatesWords = (before: string, after: string) =>
+      /[\p{L}\p{M}\p{N}]\)?$/u.test(before) && /^\p{L}/u.test(after);
+    // More text right after the mark means a path, URL or number, such as `file.ts` or `3.5`.
+    const closingMark = /^(?:\p{Pe}|[.!?,;:…“”।॥؟،؛۔][.!?,;…“"'\p{Pe}\p{Pf}]*(?:\s|$))/u;
     const leftNeedsBoundary =
       (!auto ||
         /^(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]/u.test(
           replacement,
         )) &&
       (leftEdge.test(left) || (closesQuote.test(left) && !/^\p{P}/u.test(replacement))) &&
-      (!right || /^\s/.test(right));
+      (!right ||
+        /^\s/.test(right) ||
+        (closingMark.test(right) && separatesWords(left, replacement)));
     const rightNeedsBoundary =
       (!auto ||
         /(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]\p{M}*$/u.test(
           replacement,
         )) &&
       (rightEdge.test(right) || opensQuote.test(right)) &&
-      (!left || /\s$/.test(left));
+      (!left ||
+        /\s$/.test(left) ||
+        (/[\p{Ps}\p{Pi}]$/u.test(left) && separatesWords(replacement, right)));
     insertion = `${leftNeedsBoundary ? " " : ""}${replacement}${rightNeedsBoundary ? " " : ""}`;
   }
 
