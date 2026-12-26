@@ -1,4 +1,7 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
+import { WorkerPoolContext } from "@pierre/diffs/react";
+import { WorkerPoolManager } from "@pierre/diffs/worker";
+import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProjectReadFileError, type ProjectReadFileResult } from "@t3tools/contracts/project";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -8,7 +11,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
+import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
+import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { isMacPlatform } from "~/lib/utils";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
 
@@ -28,6 +33,7 @@ const state = vi.hoisted(() => ({
   browserAssetMints: 0,
   openedBrowserUrls: [] as string[],
   diffWorkersReady: true,
+  diffWorkerPool: undefined as WorkerPoolManager | undefined,
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
@@ -170,7 +176,9 @@ vi.mock(import("./FileBrowserPanel"), () => ({
 vi.mock(import("../DiffWorkerPoolProvider"), () => ({
   // Like the real provider, a pool that is still starting unmounts the viewer it wraps.
   DiffWorkerPoolProvider: ({ children }: { children?: ReactNode }) => (
-    <>{state.diffWorkersReady ? children : null}</>
+    <WorkerPoolContext value={state.diffWorkerPool}>
+      {state.diffWorkersReady ? children : null}
+    </WorkerPoolContext>
   ),
 }));
 vi.mock(import("./projectFilesQueryState"), async (original) => ({
@@ -238,6 +246,7 @@ function setup() {
   state.assetResources = [];
   state.openedBrowserUrls = [];
   state.diffWorkersReady = true;
+  state.diffWorkerPool = undefined;
   let mints = 0;
   state.mintUrl.mockReset().mockImplementation(async () => `/assets/report.docx?mint=${++mints}`);
   state.writeFile.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -248,6 +257,26 @@ function setup() {
         if (value == null) localStorage.removeItem(key);
         else localStorage.setItem(key, value);
       }
+    },
+  };
+}
+
+/** Highlights in a real worker, as the app does; without a pool the editor never waits for it. */
+async function startDiffWorkerPool() {
+  const pool = new WorkerPoolManager(
+    { workerFactory: () => new DiffsWorker(), poolSize: 1 },
+    {
+      theme: resolveDiffThemeName("dark"),
+      preferredHighlighter: PREFERRED_HIGHLIGHTER,
+      useTokenTransformer: true,
+    },
+  );
+  await pool.initialize();
+  state.diffWorkerPool = pool;
+  return {
+    [Symbol.dispose]() {
+      state.diffWorkerPool = undefined;
+      pool.terminate();
     },
   };
 }
@@ -454,6 +483,7 @@ describe("source file focus", () => {
   it("keeps the editor caret on the same text when lines are inserted above", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    using _pool = await startDiffWorkerPool();
     const file = (contents: string) => {
       state.file = {
         relativePath: "server.ts",
@@ -476,6 +506,7 @@ describe("source file focus", () => {
     const content = await vi.waitFor(() => {
       const value = editor();
       expect(value?.textContent).toContain("const line5 = 5;");
+      expect(value?.getAttribute("contenteditable")).toBe("true");
       return value!;
     });
     await userEvent.click(content.querySelector<HTMLElement>('[data-line="5"]')!);
@@ -490,6 +521,50 @@ describe("source file focus", () => {
       expect(row?.textContent).toContain("ZZ");
     });
   });
+
+  it.each([
+    { name: "a plain text file", path: "notes.txt", contents: "Shopping list\n", colored: false },
+    { name: "a colored file", path: "server.ts", contents: "const server = 1;\n", colored: true },
+  ])(
+    "replaces a dropped draft in $name when disk returns to the opened text",
+    async ({ path, contents, colored }) => {
+      using _settings = setup();
+      await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+      using _pool = colored ? await startDiffWorkerPool() : null;
+      state.file = {
+        relativePath: path,
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      const editor = () =>
+        [...document.querySelectorAll("*")]
+          .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+          .find((content) => content != null);
+
+      await using _screen = await render(filePreview(path));
+      await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
+      editor()!.focus();
+      await userEvent.keyboard("{Control>}{Home}{/Control}DROPPED ");
+      await vi.waitFor(() => expect(state.optimistic?.contents).toBe(`DROPPED ${contents}`));
+
+      await act(async () => {
+        state.optimistic = null;
+        for (const listener of state.optimisticListeners) listener();
+      });
+      await vi.waitFor(() => expect(editor()?.textContent).toBe(contents.trimEnd()));
+      expect(deepActiveElement()).toBe(editor());
+      await userEvent.keyboard(
+        isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+      );
+      expect(editor()?.textContent).toBe(contents.trimEnd());
+      expect(state.optimistic).toBeNull();
+
+      await userEvent.keyboard("Q");
+      await vi.waitFor(() => expect(state.optimistic?.contents).toContain("Q"));
+      expect(state.optimistic?.contents.replace("Q", "")).toBe(contents);
+    },
+  );
 
   it("shows every reload from disk intact and never writes one back", async () => {
     using _settings = setup();
@@ -545,20 +620,20 @@ describe("source file focus", () => {
       };
       return filePreview("server.ts");
     };
-    const original = Array.from({ length: 4000 }, (_, index) => `const line${index};`).join("\n");
-    const reindented = original.replaceAll("const ", "  const ");
-    await using screen = await render(file(original));
-    await vi.waitFor(() => expect(document.querySelector("diffs-container")).toBeTruthy());
-    await screen.rerender(file(reindented));
-    await vi.waitFor(() => {
+    const rendered = () => {
       const content = document
         .querySelector("diffs-container")
         ?.shadowRoot?.querySelector<HTMLElement>('[data-content][contenteditable="true"]');
-      const rendered = [...(content?.querySelectorAll<HTMLElement>("[data-line]") ?? [])]
+      return [...(content?.querySelectorAll<HTMLElement>("[data-line]") ?? [])]
         .map((row) => row.textContent ?? "")
         .join("\n");
-      expect(rendered).toBe(reindented);
-    });
+    };
+    const original = Array.from({ length: 4000 }, (_, index) => `const line${index};`).join("\n");
+    const reindented = original.replaceAll("const ", "  const ");
+    await using screen = await render(file(original));
+    await vi.waitFor(() => expect(rendered()).toBe(original));
+    await screen.rerender(file(reindented));
+    await vi.waitFor(() => expect(rendered()).toBe(reindented));
   });
 
   it("does not rewrite a file with mixed line endings reloaded from disk", async () => {
