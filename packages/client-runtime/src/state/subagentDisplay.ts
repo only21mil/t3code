@@ -219,14 +219,14 @@ function markdownText(markdown: string): string {
       // In joined lines a fence would pair with the next code span.
       .replace(/`{2,}/g, "")
       // Delimiters must hug words, which leaves globs, products and snake_case alone. Code spans are
-      // matched whole, inside a pair or on their own: `*` and `_` are literal there. A bold passage
-      // ends before the next one opens, since trying every end for each unclosed `**` is quadratic.
+      // matched whole, inside a pair or on their own: `*` and `_` are literal there. Bold holds no
+      // other `**` than that of `src/**/x`, so half of one pair never goes with half of the next.
       .replace(
-        /`[^`\n]+`|(?<![\w*\\]|(?<!\*)\/)(\*{2,3})(?=[^\s*/])((?:`[^`\n]+`|(?!\s\*\*[^\s*/])[^`\n])+?)(?<=[^\s*/])\1(?![\w*])/g,
+        /`[^`\n]+`|(?<![\w*\\]|(?<!\*)\/)(\*{2,3})(?=[^\s*/])((?:`[^`\n]+`|\/\*\*(?=\/)|(?!\*\*)[^`\n])+?)(?<=[^\s*/(])\1(?![\w*])/g,
         (match, _marks, text?: string) => text ?? match,
       )
       .replace(
-        /`[^`\n]+`|(?<![\w*\\/])([*_])(?=[\p{L}\p{N}"'(`])((?:`[^`\n]+`|[^*_`\n])+?)(?<=[^\s*_/])\1(?![\w*/])/gu,
+        /`[^`\n]+`|(?<![\w*\\/])([*_])(?=[\p{L}\p{N}"'(`])((?:`[^`\n]+`|[^*_`\n])+?)(?<=[^\s*_/])\1(?![\w*/]|\.\w)/gu,
         (match, _mark, text?: string) => text ?? match,
       )
       .replace(/`/g, "")
