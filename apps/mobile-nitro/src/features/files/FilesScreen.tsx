@@ -52,6 +52,7 @@ type Rows = {
     readonly expanded: boolean;
     readonly loading: boolean;
     readonly selected: boolean;
+    readonly disabled: boolean;
   };
   note: { readonly text: string };
   message: { readonly icon: string; readonly title: string; readonly detail: string };
@@ -75,6 +76,7 @@ function EntryRow(props: Rows["entry"]) {
   return (
     <View layout={{ paddingHorizontal: 8 }}>
       <Pressable
+        disabled={props.disabled}
         onPress={() => {
           if (directory) {
             handlers.onToggleDirectory(node.path, !expanded);
@@ -411,7 +413,8 @@ function ThreadFilesBrowser(props: {
             left.data.depth === right.data.depth &&
             left.data.expanded === right.data.expanded &&
             left.data.loading === right.data.loading &&
-            left.data.selected === right.data.selected,
+            left.data.selected === right.data.selected &&
+            left.data.disabled === right.data.disabled,
         },
       }),
   );
@@ -515,6 +518,7 @@ function ThreadFilesBrowser(props: {
         expanded: search !== "" ? node.kind === "directory" : expandedPaths.has(node.path),
         loading: loadingDirectories.has(node.path),
         selected: node.kind === "file" && node.path === props.selectedPath,
+        disabled: search !== "" && node.kind === "directory",
       },
     }));
 
