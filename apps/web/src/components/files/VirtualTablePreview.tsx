@@ -3,10 +3,10 @@ import { toTsv } from "@betteroffice/xlsx/headless";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
-import { isSignedNumberDisplay } from "./office/sheet-cells";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 
 const savedRowPositions = createPositionMemory<{
@@ -14,12 +14,57 @@ const savedRowPositions = createPositionMemory<{
   revealKey: string | null;
 }>();
 
-/** The selected cells as spreadsheet text, or undefined when they are fewer than two. */
+/** Signed digits and separators only, such as "-1:30" or "-1 1/2": a value, never a formula. */
+const SIGNED_NUMBER =
+  /^[-+] ?\p{Sc}? ?[.,٫]?\d+(?:[.,:'’٬٫ \u00a0\u2009\u202f]\d+)*(?: \d+\/\d+|[.,])?(?:e[-+]?\d+)?[ \u00a0\u202f]?[%\p{Sc}]? *$/iu;
+
+/** A drag that overshoots into empty space ends outside too, but over hidden text at most. */
+function selectsTextOutside(table: HTMLElement, range: Range): boolean {
+  if (table.contains(range.commonAncestorContainer)) return false;
+  const nodes = table.ownerDocument.createTreeWalker(
+    range.commonAncestorContainer,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    (node) =>
+      node === table || !range.intersectsNode(node)
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
+  );
+  while (nodes.nextNode()) {
+    const node = nodes.currentNode;
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    const text = node.textContent!.slice(
+      node === range.startContainer ? range.startOffset : 0,
+      node === range.endContainer ? range.endOffset : undefined,
+    );
+    if (text.trim() && node.parentElement?.checkVisibility({ visibilityProperty: true }))
+      return true;
+  }
+  return false;
+}
+
+const HEADER_ROW = -1;
+
+function selectionEndsIn(table: HTMLElement) {
+  const selection = table.ownerDocument.getSelection();
+  return [selection?.anchorNode, selection?.focusNode].flatMap((node) => {
+    const element = node && isElementOfAnyWindow(node) ? node : node?.parentElement;
+    const cell = element?.closest("[aria-colindex]");
+    const row = cell?.closest<HTMLElement>('[role="row"]');
+    if (!cell || !row || !table.contains(row)) return [];
+    return {
+      row: Number(row.dataset.previewRow ?? HEADER_ROW),
+      column: Number(cell.getAttribute("aria-colindex")) - 1,
+    };
+  });
+}
+
+/** The selected cells as spreadsheet text, or undefined when the browser should copy them itself. */
 function selectedCellsAsTsv(
   table: HTMLElement,
   range: Range,
   props: Pick<Parameters<typeof VirtualTablePreview>[0], "columns" | "getRows" | "header">,
 ): string | undefined {
+  if (selectsTextOutside(table, range)) return undefined;
   let rows: { from: number; cells: string[] }[] = [];
   let lastIndex = -1;
   let selected = 0;
@@ -31,7 +76,7 @@ function selectedCellsAsTsv(
       row.dataset.previewRow === undefined
         ? props.header
         : props.getRows(Math.floor(index / PREVIEW_PAGE_ROWS))?.[index % PREVIEW_PAGE_ROWS];
-    if (!data) continue;
+    if (!data && row.dataset.previewRow === undefined) continue;
     // A boundary cell gives only its selected text, and none when the selection stops at its edge.
     const partial = new Map<number, string>();
     const columns: number[] = [];
@@ -46,14 +91,21 @@ function selectedCellsAsTsv(
         if (startsHere) part.setStart(range.startContainer, range.startOffset);
         if (endsHere) part.setEnd(range.endContainer, range.endOffset);
         const text = part.toString();
-        if (!text && (endsHere || data[column])) continue;
+        if (!text && (endsHere || data?.[column])) continue;
         partial.set(column, text);
       }
       columns.push(column);
     }
     if (!columns.length) continue;
+    // Its values are still loading, and a blank row would paste as if they were empty.
+    if (!data) return undefined;
     // Columns scrolled out of the page are not mounted, but a row the selection crosses has them.
-    const from = range.comparePoint(row, 0) === 0 ? 0 : columns[0]!;
+    const first = columns[0]!;
+    // When the first selected row has scrolled away, the browser starts at the first cell it finds.
+    const startsBefore =
+      row.querySelector("[aria-colindex]")!.getAttribute("aria-colindex") === `${first + 1}` &&
+      (partial.get(first) ?? data[first]) === data[first];
+    const from = startsBefore || range.comparePoint(row, 0) === 0 ? 0 : first;
     const to =
       range.comparePoint(row, row.childNodes.length) === 0 ? props.columns - 1 : columns.at(-1)!;
     // Rows that scrolled away after the header must not vanish from between two copied ones.
@@ -77,7 +129,7 @@ function selectedCellsAsTsv(
     rows.map((row) =>
       [...Array<string>(row.from - left).fill(""), ...row.cells].map((input) => ({
         input,
-        isFormula: isSignedNumberDisplay(input),
+        isFormula: SIGNED_NUMBER.test(input),
       })),
     ),
   );
@@ -101,6 +153,8 @@ export default function VirtualTablePreview(props: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState(0);
+  // These cells stay on the page: without them the browser moves the selection's ends to others.
+  const [selectionEnds, setSelectionEnds] = useState<{ row: number; column: number }[]>([]);
   const [size, setSize] = useState({ width: 0, height: 600 });
   const { width } = size;
   // px-2 padding plus ~8px per text-xs digit; 56px holds five digits.
@@ -120,6 +174,7 @@ export default function VirtualTablePreview(props: {
     const update = () => {
       const width = node.clientWidth;
       const height = node.clientHeight;
+      setSelectionEnds(selectionEndsIn(node));
       setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
     };
     update();
@@ -151,10 +206,15 @@ export default function VirtualTablePreview(props: {
         props.columns,
         offsets.findIndex((offset) => offset >= left + width - rowHeader) + 1 || props.columns,
       );
-  const columns = Array.from(
-    { length: Math.max(0, lastColumn - firstColumn) },
-    (_, i) => firstColumn + i,
-  );
+  const columnsOf = (row: number) => {
+    const ends = selectionEnds.flatMap((end) => (end.row === row ? [end.column] : []));
+    // With their neighbours: an end at a cell's edge belongs to the next cell, and a kept start
+    // must not look like the first cell the page still has.
+    const from = Math.max(0, Math.min(firstColumn, ...ends.map((column) => column - 1)));
+    const to = Math.min(props.columns, Math.max(lastColumn, ...ends.map((column) => column + 2)));
+    return Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
+  };
+  const headerColumns = columnsOf(HEADER_ROW);
   const offset = (column: number) => offsets[column]!;
   const tableWidth = props.source ? "100%" : Math.max(width, offset(props.columns) + rowHeader);
   const hasHorizontalOverflow = !props.source && offset(props.columns) + rowHeader > width;
@@ -168,6 +228,7 @@ export default function VirtualTablePreview(props: {
           `${event.currentTarget.scrollLeft}px`,
         );
         setLeft(event.currentTarget.scrollLeft);
+        setSelectionEnds(selectionEndsIn(event.currentTarget));
       }}
     >
       {props.header && props.columns <= 30 && remeasure && width > 0 ? (
@@ -248,8 +309,8 @@ export default function VirtualTablePreview(props: {
                 className="sticky left-0 z-10 shrink-0 border-r border-border bg-background"
                 style={{ width: rowHeader }}
               />
-              <div style={{ width: offset(firstColumn), flexShrink: 0 }} />
-              {columns.map((column) => (
+              <div style={{ width: offset(headerColumns[0] ?? 0), flexShrink: 0 }} />
+              {headerColumns.map((column) => (
                 <SharedTooltipTrigger
                   key={column}
                   render={
@@ -272,11 +333,10 @@ export default function VirtualTablePreview(props: {
           ) : null}
           <ScaledRows
             {...props}
-            columnsVisible={columns}
+            columnsOf={columnsOf}
             sizes={sizes}
             hasHorizontalOverflow={hasHorizontalOverflow}
             rowHeader={rowHeader}
-            firstColumn={firstColumn}
             viewportHeight={size.height - (props.source ? 0 : 29)}
           />
         </div>
@@ -287,11 +347,10 @@ export default function VirtualTablePreview(props: {
 function RowPage(
   props: Parameters<typeof VirtualTablePreview>[0] & {
     page: number;
-    columnsVisible: number[];
+    columnsOf: (row: number) => number[];
     sizes: number[];
     rowHeights?: ReadonlyMap<number, number> | undefined;
     rowHeader: number;
-    firstColumn: number;
     viewportHeight: number;
     limit?: number;
   },
@@ -312,6 +371,7 @@ function RowPage(
         const row = rows?.[local];
         const index = start + local;
         if (props.header && index === 0) return null;
+        const columns = props.columnsOf(index);
         const rowMinHeight = !props.source && row ? props.rowHeights?.get(index) : undefined;
         return (
           <div
@@ -347,12 +407,12 @@ function RowPage(
             {!props.source ? (
               <div
                 style={{
-                  width: props.sizes.slice(0, props.firstColumn).reduce((a, b) => a + b, 0),
+                  width: props.sizes.slice(0, columns[0]).reduce((a, b) => a + b, 0),
                   flexShrink: 0,
                 }}
               />
             ) : null}
-            {props.columnsVisible.map((column) => (
+            {columns.map((column) => (
               <div
                 key={column}
                 role={props.source ? undefined : "cell"}
