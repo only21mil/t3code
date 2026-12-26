@@ -1,5 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Atom from "effect/reactivity/Atom";
@@ -73,7 +78,7 @@ vi.mock("./components/ScheduledTaskPromptField", () => ({ ScheduledTaskPromptFie
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => vi.fn(),
 }));
-vi.mock("../../state/threads", () => ({ threadFamilies: {} }));
+vi.mock("../../state/threads", () => ({ threadFamilies: { familyAtom: () => ({}) } }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../voice-input/useVoiceInputController", () => ({
   useVoiceInputController: () => ({ blocksSubmission: false }),
@@ -290,5 +295,53 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+
+  it("keeps task settings when a new task changes environments", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          schedule: { ...editor.draft.schedule, mode: "interval" },
+          threadId: "thread" as ThreadId,
+          threadMode: "continue",
+          workspace: "root",
+          startFromOrigin: false,
+          runtimeMode: "approval-required",
+          sendMode: "auto",
+          gateScript: 'test -n "$(git status --porcelain)"',
+        },
+      }),
+    );
+
+    act(() => button("Select Target").click());
+
+    const switched = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!switched) throw new Error("Missing switched editor");
+    expect(switched).toMatchObject({
+      environmentId: "target",
+      draft: {
+        title: "Task",
+        prompt: "Prompt",
+        projectId: "target-project",
+        threadId: null,
+        modelSelection: null,
+        modelSelectionIsExplicit: false,
+        schedule: { mode: "interval", intervalMinutes: "60" },
+        enabled: true,
+        threadMode: "continue",
+        workspace: "worktree",
+        baseRef: "",
+        checkoutPath: "",
+        startFromOrigin: true,
+        runtimeMode: "approval-required",
+        sendMode: "auto",
+        gateScript: 'test -n "$(git status --porcelain)"',
+      },
+    });
   });
 });
