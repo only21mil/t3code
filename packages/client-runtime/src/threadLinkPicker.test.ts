@@ -12,6 +12,8 @@ it.each([
   ["café", "Café planning", undefined],
   ["ışık", "Işık planı", "tr-TR"],
   ["ΒΑΣ", "ΒΑΣΗ", undefined],
+  ["كتاب", "كِتَاب", undefined],
+  ["demo redirect login", "Fix login redirect demo", undefined],
 ])("matches %s against %s", (query, text, locale) => {
   expect(threadLinkMatcher(query, locale)(text)).toBe(true);
 });
@@ -39,6 +41,8 @@ it("tells when the only matching active threads are on other environments", () =
   expect(search("deploy")).toEqual({ candidates: [], matchesElsewhere: true });
   expect(search("old plan")).toEqual({ candidates: [], matchesElsewhere: false });
   expect(search("release")).toEqual({ candidates: [threads[0]], matchesElsewhere: false });
+  expect(search("release plan")).toEqual({ candidates: [], matchesElsewhere: false });
+  expect(search("＂")).toEqual({ candidates: [], matchesElsewhere: false });
   expect(search("  ")).toEqual({ candidates: [threads[0]], matchesElsewhere: false });
 });
 
