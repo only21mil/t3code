@@ -10,6 +10,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { commandError, formatQueryError, pullRequests } from "../../state/forge.ts";
 import { usePullRequestReviewDraft } from "../../state/pullRequestReviewDrafts.ts";
@@ -41,6 +42,7 @@ export function PullRequestReviewScreen() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const closeScreen = useCloseScreen();
   const params = useRoute().params as DetailRoutes["PullRequestReview"];
   const target = pullRequestTarget(params);
   const detailResult = useAtomValue(pullRequests.detail(target));
@@ -139,7 +141,7 @@ export function PullRequestReviewScreen() {
       void store.flush();
       appAtomRegistry.refresh(pullRequests.detail(target));
       appAtomRegistry.refresh(pullRequests.activity(target));
-      navigation.goBack();
+      closeScreen();
     });
   };
 

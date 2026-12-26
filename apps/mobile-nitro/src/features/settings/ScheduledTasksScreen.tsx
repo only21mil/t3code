@@ -59,6 +59,7 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -469,6 +470,7 @@ function ScheduledTaskEditor(props: {
   const locale = useLocale();
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
+  const closeScreen = useCloseScreen();
   const targets = useAtomValue(settingsTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
   const sessionKey = `${props.initialEnvironmentId}:${props.task?.id ?? props.template?.id ?? "new"}`;
@@ -763,7 +765,7 @@ function ScheduledTaskEditor(props: {
       alertFailure(m(msg("Could not save task")), result);
       return;
     }
-    navigation.goBack();
+    closeScreen();
   };
 
   const scheduleOptions = [

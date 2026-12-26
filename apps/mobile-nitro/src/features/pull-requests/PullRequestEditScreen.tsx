@@ -3,10 +3,11 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, select } from "gt-i18n";
 import { useRef, useState } from "react";
-import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
+import { useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { commandError, formatQueryError, pullRequests } from "../../state/forge.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -27,7 +28,7 @@ import { ErrorText, PrimaryButton } from "./PullRequestUI.tsx";
 export function PullRequestEditScreen() {
   const theme = useTheme();
   const m = useMessages();
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const closeScreen = useCloseScreen();
   const params = useRoute().params as DetailRoutes["PullRequestEdit"];
   const target = pullRequestTarget(params);
   const detailResult = useAtomValue(pullRequests.detail(target));
@@ -119,7 +120,7 @@ export function PullRequestEditScreen() {
       }
       if (params.field === "comment") appAtomRegistry.refresh(pullRequests.activity(target));
       else appAtomRegistry.refresh(pullRequests.detail(target));
-      navigation.goBack();
+      closeScreen();
     });
   };
   const loadError =
