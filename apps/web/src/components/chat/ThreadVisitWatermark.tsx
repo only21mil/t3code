@@ -32,7 +32,7 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
       const wake = deadlineStore(wakeAtMs);
       get.addFinalizer(wake.subscribe(() => get.refreshSelf()));
       // A wake that passed before this subscribed never notifies it.
-      if (wake.getSnapshot()) wokeAt = threadWokeAt(shell, { now: new Date().toISOString() });
+      if (wake.getSnapshot()) wokeAt = threadWokeAt(shell, { now: shell.snoozedUntil! });
     }
     return { ...shell, wokeAt };
   }).pipe(Atom.withLabel(`web-thread-visit-shell:${key}`));
