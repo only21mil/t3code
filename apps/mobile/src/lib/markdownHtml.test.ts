@@ -67,6 +67,16 @@ describe("HTML in native Markdown", () => {
     );
   });
 
+  it.each([
+    ["<summary> Click to expand </summary>", "\n\n**Click to expand**\n\n"],
+    [
+      "<summary>\r\n  <b>One</b> line\r\n</summary>\n<summary>\n```\ncode\n```\n</summary>",
+      "\n\n**One line**\n\n\n\n\n**\n```\ncode\n```\n**\n\n",
+    ],
+  ])("makes a one-line collapsible title bold without its spaces: %j", (source, expected) => {
+    expect(markdownWithHtml(source)).toBe(expected);
+  });
+
   it("collects HTML and Markdown screenshots while leaving inline and fenced code literal", () => {
     const markdown =
       '```html\n<img src="literal.png">\n```\n\nUse `<img src="inline.png">` here.\n\n<img src="one.png">\n\n![Two](two.png)\n\n<img src="one.png">';

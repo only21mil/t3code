@@ -295,12 +295,17 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
   });
 }
 
+// A one-line `<summary>` title with the space around it, or code to skip. Bold allows no space
+// inside its `**`. A longer title keeps its line breaks, as a line may start a block such as a fence.
+const TITLE_LINE =
+  /(`{1,3}|~~~)[\s\S]*?\1|(<summary\b[^<>]*>)[^\S\r\n]*(?:\r?\n[^\S\r\n]*)?(?=\S)((?:(?!<\/?summary\b)[^*\r\n])*[^\s\\*])[^\S\r\n]*(?:\r?\n[^\S\r\n]*)?(?=<\/summary\s*>)/gi;
+
 /**
  * Called only for parsed HTML nodes, so Markdown code examples keep their literal tags.
  * `anchors` is shared across sibling inline HTML nodes because each of those carries a single tag.
  */
 export function markdownHtmlContent(
-  content: string,
+  html: string,
   options: {
     readonly anchors?: AnchorState;
     readonly ruby?: TagReplacements;
@@ -311,6 +316,7 @@ export function markdownHtmlContent(
     readonly tags?: readonly RegExpExecArray[];
   } = {},
 ): string {
+  const content = html.replace(TITLE_LINE, (all, code, tag, title) => (code ? all : tag + title));
   const tags = options.tags ?? markdownHtmlTags(content);
   const anchors =
     options.anchors ??
