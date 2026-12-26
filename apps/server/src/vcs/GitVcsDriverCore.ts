@@ -53,7 +53,7 @@ import type {
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
 import { isOriginRefShadowedByLocal, refSearchMatcher } from "@t3tools/shared/git";
-import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -7616,6 +7616,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     knownIndexPath: string | undefined,
     isolated: boolean,
     gitConfigArgs: ReadonlyArray<string>,
+    findUnreadable: boolean,
   ) {
     const [stagedDeletionsStdout, indexValue] = yield* Effect.all(
       [
@@ -7664,18 +7665,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.succeed(true),
       { concurrency: 16 },
     );
+    const unreadable: string[] = [];
     const stats = yield* Effect.forEach(
       candidates,
       (relativePath) =>
         fileSystem.lstat(path.resolve(cwd, relativePath)).pipe(
+          // Opening is the only check that also sees Windows ACLs.
+          Effect.tap((info) =>
+            findUnreadable && info.type === "File"
+              ? Effect.scoped(fileSystem.open(path.resolve(cwd, relativePath)))
+              : Effect.void,
+          ),
           Effect.map((info) => ({
             relativePath,
             size: info.type === "File" ? Number(info.size) : 0,
           })),
-          // A path deleted since ls-files listed it would fail the whole intent-to-add.
+          // A path deleted since ls-files listed it would fail the whole intent-to-add, and so
+          // would one in a folder Git may not enter.
           Effect.catchTags({
             PlatformError: (error) =>
-              Effect.succeed(error.reason._tag === "NotFound" ? null : { relativePath, size: 0 }),
+              Effect.sync(() => {
+                if (error.reason._tag !== "NotFound") unreadable.push(relativePath);
+                return null;
+              }),
           }),
         ),
       { concurrency: 16 },
@@ -7690,7 +7702,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       pathsToAdd.push(relativePath);
     }
     const omitted = pathsToAdd.length < sizes.length;
-    if (pathsToAdd.length === 0 || (omitted && !allowPartial)) return { env: undefined, omitted };
+    if (pathsToAdd.length === 0 || (omitted && !allowPartial))
+      return { env: undefined, omitted, unreadable };
 
     const prefix = `t3code-review-index-${process.pid}-`;
     // The pathspec excludes every other entry, so an index holding only the added paths diffs
@@ -7759,7 +7772,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (added.exitCode !== 0) {
       return { unavailable: "Untracked files changed while they were being counted." };
     }
-    return { env, omitted, refresh };
+    return { env, omitted, unreadable, refresh };
   });
 
   const readEmptyTreeHash = Effect.fn("readEmptyTreeHash")(function* (cwd: string) {
@@ -7817,6 +7830,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     gitConfigArgs: ReadonlyArray<string> = [],
     /** What `pathArgs` name, when all of it is already listed as untracked. */
     listed?: ReadonlyArray<string>,
+    /** Opens every file to leave out those Git cannot read. Only worth it once Git has failed. */
+    findUnreadable = false,
   ) {
     // Only the untracked path itself in the pathspec: a rename's tracked previous path needs its
     // real index entry.
@@ -7835,7 +7850,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       (candidate) =>
         onlyPath === undefined || candidate === onlyPath || candidate === `${onlyPath}/`,
     );
-    if (paths.length === 0) return { env: undefined, omitted: false };
+    if (paths.length === 0) return { env: undefined, omitted: false, unreadable: [] };
     if (paths.length > REVIEW_UNTRACKED_MAX_FILES)
       return { unavailable: "Too many untracked files to count." };
     const index = yield* prepareReviewIndex(
@@ -7845,6 +7860,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       knownIndexPath,
       isolated,
       gitConfigArgs,
+      findUnreadable,
     ).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>
@@ -7869,6 +7885,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     pathArgs: ReadonlyArray<string>,
     onlyPath: string | undefined,
     listed: ReadonlyArray<string> | undefined,
+    findUnreadable: boolean,
   ) =>
     prepareUntrackedReviewIndexOrReason(
       cwd,
@@ -7878,6 +7895,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       undefined,
       undefined,
       listed,
+      findUnreadable,
     ).pipe(Effect.map((result) => ("unavailable" in result ? null : result)));
 
   const resolveReviewMergeBase = Effect.fn("resolveReviewMergeBase")(function* (
@@ -7992,18 +8010,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const gitConfigArgs = yield* (
       options?.gitConfigArgs ?? Effect.succeed(WORKSPACE_GIT_HARDENED_CONFIG_ARGS)
     );
+    const prepareUntracked = (findUnreadable: boolean) =>
+      prepareUntrackedReviewIndexOrReason(
+        cwd,
+        pathspecs,
+        undefined,
+        false,
+        options?.indexPath,
+        gitConfigArgs,
+        undefined,
+        findUnreadable,
+      );
     // Status always lists untracked files, so no roots means there are none to scan.
     const untracked =
       roots.length === 0
-        ? { env: undefined, omitted: false }
-        : yield* prepareUntrackedReviewIndexOrReason(
-            cwd,
-            pathspecs,
-            undefined,
-            false,
-            options?.indexPath,
-            gitConfigArgs,
-          );
+        ? { env: undefined, omitted: false, unreadable: [] }
+        : yield* prepareUntracked(false);
     if ("unavailable" in untracked) {
       const latestRoots = untrackedRootsGenerations.get(cwd);
       // A listing that overlapped a removed root is stale, even if the root came back.
@@ -8043,7 +8065,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     untrackedTotalsFailures.delete(cwd);
     const pollStatConfig = options?.relaxStatCheck ? ["-c", "core.checkStat=minimal"] : [];
-    const readNumstat = (ref: string) =>
+    const readNumstat = (ref: string, untrackedEnv: NodeJS.ProcessEnv | undefined) =>
       executeGit(
         "GitVcsDriver.readBranchChangeTotals",
         cwd,
@@ -8052,10 +8074,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         {
           allowNonZeroExit: true,
           maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
-          env: { ...options?.env, ...untracked.env },
+          env: { ...options?.env, ...untrackedEnv },
         },
       );
-    let result = yield* readNumstat(mergeBase).pipe(
+    let ref = mergeBase;
+    let result = yield* readNumstat(ref, untracked.env).pipe(
       Effect.tapError((error) =>
         Effect.gen(function* () {
           if (diffKey === null) return;
@@ -8081,7 +8104,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     branchTotalsDiffFailures.delete(cwd);
     if (result.exitCode !== 0 && mergeBase === "HEAD" && isUnbornHeadStderr(result.stderr)) {
-      result = yield* readNumstat(yield* readEmptyTreeHash(cwd));
+      ref = yield* readEmptyTreeHash(cwd);
+      result = yield* readNumstat(ref, untracked.env);
+    }
+    if (result.exitCode !== 0 && untracked.env !== undefined) {
+      const readable = yield* prepareUntracked(true);
+      if (!("unavailable" in readable) && readable.unreadable.length > 0) {
+        result = yield* readNumstat(ref, readable.env);
+      }
     }
     if (result.exitCode !== 0) {
       return yield* new GitCommandError({
@@ -9470,20 +9500,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       return { ...patch, files };
     });
-    const [dirtyTrackedResult, baseResult, completionUnchanged] = yield* Effect.gen(function* () {
+    const readSources = Effect.fnUntraced(function* (failure: GitCommandError | null) {
       const index =
         input.trackedOnly || indexed
-          ? { env: undefined, omitted: false }
+          ? { env: undefined, omitted: false, unreadable: [] }
           : yield* prepareUntrackedReviewIndex(
               cwd,
               pathArgs,
               group.length === 1 ? group[0]?.path : undefined,
               untracked,
+              failure !== null,
             );
+      const unreadable = index?.unreadable ?? [];
+      if (failure !== null && unreadable.length === 0) return yield* failure;
+      if (group.length === 1 && unreadable.length > 0) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.getReviewDiffPreview",
+          cwd,
+          command: "git diff",
+          detail: `Could not read '${unreadable[0]}'.`,
+        });
+      }
       // Untracked files left out make the file list partial, so the bounded patch is sent instead.
       const complete = index !== null && !index.omitted;
       // With no untracked files to add, the tracked read already is the complete diff.
-      if (tracked !== undefined && complete && index.env === undefined) {
+      if (tracked !== undefined && complete && index.env === undefined && unreadable.length === 0) {
         return [tracked.dirty, tracked.base, true] as const;
       }
       const mode = !complete
@@ -9504,11 +9545,51 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               { concurrency: 2 },
             );
       if (index && "refresh" in index && index.refresh) yield* Fiber.await(index.refresh);
-      if (complete) return [dirty, base, false] as const;
+      if (complete) {
+        // An unreadable file is listed without lines, so only its own patch fails to load.
+        const listUnreadable = (ref: string | null, result: typeof dirty) => {
+          if (ref === null || input.file || unreadable.length === 0) return result;
+          const listed = new Set(result.files.map((file) => file.path));
+          const added = unreadable.filter((relativePath) => !listed.has(relativePath)).sort();
+          const headers = added.map(
+            (relativePath) =>
+              `diff --git ${quoteGitPatchPath(`a/${relativePath}`)} ${quoteGitPatchPath(`b/${relativePath}`)}\nnew file mode 100644\n`,
+          );
+          return {
+            stdout: mode === "patch" ? headers.join("") + result.stdout : result.stdout,
+            stdoutTruncated: true,
+            files: [
+              ...result.files,
+              ...added.map((relativePath) => ({
+                path: relativePath,
+                previousPath: null,
+                changeType: "new" as const,
+                additions: 0,
+                deletions: 0,
+              })),
+            ].sort((left, right) => (left.path < right.path ? -1 : 1)),
+          };
+        };
+        return [
+          listUnreadable(dirtyRef, dirty),
+          listUnreadable(review.mergeBase, base),
+          false,
+        ] as const;
+      }
       const incomplete = (ref: string | null, result: typeof dirty) =>
         ref === null ? result : { ...result, files: undefined, stdoutTruncated: true };
       return [incomplete(dirtyRef, dirty), incomplete(review.mergeBase, base), false] as const;
-    }).pipe(Effect.scoped);
+    }, Effect.scoped);
+    // One file that Git cannot open fails the whole read. Finding it takes opening every new file,
+    // so that waits for a failure, and only one read follows.
+    const [dirtyTrackedResult, baseResult, completionUnchanged] = yield* readSources(null).pipe(
+      Effect.catchTags({
+        GitCommandError: (error) =>
+          group.length === 1 || error.exitCode === undefined
+            ? Effect.fail(error)
+            : readSources(error),
+      }),
+    );
     if (completionUnchanged && input.completionDelta === true) {
       return {
         cwd: input.cwd,
@@ -9676,7 +9757,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const readParts = (parts: ReadonlyArray<Parameters<typeof readPart>[0]>) =>
       Effect.forEach(
         parts.filter((part) => part.files.length > 0),
-        readPart,
+        // One unreadable file must not cost the other parts; its own read reports the error.
+        (part) => readPart(part).pipe(Effect.orElseSucceed(() => [])),
         { concurrency: "unbounded" },
       ).pipe(Effect.map((sources) => sources.flat(2)));
     const answer = { cwd: input.cwd, generatedAt: yield* DateTime.now };

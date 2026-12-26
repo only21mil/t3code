@@ -7241,6 +7241,83 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    // Root and Windows ignore the file mode, so neither can make a file unreadable this way.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "an unreadable new file costs Changes nothing but its own lines",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* writeTextFile(cwd, "server.key", "secret\n");
+          NodeFS.chmodSync(NodePath.join(cwd, "server.key"), 0);
+          const input = { cwd, sourceKind: "working-tree" } as const;
+          // Clients read the tracked files first, then the rest.
+          const readChanges = Effect.fnUntraced(function* (metadataOnly: boolean) {
+            const { completionToken } = yield* driver.getReviewDiffPreview({
+              ...input,
+              metadataOnly,
+              trackedOnly: true,
+            });
+            const preview = yield* driver.getReviewDiffPreview({
+              ...input,
+              metadataOnly,
+              completionToken: completionToken!,
+            });
+            return preview.sources[0]!;
+          });
+          const unreadable = {
+            path: "server.key",
+            previousPath: null,
+            changeType: "new" as const,
+            additions: 0,
+            deletions: 0,
+          };
+
+          const alone = yield* readChanges(false);
+          assert.deepEqual(alone.files, [unreadable]);
+          assert.isTrue(alone.truncated);
+          assert.equal(alone.diff, "diff --git a/server.key b/server.key\nnew file mode 100644\n");
+          const readTotals = driver
+            .statusDetailsLocal(cwd, { includeBranchChanges: true })
+            .pipe(Effect.map((status) => status.branchChanges?.insertions));
+          assert.equal(yield* readTotals, 0);
+
+          // Longer than the patch limit, which used to cut the list as well.
+          yield* writeTextFile(cwd, "README.md", "changed line\n".repeat(20_000));
+          yield* writeTextFile(cwd, "new.ts", "new\n");
+          const listed = yield* readChanges(true);
+          assert.isTrue(listed.patchesDeferred);
+          assert.deepEqual(
+            listed.files?.map((file) => [file.path, file.additions]),
+            [
+              ["README.md", 20_000],
+              ["new.ts", 1],
+              ["server.key", 0],
+            ],
+          );
+
+          const file = (path: string, changeType: "change" | "new" = "new") =>
+            ({ path, previousPath: null, changeType, sourceKind: "working-tree" }) as const;
+          for (const other of [file("new.ts"), file("README.md", "change")]) {
+            const group = yield* driver.getReviewDiffPreview({
+              ...input,
+              files: [other, file("server.key")],
+            });
+            assert.deepEqual(
+              group.sources.map((source) => source.files?.[0]?.path),
+              [other.path],
+            );
+          }
+          const own = yield* driver
+            .getReviewDiffPreview({ ...input, file: file("server.key") })
+            .pipe(Effect.flip);
+          assert.equal(own._tag, "GitCommandError");
+
+          assert.equal(yield* readTotals, 20_001);
+        }),
+    );
+
     it.effect("commits renamed and non-ASCII paths with the original message", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
