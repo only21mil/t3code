@@ -149,11 +149,19 @@ function formatCompactPreview(raw: string | null | undefined): string | null {
       /\[([^\]]+)(?:$|\](?:(\([^)\s]*(?:\)|$))|\((?:[^)\s]*\]\()?)?)/g,
       (match, label: string, destination?: string) => (destination === undefined ? match : label),
     )
-    // Every star goes, except beside a slash and in `*.ts`. This runs before the backticks go,
-    // since in **`src/`** a backtick keeps the bold mark off the slash.
-    .replace(/(?<![*/])(?!(?<!\w)\*\.[\w{])\*+(?![*/])/g, "")
-    // The lines are joined by now, so heading marks can stand anywhere. #12 and C# stay.
-    .replace(/`+|(?<!\S)#{1,6}(?=[\s…]|$)/g, "")
+    // Around words or code, stars go only as a pair, so `src/**/foo*.ts` keeps them. All three rules
+    // match code whole and leave it alone; `subagentCardDetail` drops its backticks.
+    .replace(
+      /(`[^`]*`)|(?<![\w*/])(\*+)(?=[^\s*/.]|\.\w+\*)((?:`[^`]*`|(?!\2)[^`])+?)(?<=\S)\2(?!\.?\w|\*|(?<=\/\2)\/)/g,
+      "$1$3",
+    )
+    // The lines are joined by now, so list and heading marks can stand anywhere. #12 and C# stay.
+    .replace(/(`[^`]*`)|(?<!\S)(?:\*+|#{1,6})(?=[\s…]|$)/g, "$1")
+    // The text can be cut inside a bold passage.
+    .replace(
+      /(`[^`]*`)|(?<![\w*/])\*{2,3}(?=[^\s*/])((?:`[^`]*`|[^*`])*(?:`[^`]*)?)\*{0,2}(?=…$)/g,
+      "$1$2",
+    )
     .trim();
   return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
 }
