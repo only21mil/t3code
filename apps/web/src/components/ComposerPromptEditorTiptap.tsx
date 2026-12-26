@@ -1701,6 +1701,13 @@ function ComposerPromptEditorTiptapInner(
               $paste.node(-1),
             )
           : undefined;
+      // A list or quote cannot hold a code block, so a paste of exactly one closed block ends it.
+      const [code, ...more] =
+        nested && !onNewLine && !literalLength
+          ? (buildTiptapContent(text.replace(/\n$/, ""), skillLabelFor, options) as JSONContent[])
+          : [];
+      const pastesCode =
+        code?.type === "codeBlock" && code.attrs?.close !== "" && more.length === 0;
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
@@ -1730,6 +1737,24 @@ function ComposerPromptEditorTiptapInner(
                   const marker = String($at.node(-1).attrs.marker);
                   renumberFollowingItems(tr, listPos, $at.index(-2), marker);
                 }
+                return true;
+              }
+              if (pastesCode) {
+                tr.delete(tr.selection.from, tr.selection.to);
+                const { $from } = tr.selection;
+                const { schema } = tr.doc.type;
+                const block = schema.nodeFromJSON(code);
+                if ($from.depth < 4 && $from.parentOffset === 0 && $from.parent.content.size > 0) {
+                  // Before the first character it goes above the item, which keeps its marker.
+                  tr.insert($from.before($from.index(1) === 0 ? 1 : 2), block);
+                  return true;
+                }
+                // The rest of the caret's line goes on a new line below. Unlike replaceSelection,
+                // this keeps a list whose only item is empty.
+                const line = schema.nodes.paragraph!.create();
+                tr.replace($from.pos, $from.pos, new Slice(Fragment.from([block, line]), 0, 1));
+                const below = $from.pos + $from.depth + block.nodeSize + 1;
+                tr.setSelection(TextSelection.create(tr.doc, below));
                 return true;
               }
               const nodes = Array.isArray(content)
