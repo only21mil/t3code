@@ -7,6 +7,7 @@ import {
   EventId,
   NodeId,
   MessageId,
+  PlanId,
   ProjectId,
   ThreadId,
   TurnItemId,
@@ -773,6 +774,40 @@ it.live("a thread moves with the conversation it shows, across forks and rewinds
       });
       yield* rewind(later);
       yield* send(forkId, "IN_FORK");
+      const planTime = yield* DateTime.now;
+      const lastOrdinal = Math.max(
+        ...(yield* a.orchestrator.getThreadProjection(forkId)).turnItems.map(
+          (item) => item.ordinal,
+        ),
+      );
+      yield* a.sink.write({
+        events: Array.from({ length: 1_995 }, (_, index) => ({
+          type: "turn-item.updated" as const,
+          id: EventId.make(`event:plan:${index}`),
+          threadId: forkId,
+          occurredAt: planTime,
+          payload: {
+            id: TurnItemId.make(`turn-item:plan:${index}`),
+            threadId: forkId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: lastOrdinal + index + 1,
+            status: "completed" as const,
+            title: null,
+            type: "proposed_plan" as const,
+            planId: PlanId.make(`plan:${index}`),
+            markdown: "A plan that is not part of the conversation.",
+            streaming: false,
+            startedAt: planTime,
+            completedAt: planTime,
+            updatedAt: planTime,
+          },
+        })),
+      });
       yield* rewind(yield* send(forkId, "REWOUND_IN_FORK"));
 
       const reply = "assistant: laptop replied.";
