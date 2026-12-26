@@ -1071,6 +1071,8 @@ describe("ChatMarkdown quotes", () => {
       "Run $design-kit on the page first.",
       "Then Run on the page again, as GPT-6.1 said.",
       "Recommended: $design-kit (Design Kit) + model:codex/gpt-6.1 for UI.",
+      "Always use the skill `$design-kit` (model:codex/gpt-6.1 first.",
+      "Always use the skill $design-kit (GPT-6.1) next.",
     ].join("\n\n");
     await using screen = await render(
       <div data-assistant-citation-source="reply">
@@ -1092,8 +1094,8 @@ describe("ChatMarkdown quotes", () => {
       selection.selectAllChildren(node);
       return captureAssistantTextSelection(screen.container, selection)?.selector;
     };
-    const find = (text: string, suffix = "") =>
-      resolveAssistantCitationRange(source, { text, start: 0, end: 0, prefix: "", suffix });
+    const find = (text: string, suffix = "", prefix = "") =>
+      resolveAssistantCitationRange(source, { text, start: 0, end: 0, prefix, suffix });
 
     expect(quote(sentence!)?.text).toBe("I asked GPT-6.1 and used Design Kit here.");
     const chip = sentence!.querySelector("button")!;
@@ -1112,16 +1114,21 @@ describe("ChatMarkdown quotes", () => {
     // The same words also stand elsewhere, without a chip or as plain text.
     expect(find("Run  on the", " page first.")?.toString()).toBe("Run Design Kit on the");
     // Phones save the written text around a quote, so chips on both sides hide its context.
-    const plain = text.lastIndexOf("Design Kit");
-    const phone = createAssistantTextSelector(text, plain, plain + "Design Kit".length)!;
-    const found = resolveAssistantCitationRange(source, phone)!;
-    expect(found.toString()).toBe("Design Kit");
-    expect(found.startContainer.parentElement!.closest("button")).toBeNull();
+    for (const name of ["Design Kit", "GPT-6.1"]) {
+      const plain = text.lastIndexOf(name);
+      const phone = createAssistantTextSelector(text, plain, plain + name.length)!;
+      const found = resolveAssistantCitationRange(source, phone)!;
+      expect(found.toString()).toBe(name);
+      expect(found.startContainer.parentElement!.closest("button")).toBeNull();
+    }
     // A chip's quote stays on the chip when a name beside it changed.
     const renamed = { ...model, suffix: model.suffix.replace("Design Kit", "Old Kit") };
     expect(chip.contains(resolveAssistantCitationRange(source, renamed)!.startContainer)).toBe(
       true,
     );
+    // With no side left, or two that disagree, it does not move to plain text of the same name.
+    expect(find("Design Kit", " or Old Kit")).toBeNull();
+    expect(find("Design Kit", ") + GPT-6.1", "and used ")).toBeNull();
   });
 });
 

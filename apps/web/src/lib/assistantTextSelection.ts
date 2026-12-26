@@ -48,15 +48,18 @@ const NON_TEXT_SELECTOR = `input, textarea, select, [role=button], [contentedita
 const EXCLUDED_SELECTOR = `button:not(:has(> ${CHIP_LABEL})):not(${CHIP_LABEL} *), ${UNQUOTED_SELECTOR}, ${NON_TEXT_SELECTOR}`;
 /** Quotes saved before chip names were kept left out every button and kept the audio clock. */
 const LEGACY_EXCLUDED_SELECTOR = `button, ${NON_TEXT_SELECTOR}`;
+/** Phones quote skill and model chips as written, such as `$design-kit`, and leave out images and audio. */
+const WRITTEN_SELECTOR = `[data-markdown-math], button[data-markdown-copy]:not([data-markdown-copy*="]("])`;
+const WRITTEN_EXCLUDED_SELECTOR = `${EXCLUDED_SELECTOR}, [data-markdown-copy^="!["]`;
 const BLOCK_SELECTOR =
   "address, article, aside, blockquote, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, td, th, tr, ul";
 
-/** A text node, or a whole rendered formula standing for its TeX. */
+/** A text node, or a whole rendered formula or chip standing for its source. */
 type TextChunk = { node: Text | Element; start: number; end: number };
 
 const isText = (node: Node): node is Text => node.nodeType === 3;
 
-function readAssistantText(root: HTMLElement, excluded = EXCLUDED_SELECTOR) {
+function readAssistantText(root: HTMLElement, excluded = EXCLUDED_SELECTOR, written = false) {
   const parts: string[] = [];
   const chunks: TextChunk[] = [];
   let length = 0;
@@ -84,7 +87,7 @@ function readAssistantText(root: HTMLElement, excluded = EXCLUDED_SELECTOR) {
     if (element.matches(excluded)) return;
     const block = element.matches(BLOCK_SELECTOR);
     if (block || element.tagName === "BR") separator = true;
-    if (element.matches("[data-markdown-math]")) {
+    if (element.matches(written ? WRITTEN_SELECTOR : "[data-markdown-math]")) {
       append(element, element.getAttribute("data-markdown-copy")?.trim() ?? "");
     } else {
       for (const child of element.childNodes) visit(child);
@@ -221,18 +224,21 @@ export function resolveAssistantCitationRange(
   let stream = readAssistantText(root);
   let match = findAssistantCitationText(stream.text, selector);
   if (!match?.inContext && root.querySelector(CHIP_LABEL) !== null) {
+    const written = readAssistantText(root, WRITTEN_EXCLUDED_SELECTOR, true);
     const legacy = readAssistantText(root, LEGACY_EXCLUDED_SELECTOR);
-    const legacyMatch = findAssistantCitationText(legacy.text, selector);
-    // A chip and plain text can share a name. One side of the context can still tell them apart;
-    // when chips on both sides hide it, as in a phone's quote, the plain text is the one meant.
-    if (!legacyMatch?.inContext) {
-      match ??=
-        findAssistantCitationText(stream.text, { ...selector, suffix: "" }) ??
-        findAssistantCitationText(stream.text, { ...selector, prefix: "" });
-    }
-    if (legacyMatch !== null && (legacyMatch.inContext || match === null)) {
-      stream = legacy;
-      match = legacyMatch;
+    const shown = stream.text.includes(selector.text);
+    const saved = [legacy, written].find((reading) => {
+      const found = findAssistantCitationText(reading.text, selector);
+      return shown ? found?.inContext : found !== null;
+    });
+    if (saved !== undefined) {
+      stream = saved;
+      match = findAssistantCitationText(stream.text, selector);
+    } else if (match === null) {
+      const before = findAssistantCitationText(stream.text, { ...selector, suffix: "" });
+      const after = findAssistantCitationText(stream.text, { ...selector, prefix: "" });
+      // A name beside the quote may have changed, but two sides that disagree prove nothing.
+      match = before && after && before.start !== after.start ? null : (before ?? after);
     }
   }
   if (match === null) return null;
