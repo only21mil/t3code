@@ -188,21 +188,28 @@ function mapPosition(before: string, text: string, position: number, suffixFirst
   return text.length - suffix;
 }
 
-/** Spacing beside a mark looks at most this far from the caret, however long the draft is. */
-const SPACING_CONTEXT_LENGTH = 256;
-
-/** Whether `before` ends inside a bracket attached to other text, such as `app/[id` or `f(a, b`. */
-function endsInsideCodeBracket(before: string): boolean {
-  let closed = 0;
-  for (let index = before.length - 1; index > 0; index -= 1) {
-    const char = before[index]!;
-    if (/\p{Pe}/u.test(char)) closed += 1;
-    else if (/\p{Ps}/u.test(char)) {
-      if (closed > 0) closed -= 1;
-      else if (/[^\s\p{Ps}\p{Pi}"']/u.test(before[index - 1]!)) return true;
+/** Whether the caret is inside a bracket attached to other text, such as `app/[id]` or `f(a, b`. */
+function isInsideCodeBracket(text: string, caret: number): boolean {
+  const open: number[] = [];
+  const isAttached = (index: number) => /[^\s\p{Ps}\p{Pi}"']/u.test(text.charAt(index - 1));
+  // Smileys such as `:(` and the low quotes „ and ‚ are no brackets.
+  for (const { 0: match, index } of text.matchAll(
+    /[:;]-?[()]+(?=[\s.,!?]|$)|(?![„‚])[\p{Ps}\p{Pe}]/gu,
+  )) {
+    if (index >= caret && !(open[0]! < caret)) return false;
+    if (match.length > 1) continue;
+    if (/\p{Ps}/u.test(match)) open.push(index);
+    else {
+      const closed = open.pop();
+      if (index >= caret && closed! < caret && isAttached(closed!)) return true;
     }
   }
-  return false;
+  // A bracket left open holds code only up to the first two words in a row: the rest is prose.
+  const nearest = open.findLast((index) => index < caret && isAttached(index));
+  return (
+    nearest !== undefined &&
+    !/[\p{L}\p{M}\p{N}][.!?]?\s+[\p{L}\p{N}]/u.test(text.slice(nearest, caret))
+  );
 }
 
 export function resolveTranscriptCommit(
@@ -254,7 +261,7 @@ export function resolveTranscriptCommit(
     let leftBase = caret;
     while (leftBase > 0 && /\p{M}/u.test(text[leftBase - 1]!)) leftBase -= 1;
     const left = text.slice(Math.max(0, leftBase - 3), caret);
-    const right = text.slice(caret, caret + SPACING_CONTEXT_LENGTH);
+    const right = text.slice(caret);
     const leftEdge = auto
       ? /(?:(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}0-9]\p{M}*|[.!?,:;)\]}'"।॥؟،؛۔])$/u
       : /(?:\p{L}|\p{M}|\p{N}|[.!?,:;)\]}'"।॥؟،؛۔])$/u;
@@ -289,10 +296,7 @@ export function resolveTranscriptCommit(
         /^\s/.test(right) ||
         (closingMark.test(right) &&
           separatesWords(left, replacement) &&
-          !(
-            /\p{Pe}/u.test(right) &&
-            endsInsideCodeBracket(text.slice(Math.max(0, caret - SPACING_CONTEXT_LENGTH), caret))
-          )));
+          !isInsideCodeBracket(text, caret)));
     const rightNeedsBoundary =
       (!auto ||
         /(?![\p{M}\p{Pd}])[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]\p{M}*$/u.test(

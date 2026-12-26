@@ -318,6 +318,8 @@ describe("resolveTranscriptCommit", () => {
     ["start of a path's first bracket", "Use [id]/page", 5, "user", "auto", "Use [userid]/page"],
     ["start of a bracketed file name", "Use [id].tsx", 5, "user", "auto", "Use [userid].tsx"],
     ["later argument of a call", "f(g(x), last)", 12, "Name", "auto", "f(g(x), lastName)"],
+    ["argument of an unclosed call", "f(last, next", 6, "Name", "auto", "f(lastName, next"],
+    ["long call", `f(${"a".repeat(255)})`, 257, "Name", "auto", `f(${"a".repeat(255)}Name)`],
     ["spaceless Japanese", "修正キャッシュ", 7, "テストも", "ja-JP", "修正キャッシュテストも"],
   ])(
     "inserts at a caret with the recorded language's word spacing: %s",
