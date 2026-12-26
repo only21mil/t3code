@@ -149,7 +149,10 @@ function formatCompactPreview(raw: string | null | undefined): string | null {
       /\[([^\]]+)(?:$|\](?:(\([^)\s]*(?:\)|$))|\((?:[^)\s]*\]\()?)?)/g,
       (match, label: string, destination?: string) => (destination === undefined ? match : label),
     )
-    .replace(/[*`#]+/g, "")
+    // The lines are joined by now, so heading marks can stand anywhere. #12 and C# stay.
+    .replace(/`+|(?<!\S)#{1,6}(?=[\s…]|$)/g, "")
+    // Every star goes, except in paths, `*.ts` and `2 * 3`.
+    .replace(/(?<![*/])(?!(?<!\w)\*\.[\w{]|(?<=\d\s?)\*\s?\d)\*+(?![*/])/g, "")
     .trim();
   return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
 }
