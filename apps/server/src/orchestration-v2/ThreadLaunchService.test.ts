@@ -728,13 +728,14 @@ it.live("a worktree's setup script runs once per checkout, and again until it su
 
           const older = yield* start("older", { type: "worktree", baseRef: "main" });
           yield* refresh(older.worktreePath);
-          yield* Effect.gen(function* () {
-            yield* startIn("newer", older.worktreePath);
-            yield* Deferred.succeed(olderExit, 0);
-            yield* setupFinished(older.threadId);
-            yield* startIn("newer-still-runs", older.worktreePath).pipe(restarted);
-          }).pipe(restarted);
-          assert.deepEqual(newSetups(), Array(3).fill(older.worktreePath));
+          yield* startIn("newer", older.worktreePath);
+          assert.deepEqual(newSetups(), [older.worktreePath, older.worktreePath]);
+          yield* Deferred.succeed(olderExit, 0);
+          yield* setupFinished(older.threadId);
+          yield* startIn("while-newer-runs", older.worktreePath);
+          assert.isEmpty(newSetups());
+          yield* startIn("newer-was-cut-off", older.worktreePath).pipe(restarted);
+          assert.deepEqual(newSetups(), [older.worktreePath]);
         }).pipe(restarted);
       }).pipe(Effect.provide(fixture.layer));
     }),
