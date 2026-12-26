@@ -3,7 +3,6 @@ import { renderCodexInlineDirectivesAsMarkdown } from "@t3tools/shared/codexMark
 import {
   markdownForNativeParsing,
   markdownForNativeRendering,
-  markdownHtmlContent,
   markdownWithHtml,
   markdownWithFileEmbeds,
   parseMarkdownDocument,
@@ -43,12 +42,12 @@ describe("HTML in native Markdown", () => {
 
   it("preserves screenshot URLs and captions from GitHub HTML image embeds", () => {
     expect(
-      markdownHtmlContent(
+      markdownWithHtml(
         '<img width="900" alt="Before > after [settings]" src="https://example.com/before.png?a=1&amp;b=2" />',
       ),
     ).toBe("![Before > after \\[settings\\]](<https://example.com/before.png?a=1\\&b=2>)");
     expect(
-      markdownHtmlContent(
+      markdownWithHtml(
         "<a href='https://example.com'><img src='https://example.com/banner.svg' alt='Review' /></a>",
       ),
     ).toBe("[![Review](<https://example.com/banner.svg>)](<https://example.com>)");
@@ -65,6 +64,23 @@ describe("HTML in native Markdown", () => {
     expect(parseMarkdownDocument(markdown).children.some((node) => node.type === "html")).toBe(
       false,
     );
+  });
+
+  it.each([
+    [" _private **now** ", ["Strong"]],
+    ["\n\n```sh\nvp test\n```\n\n", ["CodeBlock"]],
+    ["\n\n- One\n\n", ["UnorderedList"]],
+  ])("keeps the marks and blocks of the title %j to itself", async (title, expected) => {
+    const native = markdownForNativeRendering(
+      `<summary>${title}</summary>\n\n- Body`,
+      ENRICHED_INLINE_FILE_LINK_REGEX,
+    );
+    const blocks = (await parseMarkdown(native)).children ?? [];
+    expect(
+      blocks.flatMap(({ type, children }) =>
+        type === "Paragraph" ? children?.map((c) => c.type) : type,
+      ),
+    ).toEqual([...expected, "UnorderedList"]);
   });
 
   it("collects HTML and Markdown screenshots while leaving inline and fenced code literal", () => {

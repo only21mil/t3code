@@ -42,7 +42,11 @@ export function splitLeadingBom(markdown: string): readonly [bom: string, source
   return markdown.startsWith("\uFEFF") ? ["\uFEFF", markdown.slice(1)] : ["", markdown];
 }
 
-function applyMarkdownEdits(markdown: string, edits: MarkdownEdit[]): string {
+function applyMarkdownEdits(
+  markdown: string,
+  edits: MarkdownEdit[],
+  join = (parts: readonly string[]) => parts.join(""),
+): string {
   if (edits.length === 0) return markdown;
   const [bom, source] = splitLeadingBom(markdown);
   const parts: string[] = [bom];
@@ -53,7 +57,7 @@ function applyMarkdownEdits(markdown: string, edits: MarkdownEdit[]): string {
     offset = edit.end;
   }
   parts.push(source.slice(offset));
-  return parts.join("");
+  return join(parts);
 }
 
 function decodeCodePoint(codePoint: number, entity: string): string {
@@ -295,11 +299,52 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
   });
 }
 
+// Parts that stand for a title's tags. No text part equals them: a tag in code keeps its code marks.
+const SUMMARY_OPEN = "<summary>";
+const SUMMARY_CLOSE = "</summary>";
+
+function onlyParagraph(markdown: string) {
+  const [block, ...rest] = parser.parse(markdown).children;
+  return rest.length === 0 && block?.type === "paragraph" ? block : undefined;
+}
+
+function isBold(markdown: string): boolean {
+  const content = onlyParagraph(markdown)?.children;
+  return content?.length === 1 && content[0]!.type === "strong";
+}
+
+function titleMarkdown(title: string): string {
+  // As in HTML, only a blank line after the tag makes a title Markdown with blocks of its own.
+  const isMarkdown = /^\s*\n[\s>]*\n/.test(title);
+  if (!isMarkdown || onlyParagraph(title)) {
+    const text = title.trim();
+    const bold = [`**${text}**`, `__${text}__`].find(isBold);
+    if (bold) return bold;
+  }
+  // Invisible, so text beside its tag starts no block and a list title can't take in what follows.
+  return `${isMarkdown ? "<!-- -->" : "\u200B"}${title}${title.includes("\n") ? "\n\n<!-- -->" : ""}`;
+}
+
+/** Runs on the whole document, as the closing tag can be in another node than the opening one. */
+function joinHtmlParts(parts: readonly string[]): string {
+  const result: string[] = [];
+  let open = -1;
+  for (const part of parts) {
+    if (part === SUMMARY_OPEN) open = result.push("\u200B") - 1;
+    else if (part !== SUMMARY_CLOSE) result.push(part);
+    else if (open !== -1) {
+      result[open] = titleMarkdown(result.splice(open + 1).join(""));
+      open = -1;
+    }
+  }
+  return result.join("");
+}
+
 /**
  * Called only for parsed HTML nodes, so Markdown code examples keep their literal tags.
  * `anchors` is shared across sibling inline HTML nodes because each of those carries a single tag.
  */
-export function markdownHtmlContent(
+function markdownHtmlParts(
   content: string,
   options: {
     readonly anchors?: AnchorState;
@@ -310,7 +355,7 @@ export function markdownHtmlContent(
     /** `markdownHtmlTags(content)`, when the caller already has it. */
     readonly tags?: readonly RegExpExecArray[];
   } = {},
-): string {
+): string[] {
   const tags = options.tags ?? markdownHtmlTags(content);
   const anchors =
     options.anchors ??
@@ -331,6 +376,7 @@ export function markdownHtmlContent(
       replacement = readingEnd(content, match.index + match[0].length, options.following);
     if (replacement === "[" && partsEndInBang(result))
       result[result.length - 1] = `${result.at(-1)!.slice(0, -1)}\\!`;
+    if (/^<\/summary\b/i.test(match[0])) result.push(SUMMARY_CLOSE);
     append(
       anchors.open > 0
         ? labelOutput(
@@ -342,11 +388,12 @@ export function markdownHtmlContent(
           )
         : replacement,
     );
+    if (/^<summary\b/i.test(match[0])) result.push(SUMMARY_OPEN);
     end = match.index + match[0].length;
   }
   const text = content.slice(end);
   append(anchors.open > 0 ? labelOutput(escapeLinkLabel(text), anchors) : text);
-  return result.join("");
+  return result;
 }
 
 /** `bangBefore` at the end of the joined parts, without joining them. */
@@ -389,12 +436,10 @@ function htmlTagMarkdown(
   const cellBreak = "&#10;";
   // A blank line inside an open link label would end the paragraph before its "]".
   const blockBreak = anchors.open > 0 ? " " : options.inTableCell ? cellBreak : "\n\n";
-  if (/^<summary\b/i.test(tag)) return `${blockBreak}**`;
-  if (/^<\/summary\s*>/i.test(tag)) return `**${blockBreak}`;
   // An HTML parser reads `</br>` as `<br>`.
   if (/^<\/?br[\s/>]/i.test(tag))
     return options.inTableCell ? cellBreak : anchors.open > 0 && anchors.lineEnd ? "\\\n" : "  \n";
-  if (/^<\/?(?:p|div|details)\b/i.test(tag)) return blockBreak;
+  if (/^<\/?(?:p|div|details|summary)\b/i.test(tag)) return blockBreak;
   return "";
 }
 
@@ -455,7 +500,7 @@ export function markdownWithHtml(markdown: string): string {
         continue;
       }
       const following = end === undefined ? undefined : { text: source, index: end };
-      const content = markdownHtmlContent(child.value, {
+      const parts = markdownHtmlParts(child.value, {
         anchors,
         ruby,
         inTableCell,
@@ -464,13 +509,14 @@ export function markdownWithHtml(markdown: string): string {
       });
       if (start === undefined || end === undefined) continue;
       // Text before an outermost link is never edited, so this edit cannot overlap another.
-      if (content.startsWith("[") && !linkLabel && bangBefore(source, start))
+      if (parts[0]?.startsWith("[") && !linkLabel && bangBefore(source, start))
         edits.push({ start: start - 1, end: start, content: "\\!" });
-      edits.push({ start, end, content });
+      edits.push({ start, end, content: "" });
+      for (const content of parts) edits.push({ start: end, end, content });
     }
   };
   visit(parse(markdown), false, false);
-  return applyMarkdownEdits(markdown, edits);
+  return applyMarkdownEdits(markdown, edits, joinHtmlParts);
 }
 
 /** Reference definitions as authored, one line each, so a Windows destination keeps its backslashes. */
