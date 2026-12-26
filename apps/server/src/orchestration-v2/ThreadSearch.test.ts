@@ -372,6 +372,39 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
+  it.effect("finds an exact phrase through bold and code marks, but not through literal ones", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-marks");
+      yield* createProject(project);
+      const snippets = Effect.fnUntraced(function* (query: string, text: string) {
+        const threadId = ThreadId.make(`thread:marks:${text}`);
+        yield* projections.apply(thread(threadId, project));
+        yield* projections.apply(message(threadId, `marks:${text}`, "assistant", text));
+        const { matches } = yield* search.search({ query });
+        return matches.map((match) => match.snippet);
+      });
+
+      for (const [query, text, snippet] of [
+        ['"run vp test"', "Then run `vp test` before you push", "Then run vp test before you push"],
+        ['"the <div> tag"', "Use the `<div>` tag", "Use the <div> tag"],
+        // The widest gap between two words that the index must still reach.
+        ['"aaa bbb"', `**\`\`\`aaa\`\`\`**${" ".repeat(16)}**\`\`\`bbb\`\`\`**`, "aaa bbb"],
+      ] as const) {
+        assert.deepEqual(yield* snippets(query, text), [snippet], text);
+      }
+      for (const [query, text] of [
+        ['"def init"', "def __init__(self)"],
+        ['"call kwargs"', "call **kwargs and f(**opts)"],
+        ['"please run"', "please\n```\nrun it\n```"],
+        ['"alpha bravo"', "**alpha**\n\n**bravo**"],
+      ] as const) {
+        assert.deepEqual(yield* snippets(query, text), [], text);
+      }
+    }),
+  );
+
   it.effect("indexes a message when it finishes streaming and follows later edits", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

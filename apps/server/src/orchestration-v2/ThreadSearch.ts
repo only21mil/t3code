@@ -206,6 +206,9 @@ function accentInsensitiveGlob(token: string): string {
   return `*${pattern.join("")}*`;
 }
 
+/** The most marks between two words of an exact phrase: "**```run```** **```vp```**". */
+const PHRASE_GAP_MARKS = 10;
+
 /**
  * The SQL inputs for a message search, or null when the query has no token
  * long enough to search. Tokens of three or more characters go to the
@@ -235,7 +238,8 @@ function buildMessageSearch(
   // close. The distance covers the widest phrase the matcher accepts, so it never drops a match.
   const near =
     exact && long.length > 1
-      ? words.join(" ").length + (words.length - 1) * (EXACT_PHRASE_GAP + PHRASE_WORD_ACCENTS)
+      ? words.join(" ").length +
+        (words.length - 1) * (EXACT_PHRASE_GAP + PHRASE_WORD_ACCENTS + PHRASE_GAP_MARKS)
       : null;
   return {
     match: !indexed ? null : near === null ? phrases : `NEAR(${phrases}, ${near})`,
@@ -271,6 +275,8 @@ const SNIPPET_LEAD = 24;
 // value, which leaves Array<Table> and a <b and c> alone.
 const SNIPPET_MARKS =
   /`+|\*\*|\n[^\S\n]*\n|(?<!\\)(?:<(su[bp])>([\d+− -]+)<\/\1>|<!--(?:(?!-->|<!--)[^`\n])*-->|<\/?([a-z][a-z0-9]*)(?:[^\S\n]+(?:autofocus|checked|compact|disabled|hidden|inert|ismap|itemscope|multiple|noshade|nowrap|open|readonly|required|reversed|[a-z][\w:-]*=(?:"[^"`\n]*"|'[^'`\n]*'|[^\s"'=<>`]+)))*[^\S\n]*\/?>)/g;
+// Of those, the ones an exact phrase reads through, never more than PHRASE_GAP_MARKS in a gap.
+const PHRASE_MARKS = /(?<!`)`{1,3}(?!`)|(?<!\*)\*\*(?!\*)|\n[^\S\n]*\n/g;
 const SNIPPET_TAGS = new Set(CHAT_MARKDOWN_SANITIZE_SCHEMA.tagNames);
 // Any other tag separates words, as <br> and <td> do.
 const SNIPPET_INLINE_TAG =
@@ -294,7 +300,12 @@ function hasSimpleGraphemesAround(text: string, index: number): boolean {
  * Marks pair over the whole paragraphs around the range, because the excerpt can hold only
  * one end of a span.
  */
-function sliceWithoutMarks(text: string, start: number, end: number): string {
+function sliceWithoutMarks(
+  text: string,
+  start: number,
+  end: number,
+  pattern = SNIPPET_MARKS,
+): string {
   // Only delimiters overlapping this slice can remove characters from it.
   const excerpt = text.slice(start, end);
   if (!/[*`<>]/.test(excerpt)) return excerpt;
@@ -303,7 +314,7 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
   const breaks = [text.indexOf("\n\n", end - 1), text.indexOf("\n\r\n", end - 1)];
   const to = Math.max(end, Math.min(text.length, ...breaks.filter((index) => index !== -1)));
   const context = text.slice(from, to);
-  const marks = Array.from(context.matchAll(SNIPPET_MARKS), (found) => ({
+  const marks = Array.from(context.matchAll(pattern), (found) => ({
     at: found.index,
     mark: found[0],
     script: found[1] && scriptNumber(found[1], found[2]!),
@@ -372,7 +383,7 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
     } else if (context[at - 1] === "/" && context[at + 2] === "/") {
       // A globstar in a path like src/**/a.ts is literal.
       continue;
-    } else if (opener !== undefined && /\S/.test(context[at - 1] ?? " ")) {
+    } else if (opener !== undefined && /[^\s([{]/.test(context[at - 1] ?? " ")) {
       hidden.set(opener, "").set(index, "");
       opener = undefined;
     } else if (/\S/.test(context[at + 2] ?? " ")) {
@@ -390,6 +401,19 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
     cursor = at + mark.length;
   }
   return shown + context.slice(cursor, last);
+}
+
+/** Matches an exact phrase through paired bold and code marks. A fence starts a block. */
+function matchThroughMarks(text: string, matchMessage: ReturnType<typeof messageMatcher>) {
+  const blocks = text.replace(/\n(?=[^\S\n]*```)/g, "\n\n");
+  const plain = sliceWithoutMarks(blocks, 0, blocks.length, PHRASE_MARKS);
+  const match = matchMessage(plain);
+  if (match === null) return null;
+  // Only marks and line breaks differ, so counting the other characters finds the place in `text`.
+  let before = plain.slice(0, match.offset).replace(/[\s*`]/g, "").length;
+  let offset = 0;
+  while (/[\s*`]/.test(text[offset] ?? "") || before-- > 0) offset++;
+  return { ...match, offset };
 }
 
 /**
@@ -1022,13 +1046,19 @@ export const make = Effect.gen(function* () {
     const hitCounts = new Map<ThreadId, number>();
     const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
     const matchMessage = messageMatcher(input.query);
+    const { exact, words } = messageSearchTokens(input.query);
+    // Pairing marks is slow, so only text that holds the phrase with every mark gone gets there.
+    const matchBare =
+      exact && words.length > 1 ? messageMatcher(input.query.replace(/[*`]/g, "")) : null;
     for (const row of rows) {
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
       // tokens are withheld before matching, so a snippet cut inside the URL has none.
       // search_text is already the readable text; streaming rows have none yet.
       const readable = row.hasSearchText === 1 ? row.text : plainSearchText(row.text);
       const text = readable.includes("/hooks/") ? withoutWebhookUrlToken(readable) : readable;
-      const match = matchMessage(text);
+      const match =
+        matchMessage(text) ??
+        (matchBare?.(text.replace(/[*`]/g, "")) ? matchThroughMarks(text, matchMessage) : null);
       if (match === null) continue;
       const current = best.get(row.threadId);
       if (current === undefined || match.quality > current.quality) {
