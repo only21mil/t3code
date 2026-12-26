@@ -2538,6 +2538,42 @@ it.layer(
       }),
   );
 
+  it.effect("saves only unsaved terminal output when the manager shuts down", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const fs = yield* FileSystem.FileSystem;
+      const writes: string[] = [];
+      const firstWrite = yield* Deferred.make<void>();
+      const { manager, ptyAdapter } = yield* createManager().pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          writeFileString: (filePath, data, options) =>
+            fs.writeFileString(filePath, data, options).pipe(
+              Effect.tap(() => {
+                writes.push(data);
+                return Deferred.succeed(firstWrite, undefined);
+              }),
+            ),
+        }),
+      );
+      yield* manager.open(openInput({ terminalId: "ended" }));
+      ptyAdapter.processes[0]!.emitData("already saved\n");
+      ptyAdapter.processes[0]!.emitExit({ exitCode: 0, signal: 0 });
+      yield* Deferred.await(firstWrite);
+      for (const index of [1, 2, 3]) {
+        yield* manager.open(openInput({ terminalId: `running-${index}` }));
+        const process = ptyAdapter.processes[index]!;
+        process.onKill = () => process.emitExit({ exitCode: 0, signal: 0 });
+        process.emitData(`unsaved ${index}\n`);
+      }
+
+      yield* Scope.close(scope, Exit.void);
+
+      expect(writes).toEqual(["already saved\n", "unsaved 1\n", "unsaved 2\n", "unsaved 3\n"]);
+    }),
+  );
+
   it.effect("force-kills a closed terminal that ignores SIGTERM when the manager shuts down", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();

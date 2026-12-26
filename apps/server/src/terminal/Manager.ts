@@ -4060,9 +4060,31 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         yield* runKillEscalation(session.process, session.threadId, session.terminalId);
       });
 
+      const stopOutput = Effect.fn("terminal.stopOutput")(function* (
+        session: TerminalSessionState,
+      ) {
+        cleanupProcessHandles(session);
+        if (session.pid !== null) yield* drainProcessEvents(session, session.pid);
+        finishOutput(session.history);
+      });
+
+      // One writer saves every terminal, so none may still wait for output when the first is saved.
+      const saveHistories = Effect.forEach(sessions, stopOutput, { discard: true }).pipe(
+        Effect.andThen(
+          Effect.forEach(
+            sessions,
+            (session) => flushPersist(session.threadId, session.terminalId),
+            { discard: true },
+          ),
+        ),
+        // For all saves together: the desktop app kills the server after 5 seconds.
+        Effect.timeoutOption("3 seconds"),
+      );
+
       // Closing workerScope next would interrupt escalations of already stopped terminals.
       yield* Effect.all(
         [
+          saveHistories,
           Effect.forEach(sessions, cleanupSession, { concurrency: "unbounded", discard: true }),
           Fiber.awaitAll(pendingKills),
         ],
