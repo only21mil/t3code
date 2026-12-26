@@ -6,7 +6,6 @@ import { observeResize } from "~/lib/observeResize";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
-import { isSignedNumberDisplay } from "./office/sheet-cells";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 
 const savedRowPositions = createPositionMemory<{
@@ -14,12 +13,39 @@ const savedRowPositions = createPositionMemory<{
   revealKey: string | null;
 }>();
 
-/** The selected cells as spreadsheet text, or undefined when they are fewer than two. */
+/** One signed number, with any grouping, decimals, exponent, and a percent or currency sign. */
+const SIGNED_NUMBER =
+  /^[-+](?:\s*\p{Sc})?\s*(?=[.,]?\d)(?:\d{1,3}([.,'’ \u00a0\u202f])(?:\d{2,3}\1)*\d{3}(?!\d)|\d*)(?:[.,]\d*)?(?:e[-+]?\d+)?(?:\s*[%\p{Sc}])?\s*$/iu;
+
+/** A drag that overshoots into empty space ends past the table too, over hidden text at most. */
+function selectsTextPast(table: HTMLElement, range: Range): boolean {
+  if (table.contains(range.endContainer)) return false;
+  const texts = table.ownerDocument.createTreeWalker(
+    range.commonAncestorContainer,
+    NodeFilter.SHOW_TEXT,
+  );
+  texts.currentNode = table;
+  while (texts.nextNode() && range.comparePoint(texts.currentNode, 0) <= 0) {
+    const text = texts.currentNode;
+    const selected =
+      text === range.endContainer ? text.textContent!.slice(0, range.endOffset) : text.textContent!;
+    if (
+      selected.trim() &&
+      !table.contains(text) &&
+      text.parentElement?.checkVisibility({ visibilityProperty: true })
+    )
+      return true;
+  }
+  return false;
+}
+
+/** The selected cells as spreadsheet text, or undefined when the browser should copy them itself. */
 function selectedCellsAsTsv(
   table: HTMLElement,
   range: Range,
   props: Pick<Parameters<typeof VirtualTablePreview>[0], "columns" | "getRows" | "header">,
 ): string | undefined {
+  if (selectsTextPast(table, range)) return undefined;
   let rows: { from: number; cells: string[] }[] = [];
   let lastIndex = -1;
   let selected = 0;
@@ -31,7 +57,7 @@ function selectedCellsAsTsv(
       row.dataset.previewRow === undefined
         ? props.header
         : props.getRows(Math.floor(index / PREVIEW_PAGE_ROWS))?.[index % PREVIEW_PAGE_ROWS];
-    if (!data) continue;
+    if (!data && row.dataset.previewRow === undefined) continue;
     // A boundary cell gives only its selected text, and none when the selection stops at its edge.
     const partial = new Map<number, string>();
     const columns: number[] = [];
@@ -46,12 +72,14 @@ function selectedCellsAsTsv(
         if (startsHere) part.setStart(range.startContainer, range.startOffset);
         if (endsHere) part.setEnd(range.endContainer, range.endOffset);
         const text = part.toString();
-        if (!text && (endsHere || data[column])) continue;
+        if (!text && (endsHere || data?.[column])) continue;
         partial.set(column, text);
       }
       columns.push(column);
     }
     if (!columns.length) continue;
+    // Its values are still loading, and a blank row would paste as if they were empty.
+    if (!data) return undefined;
     // Columns scrolled out of the page are not mounted, but a row the selection crosses has them.
     const from = range.comparePoint(row, 0) === 0 ? 0 : columns[0]!;
     const to =
@@ -77,7 +105,7 @@ function selectedCellsAsTsv(
     rows.map((row) =>
       [...Array<string>(row.from - left).fill(""), ...row.cells].map((input) => ({
         input,
-        isFormula: isSignedNumberDisplay(input),
+        isFormula: SIGNED_NUMBER.test(input),
       })),
     ),
   );

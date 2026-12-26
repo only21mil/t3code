@@ -1098,11 +1098,14 @@ it("copies selected CSV cells as rows and columns", async () => {
     'Ann,,"tab\there"',
     'Bob,Rome,"say ""hi""\nbye"',
     "שלום,=1+1,-5",
-    ...Array.from({ length: 300 }, (_, i) => `n${i + 4},c,d`),
+    "-1 item,+1.5,-5%",
+    ...Array.from({ length: 300 }, (_, i) => `n${i + 5},c,d`),
   ];
   await using screen = await render(
     <div className="flex h-96 w-[600px]">
       <LargeTextViewer name="people.csv" text={lines.join("\n")} delimiter="," />
+      <div className="invisible">another open file</div>
+      <p>after</p>
     </div>,
   );
   const cell = (row: number, column: number) => {
@@ -1128,6 +1131,12 @@ it("copies selected CSV cells as rows and columns", async () => {
   expect(copy([cell(3, 3), 2], [cell(0, 1), 0])).toBe(all);
   // A half-selected cell gives its selected half, and the first row keeps its columns.
   expect(copy([cell(2, 2), 2], [cell(3, 1), 2])).toBe('\tme\t"say ""hi""\nbye"\r\nשל');
+  // Only a plain signed number goes without the apostrophe.
+  expect(copy([cell(4, 1), 0], [cell(4, 3), 3])).toBe("'-1 item\t+1.5\t-5%");
+  // Text selected past the table stays the browser's; a drag that overshoots without any does not.
+  const after = screen.container.querySelector("p")!;
+  expect(copy([cell(4, 2), 0], [after, 5])).toBeNull();
+  expect(copy([cell(0, 1), 0], [after, 0])).toMatch(/^name\tcity\tnote\r\nAnn\t/);
   // One cell stays the browser's: a drag inside it, and a triple click that ends in the next cell.
   expect(copy([cell(2, 1), 0], [cell(2, 1), 2])).toBeNull();
   expect(copy([cell(2, 1), 0], [cell(2, 2), 0])).toBeNull();
@@ -1137,10 +1146,19 @@ it("copies selected CSV cells as rows and columns", async () => {
     scroller.scrollTop = 100 * 29;
     expect(cell(101, 1).textContent).toBe("n101");
   });
-  const scrolled = copy([cell(0, 1), 0], [cell(102, 3), 1])!.split("\r\n");
   // The rows between the header and the first one on the page are gone, so the header goes too.
-  const first = Number(scrolled[0]!.match(/^n(\d+)\t/)?.[1]);
-  expect(scrolled).toEqual(Array.from({ length: 103 - first }, (_, i) => `n${first + i}\tc\td`));
+  const mounted = [...screen.container.querySelectorAll<HTMLElement>("[data-preview-row]")];
+  const first = Number(mounted[0]!.dataset.previewRow);
+  expect(first).toBeLessThan(102);
+  expect(copy([cell(0, 1), 0], [cell(102, 3), 1])).toBe(
+    Array.from({ length: 103 - first }, (_, i) => `n${first + i}\tc\td`).join("\r\n"),
+  );
+  // A row whose values are still loading must not paste as an empty one, so the browser copies.
+  using _unanswered = vi.spyOn(Worker.prototype, "postMessage").mockReturnValue();
+  scroller.scrollTop = 120 * 29;
+  await vi.waitFor(() => cell(128, 2));
+  expect([cell(127, 1).textContent, cell(128, 1).textContent]).toEqual(["n127", ""]);
+  expect(copy([cell(126, 1), 0], [cell(128, 2), 0])).toBeNull();
 });
 
 it.each([
