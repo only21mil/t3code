@@ -1633,27 +1633,48 @@ export function splitOrLiftListItem(editor: Editor, prepare: Command): boolean {
   const $from = editor.state.selection.$from;
   const itemType = listItemTypeAt($from);
   if (!itemType) return false;
-  const emptyItem = $from.parent.content.size === 0;
   const move: Command = ({ commands, tr }) => {
     const $pos = tr.selection.$from;
     const checkbox = itemType === "listItem" ? leadingCheckboxLength($pos.parent) : 0;
     const task = checkbox > 0 && $pos.parentOffset >= checkbox;
     const emptyTask = task && checkbox === $pos.parent.content.size;
+    const emptyItem = $pos.parent.content.size === 0;
     const empty = emptyItem || emptyTask;
+    const checkedTaskAtStart =
+      !empty &&
+      tr.selection.empty &&
+      $pos.parentOffset === (itemType === "taskItem" ? 0 : checkbox) &&
+      ((itemType === "taskItem" && $pos.node(-1).attrs.checked === true) ||
+        (itemType === "listItem" && checkbox > 0 && /^\[x\]/i.test($pos.parent.textContent)));
+    const checkedPrefix = checkedTaskAtStart ? $pos.parent.textContent.slice(0, checkbox) : "";
     // Lift before clearing the checkbox: liftListItem reads positions through tr.mapping.
     const before = empty && $pos.sameParent(tr.selection.$to) ? $pos : null;
     const moved =
       (!emptyTask &&
         commands.splitListItem(
           itemType,
-          itemType === "taskItem" ? { checked: false } : { space: " " },
+          itemType === "taskItem" ? { checked: checkedTaskAtStart } : { space: " " },
         )) ||
       (empty && commands.liftListItem(itemType));
     if (!moved) return false;
+    if (checkedTaskAtStart) {
+      const current = tr.doc.resolve(tr.selection.$from.before(-1));
+      const previous = current.nodeBefore;
+      if (previous) {
+        const previousPos = current.pos - previous.nodeSize;
+        if (itemType === "taskItem") {
+          tr.setNodeMarkup(previousPos, undefined, { ...previous.attrs, checked: false });
+        } else {
+          tr.insertText(" ", previousPos + 3, previousPos + 4);
+        }
+      }
+    }
     if (emptyTask) tr.delete(tr.selection.$from.start(), tr.selection.$from.end());
     alignListItemWithSiblings(tr, itemType);
     if (before && before.depth > tr.selection.$from.depth) renumberAdoptedOrderedList(tr, before);
-    if (task && !empty) tr.insertText("[ ] ", tr.selection.from);
+    if (task && !empty && !checkedTaskAtStart) tr.insertText("[ ] ", tr.selection.from);
+    if (checkedTaskAtStart && itemType === "listItem")
+      tr.insertText(checkedPrefix, tr.selection.from);
     return true;
   };
   return editor.can().command(move) && editor.chain().command(prepare).command(move).run();

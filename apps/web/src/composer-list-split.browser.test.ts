@@ -97,6 +97,54 @@ describe("blocks that a list item or quote cannot hold", () => {
 
 describe("Enter in a list item", () => {
   it.each([
+    ["* parent\n  * [x] ", "* parent\n* "],
+    ["1. parent\n   1. [x] ", "1. parent\n2. "],
+  ])("keeps main's empty checked item behavior for %j", (value, expected) => {
+    using editor = makeEditor(value);
+    placeCaret(editor, "[x]", 4);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe(expected);
+  });
+
+  it("leaves an empty checked task as main does", () => {
+    using editor = makeEditor("- [x] ");
+    let caret = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (caret < 0 && node.type.name === "paragraph" && node.content.size === 0) caret = pos + 1;
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)),
+    );
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("");
+  });
+
+  it.each(["* [x] ab", "+ [x] ab", "* [X] ab", "* [x]  ab", "* [x]\tab"])(
+    "keeps the checkbox prefix for %j",
+    (value) => {
+      using editor = makeEditor(value);
+      placeCaret(editor, "ab", 0);
+      expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+      const prefix = value.slice(2, value.indexOf("a")).replace(/[xX]/, " ");
+      expect(storedDraft(editor)).toBe(`${value[0]} ${prefix}\n${value}`);
+    },
+  );
+
+  it("keeps a checked task checked when splitting at its start", () => {
+    using editor = makeEditor("- [x] ab");
+    placeCaret(editor, "ab", 0);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("- [ ] \n- [x] ab");
+  });
+
+  it("keeps a checked task in the middle and preserves its sub-list", () => {
+    using editor = makeEditor("- first\n- [x] middle\n  - child\n- last");
+    placeCaret(editor, "middle", 0);
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe("- first\n- [ ] \n- [x] middle\n  - child\n- last");
+  });
+
+  it.each([
     [
       "8. Plan\n9. Build\n   - Test\n     - Deep",
       "8. Plan\n9. \n10. Build\n    - Test\n      - Deep",
