@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { useNavigation } from "nitro-ui-navigation";
+import { useNavigation, useRoute } from "nitro-ui-navigation";
 
 import { useOptionalSplitView, useSplitRole } from "../navigation/splitView.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
@@ -37,6 +37,18 @@ export function useIsFocused(): boolean {
     () =>
       navigation.isFocused() || (expandedSidebar && (parent === undefined || parent.isFocused())),
   );
+}
+
+/**
+ * Closes this screen after a wait. `goBack()` closes whatever is on top, and the user may have left
+ * this screen by then. Not `isFocused()`: it is also false while another tab is shown.
+ */
+export function useCloseScreen(): () => void {
+  const navigation = useNavigation();
+  const { key } = useRoute();
+  return () => {
+    if (navigation.getState()?.routes.at(-1)?.key === key) navigation.goBack();
+  };
 }
 
 /** Whether the app is in the foreground; a stream stops in the background. */

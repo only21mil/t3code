@@ -3,10 +3,11 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
-import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
+import { useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { commandError, formatQueryError, issues } from "../../state/forge.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -26,7 +27,7 @@ function focusOnMount(input: TextInputRef | null) {
 export function IssueEditScreen() {
   const theme = useTheme();
   const m = useMessages();
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const closeScreen = useCloseScreen();
   const params = useRoute().params as DetailRoutes["IssueEdit"];
   const target = issueTarget(params);
   const detailResult = useAtomValue(issues.detail(target));
@@ -69,7 +70,7 @@ export function IssueEditScreen() {
       return;
     }
     refreshIssueLists(target.environmentId);
-    navigation.goBack();
+    closeScreen();
   };
 
   return (
