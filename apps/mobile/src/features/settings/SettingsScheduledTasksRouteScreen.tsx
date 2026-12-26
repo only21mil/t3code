@@ -642,21 +642,23 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
               if (navigation.isFocused()) navigation.goBack();
             }}
             onChangeEnvironment={(target) => {
-              setEditor((current) =>
-                !current || target.environmentId === current.environmentId
-                  ? current
-                  : {
-                      environmentId: target.environmentId,
-                      environmentLabel: target.label,
-                      draft: {
-                        ...draftForEnvironment(target.environmentId),
-                        title: current.draft.title,
-                        prompt: current.draft.prompt,
-                        schedule: current.draft.schedule,
-                        enabled: current.draft.enabled,
-                      },
-                    },
-              );
+              setEditor((current) => {
+                if (!current || target.environmentId === current.environmentId) return current;
+                const next = draftForEnvironment(target.environmentId);
+                return {
+                  environmentId: target.environmentId,
+                  environmentLabel: target.label,
+                  draft: {
+                    ...unbindDraftFromThread(current.draft),
+                    projectId: next.projectId,
+                    modelSelection: next.modelSelection,
+                    modelSelectionIsExplicit: false,
+                    baseRef: "",
+                    startFromOrigin: true,
+                    checkoutPath: "",
+                  },
+                };
+              });
             }}
           />
         ) : (
