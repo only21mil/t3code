@@ -126,6 +126,17 @@ type ScheduledTaskRoutes = {
   SettingsScheduledTaskThread: undefined;
 };
 
+function environmentSwitchDraftFields(draft: Draft) {
+  return {
+    projectId: draft.projectId,
+    modelSelection: draft.modelSelection,
+    modelSelectionIsExplicit: draft.modelSelectionIsExplicit,
+    baseRef: "",
+    startFromOrigin: true,
+    checkoutPath: "",
+  };
+}
+
 const DAYS = [1, 2, 3, 4, 5, 6, 0].map((index) => ({ index }));
 
 const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
@@ -649,11 +660,8 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                       environmentId: target.environmentId,
                       environmentLabel: target.label,
                       draft: {
-                        ...draftForEnvironment(target.environmentId),
-                        title: current.draft.title,
-                        prompt: current.draft.prompt,
-                        schedule: current.draft.schedule,
-                        enabled: current.draft.enabled,
+                        ...unbindDraftFromThread(current.draft),
+                        ...environmentSwitchDraftFields(draftForEnvironment(target.environmentId)),
                       },
                     },
               );
