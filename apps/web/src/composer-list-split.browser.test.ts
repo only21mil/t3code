@@ -52,6 +52,16 @@ function placeCaret(editor: Editor, text: string, offset = 0) {
   editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)));
 }
 
+function placeCaretFromEnd(editor: Editor, text: string, offset = 0) {
+  let caret = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text!.includes(text)) {
+      caret = pos + node.text!.indexOf(text) + offset;
+    }
+  });
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, caret)));
+}
+
 function storedDraft(editor: Editor) {
   const stored = serializeEditorDoc(editor.state.doc).value;
   using reloaded = makeEditor(stored);
@@ -96,6 +106,26 @@ describe("blocks that a list item or quote cannot hold", () => {
 });
 
 describe("Enter in a list item", () => {
+  it.each([
+    [
+      "- first\n- [x] middle\n  - child\n- last",
+      "- first\n- [ ] \n- [x] middle\n  - child\n- last",
+    ],
+    ["+ [X]\tab", "+ [ ]\t\n+ [X]\tab"],
+    ["* [x]  ab", "* [ ]  \n* [x]  ab"],
+    ["* [x] `ab`", "* [ ] \n* [x] `ab`"],
+    ["* [x] parent\n  * [x] ", "* [x] parent\n* "],
+  ])("keeps the checked item on the original line for %j", (value, expected) => {
+    using editor = makeEditor(value);
+    if (value.endsWith("* [x] ")) {
+      placeCaretFromEnd(editor, "[x]", 4);
+    } else {
+      placeCaret(editor, value.includes("middle") ? "middle" : "ab", 0);
+    }
+    expect(splitOrLiftListItem(editor, () => true)).toBe(true);
+    expect(storedDraft(editor)).toBe(expected);
+  });
+
   it.each([
     [
       "8. Plan\n9. Build\n   - Test\n     - Deep",

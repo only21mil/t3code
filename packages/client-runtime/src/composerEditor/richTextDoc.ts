@@ -1640,6 +1640,28 @@ export function splitOrLiftListItem(editor: Editor, prepare: Command): boolean {
     const task = checkbox > 0 && $pos.parentOffset >= checkbox;
     const emptyTask = task && checkbox === $pos.parent.content.size;
     const empty = emptyItem || emptyTask;
+    const item = $pos.node(-1);
+    const box = $pos.parent.textContent.slice(0, checkbox);
+    if (
+      !empty &&
+      tr.selection.empty &&
+      $pos.parentOffset === checkbox &&
+      (item.attrs.checked === true || /x/i.test(box))
+    ) {
+      const line = $pos.parent.type.create(
+        null,
+        box ? item.type.schema.text(box.replace(/x/i, " ")) : null,
+      );
+      tr.insert(
+        $pos.before(-1),
+        item.type.create(
+          itemType === "taskItem" ? { ...item.attrs, checked: false } : item.attrs,
+          line,
+        ),
+      );
+      alignListItemWithSiblings(tr, itemType);
+      return true;
+    }
     // Lift before clearing the checkbox: liftListItem reads positions through tr.mapping.
     const before = empty && $pos.sameParent(tr.selection.$to) ? $pos : null;
     const moved =
