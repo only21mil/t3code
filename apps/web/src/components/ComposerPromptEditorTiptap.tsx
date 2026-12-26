@@ -1701,10 +1701,16 @@ function ComposerPromptEditorTiptapInner(
               $paste.node(-1),
             )
           : undefined;
+      // A list or quote cannot hold a code block, so a pasted one ends it. The rest of the caret's
+      // line goes on the line added here; an unclosed fence takes that line in and stays text.
+      const codeAndLine = `${text.replace(/\n$/, "")}\n`;
+      const codeBlocks =
+        nested && !literalLength ? buildTiptapContent(codeAndLine, skillLabelFor, options) : [];
+      const pastesCode = codeBlocks.length === 2 && codeBlocks[0]?.type === "codeBlock";
       insertMarkdownParagraphs(
-        text,
+        pastesCode ? codeAndLine : text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        { ...options, blocks: !nested || pastesCode },
         (content) => {
           editorInstance
             .chain()
@@ -1737,6 +1743,21 @@ function ComposerPromptEditorTiptapInner(
                 : [];
               if (nodes.length < 2 || !nodes.every((node) => node.isBlock)) {
                 return commands.insertContent(content);
+              }
+              if (pastesCode) {
+                tr.delete(tr.selection.from, tr.selection.to);
+                const { $from } = tr.selection;
+                const code = nodes[0]!;
+                if ($from.depth < 4 && $from.parentOffset === 0 && $from.parent.content.size > 0) {
+                  // Before the first character it goes above the item, which keeps its marker.
+                  tr.insert($from.before($from.index(1) === 0 ? 1 : 2), code);
+                  return true;
+                }
+                // Unlike replaceSelection, this keeps a list whose only item is empty.
+                tr.replace($from.pos, $from.pos, new Slice(Fragment.from(nodes), 0, 1));
+                const below = $from.pos + $from.depth + code.nodeSize + 1;
+                tr.setSelection(TextSelection.create(tr.doc, below));
+                return true;
               }
               // Open paragraph edges join the caret's line and the text after it, as typed lines do.
               const open = (node: ProseMirrorNode) => (node.type.name === "paragraph" ? 1 : 0);
