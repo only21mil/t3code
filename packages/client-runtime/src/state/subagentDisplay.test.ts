@@ -39,6 +39,9 @@ describe("subagent card text", () => {
     expect(subagentCardPreview({ status: "running", progress: "_Reading_ files" })).toBe(
       "Reading files",
     );
+    expect(
+      subagentCardDetail("``` npm i ``` **Fixed in `a_b.ts`:** 3 **Pass**/**Fail** checks"),
+    ).toBe("npm i Fixed in a_b.ts: 3 Pass/Fail checks");
   });
 
   it("keeps characters that are not Markdown syntax", () => {

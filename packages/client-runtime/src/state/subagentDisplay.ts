@@ -216,21 +216,20 @@ function markdownText(markdown: string): string {
       )
       .replace(/^[ \t]*[-*][ \t]+/gm, "")
       .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, "")
-      // Odd parts are code spans, where `*` and `_` are literal.
-      .split(/(`[^`\n]+`)/)
-      .map((part, index) =>
-        index % 2 === 1
-          ? part.slice(1, -1)
-          : part
-              .replace(/`/g, "")
-              // Delimiters must hug words, which leaves globs, products and snake_case alone.
-              .replace(/(?<![\w*\\/])(\*{2,3})(?=[^\s*/])([^\n]+?)(?<=[^\s*/])\1(?![\w*/])/g, "$2")
-              .replace(
-                /(?<![\w*\\/])([*_])(?=[\p{L}\p{N}"'(])([^*_\n]+?)(?<=[^\s*_/])\1(?![\w*/])/gu,
-                "$2",
-              ),
+      // In joined lines a fence would pair with the next code span.
+      .replace(/`{2,}/g, "")
+      // Delimiters must hug words, which leaves globs, products and snake_case alone. Code spans are
+      // matched whole, inside a pair or on their own: `*` and `_` are literal there. A bold passage
+      // ends before the next one opens, since trying every end for each unclosed `**` is quadratic.
+      .replace(
+        /`[^`\n]+`|(?<![\w*\\]|(?<!\*)\/)(\*{2,3})(?=[^\s*/])((?:`[^`\n]+`|(?!\s\*\*[^\s*/])[^`\n])+?)(?<=[^\s*/])\1(?![\w*])/g,
+        (match, _marks, text?: string) => text ?? match,
       )
-      .join("")
+      .replace(
+        /`[^`\n]+`|(?<![\w*\\/])([*_])(?=[\p{L}\p{N}"'(`])((?:`[^`\n]+`|[^*_`\n])+?)(?<=[^\s*_/])\1(?![\w*/])/gu,
+        (match, _mark, text?: string) => text ?? match,
+      )
+      .replace(/`/g, "")
   );
 }
 
