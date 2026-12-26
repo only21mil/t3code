@@ -12,6 +12,7 @@ import {
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
@@ -43,6 +44,7 @@ import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -68,6 +70,10 @@ const LFS_DOWNLOAD_GUIDANCE =
   "Tell the user the files are still pointers. Download only from an LFS endpoint already trusted on this machine. If the endpoint is unverified, ask the user to approve it first. A moved .lfsconfig is not a trusted source.";
 
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
+type TransferableTimelineItem = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "user_message" | "assistant_message" }
+>;
 
 /**
  * Moves a thread to a linked environment with its conversation and files. One copy stays
@@ -530,63 +536,80 @@ const make = Effect.gen(function* () {
   };
 
   /** The conversation the thread shows: with what a fork inherits, without what was rewound. */
+  const shownMessages: (
+    threadId: ThreadId,
+    beforePosition?: number,
+    newer?: ReadonlyArray<TransferableTimelineItem>,
+  ) => Effect.Effect<
+    ReadonlyArray<TransferableTimelineItem>,
+    Orchestrator.OrchestratorProjectionError
+  > = Effect.fn("ThreadHandoff.shownMessages")(function* (
+    threadId: ThreadId,
+    beforePosition = Number.POSITIVE_INFINITY,
+    newer: ReadonlyArray<TransferableTimelineItem> = [],
+  ) {
+    const page = yield* threads.getTimelinePage(threadId, {
+      view: "messages",
+      beforePosition,
+      limit: 2_000,
+    });
+    const shown = page.items.flatMap(({ item }) =>
+      (item.type === "user_message" || (item.type === "assistant_message" && !item.streaming)) &&
+      item.text.trim() !== ""
+        ? [item]
+        : [],
+    );
+    const messages = [...shown, ...newer];
+    if (messages.length >= 2_000 || !page.hasEarlier || page.items.length === 0)
+      return messages.slice(-2_000);
+    return yield* shownMessages(threadId, page.items[0]!.position, messages);
+  });
+
   const conversation = (threadId: ThreadId, reports: ReadonlyArray<string>) =>
-    threads
-      .getTimelinePage(threadId, {
-        view: "messages",
-        beforePosition: Number.POSITIVE_INFINITY,
-        limit: 2_000,
-      })
-      .pipe(
-        Effect.flatMap((page) =>
-          DateTime.now.pipe(
-            Effect.map((now) => {
-              const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
-                role: "assistant",
-                text,
-                createdAt: DateTime.formatIso(now),
-              }));
-              const messages: Array<OrchestratorMcpImportedMessage> = [];
-              let bytes = chunks.reduce(
-                (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
-                0,
-              );
-              for (const { item } of page.items.toReversed()) {
-                if (messages.length + chunks.length === 2_000) break;
-                if (
-                  (item.type !== "user_message" && item.type !== "assistant_message") ||
-                  (item.type === "assistant_message" && item.streaming) ||
-                  item.text.trim() === ""
-                )
-                  continue;
-                const imported = {
-                  role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
-                  text: item.text.slice(0, 200_000),
-                  createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
-                };
-                bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
-                if (bytes > 4 * 1024 * 1024) break;
-                messages.push(imported);
-              }
-              if (chunks.length > 0) {
-                // Both import budgets favor recent messages. Keep the last exchange after the reports.
-                const user = messages.findIndex((message) => message.role === "user");
-                const assistant = messages.findIndex((message) => message.role === "assistant");
-                messages.splice(Math.max(user, assistant) + 1, 0, ...chunks);
-              }
-              return messages.reverse();
-            }),
-          ),
+    shownMessages(threadId).pipe(
+      Effect.flatMap((items) =>
+        DateTime.now.pipe(
+          Effect.map((now) => {
+            const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
+              role: "assistant",
+              text,
+              createdAt: DateTime.formatIso(now),
+            }));
+            const messages: Array<OrchestratorMcpImportedMessage> = [];
+            let bytes = chunks.reduce(
+              (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
+              0,
+            );
+            for (const item of items.toReversed()) {
+              if (messages.length + chunks.length === 2_000) break;
+              const imported = {
+                role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
+                text: item.text.slice(0, 200_000),
+                createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+              };
+              bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
+              if (bytes > 4 * 1024 * 1024) break;
+              messages.push(imported);
+            }
+            if (chunks.length > 0) {
+              // Both import budgets favor recent messages. Keep the last exchange after the reports.
+              const user = messages.findIndex((message) => message.role === "user");
+              const assistant = messages.findIndex((message) => message.role === "assistant");
+              messages.splice(Math.max(user, assistant) + 1, 0, ...chunks);
+            }
+            return messages.reverse();
+          }),
         ),
-        Effect.mapError(
-          (cause) =>
-            new ThreadHandoffError({
-              reason: "failed",
-              message: "The conversation could not be read.",
-              cause,
-            }),
-        ),
-      );
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ThreadHandoffError({
+            reason: "failed",
+            message: "The conversation could not be read.",
+            cause,
+          }),
+      ),
+    );
 
   /** Uploads the bundle there through its signed upload route. */
   const upload = Effect.fn("ThreadHandoff.upload")(function* (
