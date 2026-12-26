@@ -295,6 +295,12 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
   });
 }
 
+// A one-line title with the space around it, as bold allows none inside its `**`. A title of several
+// lines stays as it is, since a line may start a block such as a fence. So does one that starts with
+// a picture, which would be drawn large as the first thing in its paragraph.
+const TITLE_LINE =
+  /^[^\S\r\n]*(?:\r?\n[^\S\r\n]*)?(?=\S)(?!\[?!\[)([^*\r\n]*[^\s\\*])[^\S\r\n]*(?:\r?\n[^\S\r\n]*)?$/;
+
 /**
  * Called only for parsed HTML nodes, so Markdown code examples keep their literal tags.
  * `anchors` is shared across sibling inline HTML nodes because each of those carries a single tag.
@@ -323,6 +329,7 @@ export function markdownHtmlContent(
     if (part) result.push(part);
   };
   let end = 0;
+  let titleStart = Infinity;
   for (const match of tags) {
     const text = content.slice(end, match.index);
     append(anchors.open > 0 ? labelOutput(escapeLinkLabel(text), anchors) : text);
@@ -331,6 +338,10 @@ export function markdownHtmlContent(
       replacement = readingEnd(content, match.index + match[0].length, options.following);
     if (replacement === "[" && partsEndInBang(result))
       result[result.length - 1] = `${result.at(-1)!.slice(0, -1)}\\!`;
+    if (/^<\/summary\s*>/i.test(match[0])) {
+      append(result.splice(titleStart).join("").replace(TITLE_LINE, "$1"));
+      titleStart = Infinity;
+    }
     append(
       anchors.open > 0
         ? labelOutput(
@@ -342,6 +353,7 @@ export function markdownHtmlContent(
           )
         : replacement,
     );
+    if (/^<summary\b/i.test(match[0])) titleStart = result.length;
     end = match.index + match[0].length;
   }
   const text = content.slice(end);
