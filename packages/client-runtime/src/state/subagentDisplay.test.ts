@@ -56,6 +56,12 @@ describe("subagent card text", () => {
     );
   });
 
+  it("cleans only the start of a huge result", () => {
+    // Cleaning the whole line takes longer than the test timeout.
+    const result = `# Done\n${"**a ".repeat(100_000)}`;
+    expect(subagentCardPreview({ status: "completed", result })).toMatch(/^Done \*\*a .{270,}…$/);
+  });
+
   it("hides the placeholder a child task ends with", () => {
     const result = "Child task ended with status completed";
     expect(subagentCardDetail(result)).toBeNull();

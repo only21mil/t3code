@@ -158,6 +158,22 @@ export function resolveSubagentMetadata(
   return { modelLabel, modelSlug: slug ?? model ?? null, workspace };
 }
 
+const PREVIEW_SOURCE_LIMIT = 4_000;
+
+/** Cut far beyond what a preview shows: unclosed `**` on one line clean in quadratic time. */
+function previewText(text: string | null | undefined): string {
+  if (!text) return "";
+  let source = text.length > PREVIEW_SOURCE_LIMIT ? text.trim() : text;
+  if (source.length > PREVIEW_SOURCE_LIMIT) {
+    source = source.slice(0, PREVIEW_SOURCE_LIMIT);
+    // A link cut inside its address still has to read as a link.
+    if (source.lastIndexOf("](") > source.lastIndexOf(")")) source += ")";
+    source += "…";
+  }
+  return markdownText(source).trimStart();
+}
+
+/** The first field with text, as one line of plain text. */
 export function subagentDetailPreview(input: {
   readonly status: OrchestrationV2TurnItemStatus;
   readonly result?: string | null | undefined;
@@ -166,7 +182,7 @@ export function subagentDetailPreview(input: {
   const terminal = isTerminalSubagentStatus(input.status);
   const preferred = terminal ? input.result : input.progress;
   const fallback = terminal ? input.progress : input.result;
-  const detail = preferred?.trimStart() || fallback?.trimStart() || "";
+  const detail = previewText(preferred) || previewText(fallback);
   if (detail.length <= 280) return detail.trimEnd().replace(/\s+/gu, " ") || null;
   const whitespace = /\s+/uy;
   const characters: string[] = [];
@@ -245,10 +261,6 @@ export function subagentCardPreview(input: {
   readonly result?: string | null | undefined;
   readonly progress?: string | null | undefined;
 }): string | null {
-  const preview = subagentDetailPreview({
-    status: input.status,
-    result: input.result && markdownText(input.result),
-    progress: input.progress && markdownText(input.progress),
-  });
+  const preview = subagentDetailPreview(input);
   return preview === null || CHILD_TASK_ENDED.test(preview) ? null : preview;
 }
