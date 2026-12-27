@@ -76,7 +76,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { alert, dismissKeyboard } from "../../ui/uikit.ts";
+import { alert, dismissKeyboard, setFocusedTextSelection } from "../../ui/uikit.ts";
 import { Note, SettingsPage } from "../settings/controls.tsx";
 import {
   type AddProjectEnvironment,
@@ -412,7 +412,21 @@ function usePathInput(environment: AddProjectEnvironment | null, cloneDirectoryP
   };
   const onTextChanged = (text: string) => {
     // The field echoes browseTo's own setText.
-    if (text !== path) commit(resolvePastedPath(path, text));
+    if (text === path) return;
+    const next = resolvePastedPath(path, text);
+    commit(next);
+    if (next === text) return;
+    // iOS moves the caret only after it reports a paste, so its place is read one turn later.
+    setTimeout(() => {
+      const input = inputRef.current;
+      if (input?.text !== text) return;
+      const end = input.selectedTextRange?.end ?? 0;
+      input.setText(next);
+      let caret = 0;
+      for (let i = 0; i < end; i += 1) if (text[i] === next[caret]) caret += 1;
+      // While a word is composed, setText waits and the caret belongs to the keyboard.
+      if (input.text === next) setFocusedTextSelection(caret);
+    }, 0);
   };
   // Registered roots are absolute and `~` expands on the host, so ask the host for its home.
   const resolveHomePath = async (value: string): Promise<string> => {
