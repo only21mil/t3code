@@ -838,6 +838,12 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           undefined,
         ],
         [
+          "folder-apostrophe",
+          "---\nname: header-name\ndescription: 'Don't merge without review'\n---\n",
+          undefined,
+          undefined,
+        ],
+        [
           "hidden-hint",
           "---\nname: hidden-hint\ndescription: Internal helper\nuser-invocable: false # hide\nargument-hint: [filename] [format]\n---\n",
           "Internal helper",
@@ -850,6 +856,24 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           undefined,
         ],
         [
+          "repeated-hidden",
+          "---\nname: repeated-hidden\ndescription: Internal helper\nuser-invocable: true\nuser-invocable: false\n---\n",
+          "Internal helper",
+          false,
+        ],
+        [
+          "tabbed-description",
+          "---\nname: tabbed-description\ndescription: |\n  Keep\tthis tab\n---\n",
+          "Keep\tthis tab",
+          undefined,
+        ],
+        [
+          "tabbed-list",
+          "---\nname: tabbed-list\nallowed-tools:\n\t- Bash\n---\n",
+          undefined,
+          undefined,
+        ],
+        [
           "tagged-hidden",
           "---\nname: tagged-hidden\ndescription: Internal helper\nuser-invocable: !!bool false\nargument-hint: [filename] [format]\n---\n",
           "Internal helper",
@@ -857,6 +881,14 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ],
       ] as const;
       for (const [name, content] of cases) yield* writeSkill(skillsDir, name, content);
+      for (const [name, content] of [
+        [
+          "reserved-local",
+          "---\nname: anthropic-skills:reserved\nname: anthropic-skills:reserved\n---\n",
+        ],
+      ] as const) {
+        yield* writeSkill(skillsDir, name, content);
+      }
       const skills = yield* discoverClaudeSkills({ homePath: configDir }, undefined);
       assert.deepEqual(
         skills.map(({ name, description, userInvocable }) => ({
@@ -869,6 +901,37 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           description,
           userInvocable,
         })),
+      );
+
+      const plugin = path.join(configDir, "plugins", "cache", "shop", "plugin", "1.0.0");
+      yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(plugin, ".claude-plugin", "plugin.json"),
+        '{"name":"plugin"}',
+      );
+      yield* fs.writeFileString(
+        path.join(plugin, "SKILL.md"),
+        "---\nname: plugin:folder\nname: plugin:that-name\ndescription: Plugin skill\n---\n",
+      );
+      yield* fs.writeFileString(
+        path.join(configDir, "plugins", "installed_plugins.json"),
+        JSON.stringify({ plugins: { "plugin@shop": [{ scope: "user", installPath: plugin }] } }),
+      );
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        '{"enabledPlugins":{"plugin@shop":true}}',
+      );
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: configDir }, undefined)).find((skill) =>
+          skill.name.startsWith("plugin:"),
+        ),
+        {
+          name: "plugin:that-name",
+          path: path.join(plugin, "SKILL.md"),
+          enabled: true,
+          scope: "user",
+          description: "Plugin skill",
+        },
       );
     }),
   );

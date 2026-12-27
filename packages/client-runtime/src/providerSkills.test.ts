@@ -97,6 +97,23 @@ describe("getProviderSlashCommandsForSlashMenu", () => {
         false,
       ),
     ).toEqual([{ name: "compact" }]);
+
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const command = { name: "imperfect", description: "Native description" };
+    expect(
+      getProviderSlashCommandsForSlashMenu(
+        [command],
+        [{ name: "imperfect", path: "/imperfect/SKILL.md", enabled: true }],
+        claude,
+      ),
+    ).toEqual([command]);
+    expect(
+      getProviderSlashCommandsForSlashMenu(
+        [command],
+        [{ name: "imperfect", path: "/imperfect/SKILL.md", enabled: true, description: "T3" }],
+        claude,
+      ),
+    ).toEqual([]);
   });
 
   it("prefers a matching native Antigravity command and keeps the skill as a fallback", () => {

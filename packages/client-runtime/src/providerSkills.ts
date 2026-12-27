@@ -91,7 +91,15 @@ export function getProviderSlashCommandsForSlashMenu(
     return slashCommands;
   }
 
-  const skillNames = new Set(skills.filter(isProviderSkillUserInvocable).map(skillNameKey));
+  const skillNames = new Set(
+    skills
+      .filter(
+        (skill) =>
+          isProviderSkillUserInvocable(skill) &&
+          (!showSkillsInSlashMenu || driver !== "claudeAgent" || skill.description !== undefined),
+      )
+      .map(skillNameKey),
+  );
   return slashCommands.filter((command) => !skillNames.has(skillNameKey(command)));
 }
 
