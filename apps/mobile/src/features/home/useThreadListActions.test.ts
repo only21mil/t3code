@@ -402,6 +402,23 @@ describe("thread action undo", () => {
     expect(readThreadUndoNotice()).toBeNull();
   });
 
+  it("sends snooze, wake and snooze pressed in a row, and drops only a repeat", async () => {
+    let releaseFirst!: () => void;
+    state.heldActions.set("snooze", new Promise((resolve) => (releaseFirst = resolve)));
+    const actions = useThreadListActions();
+    const thread = makeThread();
+    const until = "2099-01-01T09:00:00.000Z";
+
+    const first = actions.snoozeThread(thread, until);
+    expect(await actions.snoozeThread(thread, until)).toBe(false);
+    expect(await actions.unsnoozeThread(thread)).toBe(true);
+    const third = actions.snoozeThreads([thread], until);
+    releaseFirst();
+    await Promise.all([first, third]);
+
+    expect(state.requests.map(({ action }) => action)).toEqual(["snooze", "unsnooze", "snooze"]);
+  });
+
   // regression: #21401 restore archive and thread action undo
   it("wakes a snoozed thread through the undo action", async () => {
     const thread = makeThread();

@@ -499,7 +499,7 @@ export function useThreadListActions(): {
       return false;
     }
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    if (snoozeInFlightThreadKeys.current.has(key)) {
+    if (snoozeInFlightThreadKeys.current.has(key) && ThreadUndo.isCurrent("snooze", key)) {
       return false;
     }
     snoozeInFlightThreadKeys.current.add(key);
@@ -570,7 +570,7 @@ export function useThreadListActions(): {
       return false;
     }
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    if (snoozeInFlightThreadKeys.current.has(key)) {
+    if (snoozeInFlightThreadKeys.current.has(key) && !ThreadUndo.isCurrent("snooze", key)) {
       return false;
     }
     snoozeInFlightThreadKeys.current.add(key);
@@ -1127,7 +1127,8 @@ export function useThreadListActions(): {
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       const key = scopedThreadKey(thread.environmentId, thread.id);
-      if (snoozeInFlightThreadKeys.current.has(key)) continue;
+      if (snoozeInFlightThreadKeys.current.has(key) && ThreadUndo.isCurrent("snooze", key))
+        continue;
       if (!hasThreadOperationPermission(thread, true)) {
         failures.push(m(msg("This connection cannot change threads.")));
         continue;
@@ -1217,7 +1218,8 @@ export function useThreadListActions(): {
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       const key = scopedThreadKey(thread.environmentId, thread.id);
-      if (snoozeInFlightThreadKeys.current.has(key)) continue;
+      if (snoozeInFlightThreadKeys.current.has(key) && !ThreadUndo.isCurrent("snooze", key))
+        continue;
       if (!hasThreadOperationPermission(thread, true)) {
         failures.push(m(msg("This connection cannot change threads.")));
         continue;

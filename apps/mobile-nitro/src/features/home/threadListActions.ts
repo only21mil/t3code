@@ -438,7 +438,7 @@ export async function snoozeThread(input: Thread, snoozedUntil: string) {
   const title = m(msg("Could not snooze thread"));
   if (!checkPermission(thread, title, true)) return false;
   const key = threadKey(thread);
-  if (snoozesInFlight.has(key)) return false;
+  if (snoozesInFlight.has(key) && ThreadUndo.isCurrent("snooze", key)) return false;
   snoozesInFlight.add(key);
   try {
     if (!configLoaded(thread)) {
@@ -495,7 +495,7 @@ export async function unsnoozeThread(input: Thread) {
   const title = m(msg("Could not wake thread"));
   if (!checkPermission(thread, title, true)) return false;
   const key = threadKey(thread);
-  if (snoozesInFlight.has(key)) return false;
+  if (snoozesInFlight.has(key) && !ThreadUndo.isCurrent("snooze", key)) return false;
   snoozesInFlight.add(key);
   try {
     if (!configLoaded(thread)) {
@@ -1056,7 +1056,7 @@ export async function snoozeThreads(
   const eligible: Thread[] = [];
   for (const thread of threads) {
     const key = threadKey(thread);
-    if (snoozesInFlight.has(key)) continue;
+    if (snoozesInFlight.has(key) && ThreadUndo.isCurrent("snooze", key)) continue;
     if (!hasPermission(thread, true)) {
       failures.push(m(msg("This connection cannot change threads.")));
       continue;
@@ -1146,7 +1146,7 @@ export async function unsnoozeThreads(inputThreads: ReadonlyArray<Thread>): Prom
   const eligible: Thread[] = [];
   for (const thread of threads) {
     const key = threadKey(thread);
-    if (snoozesInFlight.has(key)) continue;
+    if (snoozesInFlight.has(key) && !ThreadUndo.isCurrent("snooze", key)) continue;
     if (!hasPermission(thread, true)) {
       failures.push(m(msg("This connection cannot change threads.")));
       continue;
