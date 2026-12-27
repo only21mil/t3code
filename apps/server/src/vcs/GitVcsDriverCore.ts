@@ -12341,9 +12341,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (checkoutResult.exitCode !== 0) {
         const reason = classifyGitFailure(checkoutResult.stderr);
         // Git prints control characters in a folder name as `?`, so such a name proves nothing.
+        // Shells (PowerShell: also curly quotes) change the other characters inside double quotes.
         const holder =
           reason === "branch_checked_out_in_worktree"
-            ? /' is already (?:used by worktree|checked out) at '([^\n?\ufffd]+)'\s*$/.exec(
+            ? /' is already (?:used by worktree|checked out) at '([^\n?\ufffd\t"\u201c-\u201e$`\\!%]+)'\s*$/.exec(
                 checkoutResult.stderr,
               )?.[1]
             : undefined;
