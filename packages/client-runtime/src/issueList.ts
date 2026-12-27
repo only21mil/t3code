@@ -173,7 +173,10 @@ export function createIssuePageRereader() {
       latest.set(environmentId, rereading);
       void rereadIssuePage({ ...page, rereading }, (cursors) => load(environmentId, cursors)).then(
         (next) => {
-          if (latest.get(environmentId) === rereading) commit(environmentId, next);
+          if (latest.get(environmentId) !== rereading) return;
+          // A "Load more" that ends in the same render needs this first page read under once more.
+          latest.delete(environmentId);
+          commit(environmentId, next);
         },
       );
     }
