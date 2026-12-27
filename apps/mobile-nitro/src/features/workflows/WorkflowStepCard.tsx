@@ -19,6 +19,7 @@ import {
   isOwnWorkflowAnswer,
   workflowAgentSummary,
   workflowAnswer,
+  workflowPlainText,
   workflowChip,
   workflowWithdrawal,
   type WorkflowBeat,
@@ -61,9 +62,6 @@ export function workflowQueryError(cause: Cause.Cause<unknown>, resolve: Message
     ? error.message
     : resolve(msg("The environment request failed."));
 }
-
-/** Markdown's emphasis marks, which plain text would show as asterisks and backticks. */
-export const plain = (text: string) => text.replace(/\*\*|__|`/g, "");
 
 /** apps/mobile's WORKFLOW_TONE_CLASS. */
 export function workflowToneColor(theme: Theme, tone: WorkflowRunTone): string {
@@ -281,7 +279,7 @@ export function BeatCard(props: {
       )}
       {summary.said === null ? null : (
         <Text fontSize={14} color={theme.foreground}>
-          {plain(summary.said)}
+          {workflowPlainText(summary.said)}
         </Text>
       )}
       {beat.status === "failed" && beat.detail !== null ? (

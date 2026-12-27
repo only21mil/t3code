@@ -5,6 +5,7 @@ import {
   workflowAgentSummary,
   isOwnWorkflowAnswer,
   workflowAnswer,
+  workflowPlainText,
   workflowWithdrawal,
   type WorkflowBeat,
   type WorkflowRunNode,
@@ -43,9 +44,6 @@ export function reportFailure(title: string, result: AtomCommandResult<unknown, 
     Dialog.alert(title, atomCommandFailureMessage(result, m));
   });
 }
-
-/** Markdown's emphasis marks, which plain text would show as asterisks and backticks. */
-export const plain = (text: string) => text.replace(/\*\*|__|`/g, "");
 
 export function Card(props: { readonly tone?: "input" | "failed"; readonly children: ReactNode }) {
   return (
@@ -183,7 +181,7 @@ export function BeatCard(props: {
         </Text>
       )}
       {summary.said === null ? null : (
-        <Text className="text-sm text-foreground">{plain(summary.said)}</Text>
+        <Text className="text-sm text-foreground">{workflowPlainText(summary.said)}</Text>
       )}
       {beat.status === "failed" && beat.detail !== null ? (
         <Text className="text-sm text-danger-foreground">{beat.detail}</Text>

@@ -26,6 +26,7 @@ import {
   workflowRunChildren,
   workflowRunState,
   workflowOneLine,
+  workflowPlainText,
   workflowSaidStart,
   workflowRunsAboutIssue,
   workflowRunsAboutPullRequest,
@@ -480,6 +481,17 @@ describe("workflowOneLine", () => {
       'Split on "." and "?" only.',
     );
   });
+});
+
+it("workflowPlainText drops bold and code marks and keeps names, globs and powers", () => {
+  expect(workflowPlainText("**Merge `fix/foo` into main?** Edits **apps/web/** and **PR**s.")).toBe(
+    "Merge fix/foo into main? Edits apps/web/ and PRs.",
+  );
+  expect(workflowPlainText("Delete `src/__init__.py` and __main__.py")).toBe(
+    "Delete src/__init__.py and __main__.py",
+  );
+  const literal = "2**10 rows of src/**/*.ts and apps/**, docs/**";
+  expect(workflowPlainText(literal)).toBe(literal);
 });
 
 describe("workflowRunsAboutPullRequest", () => {

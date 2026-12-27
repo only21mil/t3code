@@ -1061,6 +1061,27 @@ function stripMarkdownLinks(text: string): string {
   return out + text.slice(cursor);
 }
 
+/** What a phone shows of an agent's Markdown: its words, without the marks for bold and code. */
+export function workflowPlainText(text: string): string {
+  const code: string[] = [];
+  return (
+    text
+      // Code is set aside, so its text stays as written and marks around it still pair up.
+      .replace(
+        /(?<!`)(`{3,})(?!`)([\s\S]*?)\1|`([^`\n]+)`/g,
+        (_, _fence, block?: string, span?: string) => `\0${code.push(block ?? span ?? "") - 1}\0`,
+      )
+      .replace(/`/g, "")
+      // Only a pair around words is bold: `2**10`, `src/**/*.ts` and `__init__.py` are none.
+      .replace(
+        /(?<![\w*\\]|\/(?=\*\*[^\w\0]))\*\*(?!\s|\/\*)((?:.|\n(?!\s*\n))*?[^\s*])\*\*/g,
+        "$1",
+      )
+      .replace(/(?<![\w/])__(?!\s|\w+__)((?:(?!__).)*\S)__(?!\w)/g, "$1")
+      .replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match)
+  );
+}
+
 /**
  * The first prose sentence of a reply, as one line of plain text: headings, tables, and fenced
  * code blocks are skipped; indented text is a fallback. List marks, code, emphasis, and links read as words.
