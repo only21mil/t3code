@@ -7,6 +7,7 @@ import {
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
+  workflowPlainText,
   workflowResultLines,
   workflowRunState,
   type WorkflowBeat,
@@ -37,7 +38,6 @@ import { showAlert } from "../../ui/uikit.ts";
 import {
   Card,
   Facts,
-  plain,
   reportFailure,
   useWorkflowSessionId,
   useWorkflowThreadTarget,
@@ -123,7 +123,7 @@ function QuestionCard(props: {
       </Text>
       {view.body === null ? null : (
         <Text fontSize={14} color={theme.secondary}>
-          {plain(view.body)}
+          {workflowPlainText(view.body)}
         </Text>
       )}
       {view.links.map((link) => (

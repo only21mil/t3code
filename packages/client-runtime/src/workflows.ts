@@ -1061,6 +1061,28 @@ function stripMarkdownLinks(text: string): string {
   return out + text.slice(cursor);
 }
 
+// A fenced block, or a code span, which ends with its paragraph or list item at the latest.
+const CODE =
+  /(?<!`)(`{3,})(?!`)[\s\S]*?\1|(?<!`)(``?)(?!`)(?:(?!\n\s*(?:\n|[-+*#|]\s|\d+[.)]\s))[\s\S])+?(?<!`)\2(?!`)/g;
+// Shapes that bold never has: src/__init__, __init__.py, mcp__server__tool.
+const UNDERSCORE_NAME =
+  /(?<=\/)__[a-z\d]+(?:_[a-z\d]+)*__|__[a-z\d]+(?:_[a-z\d]+)*__(?=[\w/-]{0,60}\.[a-z])|(?<!\w)[A-Za-z\d]\w*__\w*[A-Za-z\d](?!\w)/g;
+// 2**10, src/**/x, **/*.ts, and apps/** where no star before it can have opened bold.
+const STAR_NAME =
+  /(?<![\w*])\w+\*\*\d+(?![\w*])|(?<=[\w}]\/)\*\*(?=\/(?!\*\*))|\*\*\/\*(?=\.)|(?<=(?:^|\n\s*(?:\n|[-+]\s))[^*]*[\w}]\/)\*\*(?=[\s,;:!?)，。；：]|\.?(?:\s|$))/g;
+
+/** What a phone shows of an agent's Markdown: its words, without the marks for bold and code. */
+export function workflowPlainText(text: string): string {
+  const kept: string[] = [];
+  const keep = (part: string) => `\0${kept.push(part) - 1}\0`;
+  return text
+    .replace(CODE, (code) => keep(code.replace(/^`+|`+$/g, "")))
+    .replace(UNDERSCORE_NAME, keep)
+    .replace(STAR_NAME, keep)
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\0(\d+)\0/g, (match, index: string) => kept[Number(index)] ?? match);
+}
+
 /**
  * The first prose sentence of a reply, as one line of plain text: headings, tables, and fenced
  * code blocks are skipped; indented text is a fallback. List marks, code, emphasis, and links read as words.

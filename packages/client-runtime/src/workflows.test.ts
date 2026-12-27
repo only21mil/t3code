@@ -26,6 +26,7 @@ import {
   workflowRunChildren,
   workflowRunState,
   workflowOneLine,
+  workflowPlainText,
   workflowSaidStart,
   workflowRunsAboutIssue,
   workflowRunsAboutPullRequest,
@@ -480,6 +481,18 @@ describe("workflowOneLine", () => {
       'Split on "." and "?" only.',
     );
   });
+});
+
+it("workflowPlainText drops bold and code marks and keeps names, globs and powers", () => {
+  expect(workflowPlainText("**Merge `fix/a__b` into main?** Edits **apps/web/**, __not__ x.")).toBe(
+    "Merge fix/a__b into main? Edits apps/web/, not x.",
+  );
+  expect(workflowPlainText("- Ignore **/dist in the linter\n- **Breaking:** none")).toBe(
+    "- Ignore /dist in the linter\n- Breaking: none",
+  );
+  for (const names of ["Only apps/** changed", "src/__init__.py: 2**10 rows of src/**/*.ts"]) {
+    expect(workflowPlainText(names)).toBe(names);
+  }
 });
 
 describe("workflowRunsAboutPullRequest", () => {

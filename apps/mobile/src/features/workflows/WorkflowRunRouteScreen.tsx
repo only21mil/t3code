@@ -6,6 +6,7 @@ import {
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
+  workflowPlainText,
   workflowResultLines,
   workflowRunState,
   type WorkflowBeat,
@@ -37,7 +38,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   Card,
   Facts,
-  plain,
   reportFailure,
   useWorkflowThreadOpener,
   workflowRunFeedOf,
@@ -109,7 +109,7 @@ function QuestionCard(props: {
       )}
       <Text className="font-t3-medium text-base text-foreground">{view.title}</Text>
       {view.body === null ? null : (
-        <Text className="text-sm text-foreground-secondary">{plain(view.body)}</Text>
+        <Text className="text-sm text-foreground-secondary">{workflowPlainText(view.body)}</Text>
       )}
       {view.links.map((link) => (
         <Button
