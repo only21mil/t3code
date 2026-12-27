@@ -51,6 +51,7 @@ function failedThread(
     latestRun: { runId: "run-1", completedAt: new Date(0).toISOString() },
     limitRecovery: null,
     runtime: { status: "failed", lastErrorClass, lastErrorCode, usageLimitResetAt: resetAt },
+    source: { pendingRuntimeRequest: null },
   } as unknown as EnvironmentThreadShell;
 }
 

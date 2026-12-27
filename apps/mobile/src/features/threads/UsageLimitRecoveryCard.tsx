@@ -44,6 +44,8 @@ export function UsageLimitRecoveryCard({
   const resetAt = threadLimitNoticeResetAt(thread, nowMs);
   const canSchedule =
     thread.settledOverride !== "settled" &&
+    // The server refuses recovery changes while a request is pending.
+    thread.source.pendingRuntimeRequest === null &&
     resetAt !== null &&
     Date.parse(resetAt) >
       Date.parse(
