@@ -412,7 +412,11 @@ function usePathInput(environment: AddProjectEnvironment | null, cloneDirectoryP
   };
   const onTextChanged = (text: string) => {
     // The field echoes browseTo's own setText.
-    if (text !== path) commit(resolvePastedPath(path, text));
+    if (text === path) return;
+    const next = resolvePastedPath(path, text);
+    commit(next);
+    // iOS moves the caret only after it reports a paste, and setText keeps the caret it finds.
+    if (next !== text) setTimeout(() => inputRef.current?.setText(next), 0);
   };
   // Registered roots are absolute and `~` expands on the host, so ask the host for its home.
   const resolveHomePath = async (value: string): Promise<string> => {
