@@ -99,7 +99,9 @@ function parseSkillFrontmatter(
     ...(parseFrontmatterBoolean(record["disable-model-invocation"]) === true
       ? { userInvocationOnly: true }
       : {}),
-    ...(parseFrontmatterBoolean(record["user-invocable"]) === false
+    // Claude hides a skill whose `user-invocable` is anything but true.
+    ...(record["user-invocable"] !== undefined &&
+    parseFrontmatterBoolean(record["user-invocable"]) !== true
       ? { userInvocable: false }
       : {}),
     // Claude ignores hooks written as a list. A forked skill's hooks end with its own agent.
