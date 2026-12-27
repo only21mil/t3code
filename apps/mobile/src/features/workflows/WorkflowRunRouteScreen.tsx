@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { askedAgo, workflowStartedAgo } from "@t3tools/client-runtime/relative-time";
+import { inlineMarkdownText } from "@t3tools/client-runtime/state/subagent-display";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -37,7 +38,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   Card,
   Facts,
-  plain,
   reportFailure,
   useWorkflowThreadOpener,
   workflowRunFeedOf,
@@ -109,7 +109,7 @@ function QuestionCard(props: {
       )}
       <Text className="font-t3-medium text-base text-foreground">{view.title}</Text>
       {view.body === null ? null : (
-        <Text className="text-sm text-foreground-secondary">{plain(view.body)}</Text>
+        <Text className="text-sm text-foreground-secondary">{inlineMarkdownText(view.body)}</Text>
       )}
       {view.links.map((link) => (
         <Button

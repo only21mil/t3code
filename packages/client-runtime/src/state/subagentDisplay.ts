@@ -207,7 +207,7 @@ const CHILD_TASK_ENDED = /^Child task ended with status\b/i;
  */
 function markdownText(markdown: string): string {
   if (!/[[#*`_-]/.test(markdown)) return markdown;
-  return (
+  return inlineMarkdownText(
     markdown
       // Brackets that are no link are matched and kept whole: retrying from each `[` is quadratic.
       .replace(
@@ -215,7 +215,14 @@ function markdownText(markdown: string): string {
         (match, label: string, destination?: string) => (destination === undefined ? match : label),
       )
       .replace(/^[ \t]*[-*][ \t]+/gm, "")
-      .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, "")
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, ""),
+  );
+}
+
+/** Text without its emphasis and code marks; names such as `__init__.py` keep theirs. */
+export function inlineMarkdownText(markdown: string): string {
+  return (
+    markdown
       // Odd parts are code spans, where `*` and `_` are literal.
       .split(/(`[^`\n]+`)/)
       .map((part, index) =>
