@@ -273,6 +273,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import { threadOpens } from "../../state/threadOpens";
 import { reviewPrompt } from "../app-store/reviewPrompt";
+import { useThreadListActions } from "../home/useThreadListActions";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
@@ -739,8 +740,7 @@ function ThreadDetailBody(
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const unsnoozeThread = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
-  const unsettleThread = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
+  const { unsnoozeThread, unsettleThread } = useThreadListActions();
   const canTriageThread = !useEnvironmentScopeDenied(
     props.environmentId,
     AuthOrchestrationOperateScope,
@@ -858,14 +858,15 @@ function ThreadDetailBody(
     const result =
       action === "stop"
         ? await interruptThreadTurn(target)
-        : action === "wake"
-          ? await unsnoozeThread({ ...target, input: { ...target.input, reason: "user" } })
-          : action === "unsettle"
-            ? await unsettleThread({ ...target, input: { ...target.input, reason: "user" } })
-            : await visitThread({
-                ...target,
-                input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
-              });
+        : action === "dismiss"
+          ? await visitThread({
+              ...target,
+              input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
+            })
+          : // These show their own error.
+            AsyncResult.success(
+              await (action === "wake" ? unsnoozeThread : unsettleThread)(props.selectedThread),
+            );
     props.setStatusRequests((current) =>
       current[request.threadKey] !== request
         ? current

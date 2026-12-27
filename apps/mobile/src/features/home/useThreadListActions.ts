@@ -1,5 +1,8 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+} from "@t3tools/client-runtime/state/runtime";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
@@ -169,7 +172,9 @@ function useThreadActionExecutor(
       return false;
     const key = scopedThreadKey(thread.environmentId, thread.id);
     // Drop only a repeat of the latest pending action; Settle → Un-settle → Settle must all send.
-    if (latestPendingActions.current.get(key)?.action === action) {
+    // The opposite one can come from another list, menu or bulk action, which the claim shows.
+    const latest = !triage || ThreadUndo.isCurrent("settle", key) === (action === "settle");
+    if (latestPendingActions.current.get(key)?.action === action && latest) {
       return false;
     }
 
@@ -229,6 +234,7 @@ function useThreadActionExecutor(
         (result) => result._tag === "Success",
       );
       if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) return false;
         Dialog.alert(actionFailureTitle(m, action), actionFailureMessage(action, result.cause, m));
         return false;
       }
@@ -499,7 +505,7 @@ export function useThreadListActions(): {
       return false;
     }
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    if (snoozeInFlightThreadKeys.current.has(key)) {
+    if (snoozeInFlightThreadKeys.current.has(key) && ThreadUndo.isCurrent("snooze", key)) {
       return false;
     }
     snoozeInFlightThreadKeys.current.add(key);
@@ -570,7 +576,7 @@ export function useThreadListActions(): {
       return false;
     }
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    if (snoozeInFlightThreadKeys.current.has(key)) {
+    if (snoozeInFlightThreadKeys.current.has(key) && !ThreadUndo.isCurrent("snooze", key)) {
       return false;
     }
     snoozeInFlightThreadKeys.current.add(key);
@@ -599,6 +605,7 @@ export function useThreadListActions(): {
         (result) => result._tag === "Success",
       );
       if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) return false;
         const error = Cause.squash(result.cause);
         Dialog.alert(
           m(msg("Could not wake thread")),
@@ -1127,7 +1134,8 @@ export function useThreadListActions(): {
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       const key = scopedThreadKey(thread.environmentId, thread.id);
-      if (snoozeInFlightThreadKeys.current.has(key)) continue;
+      if (snoozeInFlightThreadKeys.current.has(key) && ThreadUndo.isCurrent("snooze", key))
+        continue;
       if (!hasThreadOperationPermission(thread, true)) {
         failures.push(m(msg("This connection cannot change threads.")));
         continue;
@@ -1217,7 +1225,8 @@ export function useThreadListActions(): {
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       const key = scopedThreadKey(thread.environmentId, thread.id);
-      if (snoozeInFlightThreadKeys.current.has(key)) continue;
+      if (snoozeInFlightThreadKeys.current.has(key) && !ThreadUndo.isCurrent("snooze", key))
+        continue;
       if (!hasThreadOperationPermission(thread, true)) {
         failures.push(m(msg("This connection cannot change threads.")));
         continue;

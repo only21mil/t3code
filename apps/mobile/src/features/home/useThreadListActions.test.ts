@@ -402,6 +402,43 @@ describe("thread action undo", () => {
     expect(readThreadUndoNotice()).toBeNull();
   });
 
+  it("sends opposite presses before the first is answered, and drops only a repeat", async () => {
+    const list = useThreadListActions();
+    const menu = useThreadListActions();
+    const thread = makeThread();
+    const until = "2099-01-01T09:00:00.000Z";
+    const sentBy = async (...presses: (() => Promise<unknown>)[]) => {
+      state.requests = [];
+      await Promise.all(presses.map((press) => press()));
+      return state.requests.map(({ action }) => action);
+    };
+
+    const snooze = () => list.snoozeThread(thread, until);
+    const wake = () => list.unsnoozeThread(thread);
+    expect(await sentBy(snooze, snooze, wake, wake, snooze)).toEqual([
+      "snooze",
+      "unsnooze",
+      "snooze",
+    ]);
+
+    const snoozeAll = () => list.snoozeThreads([thread], until);
+    const wakeAll = () => list.unsnoozeThreads([thread]);
+    expect(await sentBy(snoozeAll, snoozeAll, wakeAll, wakeAll, snoozeAll)).toEqual([
+      "snooze",
+      "unsnooze",
+      "snooze",
+    ]);
+
+    const settle = () => list.settleThread(thread);
+    const unsettle = () => menu.unsettleThread(thread);
+    expect(await sentBy(settle, settle, unsettle, unsettle, settle, unsettle)).toEqual([
+      "settle",
+      "unsettle",
+      "settle",
+      "unsettle",
+    ]);
+  });
+
   // regression: #21401 restore archive and thread action undo
   it("wakes a snoozed thread through the undo action", async () => {
     const thread = makeThread();
