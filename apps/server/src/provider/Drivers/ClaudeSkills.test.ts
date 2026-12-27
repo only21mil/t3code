@@ -873,6 +873,32 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect("recovers skills whose headers Claude accepts but YAML rejects", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const cases = [
+        ["after-quote", 'description: "Review" pull requests'],
+        ["apostrophe", "description: 'Don't merge without review'"],
+      ] as const;
+
+      for (const [name, description] of cases) {
+        yield* writeSkill(
+          path.join(configDir, "skills"),
+          name,
+          `---\nname: ${name}\n${description}\n---\nBody`,
+        );
+      }
+
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: configDir })).map((skill) => skill.name),
+        cases.map(([name]) => name),
+      );
+    }),
+  );
+
   it.effect("honors CLAUDE_CONFIG_DIR from the environment when homePath is unset", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
