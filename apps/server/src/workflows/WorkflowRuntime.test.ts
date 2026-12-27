@@ -150,9 +150,13 @@ it.effect(
     Effect.gen(function* () {
       const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const { fileSystem, at, runtime } = yield* setup({
+        // The disk takes `Other.ts` for `other.ts`, as macOS and Windows do.
         wrap: (fileSystem) => ({
           ...fileSystem,
           watch: () => Stream.fromQueue(changed),
+          exists: (path) => fileSystem.exists(path.replace(/Other\.ts$/, "other.ts")),
+          writeFileString: (path, data) =>
+            fileSystem.writeFileString(path.replace(/Other\.ts$/, "other.ts"), data),
         }),
       });
       const writeOutside = (name: string, contents: string) =>
@@ -238,6 +242,8 @@ it.effect(
           changed: true,
           problems: [],
         });
+        assert.isFalse((yield* definitions.save("Other.ts", greet("hi"))).changed);
+        assert.equal(yield* fileSystem.readFileString(at("other.ts")), other);
         yield* workflows.start("other", {}, { idempotencyKey: "o" });
         assert.deepStrictEqual(
           (yield* definitions.read).files.map((file) => [file.name, file.problems.length]),
