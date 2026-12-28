@@ -4,7 +4,7 @@ import type {
   ServerProviderUsageLimits,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts/providerUsageLimits";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import {
   collectLimitAccounts,
   collectLimitPools,
@@ -20,6 +20,14 @@ import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
   | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
+
+/** Prefer the provider-inclusive config, whose usage snapshots update on provider-only pushes. */
+export function resolveThreadDetailsUsageSources(
+  fallback: UsageLimitSourceSnapshots,
+  liveConfig: Pick<ServerConfig, "usageLimitSources"> | null | undefined,
+): UsageLimitSourceSnapshots {
+  return liveConfig?.usageLimitSources ?? fallback;
+}
 
 // collectLimitAccounts keys its input by environment; the card reads one, so any id serves.
 const CARD_ENVIRONMENT = EnvironmentId.make("thread-details");

@@ -28,6 +28,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -52,6 +53,7 @@ import {
   poolSources,
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
+  resolveThreadDetailsUsageSources,
 } from "./ThreadDetailsUsage.logic";
 
 const LegacyCollapsedLimitGroups = Schema.Array(Schema.String);
@@ -98,16 +100,28 @@ export function ThreadDetailsUsage({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const liveConfig = useAtomValue(
+    environmentPresentations.presentationsWithProvidersAtom,
+    (presentations) => presentations.get(environmentId)?.serverConfig ?? null,
+  );
+  const fallbackProviders = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const providers = resolveProvidersForCwd(
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS,
+    liveConfig?.providers ?? fallbackProviders ?? EMPTY_SERVER_PROVIDERS,
     cwd,
   );
+  const liveSources = resolveThreadDetailsUsageSources(sources, liveConfig);
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const limitsRef = useRef<HTMLDivElement>(null);
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
-  const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
-  const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
+  const resolved = resolveThreadDetailsLimits(
+    providerInstanceId,
+    model,
+    providers,
+    liveSources,
+    now,
+  );
+  const quotas = resolveThreadHttpQuotas(providerInstanceId, liveSources);
 
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   const limits = resolved?.kind === "instance" ? resolved.limits : undefined;

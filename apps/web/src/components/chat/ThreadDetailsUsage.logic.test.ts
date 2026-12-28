@@ -7,7 +7,11 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  poolSources,
+  resolveThreadDetailsLimits,
+  resolveThreadDetailsUsageSources,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -123,4 +127,12 @@ describe("resolveThreadDetailsLimits", () => {
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
   });
+});
+
+it("uses usage snapshots from the provider-inclusive config when they refresh", () => {
+  const stale = [hub("stale", [{ id: "a.json", limits: limitsAt(10) }])];
+  const fresh = [hub("fresh", [{ id: "a.json", limits: limitsAt(20) }])];
+
+  expect(resolveThreadDetailsUsageSources(stale, { usageLimitSources: fresh })).toBe(fresh);
+  expect(resolveThreadDetailsUsageSources(stale, null)).toBe(stale);
 });
