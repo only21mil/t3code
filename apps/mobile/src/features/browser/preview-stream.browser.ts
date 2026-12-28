@@ -97,6 +97,8 @@ export function start(configuration: PreviewStreamConfiguration) {
 
   let stopped = false;
   let streaming = false;
+  let connected = false;
+  let pausedForPdf = configuration.paused === true && configuration.pausedForPdf === true;
   let viewport: PreviewStreamViewport | null = null;
   let size: { width: number; height: number } | null = null;
   let cap: { width: number; height: number } | null = null;
@@ -225,10 +227,10 @@ export function start(configuration: PreviewStreamConfiguration) {
               next.send({ type: "resize", ...size });
           }
         },
-        onConnectedChange: (connected) => {
-          if (connected && configuration.paused && !streaming && !stopped)
-            reportStatus("streaming");
-          if (!connected) {
+        onConnectedChange: (isConnected) => {
+          connected = isConnected;
+          if (isConnected && pausedForPdf && !streaming && !stopped) reportStatus("streaming");
+          if (!isConnected) {
             control = null;
             clearInput();
             if (streaming) reportStatus("connecting");
@@ -723,7 +725,11 @@ export function start(configuration: PreviewStreamConfiguration) {
       probe = null;
       send(message);
     },
-    setPaused: (paused, pausedForPdf = false) => client?.setPaused(paused, pausedForPdf),
+    setPaused: (paused, nextPausedForPdf = false) => {
+      pausedForPdf = paused && nextPausedForPdf;
+      if (connected && pausedForPdf && !streaming && !stopped) reportStatus("streaming");
+      client?.setPaused(paused, nextPausedForPdf);
+    },
     togglePictureInPicture,
   };
   window.addEventListener("pagehide", stop, { once: true });
