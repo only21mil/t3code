@@ -3713,18 +3713,44 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
       // Folders with checkpoints of their own are another restore's to change.
       const scope = [".", ...excludedPathspecs(input.excludePaths)];
-      // Untracked paths a capture leaves out because Git cannot read them, from the repository's
-      // top. Only its warnings name the folders; a link is read itself, not what it points to.
-      const unreadable = Effect.gen(function* () {
-        const untracked = yield* execute({
+      type UnreadablePath = {
+        readonly root: string;
+      };
+      const normalizeGitPath = (value: string) => value.replaceAll("\\", "/").replace(/^\.\//, "");
+      const unreadablePaths = Effect.gen(function* () {
+        // This is fallback-only because --no-ignore walks newly ignored checkpoint folders too.
+        // Its warnings still name tracked folders Git cannot enter, so no path is lost here.
+        const listed = yield* execute({
           operation,
           cwd: input.cwd,
-          args: ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scope],
+          args: [
+            ...longPaths,
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--no-ignore",
+            "-z",
+            "--",
+            ...scope,
+          ],
           env: { LC_ALL: "C" },
           maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
         });
+        const prefix = (yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, "rev-parse", "--show-prefix"],
+        })).stdout.replace(/\n$/, "");
+        const warningFolders = Array.from(
+          listed.stderr.matchAll(/^warning: could not open directory '(.+)': /gm),
+          (match): UnreadablePath => {
+            const root = normalizeGitPath(unquoteGitPatchPath(match[1]!));
+            return { root };
+          },
+        );
         const files = yield* Effect.filter(
-          splitNullSeparatedGitStdoutPaths(untracked),
+          splitNullSeparatedGitStdoutPaths(listed),
           (file) =>
             fileSystem.access(path.join(input.cwd, file), { readable: true }).pipe(
               Effect.catch(() => fileSystem.readLink(path.join(input.cwd, file))),
@@ -3732,28 +3758,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ),
           { concurrency: 16 },
         );
-        const folders = untracked.stderr.matchAll(/^warning: could not open directory '(.+)': /gm);
-        const entries = Array.from(folders, (match) => match[1]!);
-        if (files.length === 0) return entries;
-        const showPrefix = { operation, cwd: input.cwd, args: ["rev-parse", "--show-prefix"] };
-        const prefix = (yield* execute(showPrefix)).stdout.replace(/\n$/, "");
-        return [...entries, ...files.map((file) => prefix + file)];
+        const unreadableFiles = files.map((file): UnreadablePath => {
+          const root = normalizeGitPath(`${prefix}${file}`);
+          return { root };
+        });
+        const paths = [...warningFolders, ...unreadableFiles];
+        const unique = new Map(paths.map((entry) => [entry.root, entry]));
+        return [...unique.values()];
       });
-      const locked = (yield* unreadable).filter((entry) => entry.endsWith("/"));
-      if (locked.length > 0) {
-        const lsTree = ["ls-tree", "--full-tree", "--name-only", "-z", commitOid, "--", ...locked];
-        const held = yield* execute({ operation, cwd: input.cwd, args: lsTree });
-        const [first] = splitNullSeparatedGitStdoutPaths(held);
-        if (first !== undefined) {
-          return yield* new VcsProcessExitError({
-            operation,
-            command: "git restore",
-            cwd: input.cwd,
-            exitCode: 0,
-            detail: `Cannot open '${path.dirname(first)}', which has files to restore.`,
-          });
-        }
-      }
+
+      const findBlockedPath = Effect.fnUntraced(function* (
+        topLevel: string,
+        entries: ReadonlyArray<string>,
+      ) {
+        const candidates = [...new Set(entries.map(normalizeGitPath))];
+        const check = Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint.checkPath")(function* (
+          entry: string,
+        ) {
+          let current = path.join(topLevel, entry);
+          while (current.startsWith(`${topLevel}${path.sep}`) || current === topLevel) {
+            const info = yield* fileSystem.lstat(current).pipe(Effect.option);
+            if (info._tag === "Some") {
+              // A link is removed as a link. An unreadable file can be replaced through its
+              // writable parent, so only an unreadable directory blocks a restore.
+              if (info.value.type === "Directory") {
+                const readable = yield* fileSystem.access(current, { readable: true }).pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                );
+                if (!readable) return normalizeGitPath(path.relative(topLevel, current));
+              }
+            }
+            if (current === topLevel) break;
+            current = path.dirname(current);
+          }
+          return undefined;
+        });
+        const blocked = yield* Effect.forEach(candidates, check, { concurrency: 16 });
+        return blocked.find((entry): entry is string => entry !== undefined);
+      });
 
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
@@ -3768,13 +3811,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             }),
         ),
       );
+      let restoreScope = scope;
       const resetIndex = Effect.gen(function* () {
         // On Windows clean can remove './' and exit 0.
         yield* recreateWorkspace;
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "reset", "--quiet", "--", ...scope],
+          args: [...longPaths, "reset", "--quiet", "--", ...restoreScope],
         });
       });
       let mutationStarted = false;
@@ -3894,8 +3938,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           deletions.length > 0 &&
           ((yield* checkpointIgnores)?.paths.size ?? 0) > 0;
         if (plan !== undefined && !deletesIgnored && !deletesCheckpointIgnored) {
-          mutationStarted = true;
-          if (yield* removeTargeted(input.cwd, prepared.topLevel, plan.toDelete, cleanDirs)) {
+          // A changed path can be checked directly. The expensive fallback scan stays out of the
+          // normal targeted path, and a locked path is rejected before any targeted removal starts.
+          const blocked = yield* findBlockedPath(prepared.topLevel, [
+            ...plan.toDelete,
+            ...plan.toRestore,
+          ]);
+          if (blocked === undefined) {
+            mutationStarted = true;
+          }
+          if (
+            blocked === undefined &&
+            (yield* removeTargeted(input.cwd, prepared.topLevel, plan.toDelete, cleanDirs))
+          ) {
             const written =
               plan.toRestore.length === 0 ||
               (yield* execute({
@@ -3926,6 +3981,143 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
 
+      // This is the fallback-only safety probe. A successful targeted restore never pays for a
+      // complete untracked scan. `--no-ignore --directory` still finds a folder a new .gitignore
+      // hides, while its warnings cover tracked folders Git cannot enter.
+      const unreadable = yield* unreadablePaths;
+      const topLevel =
+        prepared?.topLevel ??
+        (yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, "rev-parse", "--show-toplevel"],
+        })).stdout.replace(/\n$/, "");
+      const targetTreeOid =
+        prepared?.targetTreeOid ??
+        (yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, "rev-parse", `${commitOid}^{tree}`],
+        })).stdout.replace(/\n$/, "");
+      let pathsToRestore: ReadonlyArray<string> | undefined;
+      if (currentTree !== undefined) {
+        if (currentTree === targetTreeOid) {
+          pathsToRestore = [];
+        } else {
+          const diff = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [
+              ...longPaths,
+              "-c",
+              "core.quotePath=true",
+              "-c",
+              "diff.relative=false",
+              "diff-tree",
+              "-r",
+              "--raw",
+              "--no-renames",
+              "-z",
+              currentTree,
+              targetTreeOid,
+              "--",
+              ...scope,
+            ],
+            maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+            outputMode: "truncate",
+          });
+          pathsToRestore = diff.stdoutTruncated
+            ? undefined
+            : diff.stdout
+                .split("\0")
+                .flatMap((field, index) =>
+                  index % 2 === 1 && field.length > 0 ? [unquoteGitPatchPath(field)] : [],
+                );
+        }
+      } else {
+        const [indexed, worktree] = yield* Effect.all(
+          [
+            execute({
+              operation,
+              cwd: input.cwd,
+              args: [
+                ...longPaths,
+                "-c",
+                "core.quotePath=true",
+                "-c",
+                "diff.relative=false",
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                commitOid,
+                "--",
+                ...scope,
+              ],
+              maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+              outputMode: "truncate",
+            }),
+            execute({
+              operation,
+              cwd: input.cwd,
+              args: [
+                ...longPaths,
+                "-c",
+                "core.quotePath=true",
+                "-c",
+                "diff.relative=false",
+                "diff-files",
+                "--name-only",
+                "-z",
+                "--",
+                ...scope,
+              ],
+              maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+              outputMode: "truncate",
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        if (indexed.stdoutTruncated || worktree.stdoutTruncated) {
+          pathsToRestore = undefined;
+        } else {
+          // `diff-files` cannot stat a file inside an unchanged locked directory. Its permission
+          // diagnostic does not prove that the checkpoint needs to write that file. The cached
+          // diff and the names it can read still cover deletions and file/directory swaps.
+          pathsToRestore = [
+            ...splitNullSeparatedGitStdoutPaths(indexed),
+            ...splitNullSeparatedGitStdoutPaths(worktree),
+          ];
+        }
+      }
+      if (pathsToRestore === undefined) {
+        return yield* new VcsProcessExitError({
+          operation,
+          command: "git restore",
+          cwd: input.cwd,
+          exitCode: 0,
+          detail: "Could not determine the checkpoint paths before restoring.",
+        });
+      }
+      const blocked = yield* findBlockedPath(topLevel, pathsToRestore);
+      if (blocked !== undefined) {
+        return yield* new VcsProcessExitError({
+          operation,
+          command: "git restore",
+          cwd: input.cwd,
+          exitCode: 0,
+          detail: `Cannot open '${blocked}', which has files to restore.`,
+        });
+      }
+      const untouchedLockedFolders = unreadable
+        .filter(({ root }) => root.endsWith("/"))
+        .map(({ root }) => root.slice(0, -1))
+        .filter(
+          (root) => !pathsToRestore.some((entry) => entry === root || entry.startsWith(`${root}/`)),
+        )
+        .map((root) => `:(exclude,top,literal)${root}`);
+      restoreScope = [...scope, ...untouchedLockedFolders];
+
       // restore deletes indexed files the checkpoint lacks, even an ignored one from before the turn
       // that the turn staged. Untracked, it stays like any ignored file. A new .gitignore must still
       // go, or clean would apply its rules. A failed listing stops the restore before it deletes any.
@@ -3942,7 +4134,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         "--diff-filter=A",
         commitOid,
         "--",
-        ...scope,
+        ...restoreScope,
       ];
       const added = yield* execute({
         operation,
@@ -4020,7 +4212,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           tracked: execute({
             operation,
             cwd: input.cwd,
-            args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+            args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...restoreScope],
             maxOutputBytes: 1,
             outputMode: "truncate",
           }),
@@ -4063,7 +4255,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           const missing = yield* execute({
             operation,
             cwd: input.cwd,
-            args: [...longPaths, "ls-files", "--deleted", "-z", "--", ...scope],
+            args: [...longPaths, "ls-files", "--deleted", "-z", "--", ...restoreScope],
             maxOutputBytes: 1,
             outputMode: "truncate",
           });
@@ -4080,7 +4272,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               operation,
               command: "git",
               cwd: input.cwd,
-              args: ["ls-files", "--full-name", "--sparse", "-v", "-z", "--", ...scope],
+              args: ["ls-files", "--full-name", "--sparse", "-v", "-z", "--", ...restoreScope],
               maxOutputBytes: 4_096,
               outputMode: "truncate",
               // The index can be huge; keep only the "S "/"s " records of the NUL-delimited list.
@@ -4140,19 +4332,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
       // Unlike a pathspec, an ignore pattern also keeps what is deep inside an untracked folder.
-      const keepUnreadable = Effect.map(unreadable, (entries) =>
-        entries.flatMap((entry) => ["-e", `/${entry.replace(/[\\*?[\] ]/g, "\\$&")}`]),
-      );
-      const clean = Effect.flatMap(keepUnreadable, (keep) =>
-        execute({
-          operation,
-          cwd: input.cwd,
-          args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...keep, "--", ...scope],
-          env: { LC_ALL: "C" },
-          allowNonZeroExit: true,
-          onSpawn,
-        }),
-      );
+      const keepUnreadable = unreadable.flatMap(({ root }) => [
+        "-e",
+        `/${root.replace(/[\\*?[\] ]/g, "\\$&")}`,
+      ]);
+      const clean = execute({
+        operation,
+        cwd: input.cwd,
+        args: [
+          ...longPaths,
+          "clean",
+          "-fd",
+          ...keepDeviceFiles,
+          ...keepUnreadable,
+          "--",
+          ...restoreScope,
+        ],
+        env: { LC_ALL: "C" },
+        allowNonZeroExit: true,
+        onSpawn,
+      });
       let cleaned = yield* clean;
       const mayExposeHidden = (output: typeof cleaned) =>
         output.stdoutTruncated ||
@@ -4172,9 +4371,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "clean",
             "-dn",
             ...keepDeviceFiles,
-            ...(yield* keepUnreadable),
+            ...keepUnreadable,
             "--",
-            ...scope,
+            ...restoreScope,
           ],
           env: { LC_ALL: "C" },
         });
