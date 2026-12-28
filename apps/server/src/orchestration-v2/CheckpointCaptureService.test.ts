@@ -24,6 +24,7 @@ import {
   VcsProcessTimeoutError,
 } from "@t3tools/contracts/vcs";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -655,6 +657,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       readonly root: string;
       readonly folders: Ref.Ref<ReadonlyArray<WorkspaceFolders.ThreadFolder>>;
       readonly git: (cwd: string, ...args: ReadonlyArray<string>) => Effect.Effect<string>;
+      readonly gitLater: (cwd: string, ...args: ReadonlyArray<string>) => Effect.Effect<void>;
       readonly initRepository: (cwd: string) => Effect.Effect<void>;
       readonly write: (file: string, contents: string) => Effect.Effect<void>;
       /** Runs one turn: baseline, the turn's edits, then the capture. Returns what it committed. */
@@ -785,6 +788,19 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             Effect.map((result) => result.stdout.trim()),
             Effect.orDie,
           );
+        /** Git a second after everything so far, so the reflog and the clock agree on the order. */
+        const gitLater = (cwd: string, ...args: ReadonlyArray<string>) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust("1 second");
+            const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+            yield* vcsProcess.run({
+              operation: "test.git",
+              command: "git",
+              cwd,
+              args,
+              env: { GIT_COMMITTER_DATE: `@${seconds} +0000` },
+            });
+          }).pipe(Effect.orDie);
         const write = (file: string, contents: string) =>
           fileSystem
             .makeDirectory(path.dirname(file), { recursive: true })
@@ -905,6 +921,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           root,
           folders,
           git,
+          gitLater,
           initRepository,
           write,
           turn,
@@ -1217,6 +1234,74 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           saved: ["api ready", "root ready"],
           notices: [],
         });
+      }),
+    ),
+  );
+
+  // Each turn starts on `feature`, one commit ahead of and one behind `main`, and ends clean.
+  it.effect.each([
+    { name: "leave", turn: ["switch main"], files: [] },
+    { name: "leave-commit", turn: ["switch main", "commit fix.txt"], files: ["fix.txt"] },
+    { name: "leave-undo", turn: ["switch main", "reset --hard HEAD~2"], files: ["shared.txt"] },
+    { name: "rebase-return", turn: ["rebase main", "switch main", "switch feature"], files: [] },
+    // Changes branch without a checkout in the reflog.
+    { name: "rebase-branch", turn: ["switch main", "rebase main feature"], files: [] },
+    // Work the user left uncommitted.
+    {
+      name: "leftover-return",
+      left: "wip.txt",
+      turn: ["commit wip.txt", "switch main", "switch feature"],
+      files: [],
+    },
+    // The turn's commit is in the reflog of another worktree only.
+    {
+      name: "worktree",
+      turn: [
+        "worktree add -b side ../elsewhere main",
+        "-C ../elsewhere commit side.txt",
+        "worktree remove ../elsewhere",
+        "switch side",
+      ],
+      files: ["side.txt"],
+    },
+  ])("lists only the turn's work after a branch switch: $name", ({ name, left, turn, files }) =>
+    withTrackedRepositories(`capture-switch-${name}`, (thread) =>
+      Effect.gen(function* () {
+        const api = `${thread.root}/api`;
+        const run = (command: string) =>
+          Effect.gen(function* () {
+            const [, folder = ".", file] = /^(?:-C (\S+) )?commit (\S+)$/.exec(command) ?? [];
+            if (file === undefined) return yield* thread.gitLater(api, ...command.split(" "));
+            const cwd = `${api}/${folder}`;
+            yield* thread.write(`${cwd}/${file}`, `${file}\n`);
+            yield* thread.git(cwd, "add", ".");
+            yield* thread.gitLater(cwd, "commit", "-m", file);
+          });
+        yield* thread.initRepository(api);
+        yield* thread.git(api, "branch", "-M", "main");
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe("2020-01-01T00:00:00Z")),
+        );
+        for (const command of [
+          "commit shared.txt",
+          "switch -c feature",
+          "commit feature.txt",
+          "switch main",
+          "commit main.txt",
+          "switch feature",
+        ]) {
+          yield* run(command);
+        }
+        if (left !== undefined) yield* thread.write(`${api}/${left}`, `${left}\n`);
+        yield* Ref.set(thread.folders, [{ name: "api", path: api, isGitRepository: true }]);
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe("2030-01-01T00:00:00Z")),
+        );
+        const recorded = yield* thread.turn(1, Effect.forEach(turn, run, { discard: true }));
+        assert.deepEqual(
+          recorded.flatMap((entry) => entry.files ?? []),
+          files,
+        );
       }),
     ),
   );

@@ -288,6 +288,133 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
     );
   });
 
+  it.effect("keeps pre-turn dirty content out after a commit and branch round trip", () =>
+    Effect.gen(function* () {
+      const tmp = yield* makeTmpDir();
+      const checkpointStore = yield* CheckpointStore.CheckpointStore;
+      yield* initRepoWithCommit(tmp);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "a0\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "a0"]);
+      yield* git(tmp, ["branch", "b"]);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "b0\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "b0"]);
+      yield* git(tmp, ["checkout", "-b", "a"]);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "dirty\n");
+
+      const first = CheckpointRef.make("refs/t3/test/branch-round-trip/0");
+      const second = CheckpointRef.make("refs/t3/test/branch-round-trip/1");
+      yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: first });
+      yield* git(tmp, ["add", "f.txt"]);
+      yield* git(tmp, ["commit", "-m", "commit existing work"]);
+      yield* git(tmp, ["checkout", "b"]);
+      yield* git(tmp, ["checkout", "a"]);
+      yield* checkpointStore.captureCheckpoint({
+        cwd: tmp,
+        checkpointRef: second,
+        previousCheckpointRef: first,
+      });
+
+      expect(
+        parseTurnDiffFilesFromNumstat(
+          yield* checkpointStore.diffCheckpoints({
+            cwd: tmp,
+            fromCheckpointRef: first,
+            toCheckpointRef: second,
+            format: "numstat",
+            ignoreWhitespace: false,
+          }),
+        ).map((file) => file.path),
+      ).not.toContain("f.txt");
+    }),
+  );
+
+  it.effect("does not attribute a destination path that already matched a turn commit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* makeTmpDir();
+      const checkpointStore = yield* CheckpointStore.CheckpointStore;
+      yield* initRepoWithCommit(tmp);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v0\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "v0"]);
+      yield* git(tmp, ["branch", "b"]);
+      yield* git(tmp, ["checkout", "b"]);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v1\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "v1 on b"]);
+      yield* git(tmp, ["checkout", "-"]);
+
+      const first = CheckpointRef.make("refs/t3/test/branch-destination/0");
+      const second = CheckpointRef.make("refs/t3/test/branch-destination/1");
+      yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: first });
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v1\n");
+      yield* git(tmp, ["add", "f.txt"]);
+      yield* git(tmp, ["commit", "-m", "v1 on a"]);
+      yield* git(tmp, ["checkout", "b"]);
+      yield* checkpointStore.captureCheckpoint({
+        cwd: tmp,
+        checkpointRef: second,
+        previousCheckpointRef: first,
+      });
+
+      expect(
+        parseTurnDiffFilesFromNumstat(
+          yield* checkpointStore.diffCheckpoints({
+            cwd: tmp,
+            fromCheckpointRef: first,
+            toCheckpointRef: second,
+            format: "numstat",
+            ignoreWhitespace: false,
+          }),
+        ).map((file) => file.path),
+      ).not.toContain("f.txt");
+    }),
+  );
+
+  it.effect("keeps dirty content out when the turn commits the destination version", () =>
+    Effect.gen(function* () {
+      const tmp = yield* makeTmpDir();
+      const checkpointStore = yield* CheckpointStore.CheckpointStore;
+      yield* initRepoWithCommit(tmp);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v0\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "v0"]);
+      yield* git(tmp, ["branch", "b"]);
+      yield* git(tmp, ["checkout", "b"]);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v1\n");
+      yield* git(tmp, ["add", "."]);
+      yield* git(tmp, ["commit", "-m", "v1 on b"]);
+      yield* git(tmp, ["checkout", "-"]);
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "dirty before turn\n");
+
+      const first = CheckpointRef.make("refs/t3/test/dirty-destination/0");
+      const second = CheckpointRef.make("refs/t3/test/dirty-destination/1");
+      yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: first });
+      yield* writeTextFile(NodePath.join(tmp, "f.txt"), "v1\n");
+      yield* git(tmp, ["add", "f.txt"]);
+      yield* git(tmp, ["commit", "-m", "turn commit"]);
+      yield* git(tmp, ["checkout", "b"]);
+      yield* checkpointStore.captureCheckpoint({
+        cwd: tmp,
+        checkpointRef: second,
+        previousCheckpointRef: first,
+      });
+
+      expect(
+        parseTurnDiffFilesFromNumstat(
+          yield* checkpointStore.diffCheckpoints({
+            cwd: tmp,
+            fromCheckpointRef: first,
+            toCheckpointRef: second,
+            format: "numstat",
+            ignoreWhitespace: false,
+          }),
+        ).map((file) => file.path),
+      ).not.toContain("f.txt");
+    }),
+  );
+
   describe("checkpoint file summaries", () => {
     it.effect("preserves file paths and turn ranges without changing the user index", () =>
       Effect.gen(function* () {
