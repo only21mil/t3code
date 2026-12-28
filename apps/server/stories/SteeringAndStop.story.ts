@@ -1027,6 +1027,60 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
+  it.effect("requeues an unread reference after manual resume", () => {
+    const t = Thread.ref("manual-resume-reference");
+    const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+    const sender = {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: Thread.ref("worker"),
+      deliveryIntent: "auto",
+    } as const;
+    return Story.make({
+      name: "manual-resume-reference",
+      providers: {
+        codex: {
+          driver: "codex",
+          prefersMessageReferences: true,
+          capabilities: { turns: { supportsQueuedMessages: false } },
+        },
+        codex_alt: {
+          driver: "codex",
+          prefersMessageReferences: true,
+          capabilities: { turns: { supportsQueuedMessages: true } },
+        },
+      },
+    })(
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "long order ".repeat(200), sender)),
+      Story.turnStarts(t, reference),
+      Story.emit(Provider.turnInterrupted(t, { promptDropped: true })),
+      Story.runs(t, ["completed", "interrupted"]),
+      Story.when(
+        Thread.setModel(t, { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt-5.4" }),
+      ),
+      Story.when(Thread.continue(t)),
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.turnStarts(t, reference),
+      Story.projection(t, (p) => {
+        const referenceItem = p.turnItems.find(
+          (item) => item.type === "user_message" && item.reference === true,
+        );
+        if (referenceItem?.type !== "user_message") throw new Error("reference item missing");
+        const message = p.messages.find((candidate) => candidate.id === referenceItem.messageId);
+        assert.equal(referenceItem.status, "pending");
+        assert.equal(referenceItem.inputIntent, "turn_start");
+        assert.equal(referenceItem.runId, p.runs.at(-1)?.id);
+        assert.equal(message?.runId, p.runs.at(-1)?.id);
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, reference),
+      Story.runs(t, ["completed", "interrupted", "completed", "running"]),
+    );
+  });
+
   it.effect.each([{ read: true }, { read: false }])(
     "a message sent as a reference opens the next turn unless the agent read it (read: $read)",
     ({ read }) => {

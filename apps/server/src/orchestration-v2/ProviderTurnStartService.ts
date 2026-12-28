@@ -3939,9 +3939,16 @@ export const layer: Layer.Layer<
               Effect.orElseSucceed(() => alone),
             )
           : alone;
-      const promptItem = projection.turnItems.find(
-        (item) => item.type === "user_message" && item.messageId === providerMessage.id,
-      );
+      const promptItem =
+        projection.turnItems.find(
+          (item) => item.type === "user_message" && item.messageId === providerMessage.id,
+        ) ??
+        (resumeSource === undefined
+          ? undefined
+          : yield* projectionStore.getTurnItem({
+              threadId: projection.thread.id,
+              itemId: idAllocator.derive.userTurnItem({ messageId: providerMessage.id }),
+            }));
       const sendsMessageReference = promptMessage.text !== providerMessage.text;
       if (
         promptItem?.type === "user_message" &&
@@ -3979,6 +3986,21 @@ export const layer: Layer.Layer<
           activeAttemptId: attempt.id,
           expectedStatus: "running",
           events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+              type: "message.updated",
+              threadId: projection.thread.id,
+              runId: run.id,
+              nodeId: rootNode.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: referenceUpdatedAt,
+              payload: {
+                ...providerMessage,
+                runId: run.id,
+                nodeId: rootNode.id,
+                updatedAt: referenceUpdatedAt,
+              },
+            },
             {
               id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
               type: "turn-item.updated",
