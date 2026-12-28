@@ -230,6 +230,8 @@ describe("ServerBrowserSurface frames", () => {
 
   it("pauses frame streaming while a PDF covers the canvas and resumes when it closes", async () => {
     setup();
+    let hidden = true;
+    using _hidden = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
     const onNoFrames = vi.fn();
     const container = document.createElement("div");
     container.style.cssText = "width: 400px; height: 300px; display: flex;";
@@ -249,14 +251,20 @@ describe("ServerBrowserSurface frames", () => {
     await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalledTimes(1));
     expect(mocks.createClient.mock.calls[0]?.[0]).toMatchObject({
       paused: true,
-      pausedForPdf: true,
     });
+    expect(mocks.createClient.mock.calls[0]?.[0]).not.toHaveProperty("pausedForPdf");
     const handlers = mocks.createClient.mock.calls.at(-1)![1];
     await act(() => handlers.onConnectedChange(true));
     using _timers = fakeTimers();
 
     await act(() => vi.advanceTimersByTime(15_000));
     expect(onNoFrames).not.toHaveBeenCalled();
+
+    hidden = false;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(true, true);
 
     await screen.rerender(
       <ServerBrowserSurface
@@ -272,6 +280,87 @@ describe("ServerBrowserSurface frames", () => {
     expect(mocks.setPaused).toHaveBeenLastCalledWith(false);
     await act(() => vi.advanceTimersByTime(10_000));
     expect(onNoFrames).toHaveBeenCalledOnce();
+  });
+
+  it("releases held input before pausing for a PDF overlay", async () => {
+    setup();
+    const { screen, input, canvas } = await renderSurface("you");
+    await using _screen = screen;
+    canvas.width = 400;
+    canvas.height = 300;
+    canvas.setPointerCapture = () => undefined;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    await act(() => {
+      mocks.painted?.();
+      handlers.onViewport({ width: 400, height: 300 });
+    });
+
+    const rect = canvas.getBoundingClientRect();
+    const startX = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const dragX = startX + 20;
+    const dragY = startY + 10;
+    let sentAtPause: PreviewStreamInput[] = [];
+    mocks.setPaused.mockImplementation((paused) => {
+      if (paused) sentAtPause = [...mocks.sent];
+    });
+
+    canvas.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        buttons: 1,
+        clientX: startX,
+        clientY: startY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent("pointermove", {
+        buttons: 1,
+        clientX: dragX,
+        clientY: dragY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Shift",
+        code: "ShiftLeft",
+        keyCode: 16,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    await screen.rerender(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-copy")}
+        threadId="thread-copy"
+        tabId="tab-copy"
+        visible
+        followSize={false}
+        pdfUrl="blob:http://preview.test/pdf-input"
+        className="flex-1"
+      />,
+    );
+
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(true, true);
+    expect(sentAtPause).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "mouse", action: "up", buttons: 0 }),
+        {
+          type: "key",
+          action: "up",
+          key: "Shift",
+          code: "ShiftLeft",
+          keyCode: 16,
+          modifiers: 0,
+        },
+      ]),
+    );
   });
 
   it("releases held mouse buttons and keys before pausing when document becomes hidden", async () => {

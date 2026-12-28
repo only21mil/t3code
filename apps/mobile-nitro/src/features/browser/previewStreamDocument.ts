@@ -13,6 +13,10 @@ export interface PreviewStreamConfiguration {
   readonly tabId: string;
   readonly interactive: boolean;
   readonly background: string;
+  /** Starts the viewer attached while frame delivery is paused. */
+  readonly paused?: boolean;
+  /** The paused stream remains visible because a PDF overlay covers the page. */
+  readonly pausedForPdf?: boolean;
   /** Translated in React Native: the WebView cannot load the catalogs. */
   readonly labels: {
     readonly page: string;

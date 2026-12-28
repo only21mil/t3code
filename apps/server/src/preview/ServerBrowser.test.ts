@@ -1728,6 +1728,25 @@ it.effect(
         expect(alive.available).toBe(true);
         expect(alive.tabId).toBe(tabId);
 
+        // A plain paused viewer is hidden until a PDF overlay makes the page visible again.
+        expect(alive.visible).toBe(false);
+        yield* viewer.setPaused(true, true);
+        const pdfOverlayVisible = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(pdfOverlayVisible.visible).toBe(true);
+        yield* viewer.setPaused(true);
+        const plainPauseHidden = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(plainPauseHidden.visible).toBe(false);
+
         // A PDF overlay pauses frames, but the viewer is still looking at this tab.
         const pdfViewerScope = yield* Scope.fork(yield* Effect.scope);
         yield* browser
@@ -3670,6 +3689,28 @@ it.effect("preview_open reports a tab it shows as visible once the client attach
         input: { reuseExistingTab: false, open: true },
       });
 
+      expect(opened.visible).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("preview_open reveal wakes when a paused viewer becomes PDF-visible", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, broker, tabId } = yield* ready;
+      const viewer = yield* browser.attachViewer({ ...viewerInput(tabId, false), paused: true });
+      const opening = yield* broker
+        .invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "open",
+          input: { open: true },
+          timeoutMs: 5_000,
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* viewer.setPaused(true, true);
+      const opened = yield* Fiber.join(opening);
       expect(opened.visible).toBe(true);
     }),
   ).pipe(Effect.provide(layer)),
