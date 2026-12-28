@@ -2215,6 +2215,8 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    /** Delegated Codex work must opt into Standard when no tier was selected. */
+    readonly ensureCodexStandardServiceTier?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2380,6 +2382,21 @@ const make = Effect.gen(function* () {
         selections.set(selection.id, selection);
       }
       options = [...selections.values()];
+    }
+    if (
+      input.ensureCodexStandardServiceTier === true &&
+      provider.driver === "codex" &&
+      !options?.some((selection) => selection.id === "serviceTier")
+    ) {
+      const serviceTier = descriptors?.find(
+        (descriptor) => descriptor.id === "serviceTier" && descriptor.type === "select",
+      );
+      if (
+        serviceTier?.type === "select" &&
+        serviceTier.options.some(({ id }) => id === "default")
+      ) {
+        options = [...(options ?? []), { id: "serviceTier", value: "default" }];
+      }
     }
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
@@ -3637,6 +3654,7 @@ const make = Effect.gen(function* () {
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
+        ensureCodexStandardServiceTier: !isRetryOfAcceptedDelegation,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
         skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
