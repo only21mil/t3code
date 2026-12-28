@@ -1701,6 +1701,61 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     skills: [],
   });
 
+  it("defaults a delegated Codex model to Standard when no tier was saved", () => {
+    const provider = {
+      ...providerSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-6-astra",
+      }),
+      models: [
+        {
+          slug: "gpt-6-astra",
+          name: "GPT-6 Astra",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "serviceTier",
+                label: "Service Tier",
+                type: "select" as const,
+                options: [
+                  { id: "default", label: "Standard", isDefault: true },
+                  { id: "priority", label: "Fast" },
+                ],
+                currentValue: "priority",
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    assert.deepEqual(
+      OrchestratorMcpService.savedModelOptions(
+        { defaultModelSelection: null, fallbackModelSelection: null },
+        provider,
+        "gpt-6-astra",
+      ),
+      [{ id: "serviceTier", value: "default" }],
+    );
+    assert.deepEqual(
+      OrchestratorMcpService.savedModelOptions(
+        {
+          defaultModelSelection: {
+            instanceId: codexInstanceId,
+            model: "gpt-6-astra",
+            options: [{ id: "serviceTier", value: "priority" }],
+          },
+          fallbackModelSelection: null,
+        },
+        provider,
+        "gpt-6-astra",
+      ),
+      [{ id: "serviceTier", value: "priority" }],
+    );
+  });
+
   const parentProjection = (
     subagents: ReadonlyArray<OrchestrationV2Subagent>,
     modelSelection: ModelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" },

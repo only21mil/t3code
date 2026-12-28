@@ -633,10 +633,19 @@ export function savedModelOptions(
     (selection) => selection !== null && selectsModel(selection, provider, model),
   );
   const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
-  return withoutAgentModePicks(
-    knownOptions(withLegacyUltracodeEffort(descriptors, saved?.options), descriptors),
-    descriptors ?? [],
+  const options = knownOptions(withLegacyUltracodeEffort(descriptors, saved?.options), descriptors);
+  const serviceTier = descriptors?.find(
+    (descriptor) => descriptor.type === "select" && descriptor.id === "serviceTier",
   );
+  // Delegated work has no composer selection to carry over. Explicitly send Standard so a provider
+  // user's local priority setting cannot silently make an otherwise unconfigured child run faster.
+  const standardServiceTier =
+    serviceTier?.type === "select" &&
+    serviceTier.options.some((option) => option.id === "default") &&
+    !options?.some((option) => option.id === "serviceTier")
+      ? [...(options ?? []), { id: "serviceTier", value: "default" }]
+      : options;
+  return withoutAgentModePicks(standardServiceTier, descriptors ?? []);
 }
 
 /** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
