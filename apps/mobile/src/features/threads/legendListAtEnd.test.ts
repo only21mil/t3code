@@ -50,6 +50,77 @@ function loadPatchedListInternals(): ListInternals {
 
 const { checkAtBottom, prepareMVCP } = loadPatchedListInternals();
 
+interface MVCPHarness {
+  readonly ctx: unknown;
+  readonly state: {
+    positions: number[];
+    scroll: number;
+    visibleContentAnchor?: { key: string; offset: number; sizeOnly?: boolean };
+  };
+  readonly values: Map<string, unknown>;
+  readonly adjustments: number[];
+}
+
+function createMVCPHarness({
+  data,
+  previousIds,
+  initialPositions,
+  initialScroll,
+  totalSize,
+}: {
+  data: readonly string[];
+  previousIds: readonly string[];
+  initialPositions: readonly number[];
+  initialScroll: number;
+  totalSize: number;
+}): MVCPHarness {
+  const adjustments: number[] = [];
+  const state = {
+    didContainersLayout: true,
+    didFinishInitialScroll: true,
+    idsInView: [data[0]],
+    indexByKey: new Map(data.map((id, index) => [id, index])),
+    previousIndexByKey: new Map(previousIds.map((id, index) => [id, index])),
+    isDragging: false,
+    positions: [...initialPositions],
+    props: {
+      data: data.map((id) => ({ id })),
+      keyExtractor: (item: { id: string }) => item.id,
+      maintainScrollAtEnd: { animated: false, onDataChange: true, onItemLayout: true },
+      maintainVisibleContentPosition: { data: true, size: true },
+    },
+    refScroller: { current: undefined },
+    scroll: initialScroll,
+    scrollAdjustHandler: { requestAdjust: (delta: number) => adjustments.push(delta) },
+    scrollLength: 300,
+    scheduledWork: { cancel: () => {}, has: () => false, timeout: () => {} },
+  };
+  const values = new Map<string, unknown>([
+    ["isFollowingEnd", true],
+    ["readyToRender", true],
+    ["totalSize", totalSize],
+  ]);
+  return { ctx: { scrollAxisGap: 0, state, values }, state, values, adjustments };
+}
+
+function runMVCPSequence(
+  harness: MVCPHarness,
+  steps: readonly {
+    readonly dataChanged: boolean;
+    readonly adjustmentSource: string;
+    readonly totalSize: number;
+    readonly positions: readonly number[];
+  }[],
+) {
+  for (const step of steps) {
+    const finishMVCP = prepareMVCP(harness.ctx, step.dataChanged, step.adjustmentSource);
+    expect(finishMVCP).toBeTypeOf("function");
+    harness.values.set("totalSize", step.totalSize);
+    harness.state.positions.splice(0, harness.state.positions.length, ...step.positions);
+    finishMVCP?.();
+  }
+}
+
 // iPhone 17 Pro thread feed: header inset 116, composer inset 142.5, rows 693.29,
 // so the end rests at -38.21 and the start at -116.
 const scrollLength = 874;
@@ -102,57 +173,68 @@ describe("patched LegendList end detection in the thread feed", () => {
   it.each([
     {
       name: "Working-row removal followed by a reply row",
-      initialScroll: 100,
-      totalSize: 500,
-      previousPosition: 100,
-      measuredPosition: 120,
-      expectedEnd: 200,
+      harness: {
+        data: ["reply"],
+        previousIds: ["working", "reply"],
+        initialPositions: [120, 200],
+        initialScroll: 100,
+        totalSize: 500,
+      },
+      steps: [
+        { dataChanged: true, adjustmentSource: "data", totalSize: 500, positions: [120, 200] },
+        {
+          dataChanged: false,
+          adjustmentSource: "item-size",
+          totalSize: 540,
+          positions: [150, 200],
+        },
+      ],
+      expectedAdjustments: [100, 40],
+      expectedEnd: 240,
     },
     {
       name: "streaming growth of the last reply",
-      initialScroll: 200,
-      totalSize: 540,
-      previousPosition: 300,
-      measuredPosition: 335,
+      harness: {
+        data: ["reply"],
+        previousIds: ["reply"],
+        initialPositions: [300],
+        initialScroll: 200,
+        totalSize: 500,
+      },
+      steps: [
+        { dataChanged: true, adjustmentSource: "data", totalSize: 500, positions: [300] },
+        { dataChanged: false, adjustmentSource: "item-size", totalSize: 540, positions: [335] },
+      ],
+      expectedAdjustments: [40],
       expectedEnd: 240,
     },
   ])(
     "uses one end correction for $name",
-    ({ initialScroll, totalSize, previousPosition, measuredPosition, expectedEnd }) => {
-      const adjustments: number[] = [];
-      const values = new Map<string, unknown>([
-        ["isFollowingEnd", true],
-        ["readyToRender", true],
-        ["totalSize", totalSize],
-      ]);
-      const state = {
-        didContainersLayout: true,
-        didFinishInitialScroll: true,
-        idsInView: ["row"],
-        indexByKey: new Map([["row", 0]]),
-        isDragging: false,
-        props: {
-          data: [{}],
-          keyExtractor: () => "row",
-          maintainScrollAtEnd: { animated: false, onItemLayout: true },
-          maintainVisibleContentPosition: { data: true, size: true },
-        },
-        refScroller: { current: undefined },
-        scroll: initialScroll,
-        scrollAdjustHandler: { requestAdjust: (delta: number) => adjustments.push(delta) },
-        scrollLength: 300,
-        positions: [previousPosition],
-      };
-      const ctx = { scrollAxisGap: 0, state, values };
-      const finishMVCP = prepareMVCP(ctx, false, "item-size");
-      expect(finishMVCP).toBeTypeOf("function");
+    ({ harness: config, steps, expectedAdjustments, expectedEnd }) => {
+      const harness = createMVCPHarness(config);
+      runMVCPSequence(harness, steps);
 
-      state.positions[0] = measuredPosition;
-      finishMVCP?.();
-
-      expect(adjustments).not.toContain(measuredPosition - previousPosition);
-      expect(adjustments).toEqual([expectedEnd - initialScroll]);
-      expect(initialScroll + adjustments.reduce((sum, delta) => sum + delta, 0)).toBe(expectedEnd);
+      expect(harness.adjustments).toEqual(expectedAdjustments);
+      expect(harness.state.scroll).toBe(expectedEnd);
     },
   );
+
+  it("keeps an explicit visible anchor in control of item-size correction", () => {
+    const harness = createMVCPHarness({
+      data: ["row"],
+      previousIds: ["row"],
+      initialPositions: [100],
+      initialScroll: 100,
+      totalSize: 500,
+    });
+    harness.state.visibleContentAnchor = { key: "row", offset: 0 };
+
+    const finishMVCP = prepareMVCP(harness.ctx, false, "item-size");
+    expect(finishMVCP).toBeTypeOf("function");
+    harness.state.positions[0] = 120;
+    finishMVCP?.();
+
+    expect(harness.adjustments).toEqual([20]);
+    expect(harness.state.scroll).toBe(120);
+  });
 });
