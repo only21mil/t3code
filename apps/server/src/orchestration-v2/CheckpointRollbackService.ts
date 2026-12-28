@@ -44,6 +44,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { queuedRunCancellationEvents } from "./QueuedRunCancellation.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -635,6 +636,35 @@ export const layer: Layer.Layer<
           }
           const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
           const rolledBackRunIds = new Set(freshContext.runsToRollback.map((run) => run.id));
+          const discardedCompletionMessageIds = freshContext.runsToRollback.flatMap((run) =>
+            run.delegatedCompletion?.delivery === null ||
+            run.delegatedCompletion?.delivery === undefined
+              ? []
+              : [run.delegatedCompletion.delivery.messageId],
+          );
+          const discardedCompletionMessages =
+            discardedCompletionMessageIds.length === 0
+              ? []
+              : (yield* projections.getThreadRecords(input.threadId, ["messages"], {
+                  messageIds: discardedCompletionMessageIds,
+                  messageRoles: ["user"],
+                })).messages;
+          const discardedCompletionRunIds = discardedCompletionMessages.flatMap((message) =>
+            message.runId === null ? [] : [message.runId],
+          );
+          const discardedCompletionRecords =
+            discardedCompletionRunIds.length === 0
+              ? { runs: [], nodes: [], attempts: [] }
+              : yield* projections.getThreadRecords(input.threadId, ["runs", "nodes", "attempts"], {
+                  runIds: discardedCompletionRunIds,
+                });
+          const discardedCompletionRuns = discardedCompletionRecords.runs.filter(
+            (run) =>
+              (run.status === "queued" ||
+                run.status === "preparing" ||
+                run.status === "starting") &&
+              discardedCompletionMessages.some((message) => message.runId === run.id),
+          );
           const rolledBackTasks = (yield* projections.getThreadRecords(
             input.threadId,
             ["subagents"],
@@ -706,6 +736,15 @@ export const layer: Layer.Layer<
                   },
                 }),
               );
+            }
+          }
+          for (const wake of discardedCompletionRuns) {
+            for (const event of queuedRunCancellationEvents(
+              discardedCompletionRecords,
+              wake,
+              now,
+            )) {
+              events.push(yield* makeEvent(event));
             }
           }
           yield* eventSink.write({ events });

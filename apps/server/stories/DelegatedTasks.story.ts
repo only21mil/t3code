@@ -178,6 +178,46 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  it.effect("cancels a queued or starting delegated wake while rewind is pending", () => {
+    const parent = Thread.ref("rewound-starting-wake-parent");
+    const child = Thread.ref("rewound-starting-wake-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+
+      // The child finishes after rollback has started. Its wake may already be starting when the
+      // rollback service takes the commit lock. It may be queued or starting depending on which
+      // worker wins the race, so cancellation must cover both states.
+      Story.emit(Provider.assistantMessage(child, "OLD_TASK_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(parent, (projection) => {
+        const wake = projection.runs.find((run) => {
+          const message = projection.messages.find(
+            (candidate) => candidate.id === run.userMessageId,
+          );
+          return message?.delegatedCompletion !== undefined;
+        });
+        assert.include(["queued", "starting"], wake?.status);
+      }),
+      Story.succeed(Provider.rollbackThread),
+      Story.projection(parent, (projection) => {
+        const wake = projection.runs.find((run) => {
+          const message = projection.messages.find(
+            (candidate) => candidate.id === run.userMessageId,
+          );
+          return message?.delegatedCompletion !== undefined;
+        });
+        assert.equal(wake?.status, "cancelled");
+        assert.equal(projection.runs[0]?.status, "rolled_back");
+      }),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {
