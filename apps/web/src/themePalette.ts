@@ -38,6 +38,7 @@ import {
   parseThemeFile as parseSharedThemeFile,
   parseThemeSyntax,
   renameTheme as renameSharedTheme,
+  themeIdFromName,
   THEME_FILE_VERSION,
   type ThemeFile,
 } from "@t3tools/shared/themeFile";
@@ -544,6 +545,7 @@ function applyContextChipVariables(root: HTMLElement, colors: ThemeColors): void
 }
 
 const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> = BUILT_IN_THEMES;
+const THEME_ID_MAX_LENGTH = 48;
 
 export function getThemeDefinition(theme: ThemePreference): ThemeDefinition | null {
   const themeId = themeIdFromPreference(theme);
@@ -647,6 +649,17 @@ function storedThemeHasId(storedTheme: unknown, themeId: string): boolean {
   return isRecord(storedTheme) && storedTheme.id === themeId;
 }
 
+function themeIdIsTaken(
+  themeId: string,
+  library: Extract<CustomThemeLibrarySnapshot, { status: "ready" }>,
+): boolean {
+  return (
+    RESERVED_THEME_IDS.has(themeId) ||
+    BUILT_IN_THEME_DEFINITIONS.some((existing) => existing.id === themeId) ||
+    library.storedThemes.some((storedTheme) => storedThemeHasId(storedTheme, themeId))
+  );
+}
+
 function storedThemeHasCollectionId(storedTheme: unknown, collectionId: string): boolean {
   return (
     isRecord(storedTheme) &&
@@ -655,15 +668,25 @@ function storedThemeHasCollectionId(storedTheme: unknown, collectionId: string):
   );
 }
 
+export function getAvailableThemeId(name: string): string {
+  const baseId = themeIdFromName(name);
+  const library = getWritableCustomThemeLibrary();
+  if (!themeIdIsTaken(baseId, library)) return baseId;
+
+  for (let suffix = 2; ; suffix += 1) {
+    const suffixText = `-${suffix}`;
+    const stem = baseId.slice(0, THEME_ID_MAX_LENGTH - suffixText.length).replace(/-+$/, "");
+    const candidate = `${stem}${suffixText}`;
+    if (!themeIdIsTaken(candidate, library)) return candidate;
+  }
+}
+
 export function installCustomTheme(theme: ThemeDefinition): ThemeDefinition {
   if (RESERVED_THEME_IDS.has(theme.id)) {
     throw translatableError(msg`The theme id "${{ id: theme.id }}" is reserved.`);
   }
   const library = getWritableCustomThemeLibrary();
-  if (
-    BUILT_IN_THEME_DEFINITIONS.some((existing) => existing.id === theme.id) ||
-    library.storedThemes.some((storedTheme) => storedThemeHasId(storedTheme, theme.id))
-  ) {
+  if (themeIdIsTaken(theme.id, library)) {
     throw translatableError(msg`A theme named "${{ label: theme.label }}" is already installed.`);
   }
   const canonicalTheme = canonicalizeThemeDefinition(theme);
