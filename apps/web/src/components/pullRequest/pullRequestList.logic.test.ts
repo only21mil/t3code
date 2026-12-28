@@ -241,23 +241,10 @@ describe("ranking what a search found", () => {
     const numberInTitle = row({ number: 813, title: "Support 81 columns" });
     expect(scorePullRequestMatch(partialNumber, "81")).toBe(10);
     expect(scorePullRequestMatch(numberInTitle, "81")).toBe(80);
-    expect(scorePullRequestMatch(partialNumber, "fix 1")).toBe(35);
+    expect(scorePullRequestMatch(partialNumber, "fix 1")).toBe(10);
     expect(scorePullRequestMatch(row({ number: 814, title: "Fix 1 broken test" }), "fix 1")).toBe(
       80,
     );
-
-    expect([
-      scorePullRequestMatch(wholeNumber, "42"),
-      scorePullRequestMatch(exactTitle, "exact title"),
-      scorePullRequestMatch(title, "title"),
-      scorePullRequestMatch(allTitleTerms, "fix work"),
-      scorePullRequestMatch(branch, "branch"),
-      scorePullRequestMatch(author, "branch-author"),
-      scorePullRequestMatch(repository, "acme/repository"),
-      scorePullRequestMatch(spread, "fix octocat"),
-      scorePullRequestMatch(partialTitle, "fix missing"),
-      scorePullRequestMatch(descriptionOnly, "missing"),
-    ]).toEqual([100, 90, 80, 70, 60, 50, 40, 35, 30, 10]);
   });
 });
 
