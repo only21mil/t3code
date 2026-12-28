@@ -41,7 +41,9 @@ export interface VcsCheckpointRange {
   /** The HEAD `from` and `to` recorded as first parent; empty for none. */
   readonly startHead: string;
   readonly endHead: string;
-  /** `to` holds the same files as `from`, so the turn changed nothing. */
+  /** Where the branch `to` is on stood when the turn first reached it; `startHead` if absent. */
+  readonly branchStart?: string;
+  /** `to` is known to hold the same files as `from`, so the turn changed nothing. */
   readonly unchanged: boolean;
 }
 
@@ -50,6 +52,8 @@ export interface VcsCaptureHeadCheckpointInput {
   readonly checkpointRef: CheckpointRef;
   /** A commit `resolveCleanHead` returned for this folder. */
   readonly head: string;
+  /** The checkpoint before this one, when this is the end of a turn. */
+  readonly previousCheckpointRef?: CheckpointRef;
   /**
    * When the folder was seen clean, in epoch seconds, if that was earlier than now. Commits made
    * after a checkpoint count as the turn's own work, so a late snapshot must not postdate them.
@@ -124,10 +128,13 @@ export interface VcsCheckpointOps {
    * Null otherwise. One status, where a capture stages the whole worktree.
    */
   readonly resolveCleanHead: (cwd: string) => Effect.Effect<string | null, VcsError>;
-  /** Snapshots a folder that was clean at `head` from that commit, without reading its files. */
+  /**
+   * Snapshots a folder that was clean at `head` from that commit, without reading its files.
+   * Returns the range as `captureCheckpoint` does.
+   */
   readonly captureHeadCheckpoint: (
     input: VcsCaptureHeadCheckpointInput,
-  ) => Effect.Effect<void, VcsError>;
+  ) => Effect.Effect<VcsCheckpointRange | null, VcsError>;
   /**
    * Names some checkpoint saved next to `checkpointRef` `markRef` too. Only the name means anything,
    * so this stores nothing and works before a first commit. Does nothing when none is saved.

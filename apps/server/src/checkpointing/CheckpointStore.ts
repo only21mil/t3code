@@ -9,6 +9,7 @@ import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
+  VcsCaptureHeadCheckpointInput,
   VcsCheckpointOps,
   VcsCheckpointRange,
   VcsPreparedRestore,
@@ -21,17 +22,7 @@ export type CaptureCheckpointInput = VcsCaptureCheckpointInput;
 
 export type CheckpointRange = VcsCheckpointRange;
 
-export interface CaptureHeadCheckpointInput {
-  readonly cwd: string;
-  readonly checkpointRef: CheckpointRef;
-  /** A commit `resolveCleanHead` returned for this folder. */
-  readonly head: string;
-  /**
-   * When the folder was seen clean, in epoch seconds, if that was earlier than now. Commits made
-   * after a checkpoint count as the turn's own work, so a late snapshot must not postdate them.
-   */
-  readonly seenAt?: number;
-}
+export type CaptureHeadCheckpointInput = VcsCaptureHeadCheckpointInput;
 
 export interface RestoreCheckpointInput {
   readonly cwd: string;
@@ -95,10 +86,13 @@ export class CheckpointStore extends Context.Service<
      */
     readonly resolveCleanHead: (cwd: string) => Effect.Effect<string | null, CheckpointStoreError>;
 
-    /** Snapshots a folder that was clean at `head` from that commit, without reading its files. */
+    /**
+     * Snapshots a folder that was clean at `head` from that commit, without reading its files.
+     * Returns the range as `captureCheckpoint` does.
+     */
     readonly captureHeadCheckpoint: (
       input: CaptureHeadCheckpointInput,
-    ) => Effect.Effect<void, CheckpointStoreError>;
+    ) => Effect.Effect<VcsCheckpointRange | null, CheckpointStoreError>;
 
     readonly hasCheckpointRef: (
       input: Omit<RestoreCheckpointInput, "fallbackToHead">,

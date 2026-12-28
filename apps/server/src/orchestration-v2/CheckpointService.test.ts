@@ -162,6 +162,7 @@ it.effect(
               captureHeadCheckpoint: ({ checkpointRef }) =>
                 Effect.sync(() => {
                   headRefs.add(checkpointRef);
+                  return null;
                 }),
               markCheckpointScope: ({ markRef }) =>
                 Effect.sync(() => {
@@ -554,10 +555,22 @@ it.effect(
                 }),
               hasCheckpointRef: ({ checkpointRef }) =>
                 Ref.get(refs).pipe(Effect.map((current) => current.has(checkpointRef))),
-              captureHeadCheckpoint: ({ cwd, head, checkpointRef }) =>
+              captureHeadCheckpoint: ({ cwd, head, checkpointRef, previousCheckpointRef }) =>
                 record(`snapshot ${cwd} at ${head[0]}`).pipe(
                   Effect.andThen(
                     Ref.update(refs, (current) => new Set([...current, checkpointRef])),
+                  ),
+                  Effect.as(
+                    previousCheckpointRef === undefined
+                      ? null
+                      : {
+                          from: previousCheckpointRef,
+                          to: checkpointRef,
+                          fromCapturedAt: "0",
+                          startHead,
+                          endHead: head,
+                          unchanged: false,
+                        },
                   ),
                 ),
               diffCheckpoints: ({ cwd }) =>

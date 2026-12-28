@@ -858,7 +858,6 @@ export const layer: Layer.Layer<
               lastCapture.timedOut &&
               lastCapture.count > capturesBeforeLock) ||
               (yield* FiberMap.has(preparations, input.scope.cwd)));
-          // `range` is undefined when the capture did not read the previous checkpoint itself.
           type Captured = {
             readonly status: "ready" | "missing" | "error";
             readonly range?: CheckpointStore.CheckpointRange | null;
@@ -876,8 +875,9 @@ export const layer: Layer.Layer<
                     cwd: input.scope.cwd,
                     checkpointRef,
                     head: input.cleanHead,
+                    ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
                   })
-                  .pipe(Effect.as({ status: "ready" as const }));
+                  .pipe(Effect.map((range) => ({ status: "ready" as const, range })));
           const captured: Captured = skipRepeatedCapture
             ? yield* Effect.logWarning(
                 "orchestration V2 checkpoint capture skipped after a capture timed out in its folder",
@@ -949,34 +949,17 @@ export const layer: Layer.Layer<
             };
           }
 
-          const { range } = captured;
-          const previousExists =
-            range !== undefined
-              ? range !== null
-              : yield* checkpointStore
-                  .hasCheckpointRef({
-                    cwd: input.scope.cwd,
-                    checkpointRef: previousCheckpointRef,
-                  })
-                  .pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
-                        scopeId: input.scope.id,
-                        checkpointRef: previousCheckpointRef,
-                        cause: String(cause),
-                      }).pipe(Effect.as(false)),
-                    ),
-                  );
-          if (!previousExists) yield* noteRefusedStart;
+          const range = captured.range ?? null;
+          if (range === null) yield* noteRefusedStart;
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,
             toCheckpointRef: checkpointRef,
-            ...(range === undefined || range === null ? {} : { range }),
+            ...(range === null ? {} : { range }),
           };
           // A pull or rebase can change thousands of files the turn did not write.
           const files =
-            !previousExists || range?.unchanged === true
+            range === null || range.unchanged
               ? []
               : yield* Effect.all([
                   checkpointStore.diffCheckpoints({
