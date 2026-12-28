@@ -1081,7 +1081,6 @@ function CloudModelPickerSection(props: {
 export function CloudVoiceScreen() {
   const m = useMessages();
   const theme = useTheme();
-  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const closeScreen = useCloseScreen();
   const { environmentId } = useRoute().params as SettingsRoutes["CloudVoice"];
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
@@ -1310,7 +1309,7 @@ export function CloudVoiceScreen() {
           closeScreen,
         );
       } else {
-        navigation.goBack();
+        closeScreen();
       }
       return;
     }
