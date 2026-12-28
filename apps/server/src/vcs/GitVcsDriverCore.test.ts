@@ -52,6 +52,7 @@ import {
   defaultCheckoutWorkers,
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
+  worktreeCreationLockKey,
 } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
@@ -9148,6 +9149,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(defaultCheckoutWorkers(platform, parallelism), expected);
       },
     );
+
+    it.each([
+      { platform: "darwin" as const, first: "feature/one", second: "feature/two", same: true },
+      { platform: "linux" as const, first: "feature/one", second: "feature/two", same: false },
+    ])("serializes macOS worktree creation per repository", ({ platform, first, second, same }) => {
+      const commonDir = "/repo/.git";
+      const firstKey = worktreeCreationLockKey(platform, commonDir, first);
+      const secondKey = worktreeCreationLockKey(platform, commonDir, second);
+      assert.equal(firstKey === secondKey, same);
+    });
 
     it.effect("uses parallel checkout without skipping filters or hooks", () =>
       Effect.gen(function* () {

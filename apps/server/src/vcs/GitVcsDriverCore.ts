@@ -158,6 +158,16 @@ export const defaultCheckoutWorkers = (
 ) =>
   platform === "darwin" ? String(Math.min(parallelism, MACOS_DEFAULT_CHECKOUT_WORKERS_CAP)) : "0";
 
+// APFS metadata contention makes concurrent worktree checkouts multiply their load.
+export const worktreeCreationLockKey = (
+  platform: NodeJS.Platform,
+  commonDir: string | null,
+  targetBranch: string,
+) => {
+  const repositoryKey = commonDir ?? "null";
+  return platform === "darwin" ? repositoryKey : `${repositoryKey}\0${targetBranch}`;
+};
+
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -11531,7 +11541,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
     const { worktreePath, cloned } = yield* withWorktreeCreationLock(
-      `${yield* resolveCommonDir}\0${targetBranch}`,
+      worktreeCreationLockKey(hostPlatform, yield* resolveCommonDir, targetBranch),
       Effect.gen(function* () {
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
