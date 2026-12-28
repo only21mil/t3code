@@ -610,7 +610,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
       Effect.sync(
         () =>
           new WebSocket(
-            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&paused=true&pausedForPdf=true&wsTicket=${ticket}`,
+            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&paused=true&wsTicket=${ticket}`,
           ),
       ),
       (socket) => Effect.sync(() => socket.close()),
@@ -645,7 +645,6 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
         quality: 70,
         canOperate: false,
         paused: true,
-        pausedForPdf: true,
       },
     ]);
 
@@ -666,6 +665,8 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     expect(receivedFrames).toEqual([2]);
 
     // Pausing again suppresses subsequent frames on the wire.
+    socket.send(JSON.stringify({ type: "pause" }));
+    expect(yield* Queue.take(pauseEvents)).toEqual([true, false]);
     socket.send(JSON.stringify({ type: "pause", pausedForPdf: true }));
     expect(yield* Queue.take(pauseEvents)).toEqual([true, true]);
     nextMessage = Promise.withResolvers();
@@ -675,6 +676,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     expect(receivedFrames).toEqual([2]);
     expect(pausedCalls).toEqual([
       [false, false],
+      [true, false],
       [true, true],
     ]);
 

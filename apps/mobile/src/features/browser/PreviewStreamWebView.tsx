@@ -199,6 +199,9 @@ function AuthorizedPreviewStream({
     tabId: props.tabId,
     interactive: props.interactive,
     background: props.background,
+    ...(props.pdfUri !== null && props.pdfUri !== undefined
+      ? { paused: true, pausedForPdf: true }
+      : {}),
     labels: {
       page: gt`Browser page`,
       pageInput: gt`Browser page input`,

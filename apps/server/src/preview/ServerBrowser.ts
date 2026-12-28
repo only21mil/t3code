@@ -3970,7 +3970,7 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         tab.viewers.add(viewer);
         syncPainting(tab);
-        if (!viewer.paused) tab.onViewerActive?.();
+        if (!viewer.paused || viewer.pausedForPdf) tab.onViewerActive?.();
         reportLiveTabs();
       }),
       () =>
@@ -4058,13 +4058,20 @@ const make = Effect.gen(function* () {
       (paused: boolean, pausedForPdf = false) =>
         Effect.promise(async () => {
           pausedForPdf = paused && pausedForPdf;
-          if (viewerClosed || (streamPaused === paused && viewer.pausedForPdf === pausedForPdf))
-            return;
+          const wasPaused = streamPaused;
+          const wasPausedForPdf = viewer.pausedForPdf;
+          if (viewerClosed || (wasPaused === paused && wasPausedForPdf === pausedForPdf)) return;
           streamPaused = paused;
           viewer.paused = paused;
           viewer.pausedForPdf = pausedForPdf;
           syncPainting(tab);
+          if (pausedForPdf && !wasPausedForPdf) tab.onViewerActive?.();
+          if (wasPaused === paused) {
+            reportLiveTabs();
+            return;
+          }
           if (!paused) tab.onViewerActive?.();
+          reportLiveTabs();
           streamGeneration += 1;
           const currentStreamGeneration = streamGeneration;
           if (paused) {
