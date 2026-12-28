@@ -254,8 +254,13 @@ function ThreadFilesBrowser(props: {
       string,
       ReadonlyArray<ProjectEntry>
     >,
+    staleDirectories: new Set<string>() as ReadonlySet<string>,
     loadingDirectories: new Set<string>() as ReadonlySet<string>,
   }));
+  const loadedDirsRef = useRef<Set<string>>(new Set());
+  const pendingRefreshesRef = useRef<Set<string>>(new Set());
+  const pendingDirsRef = useRef<Map<string, AbortController>>(new Map());
+  const activeWorkspaceRef = useRef(workspaceKey);
 
   // A cached listing may predate a selected search result. Only a fresh listing can rule it out.
   function pruneMissingDirectories(
@@ -278,6 +283,7 @@ function ThreadFilesBrowser(props: {
       loadingDirectories: new Set(
         [...current.loadingDirectories].filter((path) => !removed.has(path)),
       ),
+      staleDirectories: new Set([...current.staleDirectories].filter((path) => !removed.has(path))),
     };
   }
 
@@ -288,11 +294,16 @@ function ThreadFilesBrowser(props: {
       revealedSelectedPath: props.selectedPath ?? null,
       expandedPaths: initialExpandedSet(props.initialDirectory, props.selectedPath),
       directoryEntries: new Map(),
+      staleDirectories: new Set(),
       loadingDirectories: new Set(),
     });
   } else if (rootListing && treeState.rootTimestamp !== rootListing.timestamp) {
+    const next = pruneMissingDirectories(treeState, "", rootListing.value);
+    const staleDirectories = new Set(next.staleDirectories);
+    for (const path of next.directoryEntries.keys()) staleDirectories.add(path);
     setTreeState({
-      ...pruneMissingDirectories(treeState, "", rootListing.value),
+      ...next,
+      staleDirectories,
       rootTimestamp: rootListing.timestamp,
     });
   } else if (treeState.revealedSelectedPath !== (props.selectedPath ?? null)) {
@@ -306,9 +317,6 @@ function ThreadFilesBrowser(props: {
     });
   }
   const { expandedPaths, directoryEntries, loadingDirectories } = treeState;
-  const loadedDirsRef = useRef<Set<string>>(new Set());
-  const pendingDirsRef = useRef<Map<string, AbortController>>(new Map());
-  const activeWorkspaceRef = useRef(workspaceKey);
 
   // Abort pending listings and clear loaded-dir cache when workspace changes or unmounts.
   useEffect(() => {
@@ -319,13 +327,18 @@ function ThreadFilesBrowser(props: {
       for (const controller of pending.values()) controller.abort();
       pending.clear();
       loaded.clear();
+      pendingRefreshesRef.current.clear();
     };
   }, [workspaceKey]);
 
   const loadDirectory = (directoryPath: string, force = false) => {
     if (readable === null || directoryPath === "") return;
-    if (!force && directoryEntries.has(directoryPath)) return;
-    if (pendingDirsRef.current.has(directoryPath)) return;
+    const stale = treeState.staleDirectories.has(directoryPath);
+    if (!force && !stale && directoryEntries.has(directoryPath)) return;
+    if (pendingDirsRef.current.has(directoryPath)) {
+      if (force || stale) pendingRefreshesRef.current.add(directoryPath);
+      return;
+    }
 
     const controller = new AbortController();
     pendingDirsRef.current.set(directoryPath, controller);
@@ -340,7 +353,7 @@ function ThreadFilesBrowser(props: {
       input: { cwd: readable, directoryPath },
     });
     // A recreated folder can still have a query in flight for its old contents.
-    if (force || loadedDirsRef.current.delete(directoryPath)) {
+    if (force || stale || loadedDirsRef.current.delete(directoryPath)) {
       appAtomRegistry.refresh(atom);
     } else if (appAtomRegistry.getNodes().has(atom.initialValueTarget ?? atom)) {
       // Reading a cold atom starts the request, so only inspect an existing listing.
@@ -355,6 +368,7 @@ function ThreadFilesBrowser(props: {
     }).then((res) => {
       if (controller.signal.aborted || activeWorkspaceRef.current !== workspaceKey) return;
       pendingDirsRef.current.delete(directoryPath);
+      const refreshAgain = pendingRefreshesRef.current.delete(directoryPath);
       if (res._tag === "Success") {
         loadedDirsRef.current.add(directoryPath);
       }
@@ -370,9 +384,19 @@ function ThreadFilesBrowser(props: {
         }
         const entries = new Map(current.directoryEntries);
         entries.set(directoryPath, res.value.entries);
-        const next = { ...current, directoryEntries: entries, loadingDirectories: loading };
+        const staleDirectories = new Set(current.staleDirectories);
+        if (!refreshAgain) staleDirectories.delete(directoryPath);
+        const next = {
+          ...current,
+          directoryEntries: entries,
+          loadingDirectories: loading,
+          staleDirectories,
+        };
         return force ? pruneMissingDirectories(next, directoryPath, res.value) : next;
       });
+      if (refreshAgain && activeWorkspaceRef.current === workspaceKey) {
+        loadDirectory(directoryPath, true);
+      }
     });
   };
 
@@ -533,6 +557,11 @@ function ThreadFilesBrowser(props: {
   const refresh = () => {
     if (rootAtom !== null) appAtomRegistry.refresh(rootAtom);
     if (searchAtom !== null) appAtomRegistry.refresh(searchAtom);
+    setTreeState((current) => {
+      const staleDirectories = new Set(current.staleDirectories);
+      for (const path of current.directoryEntries.keys()) staleDirectories.add(path);
+      return { ...current, staleDirectories };
+    });
     for (const dir of expandedPaths) loadDirectory(dir, true);
   };
 

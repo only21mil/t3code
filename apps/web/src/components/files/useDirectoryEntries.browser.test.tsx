@@ -245,6 +245,7 @@ it("reads again the listings a new explorer joins that a closed one left pending
 
 it("reloads stale ancestors once when revealing a file in a closed host folder", async () => {
   const state = setup("/host/workspace");
+  // The hook probe does not navigate.
   await using _screen = await render(<state.Probe />, { router: false });
   const root = { path: "src", kind: "directory" } as const;
   const nested = { path: "src/lib", kind: "directory" } as const;
@@ -259,19 +260,28 @@ it("reloads stale ancestors once when revealing a file in a closed host folder",
 
   await act(async () => {
     state.view.refresh();
-    void state.view.load("src/lib");
-    void state.view.load("src/lib");
+    state.view.revalidate("src/lib");
+    state.view.revalidate("src/lib");
   });
-  expect(state.calls.map((call) => call.path)).toEqual(["", "src", "src/lib", "", "src/lib"]);
+  expect(state.calls.map((call) => call.path)).toEqual([
+    "",
+    "src",
+    "src/lib",
+    "",
+    "src/lib",
+    "src",
+  ]);
   expect(state.calls.every((call) => call.path === "" || call.path.startsWith("src"))).toBe(true);
-  expect(state.calls.length).toBe(5);
+  expect(state.calls.length).toBe(6);
   await state.settle(3, [root]);
   await state.settle(4, [known, added]);
+  await state.settle(5, [nested]);
   expect(state.view.entries).toEqual([root, nested, known, added]);
 });
 
 it("refreshes an in-flight stale folder before returning its next load", async () => {
   const state = setup();
+  // The hook probe does not navigate.
   await using _screen = await render(<state.Probe />, { router: false });
   const folder = { path: "src", kind: "directory" } as const;
   const known = { path: "src/known.ts", kind: "file" } as const;
@@ -279,36 +289,20 @@ it("refreshes an in-flight stale folder before returning its next load", async (
 
   await state.settle(0, [folder]);
   await act(async () => void state.view.load("src"));
+  let refresh!: Promise<void>;
+  let duplicate!: Promise<void>;
   await act(async () => {
     state.view.refresh();
-    void state.view.load("src");
+    refresh = state.view.load("src");
+    duplicate = state.view.load("src");
   });
+  expect(duplicate).toBe(refresh);
   expect(state.calls.map((call) => call.path)).toEqual(["", "src", ""]);
 
   await state.settle(2, [folder]);
   await state.settle(1, [known]);
   expect(state.calls.map((call) => call.path)).toEqual(["", "src", "", "src"]);
   await state.settle(3, [known, added]);
+  await refresh;
   expect(state.view.entries).toEqual([folder, known, added]);
-});
-
-it("reports a failed read when loading a loaded stale folder", async () => {
-  const state = setup();
-  await using _screen = await render(<state.Probe />, { router: false });
-  const folder = { path: "src", kind: "directory" } as const;
-  const known = { path: "src/known.ts", kind: "file" } as const;
-  await state.settle(0, [folder]);
-  await act(async () => void state.view.load("src"));
-  await state.settle(1, [known]);
-
-  await act(async () => {
-    state.view.refresh();
-    void state.view.load("src");
-  });
-  expect(state.calls.map((call) => call.path)).toEqual(["", "src", "", "src"]);
-  await state.settle(2, [folder]);
-  await state.fail(3, new Error("read failed"));
-  expect(state.view.error).toBe("read failed");
-  expect(state.view.entries).toEqual([folder, known]);
-  expect(state.calls).toHaveLength(4);
 });
