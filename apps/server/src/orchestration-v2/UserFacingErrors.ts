@@ -4,6 +4,8 @@ import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Predicate from "effect/Predicate";
 import * as SqlError from "effect/sql/SqlError";
 
+import type { OrchestratorCommandPreviouslyRejectedError } from "./Orchestrator.ts";
+
 const GENERIC_ERROR_PREFIXES = [
   "Failed to dispatch orchestration V2 command",
   "Failed to dispatch orchestration command ",
@@ -159,10 +161,59 @@ function collectErrorMessages(value: unknown, seen: Set<unknown>): ReadonlyArray
   return message === undefined ? nested : [message, ...nested];
 }
 
-export function userFacingDispatchErrorMessage(cause: unknown): string | undefined {
-  const messages = collectErrorMessages(cause, new Set()).filter(
+function dispatchErrorMessages(cause: unknown): ReadonlyArray<string> {
+  return collectErrorMessages(cause, new Set()).filter(
     (message, index, allMessages) =>
       !isGenericErrorMessage(message) && allMessages.indexOf(message) === index,
   );
-  return messages.at(-1);
+}
+
+export function userFacingDispatchErrorMessage(cause: unknown): string | undefined {
+  return dispatchErrorMessages(cause).at(-1);
+}
+
+// A uuid, an id with a prefix such as `thread:`, a drive letter, or a folder between slashes.
+const ID_OR_PATH = /[0-9a-f]{8}-[0-9a-f]{4}-|\w:[\w\\]|[/\\][\w.-]+[/\\]/i;
+
+const TOKEN_CHARACTER = /[\p{L}\p{N}\p{M}_]/u;
+
+/** Whole tokens only, so a short id does not match inside an ordinary word. */
+function containsId(message: string, id: string): boolean {
+  if (id.length === 0) return false;
+  // Ids have no length limit, and a pattern built from a very long one does not compile.
+  for (let start = message.indexOf(id); start !== -1; start = message.indexOf(id, start + 1)) {
+    const end = start + id.length;
+    // Two code units hold any one character.
+    const before = Array.from(message.slice(Math.max(0, start - 2), start)).at(-1) ?? "";
+    const after = Array.from(message.slice(end, end + 2))[0] ?? "";
+    if (!TOKEN_CHARACTER.test(before) && !TOKEN_CHARACTER.test(after)) return true;
+  }
+  return false;
+}
+
+const isPreviousRejection = (
+  cause: unknown,
+): cause is Pick<OrchestratorCommandPreviouslyRejectedError, "detail" | "rejectedThreadId"> =>
+  Predicate.isTagged(cause, "OrchestratorCommandPreviouslyRejectedError");
+
+/**
+ * The deepest reason a launch failed that names no id and no server path. It checks the text, not
+ * the error's type: plain reasons and stored refusals carry ids too, and new errors need no entry.
+ */
+export function userFacingLaunchErrorMessage(error: {
+  readonly cause: unknown;
+  readonly commandId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly threadId?: string | undefined;
+}): string | undefined {
+  // A repeated command puts its id in front of the reason it was first refused for, and that reason
+  // can name the first attempt's thread.
+  const previous = isPreviousRejection(error.cause) ? error.cause : undefined;
+  // Callers choose these ids, so they can have any shape.
+  const ids = [error.commandId, error.projectId, error.threadId, previous?.rejectedThreadId].filter(
+    Predicate.isNotUndefined,
+  );
+  return dispatchErrorMessages(previous?.detail ?? error.cause).findLast(
+    (message) => !ID_OR_PATH.test(message) && !ids.some((id) => containsId(message, id)),
+  );
 }
