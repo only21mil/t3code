@@ -179,6 +179,38 @@ it("retries a failed image once, and again once its URI comes back through null"
   }
 });
 
+it("budgets retries by source revision instead of a re-signed URI", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const view = (uri: string, sourceKey: string) => (
+    <ThreadMarkdownImageView
+      uri={uri}
+      sourceKey={sourceKey}
+      unavailable={false}
+      alt={null}
+      onPressPreview={() => {}}
+    />
+  );
+  try {
+    await act(async () => root.render(view("https://example.test/a.png?signed=1", "file@rev-1")));
+    await act(async () => harness.failImage());
+    expect(container.textContent).not.toContain("Image unavailable");
+    await act(async () => harness.failImage());
+    expect(container.textContent).toContain("Image unavailable");
+
+    await act(async () => root.render(view("https://example.test/a.png?signed=2", "file@rev-1")));
+    await act(async () => harness.failImage());
+    expect(container.textContent).toContain("Image unavailable");
+
+    await act(async () => root.render(view("https://example.test/a.png?signed=3", "file@rev-2")));
+    await act(async () => harness.failImage());
+    expect(container.textContent).not.toContain("Image unavailable");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("still renders an SVG whose stylesheet the CSS middleware cannot apply", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const css = '@namespace svg "http://www.w3.org/2000/svg"; svg|rect { stroke: red }';
