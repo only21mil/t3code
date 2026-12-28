@@ -88,3 +88,28 @@ it.each([
     second: await popoverBadge(/100% left/, "100%"),
   }).toEqual({ default: defaultBadge, second: secondBadge });
 });
+
+it("uses one continuous pace marker per account segment", async () => {
+  const providers = [
+    claude("claudeAgent", 88, "2026-01-03T00:00:00.000Z"),
+    claude("claudeAgent_2", 0, "2026-01-07T00:00:00.000Z"),
+  ];
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <UsageLimitsPooled
+        now={now}
+        presentations={
+          new Map([
+            [
+              EnvironmentId.make("primary"),
+              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+            ],
+          ])
+        }
+      />
+    </RegistryContext.Provider>,
+  );
+
+  expect(screen.container.querySelectorAll('[data-pace-marker="continuous"]')).toHaveLength(2);
+});

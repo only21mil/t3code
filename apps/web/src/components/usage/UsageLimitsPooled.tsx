@@ -494,27 +494,10 @@ function SegmentTriggers({
           ) : null}
           {paceMark ? (
             <span
-              className="absolute inset-y-0 flex w-1.5 -translate-x-1/2 flex-col justify-between"
+              data-pace-marker="continuous"
+              className="absolute inset-y-0 w-px -translate-x-1/2 bg-foreground"
               style={paceMark.tick}
-            >
-              {/* Keep the middle clear when the bar carries an account name or a segment number. */}
-              <span
-                className={cn(
-                  "flex h-1 justify-center rounded-b-xs bg-background pb-px @2xl/pool:h-1.5 @2xl/pool:py-px",
-                  fullHeightMarker && "@2xl/pool:h-full @2xl/pool:rounded-none @2xl/pool:py-0.5",
-                )}
-              >
-                <span className="w-0.5 rounded-full bg-foreground" />
-              </span>
-              <span
-                className={cn(
-                  "flex h-1 justify-center rounded-t-xs bg-background pt-px @2xl/pool:h-1.5 @2xl/pool:py-px",
-                  fullHeightMarker && "@2xl/pool:hidden",
-                )}
-              >
-                <span className="w-0.5 rounded-full bg-foreground" />
-              </span>
-            </span>
+            />
           ) : null}
         </div>
         <span
