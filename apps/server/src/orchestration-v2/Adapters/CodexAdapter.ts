@@ -10696,7 +10696,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       return Effect.void;
                     return emitProviderEvent({
                       ...pendingSteer,
-                      status: turnInput.requeuedIfUnread === true ? "cancelled" : "completed",
+                      // A reference steer remains unread when a transient request failure is
+                      // retried. Completing it here poisons the next attempt's prompt receipt.
+                      status:
+                        turnInput.message.reference === true
+                          ? "pending"
+                          : turnInput.requeuedIfUnread === true
+                            ? "cancelled"
+                            : "completed",
                     });
                   }),
                 );

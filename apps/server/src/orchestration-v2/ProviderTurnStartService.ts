@@ -891,13 +891,14 @@ export const layer: Layer.Layer<
           parentItemId: null,
           // The write places it after the run's other items.
           ordinal: 0,
-          status: "completed",
+          status: steer.reference === true ? "pending" : "completed",
           title: null,
-          startedAt: now,
-          completedAt: now,
+          startedAt: steer.reference === true ? null : now,
+          completedAt: steer.reference === true ? null : now,
           type: "user_message",
           messageId: message.id,
-          inputIntent: "promoted_queued_to_steer",
+          inputIntent: steer.reference === true ? "steer" : "promoted_queued_to_steer",
+          ...(steer.reference === true ? { reference: true as const } : {}),
         };
         const cancelled = {
           ...Struct.omit(queued, ["steerWhenReadyRunId"]),
@@ -3950,10 +3951,7 @@ export const layer: Layer.Layer<
         const item = sendsMessageReference
           ? {
               ...promptItem,
-              inputIntent:
-                promptItem.inputIntent === "queued_turn"
-                  ? ("steer" as const)
-                  : promptItem.inputIntent,
+              inputIntent: "steer" as const,
               status: "pending" as const,
               reference: true as const,
               completedAt: null,

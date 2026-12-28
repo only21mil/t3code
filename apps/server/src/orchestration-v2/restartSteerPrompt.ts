@@ -61,6 +61,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     const steers: Array<{
       readonly queued: OrchestrationV2Run;
       readonly message: OrchestrationV2ConversationMessage;
+      readonly reference?: true;
     }> = [];
     let { promptText, attachments } = input;
     if (!canJoinPrompt(input.providerMessage)) return { steers, promptText, attachments };
@@ -91,10 +92,8 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
         (session.driver === "claudeAgent" && hasClaudeSkillMention(message.text))
       )
         break;
-      const text = promptPartText(
-        withMessageReferences(message, session, false),
-        previous.createdBy,
-      );
+      const messageWithReferences = withMessageReferences(message, session, false);
+      const text = promptPartText(messageWithReferences, previous.createdBy);
       const joined = [promptText, text].filter((part) => part !== "").join("\n\n");
       const files = [...attachments, ...message.attachments];
       if (
@@ -105,7 +104,11 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       promptText = joined;
       attachments = files;
       previous = message;
-      steers.push({ queued, message });
+      steers.push({
+        queued,
+        message,
+        ...(messageWithReferences.text === message.text ? {} : { reference: true as const }),
+      });
     }
     return { steers, promptText, attachments };
   },

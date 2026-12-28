@@ -1562,6 +1562,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     },
     { codex: "drops it on Stop", recorded: false, rejected: false, end: "interrupted" as const },
     { codex: "rejects it", recorded: false, rejected: true, end: "completed" as const },
+    {
+      codex: "rejects a reference without settling it",
+      recorded: false,
+      rejected: true,
+      reference: true,
+      end: "completed" as const,
+    },
     // The orchestrator requeues this one, so it must see it as unread.
     {
       codex: "rejects a requeued notice",

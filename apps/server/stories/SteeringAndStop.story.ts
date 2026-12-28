@@ -990,6 +990,40 @@ describe("Regressions: Steering & Stop Safety", () => {
         );
       }),
       Story.turnStarts(t, reference),
+      Story.projection(t, (p) => {
+        const referenceItem = p.turnItems.find(
+          (item) => item.type === "user_message" && item.reference === true,
+        );
+        assert.equal(referenceItem?.status, "pending");
+        if (referenceItem?.type === "user_message")
+          assert.equal(referenceItem.inputIntent, "steer");
+      }),
+    );
+  });
+
+  it.effect("keeps an idle Codex turn-start reference unread and requeueable", () => {
+    const t = Thread.ref("idle-turn-start-reference");
+    const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+    const sender = {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: Thread.ref("worker"),
+      deliveryIntent: "auto",
+    } as const;
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "long order ".repeat(200), sender)),
+      Story.turnStarts(t, reference),
+      Story.projection(t, (p) => {
+        const item = p.turnItems.find(
+          (candidate) => candidate.type === "user_message" && candidate.reference === true,
+        );
+        assert.equal(item?.status, "pending");
+        if (item?.type === "user_message") assert.equal(item.inputIntent, "steer");
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, reference),
     );
   });
 
