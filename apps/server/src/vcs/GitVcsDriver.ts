@@ -3663,11 +3663,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               // A link is removed as a link. An unreadable file can be replaced through its
               // writable parent, so only an unreadable directory blocks a restore.
               if (info.value.type === "Directory") {
-                const readable = yield* fileSystem.access(current, { readable: true }).pipe(
-                  Effect.as(true),
+                const traversable = yield* fileSystem.access(current, { readable: true }).pipe(
+                  // POSIX directory traversal also needs execute permission. FileSystem.access
+                  // has no execute flag, so a directory with none of the execute bits is blocked.
+                  Effect.map(() => hostPlatform === "win32" || (info.value.mode & 0o111) !== 0),
                   Effect.orElseSucceed(() => false),
                 );
-                if (!readable) return normalizeGitPath(path.relative(topLevel, current));
+                if (!traversable) return normalizeGitPath(path.relative(topLevel, current));
               }
             }
             if (current === topLevel) break;

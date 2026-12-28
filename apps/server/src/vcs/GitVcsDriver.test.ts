@@ -2495,6 +2495,51 @@ it.effect.skipIf(process.getuid?.() === 0)(
 );
 
 it.effect.skipIf(process.getuid?.() === 0)(
+  "refuses a prepared rewind before changing paths beside a non-traversable folder",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-non-traversable-rewind-" });
+      const git = (args: ReadonlyArray<string>) => driver.execute({ operation: "test", cwd, args });
+      yield* git(["init"]);
+      yield* git(["config", "user.email", "test@test.com"]);
+      yield* git(["config", "user.name", "Test"]);
+      const locked = path.join(cwd, "locked");
+      yield* fs.makeDirectory(locked);
+      yield* fs.writeFileString(path.join(locked, "data.txt"), "before\n");
+      yield* fs.writeFileString(path.join(cwd, "outside.txt"), "before\n");
+      yield* git(["add", "."]);
+      yield* git(["commit", "-m", "base"]);
+
+      const targetRef = CheckpointRef.make("refs/t3/checkpoints/non-traversable-target");
+      const currentRef = CheckpointRef.make("refs/t3/checkpoints/non-traversable-current");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
+      yield* fs.writeFileString(path.join(locked, "data.txt"), "after\n");
+      yield* fs.writeFileString(path.join(cwd, "outside.txt"), "after\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: currentRef });
+      const prepared = yield* driver.checkpoints.prepareRestore!({ cwd, checkpointRef: targetRef });
+      assert.isDefined(prepared);
+
+      yield* fs.chmod(locked, 0o444);
+      const error = yield* driver.checkpoints
+        .restoreCheckpoint({
+          cwd,
+          checkpointRef: targetRef,
+          currentCheckpointRef: currentRef,
+          prepared,
+          fallbackToHead: false,
+        })
+        .pipe(Effect.flip, Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+
+      assert.include(error.message, "locked");
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "outside.txt")), "after\n");
+      assert.strictEqual(yield* fs.readFileString(path.join(locked, "data.txt")), "after\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.skipIf(process.getuid?.() === 0)(
   "keeps unreadable POSIX paths containing literal backslashes during rewind",
   () =>
     Effect.gen(function* () {
