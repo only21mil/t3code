@@ -241,28 +241,17 @@ describe("ServerBrowserSurface frames", () => {
         visible
         followSize={false}
         onNoFrames={onNoFrames}
+        pdfUrl="blob:http://preview.test/pdf"
         className="flex-1"
       />,
       { container },
     );
     await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalledTimes(1));
+    expect(mocks.createClient.mock.calls[0]?.[0]).toMatchObject({ paused: true });
     const handlers = mocks.createClient.mock.calls.at(-1)![1];
     await act(() => handlers.onConnectedChange(true));
     using _timers = fakeTimers();
 
-    await screen.rerender(
-      <ServerBrowserSurface
-        environmentId={EnvironmentId.make("environment-pdf")}
-        threadId="thread-pdf"
-        tabId="tab-pdf"
-        visible
-        followSize={false}
-        onNoFrames={onNoFrames}
-        pdfUrl="blob:http://preview.test/pdf"
-        className="flex-1"
-      />,
-    );
-    expect(mocks.setPaused).toHaveBeenLastCalledWith(true);
     await act(() => vi.advanceTimersByTime(15_000));
     expect(onNoFrames).not.toHaveBeenCalled();
 

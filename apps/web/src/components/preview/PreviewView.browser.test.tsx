@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   nativeServerTab: false,
   streamedServerTab: false,
   serverEpoch: null as string | null,
+  serverUrl: "http://example.com/",
   servers: [] as PreviewableServer[],
   recordingTabIds: new Set<string>(),
   recordingRuntimeTabId: null as string | null,
@@ -146,7 +147,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               threadId: "thread-1",
               tabId: "tab-1",
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
-              navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
+              navStatus: { _tag: "Success", url: mocks.serverUrl, title: "Example" },
               canGoBack: false,
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
@@ -207,8 +208,12 @@ vi.mock(import("~/browser/browserViewportActions"), { spy: true });
 // The real surface opens a preview stream to the server; only its box matters here.
 vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   ...(await original()),
-  ServerBrowserSurface: ((props: { className?: string }) => (
-    <div data-testid="server-browser-surface" className={props.className} />
+  ServerBrowserSurface: ((props: { className?: string; pdfUrl?: string | null }) => (
+    <div
+      data-testid="server-browser-surface"
+      className={props.className}
+      data-pdf-url={props.pdfUrl ?? undefined}
+    />
   )) as never,
 }));
 
@@ -254,6 +259,7 @@ function setup() {
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
   mocks.serverEpoch = null;
+  mocks.serverUrl = "http://example.com/";
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
   mocks.recordingRuntimeTabId = null;
@@ -333,5 +339,18 @@ describe("PreviewView", () => {
     await expect
       .element(page.getByRole("button", { name: "Float preview over chat" }))
       .toBeEnabled();
+  });
+
+  it("does not show stream loading while a server PDF is already open", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.serverUrl = "http://172.25.85.75:3773/api/assets/report.pdf";
+    await using _screen = await render(view());
+
+    await expect.element(page.getByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    expect(page.getByTestId("server-browser-surface")).toHaveAttribute(
+      "data-pdf-url",
+      mocks.serverUrl,
+    );
   });
 });

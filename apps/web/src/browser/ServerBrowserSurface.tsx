@@ -610,7 +610,7 @@ export function ServerBrowserSurface(props: {
         onConnectedChange: (connected) => {
           connectedRef.current = connected;
           if (connected) {
-            syncNoFrameTimer(getDocumentHidden());
+            syncNoFrameTimer(getDocumentHidden() || pdfIsOpen());
             return;
           }
           syncNoFrameTimer(true);
