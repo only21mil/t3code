@@ -1105,6 +1105,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       content: { messageId, text: "Start the next review." },
     });
     let status: "pending" | "completed" = "pending";
+    let reference = false;
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     return Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -1112,6 +1113,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       // Someone else opening it says nothing about the thread it was sent to.
       yield* service.readThread({ ...makeScope(), thread: undefined }, read);
       expect(dispatched).toEqual([]);
+      // An ordinary user-message steer is not a read acknowledgement.
+      yield* service.readThread(makeScope(), read);
+      expect(dispatched).toEqual([]);
+      reference = true;
       yield* service.readThread(makeScope(), read);
       expect(dispatched).toMatchObject([
         { type: "notification.delivery.accept", threadId: parentThreadId, messageId },
@@ -1137,7 +1142,12 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               items: [
                 {
                   ...row,
-                  item: { ...row.item, status, inputIntent: "steer" } as OrchestrationV2TurnItem,
+                  item: {
+                    ...row.item,
+                    status,
+                    inputIntent: "steer",
+                    ...(reference ? { reference: true as const } : {}),
+                  } as OrchestrationV2TurnItem,
                 },
               ],
               totalItems: 1,

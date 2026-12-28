@@ -4637,6 +4637,7 @@ const make = Effect.gen(function* () {
           readPastEnd ||
           steer.type !== "user_message" ||
           steer.threadId !== scope.thread?.threadId ||
+          steer.reference !== true ||
           !isUnreadSteer(steer)
         )
           return [];

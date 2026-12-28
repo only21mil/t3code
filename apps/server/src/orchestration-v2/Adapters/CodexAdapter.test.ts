@@ -1643,6 +1643,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           status: event.status,
           runId: event.runId,
           atPromptStart: event.atPromptStart,
+          ...(event.reference === undefined ? {} : { reference: event.reference }),
         })),
         [
           {
@@ -1650,6 +1651,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             status: "pending",
             runId: turn.runId,
             atPromptStart: undefined,
+            ...("reference" in scenario ? { reference: true as const } : {}),
           },
           ...(scenario.rejected || scenario.recorded
             ? [
@@ -1663,6 +1665,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                         : "completed",
                   runId: turn.runId,
                   atPromptStart: scenario.recorded ? true : undefined,
+                  ...("reference" in scenario ? { reference: true as const } : {}),
                 },
               ]
             : []),

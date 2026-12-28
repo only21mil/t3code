@@ -933,14 +933,18 @@ export const layer: Layer.Layer<
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
                 (item.status === status &&
-                  !(status === "pending" && input.event.atPromptStart === true)) ||
+                  !(
+                    status === "pending" &&
+                    (input.event.atPromptStart === true ||
+                      (input.event.reference === true &&
+                        (!("reference" in item) || item.reference !== true)))
+                  )) ||
                 (item.status !== "pending" && item.status !== "completed") ||
-                // A read acknowledgement wins over a delayed prompt-start receipt.
+                // A read acknowledgement wins over any late pending receipt.
                 (status === "pending" &&
                   item.status === "completed" &&
                   item.type === "user_message" &&
-                  item.reference === true &&
-                  input.event.atPromptStart === true) ||
+                  item.reference === true) ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.
                 (status === "cancelled" && isLaunchNoticeItem(item))
               ) {

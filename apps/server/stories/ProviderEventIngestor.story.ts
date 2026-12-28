@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { RuntimeRequestId, MessageId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -389,6 +392,64 @@ describe("Regressions: Provider Event Ingestion", () => {
       Story.projection(t1, (p) =>
         assert.equal(steerOf(p)?.ordinal, atPromptStart ? answerAt + 1 : queuedAt),
       ),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect("keeps a Codex reference steer marked unread across receipt orderings", () => {
+    const t1 = Thread.ref("reference-steer-receipts");
+    const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+    const steerStory = Story.make({
+      name: "reference-steer-receipts",
+      providers: {
+        codex: {
+          driver: "codex",
+          prefersMessageReferences: true,
+          reportsSteerAcceptance: true,
+        },
+      },
+    });
+    const steerOf = (p: OrchestrationV2ThreadProjection) =>
+      p.turnItems.find(
+        (item): item is Extract<OrchestrationV2TurnItem, { type: "user_message" }> =>
+          item.type === "user_message" && item.inputIntent === "steer",
+      );
+    return steerStory(
+      Story.runningTurn(t1, "run the build"),
+      Story.when(
+        Thread.send(t1, "long steer ".repeat(200), {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: Thread.ref("worker"),
+          deliveryIntent: "auto",
+        }),
+      ),
+      Story.call(Provider.steerTurn, { threadId: t1, text: reference, reference: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending", reference: true })),
+      Story.projection(t1, (p) => {
+        assert.equal(steerOf(p)?.status, "pending");
+        assert.isTrue(steerOf(p)?.reference);
+      }),
+      // A prompt-start receipt without the reference bit must retain the stored reference.
+      Story.emit(Provider.steerUpdated(t1, { status: "pending", atPromptStart: true })),
+      Story.projection(t1, (p) => {
+        assert.equal(steerOf(p)?.status, "pending");
+        assert.isTrue(steerOf(p)?.reference);
+      }),
+      Story.when(Thread.readSteer(t1)),
+      Story.projection(t1, (p) => {
+        assert.equal(steerOf(p)?.status, "completed");
+        assert.isTrue(steerOf(p)?.reference);
+      }),
+      // A delayed pending receipt cannot undo the read acknowledgement.
+      Story.emit(
+        Provider.noWait(Provider.steerUpdated(t1, { status: "pending", reference: true })),
+      ),
+      Story.projection(t1, (p) => {
+        assert.equal(steerOf(p)?.status, "completed");
+        assert.isTrue(steerOf(p)?.reference);
+      }),
       Story.emit(Provider.turnCompleted(t1)),
     );
   });
