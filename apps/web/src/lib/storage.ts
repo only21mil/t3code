@@ -138,7 +138,7 @@ type SavedField = Record<string, unknown> | string | number | boolean | null;
 type SavedFields = Record<string, SavedField>;
 
 const recordOf = (field: SavedField | undefined): Record<string, unknown> =>
-  typeof field === "object" && field !== null ? field : {};
+  field !== null && typeof field === "object" && !Array.isArray(field) ? field : {};
 
 /** Local storage for a store of keyed records that keeps the entries other tabs saved. */
 export function createTabMergedStorage(options?: {
@@ -194,10 +194,15 @@ export function createTabMergedStorage(options?: {
         const state: SavedFields = { ...value.state };
         if (stored && merges) {
           for (const [field, local] of Object.entries(value.state)) {
-            if (typeof local !== "object" || local === null) {
-              const changed = baseline !== null && !Equal.equals(local, baseline.state[field]);
-              if (claimed.has(field) || changed) state[field] = local;
-              else state[field] = stored.state[field] ?? local;
+            if (typeof local !== "object" || local === null || Array.isArray(local)) {
+              if (typeof local === "number") {
+                const storedValue = stored.state[field];
+                state[field] =
+                  typeof storedValue === "number" ? Math.max(local, storedValue) : local;
+                continue;
+              }
+              if (typeof local !== "string") continue;
+              if (!claimed.has(field)) state[field] = stored.state[field] ?? local;
               continue;
             }
             const entries = mergeTabRecord(

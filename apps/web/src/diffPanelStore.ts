@@ -67,6 +67,15 @@ interface DiffPanelStoreState {
   removeThread: (ref: ScopedThreadRef) => void;
 }
 
+type PersistedDiffPanelStoreState = Pick<
+  DiffPanelStoreState,
+  | "byThreadKey"
+  | "defaultScope"
+  | "revealRequestSequence"
+  | "branchBaseRefByThreadKey"
+  | "gitRepositoryPathByThreadKey"
+>;
+
 function normalizeBaseRef(baseRef: string | null): string | null {
   const normalized = baseRef === null ? null : trimAsciiWhitespace(baseRef);
   return normalized ? normalized : null;
@@ -91,17 +100,44 @@ function withGitRepositoryPath(
   return repositoryPath === null ? rest : { ...rest, [threadKey]: repositoryPath };
 }
 
+function maximumRevealRequestId(
+  byThreadKey: Readonly<Record<string, DiffPanelSelection>> | undefined,
+): number {
+  return Object.values(byThreadKey ?? {}).reduce(
+    (maximum, selection) =>
+      selection.kind === "turn" && Number.isSafeInteger(selection.revealRequestId)
+        ? Math.max(maximum, selection.revealRequestId)
+        : maximum,
+    0,
+  );
+}
+
+function migratePersistedDiffPanelState(persisted: unknown): Partial<PersistedDiffPanelStoreState> {
+  const state = (persisted ?? {}) as Partial<PersistedDiffPanelStoreState>;
+  const sequence =
+    typeof state.revealRequestSequence === "number" &&
+    Number.isSafeInteger(state.revealRequestSequence)
+      ? state.revealRequestSequence
+      : 0;
+  return {
+    ...state,
+    revealRequestSequence: Math.max(sequence, maximumRevealRequestId(state.byThreadKey)),
+  };
+}
+
 function nextRevealRequestId(
   state: Pick<DiffPanelStoreState, "byThreadKey" | "revealRequestSequence">,
   previous: DiffPanelSelection | undefined,
 ): number {
-  const storedMaximum = Object.values(state.byThreadKey).reduce(
-    (maximum, selection) =>
-      selection.kind === "turn" ? Math.max(maximum, selection.revealRequestId) : maximum,
-    0,
-  );
-  const previousMaximum = previous?.kind === "turn" ? previous.revealRequestId : 0;
-  return Math.max(state.revealRequestSequence, storedMaximum, previousMaximum) + 1;
+  const storedMaximum = maximumRevealRequestId(state.byThreadKey);
+  const previousMaximum =
+    previous?.kind === "turn" && Number.isSafeInteger(previous.revealRequestId)
+      ? previous.revealRequestId
+      : 0;
+  const sequence = Number.isSafeInteger(state.revealRequestSequence)
+    ? state.revealRequestSequence
+    : 0;
+  return Math.max(sequence, storedMaximum, previousMaximum) + 1;
 }
 
 function withScope(
@@ -279,7 +315,8 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
     }),
     {
       name: "t3code:diff-panel-state:v1",
-      version: 2,
+      version: 3,
+      migrate: migratePersistedDiffPanelState,
       storage: diffPanelStorage,
       partialize: (state) => ({
         byThreadKey: state.byThreadKey,

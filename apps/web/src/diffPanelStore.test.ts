@@ -101,6 +101,43 @@ describe("diffPanelStore", () => {
     expect(third.revealRequestId).toBe(101);
   });
 
+  it("keeps persisted reveal request IDs unique after reloading existing state", async () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const { storage, name, version } = useDiffPanelStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      version: version! - 1,
+      state: {
+        byThreadKey: {
+          [scopedThreadKey(ref)]: {
+            kind: "turn",
+            turnId: previousTurnId,
+            filePath: "src/app.ts",
+            revealRequestId: 41,
+          },
+        },
+        defaultScope: "branch",
+        branchBaseRefByThreadKey: {},
+        gitRepositoryPathByThreadKey: {},
+      },
+    });
+
+    await useDiffPanelStore.persist.rehydrate();
+    expect(useDiffPanelStore.getState().revealRequestSequence).toBe(41);
+    expect(useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)]).toMatchObject({
+      kind: "turn",
+      turnId: previousTurnId,
+      filePath: "src/app.ts",
+      revealRequestId: 41,
+    });
+    const store = useDiffPanelStore.getState();
+    store.selectGitScope(ref, "branch");
+    store.selectTurn(ref, latestTurnId, "src/index.ts");
+
+    const selection = useDiffPanelStore.getState().byThreadKey[scopedThreadKey(ref)];
+    if (selection?.kind !== "turn") throw new Error("Expected a turn selection");
+    expect(selection.revealRequestId).toBe(42);
+  });
+
   it("refreshes a live tool-call target when its source item completes", () => {
     const target = {
       threadId: ThreadId.make("child"),
