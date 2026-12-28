@@ -296,6 +296,37 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       ),
     );
 
+    it.effect("ranks an exact macOS name before a fuzzy match with a glob filter", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-glob-ranking-" });
+        yield* writeTextFile(cwd, "archive/보_고_서.md");
+        const exactPath = "보고서.md".normalize("NFD");
+        yield* writeTextFile(cwd, exactPath);
+
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const results = yield* Effect.forEach(
+          ["보고서.md", "보고서.md".normalize("NFD")],
+          (query) =>
+            workspaceEntries.search({ cwd, query: `${query} *.md`, limit: 2, kind: "file" }),
+        );
+
+        for (const result of results) {
+          expect(result.entries.map((entry) => entry.path)).toEqual([
+            exactPath,
+            "archive/보_고_서.md",
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+            Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+            Layer.provide(VcsProcess.layer),
+            Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+          ),
+        ),
+      ),
+    );
+
     it.effect("applies the file filter before limiting search results", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-file-limit-" });
