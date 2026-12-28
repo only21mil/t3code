@@ -1,4 +1,6 @@
 import * as NodeBuffer from "node:buffer";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem has no execute-permission access flag.
+import * as NodeFSP from "node:fs/promises";
 
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -3739,7 +3741,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           env: { LC_ALL: "C" },
           maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
         });
-        if (listed.stdoutTruncated || listed.stderrTruncated) {
+        if (
+          listed.stdoutTruncated ||
+          listed.stderrTruncated ||
+          listed.stdoutInvalidUtf8 ||
+          listed.stderrInvalidUtf8
+        ) {
           return yield* new VcsProcessExitError({
             operation,
             command: "git ls-files",
@@ -3748,11 +3755,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             detail: "Could not determine unreadable paths before restoring.",
           });
         }
-        const prefix = (yield* execute({
+        const prefixResult = yield* execute({
           operation,
           cwd: input.cwd,
           args: [...longPaths, "rev-parse", "--show-prefix"],
-        })).stdout.replace(/\n$/, "");
+        });
+        if (prefixResult.stdoutInvalidUtf8) {
+          return yield* new VcsProcessExitError({
+            operation,
+            command: "git rev-parse",
+            cwd: input.cwd,
+            exitCode: prefixResult.exitCode,
+            detail: "Could not determine unreadable paths before restoring.",
+          });
+        }
+        const prefix = prefixResult.stdout.replace(/\n$/, "");
         const warningFolders = Array.from(
           listed.stderr.matchAll(/(?:^|\r?\n)warning: could not open directory '([\s\S]*?\/)': /g),
           (match): UnreadablePath => {
@@ -3807,10 +3824,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               // A link is removed as a link. An unreadable file can be replaced through its
               // writable parent, so only an unreadable directory blocks a restore.
               if (info.value.type === "Directory") {
-                const traversable = yield* fileSystem.access(current, { readable: true }).pipe(
-                  // POSIX directory traversal also needs execute permission. FileSystem.access
-                  // has no execute flag, so a directory with none of the execute bits is blocked.
-                  Effect.map(() => hostPlatform === "win32" || (info.value.mode & 0o111) !== 0),
+                const traversable = yield* Effect.tryPromise({
+                  try: () =>
+                    NodeFSP.access(
+                      current,
+                      hostPlatform === "win32"
+                        ? NodeFSP.constants.R_OK
+                        : NodeFSP.constants.R_OK | NodeFSP.constants.X_OK,
+                    ),
+                  catch: () => undefined,
+                }).pipe(
+                  Effect.as(true),
                   Effect.orElseSucceed(() => false),
                 );
                 if (!traversable) return normalizeGitPath(path.relative(topLevel, current));
