@@ -3,10 +3,12 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
 import {
@@ -80,6 +82,34 @@ interface NewThreadWorkspaceOptions {
   workspaceExplicit?: boolean;
 }
 
+/** Resolve the model seed for a new thread, including the automatic default shown in Settings. */
+export function resolveNewThreadProjectDefaultModelSelection(input: {
+  readonly configuredDefaultSelection: ModelSelection | null;
+  readonly carrySelection: ModelSelection | null;
+  readonly fallbackSelection: ModelSelection | null;
+  readonly providers: readonly ServerProvider[];
+  readonly settings: ServerSettings;
+  readonly projectId: ProjectId | null;
+  readonly stickyActiveProvider: string | null;
+  readonly now: number;
+}): ModelSelection | null {
+  const automaticDefault = resolveProjectDefaultProviderModelSelection(
+    input.providers,
+    input.settings,
+    input.projectId,
+  );
+  return resolveNewThreadModelSelection({
+    defaultSelection:
+      input.configuredDefaultSelection ??
+      (input.carrySelection || input.stickyActiveProvider !== null ? null : automaticDefault),
+    fallbackSelection: input.fallbackSelection,
+    providers: input.providers,
+    settings: input.settings,
+    projectId: input.projectId,
+    now: input.now,
+  }).selection;
+}
+
 function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undefined) {
   return {
     ...(options?.branch !== undefined ? { branch: options.branch } : {}),
@@ -139,6 +169,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       setLogicalProjectDraftThreadId,
       setModelSelection,
       setPrompt,
+      stickyActiveProvider,
     } = useComposerDraftStore.getState();
     const hasContent = (id: DraftId) =>
       hasPendingKeys(id) ||
@@ -187,26 +218,16 @@ export function createNewThreadHandler(router: AnyRouter) {
       project?.id ?? null,
       project,
     );
-    const configuredDefaultModelSelection = projectSettings.settings.defaultModelSelection ?? null;
-    const fallbackResolution = resolveNewThreadModelSelection({
-      defaultSelection:
-        configuredDefaultModelSelection ??
-        (carryModelSelection || useComposerDraftStore.getState().stickyActiveProvider !== null
-          ? null
-          : resolveProjectDefaultProviderModelSelection(
-              environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [],
-              targetServerSettings,
-              projectRef.projectId,
-            )),
+    const projectDefaultModelSelection = resolveNewThreadProjectDefaultModelSelection({
+      configuredDefaultSelection: projectSettings.settings.defaultModelSelection ?? null,
+      carrySelection: carryModelSelection,
       fallbackSelection: targetServerSettings.fallbackModelSelection ?? null,
       providers: environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [],
       settings: targetServerSettings,
       projectId: projectRef.projectId,
+      stickyActiveProvider,
       now: Date.now(),
     });
-    const projectDefaultModelSelection = fallbackResolution.fallback
-      ? fallbackResolution.selection
-      : configuredDefaultModelSelection;
     const defaultRuntimeMode = projectSettings.settings.defaultRuntimeMode;
     const resolveModelSelectionOverride = (destinationDraftId: DraftId) =>
       resolveNewThreadModelSelectionOverride({

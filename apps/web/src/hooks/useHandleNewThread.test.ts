@@ -60,6 +60,7 @@ const testState = vi.hoisted(() => {
     ),
     getDraftThread: vi.fn(() => null),
     applyStickyState: vi.fn(),
+    stickyActiveProvider: null,
     setDraftThreadContext: vi.fn(),
     setLogicalProjectDraftThreadId: vi.fn(),
     setModelSelection: vi.fn(),
@@ -229,9 +230,21 @@ vi.mock("../composerDraftStore", () => {
 vi.mock("../lib/chatThreadActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/chatThreadActions")>()),
   hasExplicitComposerModelSelection: () => testState.draftHasExplicitModelPick,
-  resolveNewThreadModelSelectionOverride: () => ({ instanceId: "codex", model: "project-model" }),
+  resolveNewThreadModelSelectionOverride: (input: {
+    readonly projectDefaultSelection: {
+      readonly instanceId: string;
+      readonly model: string;
+    } | null;
+    readonly carrySelection: { readonly instanceId: string; readonly model: string } | null;
+  }) => input.projectDefaultSelection ?? input.carrySelection,
 }));
-vi.mock("../providerInstances", () => ({ resolveDefaultProviderModelSelection: () => null }));
+vi.mock("../providerInstances", () => ({
+  resolveDefaultProviderModelSelection: () => null,
+  resolveProjectDefaultProviderModelSelection: () => ({
+    instanceId: "codex",
+    model: "automatic-model",
+  }),
+}));
 vi.mock("../lib/t3ProjectFileDefaults", () => ({
   readT3ProjectFile: () => testState.projectFileRead,
   peekT3ProjectFile: () => undefined,
@@ -284,7 +297,11 @@ import {
   cancelPreparingComposerImages,
 } from "../components/chat/preparingComposerImages";
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
-import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
+import {
+  resolveDefaultProjectRef,
+  resolveNewThreadProjectDefaultModelSelection,
+  useNewThreadHandler,
+} from "./useHandleNewThread";
 
 describe.each([
   ["new", null],
@@ -346,6 +363,21 @@ describe.each([
 });
 
 describe("useNewThreadHandler", () => {
+  it("seeds the automatic model shown in settings when no model is saved", async () => {
+    testState.reset(null);
+
+    await useNewThreadHandler()({
+      environmentId: "environment-ssh",
+      projectId: "project-remote",
+    } as never);
+
+    expect(testState.draftStore.setModelSelection).toHaveBeenCalledWith(
+      "draft-delayed",
+      { instanceId: "codex", model: "automatic-model" },
+      { replaceOptions: true },
+    );
+  });
+
   it("leaves a draft with a preparing screenshot on its original machine", async () => {
     const draftId = "draft-image";
     testState.reset({
@@ -420,6 +452,21 @@ describe("useNewThreadHandler with a thread group", () => {
 });
 
 describe("default project selection", () => {
+  it("uses the automatic provider default when the setting is unset", () => {
+    expect(
+      resolveNewThreadProjectDefaultModelSelection({
+        configuredDefaultSelection: null,
+        carrySelection: null,
+        fallbackSelection: null,
+        providers: [],
+        settings: testState.targetSettings as never,
+        projectId: null,
+        stickyActiveProvider: null,
+        now: Date.parse("2026-12-28T00:00:00.000Z"),
+      }),
+    ).toEqual({ instanceId: "codex", model: "automatic-model" });
+  });
+
   it("prefers the last used project in its environment and falls back when unavailable", () => {
     const projects = [
       { id: "project", environmentId: "first", workspaceRoot: "/first" },
