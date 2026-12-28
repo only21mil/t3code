@@ -14,6 +14,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { GhosttyTerminalSurfaceOptions } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { useRightPanelStore } from "../rightPanelStore";
+import { registerCommands } from "../shortcuts/dispatcher";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { extractTerminalLinks } from "@t3tools/terminal-ghostty/links";
 import { expect, it, vi } from "vite-plus/test";
@@ -289,7 +290,10 @@ vi.mock("../state/use-atom-command", () => ({
 vi.mock("../state/server", async () => {
   const Atom = await import("effect/reactivity/Atom");
   const config = Atom.make(null);
-  return { serverEnvironment: { configValueAtom: () => config } };
+  return {
+    primaryServerKeybindingsAtom: Atom.make([]),
+    serverEnvironment: { configValueAtom: () => config },
+  };
 });
 vi.mock("../state/terminal", () => ({
   terminalEnvironment: {
@@ -474,6 +478,47 @@ it("hands thread navigation shortcuts from a focused terminal back to the app", 
     true,
     true,
   ]);
+});
+
+it("yields registered global shortcuts without !terminalFocus while keeping terminal keys", async () => {
+  const { other: threadRef } = setup();
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const keybindings = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+  using _commands = {
+    [Symbol.dispose]: registerCommands(
+      {
+        "preview.toggle": vi.fn(),
+        "themeEditor.toggle": vi.fn(),
+        "commandPalette.toggle": vi.fn(),
+        "preview.refresh": vi.fn(),
+        "preview.find": vi.fn(),
+      },
+      { keybindings: () => keybindings },
+    ),
+  };
+  await using _screen = await render(
+    <div data-preview-panel-mode="inline">
+      <Drawer threadRef={threadRef} onCloseTerminal={() => {}} keybindings={keybindings} />
+    </div>,
+  );
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  fixture.surfaceMounts.at(-1)!.focus();
+
+  const terminalHandles = (init: KeyboardEventInit) =>
+    fixture.surfaceOptions.at(-1)!.beforeKey(new KeyboardEvent("keydown", init));
+
+  // Global shortcuts without `!terminalFocus` yield to the app.
+  expect(terminalHandles({ key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true })).toBe(false);
+  expect(
+    terminalHandles({ key: "T", code: "KeyT", ctrlKey: true, altKey: true, shiftKey: true }),
+  ).toBe(false);
+  // `!terminalFocus` and `previewFocus`-only commands stay with the shell, even in the right panel.
+  expect(terminalHandles({ key: "k", code: "KeyK", ctrlKey: true })).toBe(true);
+  expect(terminalHandles({ key: "r", code: "KeyR", ctrlKey: true })).toBe(true);
+  expect(terminalHandles({ key: "f", code: "KeyF", ctrlKey: true })).toBe(true);
+  expect(terminalHandles({ key: "c", code: "KeyC", ctrlKey: true })).toBe(true);
 });
 
 it("refocuses and selects the find query when the find shortcut is pressed inside the find bar", async () => {
