@@ -150,16 +150,18 @@ it("keeps the frame size when the same image reports a different decoded width",
   }
 });
 
-it("retries a failed image once, and again once its URI comes back through null", async () => {
+it("keeps a spent retry when a signed URI briefly becomes unavailable", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
+  const onRetry = vi.fn(async () => undefined);
   const view = (uri: string | null) => (
     <ThreadMarkdownImageView
       uri={uri}
       sourceKey="attachment:a"
       unavailable={false}
       alt={null}
+      onRetry={onRetry}
       onPressPreview={() => {}}
     />
   );
@@ -173,7 +175,37 @@ it("retries a failed image once, and again once its URI comes back through null"
     await act(async () => root.render(view(null)));
     await act(async () => root.render(view("https://example.test/a.png")));
     expect(container.textContent).not.toContain("Image unavailable");
-    expect(container.querySelector("img")).not.toBeNull();
+    await act(async () => harness.failImage());
+    expect(container.textContent).toContain("Image unavailable");
+    expect(onRetry).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("does not replenish a retry after its replacement image loads", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onRetry = vi.fn(async () => undefined);
+  try {
+    await act(async () =>
+      root.render(
+        <ThreadMarkdownImageView
+          uri="https://example.test/a.png"
+          sourceKey="attachment:a"
+          unavailable={false}
+          alt={null}
+          onRetry={onRetry}
+          onPressPreview={() => {}}
+        />,
+      ),
+    );
+    await act(async () => harness.failImage());
+    await act(async () => harness.loadImage({ source: { width: 100, height: 100 } }));
+    await act(async () => harness.failImage());
+    expect(container.textContent).toContain("Image unavailable");
+    expect(onRetry).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }

@@ -46,3 +46,26 @@ it("allows one retry when the file revision changes", async () => {
   expect(load).toHaveBeenCalledTimes(4);
   expect(refresh).toHaveBeenCalledTimes(2);
 });
+
+it("does not replenish the retry after the replacement image loads", async () => {
+  const spent = { current: null as string | null };
+  const load = vi
+    .fn<() => Promise<{ readonly width: number; readonly height: number }>>()
+    .mockRejectedValueOnce(new Error("expired URL"))
+    .mockResolvedValueOnce({ width: 10, height: 10 })
+    .mockRejectedValueOnce(new Error("unreadable"));
+  const refresh = vi.fn(async () => undefined);
+  const input = {
+    load,
+    source: "workspace:shot.png@revision-1",
+    spent,
+    refresh,
+    isLive: () => true,
+  };
+
+  await expect(loadWithOneRetry(input)).resolves.toMatchObject({ retried: true });
+  await expect(loadWithOneRetry(input)).rejects.toThrow("unreadable");
+
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(refresh).toHaveBeenCalledOnce();
+});

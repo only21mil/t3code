@@ -270,7 +270,9 @@ export function ChatMarkdownImage(props: {
   // One retry per file revision, not per URL: copies of an unreadable image share a URL, so each
   // copy's re-signing would grant the others another retry without end.
   const [retry, setRetry] = useState<ImageRetry>({ attempt: 0, state: "ready" });
-  const source = props.src === null ? null : (props.revision ?? "");
+  // Keep a source through a temporary null while an asset URL is being re-signed. When no file
+  // revision exists, the caller's keyed image instance supplies the file identity.
+  const source = props.revision ?? "";
   const [retrySource, setRetrySource] = useState(source);
   if (source !== retrySource) {
     setRetrySource(source);
@@ -308,7 +310,6 @@ export function ChatMarkdownImage(props: {
     onLoad: () => {
       setLoadedSrc(loadingSrc);
       setFailedSrc(null);
-      if (settled && retry.state === "spent") setRetry({ attempt: retry.attempt, state: "ready" });
     },
     onError: () => {
       setLoadedSrc(null);

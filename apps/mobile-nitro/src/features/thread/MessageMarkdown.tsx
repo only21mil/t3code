@@ -1453,7 +1453,6 @@ function EnvironmentMessageImage(props: {
 
   // Only probe dimensions via loadImage() when the server didn't provide them (e.g. SVG or older server).
   useEffect(() => {
-    if (loader === null) retrySpent.current = null;
     if (loader === null || knownDimensions !== undefined) return;
     let live = true;
     void loadWithOneRetry({
@@ -1579,7 +1578,6 @@ function DirectMessageImage(props: {
   const [reloaded, setReloaded] = useState(false);
 
   useEffect(() => {
-    if (effectiveUrl === null) retrySpent.current = null;
     if (effectiveUrl === null || knownDimensions !== undefined) return;
     let live = true;
     const loader = props.svg ? svgImageLoaderFor(effectiveUrl) : imageLoaderFor(effectiveUrl);

@@ -656,6 +656,30 @@ it("loads a failed image once more, then calls it unavailable", async () => {
   expect(retried.toSorted()).toEqual(["Broken", "Dropped"]);
 });
 
+it("keeps the retry spent after the replacement image loads", async () => {
+  setup();
+  const onRetry = vi.fn(async () => undefined);
+  await using screen = await render(
+    <ChatMarkdownImage
+      src="data:image/png;base64,AAAA"
+      alt="Broken"
+      copyMarkdown={undefined}
+      standalone
+      actionsSource={{ kind: "image", name: "Broken", src: "data:image/png;base64,AAAA" }}
+      onRetry={onRetry}
+    />,
+  );
+  const image = () => screen.getByAltText("Broken").element() as HTMLImageElement;
+
+  await act(() => image().dispatchEvent(new Event("error", { bubbles: true })));
+  await vi.waitFor(() => expect(onRetry).toHaveBeenCalledOnce());
+  await act(() => image().dispatchEvent(new Event("load", { bubbles: true })));
+  await act(() => image().dispatchEvent(new Event("error", { bubbles: true })));
+
+  await expect.element(screen.getByText("Image unavailable · Broken")).toBeVisible();
+  expect(onRetry).toHaveBeenCalledOnce();
+});
+
 it("treats a thread link on the app's own origin as a thread, not a web page", async () => {
   setup();
   const origin = window.location.origin;
