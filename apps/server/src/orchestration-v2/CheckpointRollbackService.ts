@@ -9,7 +9,10 @@ import {
   isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import * as Context from "effect/Context";
@@ -37,11 +40,14 @@ import {
 import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { delegatedCompletionWakeDetail } from "./NotificationMailbox.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import { queuedRunCancellationEvents } from "./QueuedRunCancellation.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -137,6 +143,7 @@ export const layer: Layer.Layer<
   CheckpointRollbackServiceV2,
   Effect.gen(function* () {
     const checkpoints = yield* CheckpointServiceV2;
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const eventSink = yield* EventSinkV2;
     const ids = yield* IdAllocator.IdAllocatorV2;
@@ -672,9 +679,364 @@ export const layer: Layer.Layer<
             );
           }
           const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
+          const rolledBackRunIds = new Set(freshContext.runsToRollback.map((run) => run.id));
+          const discardedCompletionMessageIds = freshContext.runsToRollback.flatMap((run) =>
+            run.delegatedCompletion?.delivery === null ||
+            run.delegatedCompletion?.delivery === undefined
+              ? []
+              : [run.delegatedCompletion.delivery.messageId],
+          );
+          const discardedCompletionMessages =
+            discardedCompletionMessageIds.length === 0
+              ? []
+              : (yield* projections.getThreadRecords(input.threadId, ["messages"], {
+                  messageIds: discardedCompletionMessageIds,
+                  messageRoles: ["user"],
+                })).messages;
+          const discardedCompletionRunIds = discardedCompletionMessages.flatMap((message) =>
+            message.runId === null ? [] : [message.runId],
+          );
+          const discardedCompletionRecords =
+            discardedCompletionRunIds.length === 0
+              ? { runs: [], nodes: [], attempts: [] }
+              : yield* projections.getThreadRecords(input.threadId, ["runs", "nodes", "attempts"], {
+                  runIds: discardedCompletionRunIds,
+                });
+          const discardedCompletionRuns = discardedCompletionRecords.runs.filter(
+            (run) =>
+              (run.status === "queued" ||
+                run.status === "preparing" ||
+                run.status === "starting") &&
+              discardedCompletionMessages.some(
+                (message) => message.runId === run.id && run.userMessageId === message.id,
+              ),
+          );
+          const rolledBackTasks =
+            rolledBackRunIds.size === 0
+              ? []
+              : (yield* projections.getThreadRecords(input.threadId, ["subagents"], {
+                  subagentRunIds: [...rolledBackRunIds],
+                })).subagents.filter((task) => task.origin === "app_owned");
+          const updatedRunsById = new Map<OrchestrationV2Run["id"], OrchestrationV2Run>();
+          const updatedMessagesById = new Map<
+            OrchestrationV2ConversationMessage["id"],
+            OrchestrationV2ConversationMessage
+          >();
+          const updatedSubagentsById = new Map<
+            OrchestrationV2Subagent["id"],
+            OrchestrationV2Subagent
+          >();
+          const offeredParentRunIds = new Set<OrchestrationV2Run["id"]>();
+          let nextMessageOrdinal: number | undefined;
+          // Rollback owns the span; this allocates wake ids inside the same commit lock.
+          const allocateWakeMessageId = Effect.fnUntraced(function* () {
+            if (nextMessageOrdinal === undefined) {
+              nextMessageOrdinal = (yield* projections.getMessageCount(input.threadId)) + 1;
+            } else {
+              nextMessageOrdinal += 1;
+            }
+            return yield* ids.allocate.message({
+              threadId: input.threadId,
+              ordinal: nextMessageOrdinal,
+            });
+          });
+          // Rollback owns the span; hands a shared remote answer off before disposing the rewound claim.
+          const handoffSharedRemoteResult = Effect.fnUntraced(function* (
+            task: OrchestrationV2Subagent,
+          ) {
+            if (task.remoteChild === undefined || task.remoteResultRunId === undefined) return;
+            const { subagents: sharedSiblings } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["subagents"],
+              {
+                subagentRemoteResult: {
+                  environmentId: task.remoteChild.environmentId,
+                  threadId: task.remoteChild.threadId,
+                  runId: task.remoteResultRunId,
+                  shared: true,
+                },
+              },
+            );
+            for (const candidate of sharedSiblings) {
+              const sibling = updatedSubagentsById.get(candidate.id) ?? candidate;
+              if (
+                sibling.origin !== "app_owned" ||
+                sibling.runId === null ||
+                rolledBackRunIds.has(sibling.runId) ||
+                !sibling.completionDelivery?.sharedRemoteResult
+              ) {
+                continue;
+              }
+              const siblingParentRun =
+                updatedRunsById.get(sibling.runId) ??
+                (yield* projections.getThreadRecords(input.threadId, ["runs"], {
+                  runIds: [sibling.runId],
+                })).runs[0];
+              const cohort = siblingParentRun?.delegatedCompletion;
+              const canDeliver =
+                siblingParentRun !== undefined &&
+                siblingParentRun.status !== "rolled_back" &&
+                freshContext.thread.archivedAt === null &&
+                freshContext.thread.deletedAt === null &&
+                (cohort === undefined || cohort.disposition === "open");
+              if (!canDeliver) {
+                const disposedSibling: OrchestrationV2Subagent = {
+                  ...sibling,
+                  completionDelivery: { state: "disposed", observedByRunId: null },
+                  updatedAt: now,
+                };
+                updatedSubagentsById.set(disposedSibling.id, disposedSibling);
+                events.push(
+                  yield* makeEvent({
+                    type: "subagent.updated",
+                    threadId: input.threadId,
+                    runId: sibling.runId,
+                    nodeId: sibling.id,
+                    driver: sibling.driver,
+                    providerInstanceId: sibling.providerInstanceId,
+                    occurredAt: now,
+                    payload: disposedSibling,
+                  }),
+                );
+                continue;
+              }
+              const siblingLive =
+                siblingParentRun.status === "preparing" ||
+                siblingParentRun.status === "starting" ||
+                siblingParentRun.status === "running" ||
+                siblingParentRun.status === "waiting";
+              if ((sibling.completionWake ?? "settled_only") === "settled_only" && siblingLive) {
+                const pendingSibling: OrchestrationV2Subagent = {
+                  ...sibling,
+                  completionDelivery: { state: "pending", observedByRunId: null },
+                  updatedAt: now,
+                };
+                updatedSubagentsById.set(pendingSibling.id, pendingSibling);
+                events.push(
+                  yield* makeEvent({
+                    type: "subagent.updated",
+                    threadId: input.threadId,
+                    runId: sibling.runId,
+                    nodeId: sibling.id,
+                    driver: sibling.driver,
+                    providerInstanceId: sibling.providerInstanceId,
+                    occurredAt: now,
+                    payload: pendingSibling,
+                  }),
+                );
+                break;
+              }
+              const delivery = cohort?.delivery ?? null;
+              if (delivery !== null) {
+                const existingMessage =
+                  updatedMessagesById.get(delivery.messageId) ??
+                  (yield* projections.getThreadRecords(input.threadId, ["messages"], {
+                    messageIds: [delivery.messageId],
+                    messageRoles: ["user"],
+                  })).messages[0];
+                const deliveryRun =
+                  existingMessage?.runId == null
+                    ? undefined
+                    : (updatedRunsById.get(existingMessage.runId) ??
+                      (yield* projections.getThreadRecords(input.threadId, ["runs"], {
+                        runIds: [existingMessage.runId],
+                      })).runs[0]);
+                if (
+                  deliveryRun?.status === "queued" &&
+                  deliveryRun.userMessageId === delivery.messageId
+                ) {
+                  const taskIds = Array.from(new Set([...delivery.taskIds, sibling.id]));
+                  const claimedSibling: OrchestrationV2Subagent = {
+                    ...sibling,
+                    completionDelivery: { state: "claimed", observedByRunId: null },
+                    updatedAt: now,
+                  };
+                  const updatedParentRun: OrchestrationV2Run = {
+                    ...siblingParentRun,
+                    delegatedCompletion: {
+                      ...cohort!,
+                      delivery: { ...delivery, taskIds },
+                    },
+                  };
+                  updatedSubagentsById.set(claimedSibling.id, claimedSibling);
+                  updatedRunsById.set(updatedParentRun.id, updatedParentRun);
+                  events.push(
+                    yield* makeEvent({
+                      type: "subagent.updated",
+                      threadId: input.threadId,
+                      runId: sibling.runId,
+                      nodeId: sibling.id,
+                      driver: sibling.driver,
+                      providerInstanceId: sibling.providerInstanceId,
+                      occurredAt: now,
+                      payload: claimedSibling,
+                    }),
+                    yield* makeEvent({
+                      type: "run.updated",
+                      threadId: input.threadId,
+                      runId: updatedParentRun.id,
+                      ...(updatedParentRun.rootNodeId === null
+                        ? {}
+                        : { nodeId: updatedParentRun.rootNodeId }),
+                      providerInstanceId: updatedParentRun.providerInstanceId,
+                      occurredAt: now,
+                      payload: updatedParentRun,
+                    }),
+                  );
+                  if (existingMessage !== undefined) {
+                    const { subagents: batchSubagents } = yield* projections.getThreadRecords(
+                      input.threadId,
+                      ["subagents"],
+                      { subagentIds: taskIds },
+                    );
+                    const tasksForDetail = taskIds.flatMap((taskId) => {
+                      const row =
+                        updatedSubagentsById.get(taskId) ??
+                        batchSubagents.find((item) => item.id === taskId);
+                      return row === undefined ? [] : [row];
+                    });
+                    const updatedMessage: OrchestrationV2ConversationMessage = {
+                      ...existingMessage,
+                      text: delegatedCompletionWakeDetail(taskIds, tasksForDetail),
+                      delegatedCompletion: {
+                        parentRunId: updatedParentRun.id,
+                        generation: delivery.generation,
+                        taskIds,
+                      },
+                      updatedAt: now,
+                    };
+                    updatedMessagesById.set(updatedMessage.id, updatedMessage);
+                    events.push(
+                      yield* makeEvent({
+                        type: "message.updated",
+                        threadId: input.threadId,
+                        ...(updatedMessage.runId === null ? {} : { runId: updatedMessage.runId }),
+                        ...(updatedMessage.nodeId === null
+                          ? {}
+                          : { nodeId: updatedMessage.nodeId }),
+                        providerInstanceId: updatedParentRun.providerInstanceId,
+                        occurredAt: now,
+                        payload: updatedMessage,
+                      }),
+                    );
+                  }
+                  break;
+                }
+                if (deliveryRun !== undefined) {
+                  const pendingSibling: OrchestrationV2Subagent = {
+                    ...sibling,
+                    completionDelivery: { state: "pending", observedByRunId: null },
+                    updatedAt: now,
+                  };
+                  updatedSubagentsById.set(pendingSibling.id, pendingSibling);
+                  events.push(
+                    yield* makeEvent({
+                      type: "subagent.updated",
+                      threadId: input.threadId,
+                      runId: sibling.runId,
+                      nodeId: sibling.id,
+                      driver: sibling.driver,
+                      providerInstanceId: sibling.providerInstanceId,
+                      occurredAt: now,
+                      payload: pendingSibling,
+                    }),
+                  );
+                  break;
+                }
+                const taskIds = Array.from(new Set([...delivery.taskIds, sibling.id]));
+                const claimedSibling: OrchestrationV2Subagent = {
+                  ...sibling,
+                  completionDelivery: { state: "claimed", observedByRunId: null },
+                  updatedAt: now,
+                };
+                const updatedParentRun: OrchestrationV2Run = {
+                  ...siblingParentRun,
+                  delegatedCompletion: {
+                    ...cohort!,
+                    delivery: { ...delivery, taskIds },
+                  },
+                };
+                updatedSubagentsById.set(claimedSibling.id, claimedSibling);
+                updatedRunsById.set(updatedParentRun.id, updatedParentRun);
+                offeredParentRunIds.add(updatedParentRun.id);
+                events.push(
+                  yield* makeEvent({
+                    type: "subagent.updated",
+                    threadId: input.threadId,
+                    runId: sibling.runId,
+                    nodeId: sibling.id,
+                    driver: sibling.driver,
+                    providerInstanceId: sibling.providerInstanceId,
+                    occurredAt: now,
+                    payload: claimedSibling,
+                  }),
+                  yield* makeEvent({
+                    type: "run.updated",
+                    threadId: input.threadId,
+                    runId: updatedParentRun.id,
+                    ...(updatedParentRun.rootNodeId === null
+                      ? {}
+                      : { nodeId: updatedParentRun.rootNodeId }),
+                    providerInstanceId: updatedParentRun.providerInstanceId,
+                    occurredAt: now,
+                    payload: updatedParentRun,
+                  }),
+                );
+                break;
+              }
+              const generation = cohort?.nextGeneration ?? 1;
+              const messageId = yield* allocateWakeMessageId();
+              const claimedSibling: OrchestrationV2Subagent = {
+                ...sibling,
+                completionDelivery: { state: "claimed", observedByRunId: null },
+                updatedAt: now,
+              };
+              const updatedParentRun: OrchestrationV2Run = {
+                ...siblingParentRun,
+                delegatedCompletion: {
+                  ...cohort,
+                  disposition: "open",
+                  nextGeneration: generation + 1,
+                  delivery: {
+                    generation,
+                    messageId,
+                    taskIds: [sibling.id],
+                  },
+                },
+              };
+              updatedSubagentsById.set(claimedSibling.id, claimedSibling);
+              updatedRunsById.set(updatedParentRun.id, updatedParentRun);
+              offeredParentRunIds.add(updatedParentRun.id);
+              events.push(
+                yield* makeEvent({
+                  type: "subagent.updated",
+                  threadId: input.threadId,
+                  runId: sibling.runId,
+                  nodeId: sibling.id,
+                  driver: sibling.driver,
+                  providerInstanceId: sibling.providerInstanceId,
+                  occurredAt: now,
+                  payload: claimedSibling,
+                }),
+                yield* makeEvent({
+                  type: "run.updated",
+                  threadId: input.threadId,
+                  runId: updatedParentRun.id,
+                  ...(updatedParentRun.rootNodeId === null
+                    ? {}
+                    : { nodeId: updatedParentRun.rootNodeId }),
+                  providerInstanceId: updatedParentRun.providerInstanceId,
+                  occurredAt: now,
+                  payload: updatedParentRun,
+                }),
+              );
+              break;
+            }
+          });
           for (const run of freshContext.runsToRollback) {
             const rootNode =
               run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
+            const tasks = rolledBackTasks.filter((task) => task.runId === run.id);
             events.push(
               yield* makeEvent({
                 type: "run.updated",
@@ -683,7 +1045,20 @@ export const layer: Layer.Layer<
                 ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
                 providerInstanceId: run.providerInstanceId,
                 occurredAt: now,
-                payload: { ...run, status: "rolled_back", completedAt: now },
+                payload: {
+                  ...run,
+                  status: "rolled_back",
+                  completedAt: now,
+                  ...(run.delegatedCompletion === undefined && tasks.length === 0
+                    ? {}
+                    : {
+                        delegatedCompletion: {
+                          ...(run.delegatedCompletion ?? { nextGeneration: 1 }),
+                          disposition: "stopped" as const,
+                          delivery: null,
+                        },
+                      }),
+                },
               }),
             );
             if (rootNode !== undefined) {
@@ -699,17 +1074,98 @@ export const layer: Layer.Layer<
                 }),
               );
             }
+            for (const task of tasks) {
+              if (
+                task.completionDelivery?.state === "acknowledged" ||
+                task.completionDelivery?.state === "delivered" ||
+                (task.completionDelivery?.state === "disposed" &&
+                  !task.completionDelivery.sharedRemoteResult)
+              )
+                continue;
+              if (task.completionDelivery?.state !== "disposed") {
+                yield* handoffSharedRemoteResult(task);
+              }
+              events.push(
+                yield* makeEvent({
+                  type: "subagent.updated",
+                  threadId: input.threadId,
+                  ...(task.runId === null ? {} : { runId: task.runId }),
+                  nodeId: task.id,
+                  driver: task.driver,
+                  providerInstanceId: task.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    ...task,
+                    completionDelivery: { state: "disposed" as const, observedByRunId: null },
+                    updatedAt: now,
+                  },
+                }),
+              );
+            }
+          }
+          for (const wake of discardedCompletionRuns) {
+            for (const event of queuedRunCancellationEvents(
+              discardedCompletionRecords,
+              wake,
+              now,
+            )) {
+              events.push(yield* makeEvent(event));
+            }
+          }
+          const offeredDeliveries: Array<{
+            readonly providerThreadId: ProviderThreadId;
+            readonly driver: typeof providerThread.driver;
+            readonly parentRunId: OrchestrationV2Run["id"];
+            readonly generation: number;
+            readonly messageId: OrchestrationV2ConversationMessage["id"];
+          }> = [];
+          for (const parentRunId of offeredParentRunIds) {
+            const run = updatedRunsById.get(parentRunId);
+            const delivery = run?.delegatedCompletion?.delivery;
+            if (run === undefined || delivery == null || run.providerThreadId === null) continue;
+            const targetProviderThread =
+              run.providerThreadId === providerThread.id
+                ? providerThread
+                : (yield* projections.getThreadRecords(input.threadId, ["providerThreads"], {
+                    providerThreadIds: [run.providerThreadId],
+                  })).providerThreads[0];
+            if (targetProviderThread === undefined) continue;
+            offeredDeliveries.push({
+              providerThreadId: targetProviderThread.id,
+              driver: targetProviderThread.driver,
+              parentRunId: run.id,
+              generation: delivery.generation,
+              messageId: delivery.messageId,
+            });
           }
           yield* eventSink.write({ events });
-          return freshContext;
+          return { freshContext, offeredDeliveries };
         }),
       );
       if (committed === null) return;
 
+      const offerHandedOffDeliveries = Effect.forEach(
+        committed.offeredDeliveries,
+        (delivery) =>
+          continuationRequests.offer({
+            threadId: input.threadId,
+            providerThreadId: delivery.providerThreadId,
+            driver: delivery.driver,
+            detail: null,
+            delivery: "message_text",
+            delegatedCompletion: {
+              parentRunId: delivery.parentRunId,
+              generation: delivery.generation,
+              messageId: delivery.messageId,
+            },
+          }),
+        { discard: true },
+      );
+
       // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
       // hold until its Git timeout. Still before this effect ends, so the next turn's baseline
       // is taken after them. Run root and repository cleanup concurrently to shorten the lock hold.
-      const staleScopeCheckpoints = committed.staleCheckpoints.filter(
+      const staleScopeCheckpoints = committed.freshContext.staleCheckpoints.filter(
         (stale) => stale.scopeId === scope.id && stale.status !== "missing",
       );
       yield* Effect.all(
@@ -726,12 +1182,12 @@ export const layer: Layer.Layer<
             : Effect.void,
           checkpoints.discardRepositorySnapshots({
             rootScope: scope,
-            thread: committed.thread,
-            ordinals: committed.runsToRollback.map((run) => run.ordinal),
+            thread: committed.freshContext.thread,
+            ordinals: committed.freshContext.runsToRollback.map((run) => run.ordinal),
           }),
         ],
         { concurrency: 2, discard: true },
-      );
+      ).pipe(Effect.ensuring(offerHandedOffDeliveries));
     }, Effect.scoped);
 
     return CheckpointRollbackServiceV2.of({

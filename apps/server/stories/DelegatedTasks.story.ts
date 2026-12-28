@@ -145,6 +145,224 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect("does not wake a parent or edited turn for a task owned by a rewound run", () => {
+    const parent = Thread.ref("rewound-task-parent");
+    const child = Thread.ref("rewound-task-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "delegate it")),
+      Story.turnStarts(parent, "delegate it"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+
+      Story.when(Thread.send(parent, "EDITED do it yourself")),
+      Story.turnStarts(parent, /EDITED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      // The child keeps running and its result remains readable after the rewind.
+      Story.emit(Provider.assistantMessage(child, "OLD_TASK_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(parent, (projection) => {
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          ["completed", "rolled_back", "completed"],
+        );
+        assert.equal(projection.subagents[0]?.status, "completed");
+        assert.equal(projection.subagents[0]?.result, "OLD_TASK_RESULT");
+        assert.equal(projection.subagents[0]?.completionDelivery?.state, "disposed");
+      }),
+    );
+  });
+
+  it.effect("still wakes for a delegated task from a run left in the conversation", () => {
+    const parent = Thread.ref("kept-task-parent");
+    const child = Thread.ref("kept-task-child");
+    return story(
+      Story.runningTurn(parent, "turn 1"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "turn 2")),
+      Story.turnStarts(parent, "turn 2"),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      // Rewind only turn 2. The task belongs to turn 1 and must retain its wake.
+      Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+      Story.emit(Provider.assistantMessage(child, "KEPT_TASK_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /Delegated task \[completed\]/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["completed", "rolled_back", "completed"]),
+    );
+  });
+
+  it.effect("does not mark a provider-native task as a delegated completion on rewind", () => {
+    const parent = Thread.ref("rewound-native-task-parent");
+    const child = Thread.ref("rewound-native-task-child");
+    return story(
+      Story.runningTurn(parent, "run native work"),
+      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+      Story.emit(Provider.turnCompleted(parent, { childTurnsContinue: true })),
+      Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+      Story.projection(parent, (projection) => {
+        assert.equal(projection.subagents[0]?.origin, "provider_native");
+        assert.isUndefined(projection.subagents[0]?.completionDelivery);
+        assert.isUndefined(projection.runs[0]?.delegatedCompletion);
+      }),
+    );
+  });
+
+  it.effect.each(["starting", "queued", "preparing"] as const)(
+    "cancels a %s delegated wake while rewind is pending",
+    (mode) => {
+      const parent = Thread.ref(`rewound-${mode}-wake-parent`);
+      const child = Thread.ref(`rewound-${mode}-wake-child`);
+      let preparingWakeRunId: RunId | undefined;
+      let sawPreparing = false;
+      const runStory =
+        mode === "preparing"
+          ? Story.make({
+              name: "delegated-rewound-preparing-wake",
+              wrapProjectionStore: (store) => ({
+                ...store,
+                getThreadRecords: Effect.fn("test.getThreadRecords")(
+                  function* (threadId, fields, filter) {
+                    const records = yield* store.getThreadRecords(threadId, fields, filter);
+                    if (
+                      preparingWakeRunId === undefined ||
+                      filter?.runIds === undefined ||
+                      !filter.runIds.includes(preparingWakeRunId) ||
+                      !("runs" in records) ||
+                      !Array.isArray(records.runs)
+                    ) {
+                      return records;
+                    }
+                    const runs = records.runs.map((run) => {
+                      if (run.id !== preparingWakeRunId || run.status !== "starting") return run;
+                      sawPreparing = true;
+                      return { ...run, status: "preparing" as const };
+                    });
+                    return { ...records, runs };
+                  },
+                ),
+              }),
+            })
+          : story;
+      const findWake = (projection: {
+        readonly runs: ReadonlyArray<{
+          readonly id: RunId;
+          readonly status: string;
+          readonly userMessageId: string;
+        }>;
+        readonly messages: ReadonlyArray<{
+          readonly id: string;
+          readonly delegatedCompletion?: unknown;
+        }>;
+      }) =>
+        projection.runs.find((run) => {
+          const message = projection.messages.find(
+            (candidate) => candidate.id === run.userMessageId,
+          );
+          return message?.delegatedCompletion !== undefined;
+        });
+      return runStory(
+        Story.runningTurn(parent, "turn 1"),
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /review diff/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+        Story.call(Provider.rollbackThread, { threadId: parent }),
+
+        ...(mode === "queued" ? [Story.when(Thread.send(parent, "EDITED"))] : []),
+        Story.emit(Provider.assistantMessage(child, "OLD_TASK_RESULT")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.projection(parent, (projection) => {
+          const wake = findWake(projection);
+          assert.equal(wake?.status, mode === "queued" ? "queued" : "starting");
+          if (mode === "preparing") {
+            preparingWakeRunId = wake?.id;
+          }
+        }),
+        Story.succeed(Provider.rollbackThread),
+        ...(mode === "queued"
+          ? [Story.turnStarts(parent, "EDITED"), Story.emit(Provider.turnCompleted(parent))]
+          : []),
+        Story.projection(parent, (projection) => {
+          const wake = findWake(projection);
+          assert.equal(wake?.status, "cancelled");
+          assert.equal(projection.runs[0]?.status, "rolled_back");
+          if (mode === "queued") {
+            const edited = projection.runs.find((run) => {
+              const message = projection.messages.find(
+                (candidate) => candidate.id === run.userMessageId,
+              );
+              return message?.text === "EDITED";
+            });
+            assert.equal(edited?.status, "completed");
+          }
+          if (mode === "preparing") {
+            assert.isTrue(sawPreparing, "rollback observed the wake in preparing state");
+          }
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "hands a shared remote reply off to a kept sibling when the claiming run is rewound",
+    () => {
+      const parent = Thread.ref("rewound-shared-remote-parent");
+      const answer = RunId.make("run:shared-rewound-answer");
+      return story(
+        Story.runningTurn(parent, "ask about docs"),
+        Story.when(Thread.delegate(parent, "docs", { remoteChild })),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.when(Thread.send(parent, "ask about tests")),
+        Story.turnStarts(parent, "ask about tests"),
+        Story.when(Thread.delegate(parent, "tests", { remoteChild })),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.rollback(parent, 1, { restoreFiles: false })),
+        Story.call(Provider.rollbackThread, { threadId: parent }),
+
+        // Both follow-ups landed in one remote turn. The rewound run claims the reply first,
+        // leaving the kept run's sibling disposed with sharedRemoteResult.
+        Story.when(Thread.completeRemoteDelegated(parent, 1, answer, "BOTH_DONE")),
+        Story.when(Thread.completeRemoteDelegated(parent, 0, answer, "BOTH_DONE")),
+        Story.projection(parent, ({ subagents }) => {
+          assert.equal(subagents[1]?.completionDelivery?.state, "claimed");
+          assert.equal(subagents[0]?.completionDelivery?.state, "disposed");
+          assert.isTrue(subagents[0]?.completionDelivery?.sharedRemoteResult);
+        }),
+
+        Story.succeed(Provider.rollbackThread),
+        Story.turnStarts(parent, /BOTH_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, ({ runs, subagents }) => {
+          assert.deepEqual(
+            runs.map((run) => run.status),
+            ["completed", "rolled_back", "cancelled", "completed"],
+          );
+          assert.deepEqual(
+            subagents.map((task) => task.completionDelivery?.state),
+            ["delivered", "disposed"],
+          );
+          assert.isUndefined(subagents[0]?.completionDelivery?.sharedRemoteResult);
+        }),
+      );
+    },
+  );
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {
