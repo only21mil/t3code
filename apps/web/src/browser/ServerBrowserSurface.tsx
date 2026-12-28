@@ -542,6 +542,7 @@ export function ServerBrowserSurface(props: {
         maxWidth: cap.width,
         maxHeight: cap.height,
         paused: getDocumentHidden() || pdfIsOpen(),
+        ...(pdfIsOpen() ? { pausedForPdf: true } : {}),
       },
       {
         onFrame: (jpeg) => {
@@ -663,14 +664,18 @@ export function ServerBrowserSurface(props: {
     visible,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses frame streaming while the document or PDF overlay is hidden without detaching viewer presence
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses frame streaming while the document is hidden or a PDF overlay is open without detaching viewer presence
   useEffect(() => {
     if (documentHidden) {
       releaseHeldInput();
       clearInput();
     }
     const paused = documentHidden || pdfUrl !== null;
-    clientRef.current?.setPaused(paused);
+    const client = clientRef.current;
+    if (client) {
+      if (pdfUrl !== null) client.setPaused(paused, true);
+      else client.setPaused(paused);
+    }
     syncNoFrameTimer(paused);
   }, [clearInput, documentHidden, pdfUrl, releaseHeldInput]);
 

@@ -1728,6 +1728,24 @@ it.effect(
         expect(alive.available).toBe(true);
         expect(alive.tabId).toBe(tabId);
 
+        // A PDF overlay pauses frames, but the viewer is still looking at this tab.
+        const pdfViewerScope = yield* Scope.fork(yield* Effect.scope);
+        yield* browser
+          .attachViewer({
+            ...viewerInput(tabId, false),
+            paused: true,
+            pausedForPdf: true,
+          })
+          .pipe(Scope.provide(pdfViewerScope));
+        const pdfAlive = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(pdfAlive.visible).toBe(true);
+        yield* Scope.close(pdfViewerScope, Exit.void);
+
         // Resuming restarts screencast and delivers a fresh still frame.
         yield* viewer.setPaused(false);
         expect(viewerCdp.send).toHaveBeenCalledWith("Page.startScreencast", expect.anything());

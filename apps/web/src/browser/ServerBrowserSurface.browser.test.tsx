@@ -13,7 +13,7 @@ import { act, fakeTimers, render } from "../../test/render";
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn<(target: unknown, handlers: PreviewStreamEvents) => unknown>(),
-  setPaused: vi.fn<(paused: boolean) => void>(),
+  setPaused: vi.fn<(paused: boolean, pausedForPdf?: boolean) => void>(),
   setFrameCap: vi.fn<(maxWidth: number, maxHeight: number) => boolean>(),
   stopClient: vi.fn<() => void>(),
   sent: [] as PreviewStreamInput[],
@@ -247,7 +247,10 @@ describe("ServerBrowserSurface frames", () => {
       { container },
     );
     await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalledTimes(1));
-    expect(mocks.createClient.mock.calls[0]?.[0]).toMatchObject({ paused: true });
+    expect(mocks.createClient.mock.calls[0]?.[0]).toMatchObject({
+      paused: true,
+      pausedForPdf: true,
+    });
     const handlers = mocks.createClient.mock.calls.at(-1)![1];
     await act(() => handlers.onConnectedChange(true));
     using _timers = fakeTimers();

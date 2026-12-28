@@ -304,7 +304,7 @@ export type ServerBrowserViewerOutput =
 export interface ServerBrowserViewer {
   readonly output: Queue.Dequeue<ServerBrowserViewerOutput>;
   readonly input: (message: unknown) => Effect.Effect<void>;
-  readonly setPaused: (paused: boolean) => Effect.Effect<void>;
+  readonly setPaused: (paused: boolean, pausedForPdf?: boolean) => Effect.Effect<void>;
   /** Changes the frame size cap without detaching, so control stays with this viewer. */
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
 }
@@ -322,6 +322,8 @@ export class ServerBrowser extends Context.Service<
       readonly quality: number;
       readonly canOperate: boolean;
       readonly paused?: boolean;
+      /** Frame streaming can be paused while a PDF overlay still shows this tab. */
+      readonly pausedForPdf?: boolean;
     }) => Effect.Effect<
       ServerBrowserViewer,
       ServerBrowserTabNotFoundError | ServerBrowserLaunchError,
@@ -367,6 +369,7 @@ interface ViewerState {
   readonly pause: () => Promise<void>;
   readonly resume: () => Promise<void>;
   paused: boolean;
+  pausedForPdf: boolean;
   scrolledAt: number;
 
   requestedSize: { width: number; height: number; order: number } | null;
@@ -2015,9 +2018,13 @@ const make = Effect.gen(function* () {
   };
 
   const hasActiveViewer = (tab: ServerTab) => tab.viewers.values().some((viewer) => !viewer.paused);
+  const hasPdfViewer = (tab: ServerTab) =>
+    tab.viewers.values().some((viewer) => viewer.pausedForPdf);
 
   const isVisible = (tab: ServerTab, explicitReveal = false) =>
-    hasActiveViewer(tab) || (tab.desktop !== null && desktopChannel.isShown(tab, !explicitReveal));
+    hasActiveViewer(tab) ||
+    hasPdfViewer(tab) ||
+    (tab.desktop !== null && desktopChannel.isShown(tab, !explicitReveal));
 
   const reclaimingTabs = new Set<ServerTab>();
   const idleAgentTabs = () => {
@@ -3800,6 +3807,7 @@ const make = Effect.gen(function* () {
     let screencastParams = Promise.resolve();
     let screencastScale = 1;
     let streamPaused = input.paused === true;
+    const streamPausedForPdf = streamPaused && input.pausedForPdf === true;
     let streamGeneration = 0;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let viewerClosed = false;
@@ -3954,6 +3962,7 @@ const make = Effect.gen(function* () {
       },
       resume: () => startScreencast(screencastScale),
       paused: streamPaused,
+      pausedForPdf: streamPausedForPdf,
       scrolledAt: 0,
       requestedSize: null,
     };
@@ -4046,11 +4055,14 @@ const make = Effect.gen(function* () {
       }
     }
     const setPaused: ServerBrowserViewer["setPaused"] = Effect.fn("ServerBrowser.setPaused")(
-      (paused: boolean) =>
+      (paused: boolean, pausedForPdf = false) =>
         Effect.promise(async () => {
-          if (viewerClosed || streamPaused === paused) return;
+          pausedForPdf = paused && pausedForPdf;
+          if (viewerClosed || (streamPaused === paused && viewer.pausedForPdf === pausedForPdf))
+            return;
           streamPaused = paused;
           viewer.paused = paused;
+          viewer.pausedForPdf = pausedForPdf;
           syncPainting(tab);
           if (!paused) tab.onViewerActive?.();
           streamGeneration += 1;

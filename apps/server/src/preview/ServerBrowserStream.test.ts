@@ -559,8 +559,8 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
   Effect.gen(function* () {
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     const attachments: Parameters<ServerBrowser.ServerBrowser["Service"]["attachViewer"]>[0][] = [];
-    const pausedCalls: boolean[] = [];
-    const pauseEvents = yield* Queue.unbounded<boolean>();
+    const pausedCalls: Array<readonly [boolean, boolean]> = [];
+    const pauseEvents = yield* Queue.unbounded<readonly [boolean, boolean]>();
     const frameCaps = yield* Queue.unbounded<readonly [number, number]>();
     const ackedFrames = yield* Queue.unbounded<number>();
     const frame = (id: number): ServerBrowser.ServerBrowserViewerOutput => ({
@@ -578,10 +578,13 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
           attachments.push(input);
           return {
             output,
-            setPaused: (paused) =>
+            setPaused: (paused, pausedForPdf = false) =>
               Effect.sync(() => {
-                pausedCalls.push(paused);
-              }).pipe(Effect.andThen(Queue.offer(pauseEvents, paused)), Effect.asVoid),
+                pausedCalls.push([paused, pausedForPdf]);
+              }).pipe(
+                Effect.andThen(Queue.offer(pauseEvents, [paused, pausedForPdf])),
+                Effect.asVoid,
+              ),
             setFrameCap: (maxWidth, maxHeight) => Queue.offer(frameCaps, [maxWidth, maxHeight]),
             input: () => Effect.die("read-only viewer must not forward page input"),
           };
@@ -607,7 +610,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
       Effect.sync(
         () =>
           new WebSocket(
-            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&paused=true&wsTicket=${ticket}`,
+            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&paused=true&pausedForPdf=true&wsTicket=${ticket}`,
           ),
       ),
       (socket) => Effect.sync(() => socket.close()),
@@ -642,6 +645,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
         quality: 70,
         canOperate: false,
         paused: true,
+        pausedForPdf: true,
       },
     ]);
 
@@ -654,7 +658,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
 
     // Resuming delivers frames again, even without operate scope.
     socket.send(JSON.stringify({ type: "resume" }));
-    expect(yield* Queue.take(pauseEvents)).toBe(false);
+    expect(yield* Queue.take(pauseEvents)).toEqual([false, false]);
     nextMessage = Promise.withResolvers();
     yield* Queue.offer(output, frame(2));
     yield* Effect.promise(() => nextMessage.promise);
@@ -662,14 +666,17 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     expect(receivedFrames).toEqual([2]);
 
     // Pausing again suppresses subsequent frames on the wire.
-    socket.send(JSON.stringify({ type: "pause" }));
-    expect(yield* Queue.take(pauseEvents)).toBe(true);
+    socket.send(JSON.stringify({ type: "pause", pausedForPdf: true }));
+    expect(yield* Queue.take(pauseEvents)).toEqual([true, true]);
     nextMessage = Promise.withResolvers();
     yield* Queue.offerAll(output, [frame(3), { _tag: "probe", x: 3, y: 4, editable: true }]);
     yield* Effect.promise(() => nextMessage.promise);
     expect(yield* Queue.take(ackedFrames)).toBe(3);
     expect(receivedFrames).toEqual([2]);
-    expect(pausedCalls).toEqual([false, true]);
+    expect(pausedCalls).toEqual([
+      [false, false],
+      [true, true],
+    ]);
 
     // The server says it changes the cap in place, then applies a new one, clamped,
     // to the attached viewer without attaching another.

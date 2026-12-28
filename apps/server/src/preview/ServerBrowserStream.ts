@@ -59,6 +59,12 @@ const isPause = (message: unknown) =>
 const isResume = (message: unknown) =>
   typeof message === "object" && message !== null && "type" in message && message.type === "resume";
 
+const isPauseForPdf = (message: unknown) =>
+  typeof message === "object" &&
+  message !== null &&
+  "pausedForPdf" in message &&
+  message.pausedForPdf === true;
+
 const asFrameCap = (message: unknown) =>
   typeof message === "object" &&
   message !== null &&
@@ -104,6 +110,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
   const canOperate =
     session.scopes.includes(AuthPreviewOperateScope) && params.get("interactive") !== "false";
   const paused = params.get("paused") === "true";
+  const pausedForPdf = paused && params.get("pausedForPdf") === "true";
   const threadId = params.get("threadId") ?? "";
   const tabId = params.get("tabId") ?? "";
   if (threadId.length === 0 || tabId.length === 0) {
@@ -120,7 +127,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           maxWidth: intParam(params, "maxWidth", 1280, MAX_FRAME_WIDTH),
           maxHeight: intParam(params, "maxHeight", 800, MAX_FRAME_HEIGHT),
           quality: intParam(params, "quality", DEFAULT_QUALITY, 100),
-          ...(paused ? { paused: true } : {}),
+          ...(paused ? { paused: true, ...(pausedForPdf ? { pausedForPdf: true } : {}) } : {}),
         })
         .pipe(
           Effect.map((viewer) => ({ _tag: "attached" as const, viewer })),
@@ -256,12 +263,13 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         const message = parseMessage(chunk);
         if (isPause(message) || isResume(message)) {
           const nextPaused = isPause(message);
+          const nextPausedForPdf = nextPaused && isPauseForPdf(message);
           streamPaused = nextPaused;
           const dropped = nextPaused ? pending : null;
           if (nextPaused) pending = null;
           return yield* Effect.andThen(
             dropped ? Effect.forkScoped(dropped.ack) : Effect.void,
-            viewer.setPaused(nextPaused).pipe(Effect.forkScoped, Effect.asVoid),
+            viewer.setPaused(nextPaused, nextPausedForPdf).pipe(Effect.forkScoped, Effect.asVoid),
           );
         }
         const frameCap = asFrameCap(message);

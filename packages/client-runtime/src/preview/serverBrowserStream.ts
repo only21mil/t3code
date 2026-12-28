@@ -222,6 +222,8 @@ export interface PreviewStreamTarget {
   readonly interactive?: boolean;
   /** Starts with frame streaming paused while keeping viewer presence attached. */
   readonly paused?: boolean;
+  /** The pause is because a PDF overlay is showing the tab. */
+  readonly pausedForPdf?: boolean;
 }
 
 export interface PreviewStreamEvents {
@@ -247,7 +249,7 @@ export interface PreviewStreamEvents {
 
 export interface PreviewStreamClient {
   readonly send: (input: PreviewStreamInput) => boolean;
-  readonly setPaused: (paused: boolean) => void;
+  readonly setPaused: (paused: boolean, pausedForPdf?: boolean) => void;
   /**
    * Changes the frame size cap on the open connection, since reconnecting drops control.
    * False when the server cannot (an older one, or not connected yet): reconnect instead.
@@ -257,13 +259,15 @@ export interface PreviewStreamClient {
 }
 
 const ACK_MESSAGE = JSON.stringify({ type: "ack" });
-const PAUSE_MESSAGE = JSON.stringify({ type: "pause" });
 const RESUME_MESSAGE = JSON.stringify({ type: "resume" });
+const pauseMessage = (pausedForPdf: boolean) =>
+  JSON.stringify({ type: "pause", ...(pausedForPdf ? { pausedForPdf: true } : {}) });
 export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
   let paused = target.paused === true;
+  let pausedForPdf = paused && target.pausedForPdf === true;
   let maxWidth = Math.max(1, Math.round(target.maxWidth));
   let maxHeight = Math.max(1, Math.round(target.maxHeight));
   let frameCapSupported = false;
@@ -276,6 +280,7 @@ export function createPreviewStreamClient(
     });
     if (target.interactive === false) query.set("interactive", "false");
     if (paused) query.set("paused", "true");
+    if (pausedForPdf) query.set("pausedForPdf", "true");
     return withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
   };
   let stopped = false;
@@ -304,6 +309,7 @@ export function createPreviewStreamClient(
   const connect = () => {
     if (stopped) return;
     const connectedPaused = paused;
+    const connectedPausedForPdf = pausedForPdf;
     frameCapSupported = false;
     const ws = new WebSocket(streamUrl());
     ws.binaryType = "arraybuffer";
@@ -314,7 +320,9 @@ export function createPreviewStreamClient(
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
       opened = true;
-      if (paused !== connectedPaused) ws.send(paused ? PAUSE_MESSAGE : RESUME_MESSAGE);
+      if (paused !== connectedPaused || pausedForPdf !== connectedPausedForPdf) {
+        ws.send(paused ? pauseMessage(pausedForPdf) : RESUME_MESSAGE);
+      }
       events.onConnectedChange(true);
     });
     ws.addEventListener("message", (event) => {
@@ -495,11 +503,13 @@ export function createPreviewStreamClient(
       socket.send(JSON.stringify(input));
       return true;
     },
-    setPaused: (nextPaused) => {
-      if (stopped || paused === nextPaused) return;
+    setPaused: (nextPaused, nextPausedForPdf = false) => {
+      nextPausedForPdf = nextPaused && nextPausedForPdf;
+      if (stopped || (paused === nextPaused && pausedForPdf === nextPausedForPdf)) return;
       paused = nextPaused;
+      pausedForPdf = nextPausedForPdf;
       if (socket?.readyState === WebSocket.OPEN) {
-        socket.send(nextPaused ? PAUSE_MESSAGE : RESUME_MESSAGE);
+        socket.send(nextPaused ? pauseMessage(nextPausedForPdf) : RESUME_MESSAGE);
       }
       const frame = pausedFrame;
       pausedFrame = null;

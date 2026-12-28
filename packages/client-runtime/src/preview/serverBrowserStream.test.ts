@@ -70,7 +70,7 @@ describe("preview stream control", () => {
     try {
       const onFrame = vi.fn();
       const client = createPreviewStreamClient(
-        { ...target, paused: true },
+        { ...target, paused: true, pausedForPdf: true },
         {
           onFrame,
           onControl: vi.fn(),
@@ -81,6 +81,7 @@ describe("preview stream control", () => {
       );
       const firstSocket = FakeSocket.current;
       expect(new URL(firstSocket.url).searchParams.get("paused")).toBe("true");
+      expect(new URL(firstSocket.url).searchParams.get("pausedForPdf")).toBe("true");
       firstSocket.readyState = 0; // CONNECTING
       client.setPaused(false);
       expect(firstSocket.sent).toEqual([]);
@@ -90,19 +91,27 @@ describe("preview stream control", () => {
 
       // Read-only / non-controlling viewers can pause and resume their own stream.
       firstSocket.control({ ...agent, canOperate: false });
-      client.setPaused(true);
-      expect(firstSocket.sent).toEqual(['{"type":"resume"}', '{"type":"pause"}']);
+      client.setPaused(true, true);
+      expect(firstSocket.sent).toEqual([
+        '{"type":"resume"}',
+        '{"type":"pause","pausedForPdf":true}',
+      ]);
 
       // In-flight binary frames arriving while paused are acked without painting.
       firstSocket.message(new ArrayBuffer(4));
       expect(onFrame).not.toHaveBeenCalled();
-      expect(firstSocket.sent).toEqual(['{"type":"resume"}', '{"type":"pause"}', '{"type":"ack"}']);
+      expect(firstSocket.sent).toEqual([
+        '{"type":"resume"}',
+        '{"type":"pause","pausedForPdf":true}',
+        '{"type":"ack"}',
+      ]);
 
       // Reconnecting while paused includes paused=true on the new WebSocket URL.
       firstSocket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
       vi.advanceTimersByTime(500);
       expect(FakeSocket.current).not.toBe(firstSocket);
       expect(new URL(FakeSocket.current.url).searchParams.get("paused")).toBe("true");
+      expect(new URL(FakeSocket.current.url).searchParams.get("pausedForPdf")).toBe("true");
       client.stop();
     } finally {
       vi.useRealTimers();
