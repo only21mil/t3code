@@ -2317,6 +2317,134 @@ it.effect.skipIf(process.getuid?.() === 0)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each(["prepared", "full"] as const)(
+  "only refuses a locked folder when a $ restore must change it",
+  (restoreMode) =>
+    process.getuid?.() === 0
+      ? Effect.void
+      : Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const driver = yield* GitVcsDriver.makeVcsDriverShape();
+
+          const restore = Effect.fn(function* (
+            cwd: string,
+            targetRef: CheckpointRef,
+            currentRef: CheckpointRef,
+          ) {
+            if (restoreMode === "full") {
+              return yield* driver.checkpoints.restoreCheckpoint({
+                cwd,
+                checkpointRef: targetRef,
+                fallbackToHead: false,
+              });
+            }
+            yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: currentRef });
+            const prepared = yield* driver.checkpoints.prepareRestore!({
+              cwd,
+              checkpointRef: targetRef,
+            });
+            assert.isDefined(prepared);
+            return yield* driver.checkpoints.restoreCheckpoint({
+              cwd,
+              checkpointRef: targetRef,
+              currentCheckpointRef: currentRef,
+              prepared,
+              fallbackToHead: false,
+            });
+          });
+          const makeRepo = Effect.fn(function* () {
+            const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-locked-restore-" });
+            const git = (args: ReadonlyArray<string>) =>
+              driver.execute({ operation: "test", cwd, args });
+            yield* git(["init"]);
+            yield* git(["config", "user.email", "test@test.com"]);
+            yield* git(["config", "user.name", "Test"]);
+            return { cwd, git };
+          });
+          const lock = (directory: string) => fs.chmod(directory, 0);
+          const unlock = (directory: string) => fs.chmod(directory, 0o755);
+
+          // A checkpoint file that is unchanged in a locked folder needs no write.
+          {
+            const { cwd, git } = yield* makeRepo();
+            const locked = path.join(cwd, "locked");
+            yield* fs.makeDirectory(locked);
+            yield* fs.writeFileString(path.join(locked, "keep.txt"), "keep\n");
+            yield* fs.writeFileString(path.join(cwd, "outside.txt"), "before\n");
+            yield* git(["add", "."]);
+            yield* git(["commit", "-m", "base"]);
+            const targetRef = CheckpointRef.make("refs/t3/checkpoints/locked/unchanged");
+            const currentRef = CheckpointRef.make("refs/t3/checkpoints/locked/unchanged-now");
+            yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
+            yield* fs.writeFileString(path.join(cwd, "outside.txt"), "after\n");
+            yield* lock(locked);
+            assert.isTrue(yield* restore(cwd, targetRef, currentRef));
+            yield* unlock(locked);
+            assert.strictEqual(yield* fs.readFileString(path.join(cwd, "outside.txt")), "before\n");
+          }
+
+          // A file-to-directory replacement must refuse before the locked directory is touched.
+          {
+            const { cwd, git } = yield* makeRepo();
+            const swap = path.join(cwd, "swap");
+            yield* fs.writeFileString(swap, "file\n");
+            yield* fs.writeFileString(path.join(cwd, "outside.txt"), "before\n");
+            yield* git(["add", "."]);
+            yield* git(["commit", "-m", "base"]);
+            const targetRef = CheckpointRef.make("refs/t3/checkpoints/locked/swap");
+            const currentRef = CheckpointRef.make("refs/t3/checkpoints/locked/swap-now");
+            yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
+            yield* fs.remove(swap);
+            yield* fs.makeDirectory(swap);
+            yield* fs.writeFileString(path.join(swap, "child.txt"), "directory\n");
+            yield* fs.writeFileString(path.join(cwd, "outside.txt"), "after\n");
+            yield* lock(swap);
+            const error = yield* restore(cwd, targetRef, currentRef).pipe(Effect.flip);
+            yield* unlock(swap);
+            assert.include(error.message, "swap");
+            assert.strictEqual(yield* fs.readFileString(path.join(cwd, "outside.txt")), "after\n");
+          }
+
+          // A tracked file deleted by the checkpoint still has to be removed from a locked folder.
+          {
+            const { cwd, git } = yield* makeRepo();
+            const locked = path.join(cwd, "gone");
+            yield* fs.makeDirectory(locked);
+            yield* fs.writeFileString(path.join(locked, "data.txt"), "before\n");
+            yield* fs.writeFileString(path.join(cwd, "outside.txt"), "before\n");
+            yield* git(["add", "."]);
+            yield* git(["commit", "-m", "base"]);
+            yield* fs.remove(path.join(locked, "data.txt"));
+            const targetRef = CheckpointRef.make("refs/t3/checkpoints/locked/deleted");
+            const currentRef = CheckpointRef.make("refs/t3/checkpoints/locked/deleted-now");
+            yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
+            yield* fs.writeFileString(path.join(locked, "data.txt"), "after\n");
+            yield* lock(locked);
+            const error = yield* restore(cwd, targetRef, currentRef).pipe(Effect.flip);
+            yield* unlock(locked);
+            assert.include(error.message, "gone");
+            assert.strictEqual(yield* fs.readFileString(path.join(locked, "data.txt")), "after\n");
+          }
+
+          // A newly ignored checkpoint folder is still checked when it has a file to restore.
+          {
+            const { cwd } = yield* makeRepo();
+            const locked = path.join(cwd, "ignored");
+            yield* fs.makeDirectory(locked);
+            yield* fs.writeFileString(path.join(locked, "data.txt"), "checkpoint\n");
+            const targetRef = CheckpointRef.make("refs/t3/checkpoints/locked/ignored");
+            const currentRef = CheckpointRef.make("refs/t3/checkpoints/locked/ignored-now");
+            yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
+            yield* fs.writeFileString(path.join(cwd, ".gitignore"), "ignored/\n");
+            yield* lock(locked);
+            const error = yield* restore(cwd, targetRef, currentRef).pipe(Effect.flip);
+            yield* unlock(locked);
+            assert.include(error.message, "ignored");
+          }
+        }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("a timed-out first checkpoint prepares blobs without publishing a stale snapshot", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -3093,6 +3221,7 @@ it.effect("prepared targeted restore updates only changed paths and cleans empty
     assert.isFalse(
       commands.some((args) => args.includes("restore") && !args.includes("--pathspec-from-file=-")),
     );
+    assert.isFalse(commands.some((args) => args.includes("ls-files") && args.includes("--others")));
 
     // Staging goes back too, including a name that starts with a multi-byte character.
     yield* fileSystem.writeFileString(path.join(cwd, "日本語.md"), "staged\n");
