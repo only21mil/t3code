@@ -26,6 +26,7 @@ import {
 import {
   deriveAvailableRevertTurnCounts,
   presentThreadShellFromProjection,
+  providerSubagentModelDisplayLabel,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
@@ -2173,6 +2174,12 @@ export default function ChatView(props: ChatViewProps) {
   const providerSubagentModelLabel = providerSubagentCatalogModel
     ? getTriggerDisplayModelName(providerSubagentCatalogModel, selectedProviderEntry?.driverKind)
     : formatModelSlugName(activeThread?.modelSelection.model ?? "");
+  const providerSubagentRequestedModelLabel = `Requested ${gt`Model: ${{ model: providerSubagentModelLabel }}`}`;
+  const providerSubagentDisplayModelLabel = providerSubagentModelDisplayLabel(
+    providerSubagentModelLabel,
+    isProviderSubagent,
+    providerSubagentRequestedModelLabel,
+  );
   const providerSubagentEffortLabel =
     activeThread === undefined
       ? null
@@ -4528,7 +4535,7 @@ export default function ChatView(props: ChatViewProps) {
                                     providerInstanceEntries,
                                   )
                                 }
-                                modelLabel={providerSubagentModelLabel}
+                                modelLabel={providerSubagentDisplayModelLabel}
                                 effortLabel={providerSubagentEffortLabel}
                                 environmentId={environmentId}
                                 status={providerSubagentStatus}

@@ -26,6 +26,7 @@ import {
   snapshotComposerSend,
   resolveProactiveSubagentsOfferRevision,
   resolveProactiveTurnDiffRevision,
+  providerSubagentModelDisplayLabel,
 } from "./ChatView.logic";
 import {
   deriveProactiveSubagentsKey,
@@ -128,6 +129,20 @@ const readySession = {
   lastError: null,
   updatedAt: "2026-03-29T00:00:10.000Z",
 };
+
+describe("providerSubagentModelDisplayLabel", () => {
+  it("marks provider-native child models as requested", () => {
+    expect(
+      providerSubagentModelDisplayLabel("GPT-6.3 Astra", true, "Requested Model: GPT-6.3 Astra"),
+    ).toBe("Requested Model: GPT-6.3 Astra");
+  });
+
+  it("keeps app-owned model labels unchanged", () => {
+    expect(
+      providerSubagentModelDisplayLabel("GPT-6.3 Astra", false, "Requested Model: GPT-6.3 Astra"),
+    ).toBe("GPT-6.3 Astra");
+  });
+});
 
 describe("hasServerAcknowledgedLocalDispatch", () => {
   it("acknowledges a settled newer background turn", () => {

@@ -131,6 +131,14 @@ export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 10;
 
 export const ENVIRONMENT_RECONNECT_WARNING_GRACE_MS = 2_000;
 
+export function providerSubagentModelDisplayLabel(
+  modelLabel: string,
+  isProviderSubagent: boolean,
+  requestedModelLabel: string,
+): string {
+  return isProviderSubagent ? requestedModelLabel : modelLabel;
+}
+
 export function agentControlledBrowserCloseConfirmation(
   surfaces: readonly RightPanelSurface[],
   desktopByTabId: Readonly<Record<string, Pick<DesktopPreviewOverlay, "controller"> | undefined>>,
