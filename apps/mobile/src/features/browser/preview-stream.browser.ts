@@ -46,6 +46,7 @@ const AGENT_CURSOR_SVG =
 interface Viewer {
   readonly stop: () => void;
   readonly command: (input: PreviewStreamInput) => void;
+  readonly setPaused: (paused: boolean, pausedForPdf?: boolean) => void;
   readonly togglePictureInPicture: () => void;
 }
 
@@ -58,6 +59,10 @@ export function stop() {
 
 export function command(input: PreviewStreamInput) {
   activeViewer?.command(input);
+}
+
+export function setPaused(paused: boolean, pausedForPdf = false) {
+  activeViewer?.setPaused(paused, pausedForPdf);
 }
 
 export function pictureInPicture() {
@@ -718,6 +723,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       probe = null;
       send(message);
     },
+    setPaused: (paused, pausedForPdf = false) => client?.setPaused(paused, pausedForPdf),
     togglePictureInPicture,
   };
   window.addEventListener("pagehide", stop, { once: true });

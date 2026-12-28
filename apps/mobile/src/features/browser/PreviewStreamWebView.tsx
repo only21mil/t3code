@@ -15,6 +15,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewStreamHostSetup } from "@t3tools/contracts/preview";
 import {
+  useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
@@ -42,6 +43,7 @@ import {
   previewStreamDocument,
   previewStreamMessage,
   type PreviewStreamConfiguration,
+  previewStreamConfigurationKey,
 } from "./preview-stream-document";
 
 export interface PreviewStreamRef {
@@ -193,25 +195,28 @@ function AuthorizedPreviewStream({
   }
   const processRetried = useRef(false);
   const unauthorized = useRef(0);
-  const configuration = JSON.stringify({
+  const streamConfiguration = {
     access: props.access,
     threadId: props.threadId,
     tabId: props.tabId,
     interactive: props.interactive,
     background: props.background,
-    ...(props.pdfUri !== null && props.pdfUri !== undefined
-      ? { paused: true, pausedForPdf: true }
-      : {}),
     labels: {
       page: gt`Browser page`,
       pageInput: gt`Browser page input`,
       pictureInPictureNotReady: gt`The page has not shown yet. Try again in a moment.`,
       pictureInPictureUnavailable: gt`Picture in picture is unavailable.`,
     },
+  } satisfies Omit<PreviewStreamConfiguration, "paused" | "pausedForPdf">;
+  const configuration = JSON.stringify({
+    ...streamConfiguration,
+    ...(props.pdfUri !== null && props.pdfUri !== undefined
+      ? { paused: true, pausedForPdf: true }
+      : {}),
   } satisfies PreviewStreamConfiguration);
   return (
     <PreviewStreamDocumentView
-      key={`${attempt}:${configuration}`}
+      key={`${attempt}:${previewStreamConfigurationKey(streamConfiguration)}`}
       {...props}
       ref={ref}
       configuration={configuration}
@@ -320,6 +325,12 @@ function PreviewStreamDocumentView({
     clearTimeout(bootstrapTimer.current);
     bootstrapTimer.current = null;
   };
+  const syncPdfPause = useEffectEvent(() => {
+    const paused = pdfUri !== null && pdfUri !== undefined;
+    webView.current?.injectJavaScript(
+      `window.T3PreviewStream?.setPaused(${paused}, ${paused}); true;`,
+    );
+  });
   const fail = (message: string) => {
     if (!active.current || failed.current) return;
     failed.current = true;
@@ -354,14 +365,21 @@ function PreviewStreamDocumentView({
       streamEnded();
     };
   }, []);
-  const source = {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the WebView stream paused while its native PDF overlay is open
+  useEffect(() => {
+    const paused = pdfUri !== null && pdfUri !== undefined;
+    webView.current?.injectJavaScript(
+      `window.T3PreviewStream?.setPaused(${paused}, ${paused}); true;`,
+    );
+  }, [pdfUri]);
+  const [source] = useState(() => ({
     html: previewStreamDocument(
       configuration,
       previewStreamScript,
       gt`Browser viewer stopped unexpectedly.`,
     ),
     baseUrl: Platform.OS === "android" ? "https://localhost/" : "file:///",
-  };
+  }));
   useImperativeHandle(ref, () => ({
     command,
     paste,
@@ -408,6 +426,7 @@ function PreviewStreamDocumentView({
           allowsPictureInPictureMediaPlayback
           mediaPlaybackRequiresUserAction={false}
           style={{ flex: 1, backgroundColor: background }}
+          onLoadEnd={syncPdfPause}
           onError={() =>
             fail(messages(msg("Browser viewer could not load. Reconnect to try again.")))
           }

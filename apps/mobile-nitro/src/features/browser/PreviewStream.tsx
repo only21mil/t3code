@@ -33,6 +33,7 @@ import previewStreamScript from "./previewStream.generated.ts";
 import {
   previewStreamDocument,
   previewStreamMessage,
+  previewStreamConfigurationKey,
   type PreviewStreamConfiguration,
 } from "./previewStreamDocument.ts";
 import { previewPromptText } from "./previewPromptText.ts";
@@ -157,25 +158,28 @@ function AuthorizedPreviewStream(
   }
   const processRetried = useRef(false);
   const unauthorized = useRef(0);
-  const configuration = JSON.stringify({
+  const streamConfiguration = {
     access: props.access,
     threadId: props.threadId,
     tabId: props.tabId,
     interactive: props.interactive,
     background: props.background,
-    ...(props.pdfUri !== null && props.pdfUri !== undefined
-      ? { paused: true, pausedForPdf: true }
-      : {}),
     labels: {
       page: m(msg("Browser page")),
       pageInput: m(msg("Browser page input")),
       pictureInPictureNotReady: m(msg("The page has not shown yet. Try again in a moment.")),
       pictureInPictureUnavailable: m(msg("Picture in picture is unavailable.")),
     },
+  } satisfies Omit<PreviewStreamConfiguration, "paused" | "pausedForPdf">;
+  const configuration = JSON.stringify({
+    ...streamConfiguration,
+    ...(props.pdfUri !== null && props.pdfUri !== undefined
+      ? { paused: true, pausedForPdf: true }
+      : {}),
   } satisfies PreviewStreamConfiguration);
   return (
     <PreviewStreamDocumentView
-      key={`${attempt}:${configuration}`}
+      key={`${attempt}:${previewStreamConfigurationKey(streamConfiguration)}`}
       {...props}
       configuration={configuration}
       onUnauthorizedMessage={() => {
@@ -282,6 +286,14 @@ function PreviewStreamDocumentView(
       handlers.current.onControl?.(null);
     };
   }, []);
+  const syncPdfPause = useEffectEvent(() => {
+    const paused = pdfUri !== null && pdfUri !== undefined;
+    run.current?.(`window.T3PreviewStream?.setPaused(${paused}, ${paused});`);
+  });
+  useEffect(() => {
+    const paused = pdfUri !== null && pdfUri !== undefined;
+    run.current?.(`window.T3PreviewStream?.setPaused(${paused}, ${paused});`);
+  }, [pdfUri]);
   const [source] = useState(() => ({
     html: previewStreamDocument(
       configuration,
@@ -483,6 +495,7 @@ function PreviewStreamDocumentView(
           mediaPlaybackRequiresUserAction={false}
           onAttach={(_post, runScript) => {
             run.current = runScript;
+            syncPdfPause();
             return () => {
               if (run.current === runScript) run.current = null;
             };

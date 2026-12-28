@@ -26,6 +26,11 @@ export interface PreviewStreamConfiguration {
   };
 }
 
+export function previewStreamConfigurationKey(configuration: PreviewStreamConfiguration): string {
+  const { paused: _paused, pausedForPdf: _pausedForPdf, ...stable } = configuration;
+  return JSON.stringify(stable);
+}
+
 export type PreviewStreamMessage =
   | ({ readonly type: "control" } & PreviewStreamControl)
   | {
