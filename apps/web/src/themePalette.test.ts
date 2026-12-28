@@ -346,6 +346,35 @@ describe("theme files", () => {
     invalidateCustomThemes();
   });
 
+  it("keeps the old id occupied when an update renames a theme in place", () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+      },
+    });
+
+    invalidateCustomThemes();
+    const original = installCustomTheme(
+      parseThemeFile({
+        version: THEME_FILE_VERSION,
+        name: "Old Name",
+        appearance: "dark",
+        colors: { accent: "#5b6cff" },
+      }),
+    );
+    const renamed = updateCustomTheme({ ...original, label: "Renamed Name" });
+
+    expect(renamed.id).toBe(original.id);
+    expect(getAvailableThemeId("Old Name")).toBe("old-name-2");
+    expect(() => updateCustomTheme({ ...renamed, label: "Dark" })).toThrow(/reserved/);
+    expect(() => updateCustomTheme({ ...renamed, label: "Ocean" })).toThrow(/reserved/);
+
+    vi.unstubAllGlobals();
+    invalidateCustomThemes();
+  });
+
   it("refuses to overwrite a theme library that could not be read", () => {
     const setItem = vi.fn();
     vi.stubGlobal("window", {

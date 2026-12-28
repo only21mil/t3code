@@ -699,6 +699,10 @@ export function updateCustomTheme(theme: ThemeDefinition): ThemeDefinition {
   if (RESERVED_THEME_IDS.has(theme.id)) {
     throw translatableError(msg`The theme id "${{ id: theme.id }}" is reserved.`);
   }
+  const renamedId = themeIdFromName(theme.label);
+  if (RESERVED_THEME_IDS.has(renamedId)) {
+    throw translatableError(msg`The theme id "${{ id: renamedId }}" is reserved.`);
+  }
 
   const library = getWritableCustomThemeLibrary();
   const themes = library.themes;
