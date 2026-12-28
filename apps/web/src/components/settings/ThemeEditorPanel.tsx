@@ -41,6 +41,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { getThemeRoleLabel, ThemeColorField } from "./ThemeColorPicker";
 import { ThemeCssEditor } from "./ThemeCssEditor";
+import { markThemeAppearancesEdited } from "./themeEditor.logic";
 import {
   clearThemeInspectorHover,
   clearThemeInspectorHighlights,
@@ -350,6 +351,7 @@ export function ThemeEditorPanel({
     context: {
       created: boolean;
       mergedAppearance?: ThemeAppearance;
+      activeAppearance?: ThemeAppearance;
     },
   ) => boolean;
   editingTheme: ThemeDefinition | null;
@@ -811,6 +813,7 @@ export function ThemeEditorPanel({
       }
       return next;
     });
+    setEditedAppearances((current) => markThemeAppearancesEdited(current, appearancesToSave));
     setShouldRegenerateGuidedColors(false);
   };
 
@@ -937,20 +940,24 @@ export function ThemeEditorPanel({
           ...(mergeTarget.collection ? { collection: mergeTarget.collection } : {}),
         });
       } else {
-        const otherAppearance = activeAppearance === "light" ? "dark" : "light";
+        const baseAppearance = sourceTheme?.appearance ?? activeAppearance;
+        const syntax = sourceTheme?.syntax ?? seedSyntax;
+        const variants = Object.fromEntries(
+          appearancesToSave
+            .filter((appearance) => appearance !== baseAppearance)
+            .map((appearance) => [appearance, colorsForSave[appearance]]),
+        );
         savedTheme = installCustomTheme(
           parseThemeFile(
             {
               version: THEME_FILE_VERSION,
               name,
-              appearance: activeAppearance,
-              colors: colorsForSave[activeAppearance],
-              ...(appearancesToSave.includes(otherAppearance)
-                ? { variants: { [otherAppearance]: colorsForSave[otherAppearance] } }
-                : {}),
+              appearance: baseAppearance,
+              colors: colorsForSave[baseAppearance],
+              ...(Object.keys(variants).length > 0 ? { variants } : {}),
               ...(isAdvanced ? {} : { managed: true }),
               ...(cssForSave ? { css: cssForSave } : {}),
-              syntax: sourceTheme?.syntax,
+              ...(syntax ? { syntax } : {}),
             },
             messages,
           ),
@@ -960,6 +967,7 @@ export function ThemeEditorPanel({
         !onSaved(savedTheme, {
           created: editingTheme === null && mergedAppearance === null,
           ...(mergedAppearance ? { mergedAppearance } : {}),
+          ...(editingTheme === null && mergedAppearance === null ? { activeAppearance } : {}),
         })
       ) {
         if (!editingTheme && mergedAppearance === null) {
