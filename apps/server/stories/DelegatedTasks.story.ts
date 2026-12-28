@@ -160,6 +160,24 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  it.effect("does not mark a provider-native task as a delegated completion on rewind", () => {
+    const parent = Thread.ref("rewound-native-task-parent");
+    const child = Thread.ref("rewound-native-task-child");
+    return story(
+      Story.runningTurn(parent, "run native work"),
+      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+      Story.emit(Provider.turnCompleted(parent, { childTurnsContinue: true })),
+      Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: parent }),
+      Story.succeed(Provider.rollbackThread),
+      Story.projection(parent, (projection) => {
+        assert.equal(projection.subagents[0]?.origin, "provider_native");
+        assert.isUndefined(projection.subagents[0]?.completionDelivery);
+        assert.isUndefined(projection.runs[0]?.delegatedCompletion);
+      }),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

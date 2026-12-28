@@ -641,7 +641,7 @@ export const layer: Layer.Layer<
             {
               subagentRunIds: [...rolledBackRunIds],
             },
-          )).subagents;
+          )).subagents.filter((task) => task.origin === "app_owned");
           for (const run of freshContext.runsToRollback) {
             const rootNode =
               run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
