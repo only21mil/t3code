@@ -328,6 +328,12 @@ function isGrepFilterWord(word: string): boolean {
   return word.endsWith("/") || word.startsWith("type:") || isGrepGlob(word);
 }
 
+function isFffExclusionWord(word: string): boolean {
+  if (!word.startsWith("!")) return false;
+  const inner = word.slice(1);
+  return isGrepFilterWord(inner) || (Buffer.byteLength(inner) >= 3 && /[\p{L}\p{N}]/u.test(inner));
+}
+
 function insertRegexFlags(query: string, flags: string): string {
   const words = [...query.matchAll(/\S+/g)];
   // Keep leading file filters intact so fff still parses them as filters.
@@ -1022,6 +1028,10 @@ function decideByIgnoreFiles(
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
 
+export function isSearchFilterWord(word: string): boolean {
+  return isFffExclusionWord(word) || GLOB_WORD.test(word);
+}
+
 // fff matches plain words smart-case but globs case-sensitively, so only plain words fold.
 function lowercasePlainWords(query: string): string {
   return query.replace(/\S+/g, (word) => (GLOB_WORD.test(word) ? word : word.toLowerCase()));
@@ -1037,8 +1047,7 @@ function parseGlobQuery(query: string) {
   const filters: Array<(path: string) => boolean> = [];
   const fuzzy: string[] = [];
   for (const word of query.split(/\s+/).filter(Boolean)) {
-    // fff reads `!` plus fewer than three characters as ordinary text, not an exclusion.
-    if (word.startsWith("!") && word.length > 3) {
+    if (isFffExclusionWord(word)) {
       const excluded = exclusionMatcher(word.slice(1));
       filters.push((path) => !excluded(path));
       continue;
@@ -1068,6 +1077,14 @@ function parseGlobQuery(query: string) {
       return true;
     },
   };
+}
+
+export function createExclusionFilter(query: string): (path: string) => boolean {
+  const exclusions = query
+    .split(/\s+/)
+    .filter(isFffExclusionWord)
+    .map((word) => exclusionMatcher(word.slice(1)));
+  return (path) => exclusions.every((excluded) => !excluded(path));
 }
 
 function exclusionMatcher(word: string): (path: string) => boolean {

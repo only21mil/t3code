@@ -170,20 +170,13 @@ const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 // instead of rebuilding them after every turn for the full idle TTL.
 const PASSIVE_REFRESH_ACTIVE_WINDOW = Duration.minutes(2);
 
-const SEARCH_GLOB_WORD = /[*?]|\{[^}]*,/;
-
-function isSearchFilterWord(word: string): boolean {
-  // Keep fff's exclusion grammar in sync with WorkspaceSearchIndex.parseGlobQuery.
-  return (word.startsWith("!") && word.length > 3) || SEARCH_GLOB_WORD.test(word);
-}
-
 /** Lower is closer. Both arguments must be in the same Unicode form. */
 function scorePathMatch(entryPath: string, query: string): number {
   const value = entryPath.toLowerCase();
   const basename = value.slice(value.lastIndexOf("/") + 1);
   let total = 0;
   for (const word of query.toLowerCase().split(/\s+/)) {
-    if (isSearchFilterWord(word)) continue;
+    if (WorkspaceSearchIndex.isSearchFilterWord(word)) continue;
     const scores = [value, basename].map(
       (candidate) =>
         scoreQueryMatch({
@@ -452,7 +445,12 @@ export const make = Effect.gen(function* () {
           { concurrency: "unbounded" },
         );
         const truncated = results.some((found) => found.truncated);
-        const pages = results.map((found) => found.entries).filter((page) => page.length > 0);
+        const matchesExclusions = WorkspaceSearchIndex.createExclusionFilter(composedQuery);
+        const pages = results
+          .map((found) =>
+            found.entries.filter((entry) => matchesExclusions(comparablePath(entry.path))),
+          )
+          .filter((page) => page.length > 0);
         if (pages.length <= 1) return { entries: pages[0] ?? [], truncated };
         const ranked = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()]
           .map((entry) => ({

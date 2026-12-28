@@ -327,6 +327,62 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       ),
     );
 
+    it.effect("applies macOS exclusions after merging Unicode spellings", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-exclusion-" });
+        yield* writeTextFile(cwd, "초안/보고서.md");
+        yield* writeTextFile(cwd, "최종/보고서.md");
+
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const result = yield* workspaceEntries.search({
+          cwd,
+          query: "!초안/",
+          limit: 10,
+          kind: "file",
+        });
+
+        expect(result.entries.map((entry) => entry.path)).toEqual(["최종/보고서.md"]);
+      }).pipe(
+        Effect.provide(
+          Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+            Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+            Layer.provide(VcsProcess.layer),
+            Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+          ),
+        ),
+      ),
+    );
+
+    it.effect("ranks an exact macOS name before a fuzzy match with a short Korean exclusion", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-short-exclusion-" });
+        yield* writeTextFile(cwd, "archive/보_고_서.md");
+        yield* writeTextFile(cwd, "초안/보고서.md");
+        const exactPath = "보고서.md".normalize("NFD");
+        yield* writeTextFile(cwd, exactPath);
+
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const results = yield* Effect.forEach(["보고서", "보고서".normalize("NFD")], (query) =>
+          workspaceEntries.search({ cwd, query: `${query} !초안`, limit: 2, kind: "file" }),
+        );
+
+        for (const result of results) {
+          expect(result.entries.map((entry) => entry.path)).toEqual([
+            exactPath,
+            "archive/보_고_서.md",
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+            Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+            Layer.provide(VcsProcess.layer),
+            Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+          ),
+        ),
+      ),
+    );
+
     it.effect("applies the file filter before limiting search results", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-file-limit-" });
