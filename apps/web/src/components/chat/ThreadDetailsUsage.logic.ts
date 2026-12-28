@@ -4,7 +4,7 @@ import type {
   ServerProviderUsageLimits,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts/providerUsageLimits";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import {
   collectLimitAccounts,
   collectLimitPools,
@@ -16,10 +16,23 @@ import {
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 
 export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
   | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
+
+export function resolveThreadDetailsUsageData(
+  presentationConfig: Pick<ServerConfig, "providers" | "usageLimitSources"> | null,
+  fallbackProviders: readonly ServerProvider[],
+  fallbackSources: UsageLimitSourceSnapshots,
+  cwd: string | null,
+) {
+  return {
+    providers: resolveProvidersForCwd(presentationConfig?.providers ?? fallbackProviders, cwd),
+    sources: presentationConfig?.usageLimitSources ?? fallbackSources,
+  };
+}
 
 // collectLimitAccounts keys its input by environment; the card reads one, so any id serves.
 const CARD_ENVIRONMENT = EnvironmentId.make("thread-details");

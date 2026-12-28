@@ -7,7 +7,11 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  poolSources,
+  resolveThreadDetailsLimits,
+  resolveThreadDetailsUsageData,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -111,6 +115,23 @@ function shown(
 }
 
 describe("resolveThreadDetailsLimits", () => {
+  it("uses the current presentation when thread props still hold an older provider reading", () => {
+    const stale = claudeInstance(limitsAt(90));
+    const current = claudeInstance(limitsAt(20));
+    const fallbackSources = [hub("Old hub", [])];
+    const currentSources = [hub("Current hub", [])];
+
+    const resolved = resolveThreadDetailsUsageData(
+      { providers: [current], usageLimitSources: currentSources },
+      [stale],
+      fallbackSources,
+      null,
+    );
+
+    expect(resolved.providers).toEqual([current]);
+    expect(resolved.sources).toEqual(currentSources);
+  });
+
   it("pools only the accounts the hub routes the model to, even of another driver", () => {
     const sources = [
       hub("Hub", [
