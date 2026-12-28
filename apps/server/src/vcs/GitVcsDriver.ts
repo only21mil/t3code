@@ -3585,7 +3585,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       type UnreadablePath = {
         readonly root: string;
       };
-      const normalizeGitPath = (value: string) => value.replaceAll("\\", "/").replace(/^\.\//, "");
+      // Git path output uses `/` on every platform. Keep a backslash that is part of a POSIX
+      // filename literal instead of treating it as a separator.
+      const normalizeGitPath = (value: string) => value.replace(/^\.\//, "");
       const unreadablePaths = Effect.gen(function* () {
         // This is fallback-only because --no-ignore walks newly ignored checkpoint folders too.
         // Its warnings still name tracked folders Git cannot enter, so no path is lost here.
@@ -3606,6 +3608,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           env: { LC_ALL: "C" },
           maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
         });
+        if (listed.stdoutTruncated || listed.stderrTruncated) {
+          return yield* new VcsProcessExitError({
+            operation,
+            command: "git ls-files",
+            cwd: input.cwd,
+            exitCode: listed.exitCode,
+            detail: "Could not determine unreadable paths before restoring.",
+          });
+        }
         const prefix = (yield* execute({
           operation,
           cwd: input.cwd,
@@ -3614,7 +3625,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const warningFolders = Array.from(
           listed.stderr.matchAll(/^warning: could not open directory '(.+)': /gm),
           (match): UnreadablePath => {
-            const root = normalizeGitPath(unquoteGitPatchPath(match[1]!));
+            // With core.quotePath=false Git leaves a literal backslash unescaped in this warning.
+            const root = normalizeGitPath(match[1]!);
             return { root };
           },
         );
@@ -3939,12 +3951,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ],
           { concurrency: "unbounded" },
         );
-        if (indexed.stdoutTruncated || worktree.stdoutTruncated) {
+        if (
+          indexed.stdoutTruncated ||
+          indexed.stderrTruncated ||
+          worktree.stdoutTruncated ||
+          worktree.stderrTruncated ||
+          indexed.stderr.length > 0 ||
+          worktree.stderr.length > 0
+        ) {
+          // A permission diagnostic means diff-files could not inspect every tracked path. Treat
+          // that as an incomplete scan so rewind cannot exclude a locked folder and silently skip
+          // a tracked change inside it.
           pathsToRestore = undefined;
         } else {
-          // `diff-files` cannot stat a file inside an unchanged locked directory. Its permission
-          // diagnostic does not prove that the checkpoint needs to write that file. The cached
-          // diff and the names it can read still cover deletions and file/directory swaps.
           pathsToRestore = [
             ...splitNullSeparatedGitStdoutPaths(indexed),
             ...splitNullSeparatedGitStdoutPaths(worktree),

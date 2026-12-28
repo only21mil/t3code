@@ -2318,7 +2318,7 @@ it.effect.skipIf(process.getuid?.() === 0)(
 );
 
 it.effect.each(["prepared", "full"] as const)(
-  "only refuses a locked folder when a $ restore must change it",
+  "does not mutate a locked folder while planning a $ restore",
   (restoreMode) =>
     process.getuid?.() === 0
       ? Effect.void
@@ -2363,7 +2363,7 @@ it.effect.each(["prepared", "full"] as const)(
             return { cwd, git };
           });
           const lock = (directory: string) => fs.chmod(directory, 0);
-          const unlock = (directory: string) => fs.chmod(directory, 0o755);
+          const unlock = (directory: string) => fs.chmod(directory, 0o755).pipe(Effect.ignore);
 
           // A checkpoint file that is unchanged in a locked folder needs no write.
           {
@@ -2379,9 +2379,21 @@ it.effect.each(["prepared", "full"] as const)(
             yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: targetRef });
             yield* fs.writeFileString(path.join(cwd, "outside.txt"), "after\n");
             yield* lock(locked);
-            assert.isTrue(yield* restore(cwd, targetRef, currentRef));
-            yield* unlock(locked);
-            assert.strictEqual(yield* fs.readFileString(path.join(cwd, "outside.txt")), "before\n");
+            if (restoreMode === "full") {
+              const error = yield* restore(cwd, targetRef, currentRef).pipe(
+                Effect.flip,
+                Effect.ensuring(unlock(locked)),
+              );
+              assert.include(error.message, "Could not determine the checkpoint paths");
+            } else {
+              assert.isTrue(
+                yield* restore(cwd, targetRef, currentRef).pipe(Effect.ensuring(unlock(locked))),
+              );
+            }
+            assert.strictEqual(
+              yield* fs.readFileString(path.join(cwd, "outside.txt")),
+              restoreMode === "prepared" ? "before\n" : "after\n",
+            );
           }
 
           // A file-to-directory replacement must refuse before the locked directory is touched.
@@ -2402,7 +2414,10 @@ it.effect.each(["prepared", "full"] as const)(
             yield* lock(swap);
             const error = yield* restore(cwd, targetRef, currentRef).pipe(Effect.flip);
             yield* unlock(swap);
-            assert.include(error.message, "swap");
+            assert.isTrue(
+              error.message.includes("swap") ||
+                error.message.includes("Could not determine the checkpoint paths"),
+            );
             assert.strictEqual(yield* fs.readFileString(path.join(cwd, "outside.txt")), "after\n");
           }
 
@@ -2423,7 +2438,10 @@ it.effect.each(["prepared", "full"] as const)(
             yield* lock(locked);
             const error = yield* restore(cwd, targetRef, currentRef).pipe(Effect.flip);
             yield* unlock(locked);
-            assert.include(error.message, "gone");
+            assert.isTrue(
+              error.message.includes("gone") ||
+                error.message.includes("Could not determine the checkpoint paths"),
+            );
             assert.strictEqual(yield* fs.readFileString(path.join(locked, "data.txt")), "after\n");
           }
 
@@ -2443,6 +2461,99 @@ it.effect.each(["prepared", "full"] as const)(
             assert.include(error.message, "ignored");
           }
         }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.skipIf(process.getuid?.() === 0)(
+  "refuses a full rewind when diff-files cannot inspect tracked paths",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-diff-files-permission-" });
+      const git = (args: ReadonlyArray<string>) => driver.execute({ operation: "test", cwd, args });
+      const locked = path.join(cwd, "locked");
+      yield* fs.makeDirectory(locked);
+      yield* fs.writeFileString(path.join(locked, "tracked.txt"), "before\n");
+      yield* git(["init"]);
+      yield* git(["config", "user.email", "test@test.com"]);
+      yield* git(["config", "user.name", "Test"]);
+      yield* git(["add", "."]);
+      yield* git(["commit", "-m", "base"]);
+      const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/diff-files-permission");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      yield* fs.writeFileString(path.join(locked, "tracked.txt"), "after\n");
+      yield* fs.chmod(locked, 0);
+      const error = yield* driver.checkpoints
+        .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
+        .pipe(Effect.flip, Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+
+      assert.include(error.message, "Could not determine the checkpoint paths");
+      assert.strictEqual(yield* fs.readFileString(path.join(locked, "tracked.txt")), "after\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.skipIf(process.getuid?.() === 0)(
+  "keeps unreadable POSIX paths containing literal backslashes during rewind",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-backslash-rewind-" });
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      const locked = path.join(cwd, "literal\\folder");
+      yield* fs.makeDirectory(locked);
+      yield* fs.writeFileString(path.join(locked, "keep.txt"), "keep\n");
+      yield* fs.writeFileString(path.join(cwd, "remove.txt"), "remove\n");
+      yield* fs.chmod(locked, 0);
+      const restored = yield* driver.checkpoints
+        .restoreCheckpoint({ cwd, checkpointRef })
+        .pipe(Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+
+      assert.isTrue(restored);
+      assert.strictEqual(yield* fs.readFileString(path.join(locked, "keep.txt")), "keep\n");
+      assert.isFalse(yield* fs.exists(path.join(cwd, "remove.txt")));
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("rejects a truncated unreadable-path scan before restoring", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const live = yield* VcsProcess.VcsProcess;
+    let truncateScan = false;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) =>
+          live
+            .run(input)
+            .pipe(
+              Effect.map((result) =>
+                truncateScan && input.args.includes("--no-ignore")
+                  ? { ...result, stdoutTruncated: true }
+                  : result,
+              ),
+            ),
+      }),
+    );
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-truncated-rewind-scan-" });
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const turnFile = path.join(cwd, "turn.txt");
+    yield* fs.writeFileString(turnFile, "turn\n");
+    truncateScan = true;
+
+    const error = yield* driver.checkpoints
+      .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
+      .pipe(Effect.flip);
+
+    assert.include(error.message, "Could not determine unreadable paths");
+    assert.isTrue(yield* fs.exists(turnFile));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect("a timed-out first checkpoint prepares blobs without publishing a stale snapshot", () =>
