@@ -3938,6 +3938,56 @@ export const layer: Layer.Layer<
               Effect.orElseSucceed(() => alone),
             )
           : alone;
+      const promptItem = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === providerMessage.id,
+      );
+      const sendsMessageReference = promptMessage.text !== providerMessage.text;
+      if (
+        promptItem?.type === "user_message" &&
+        (promptItem.reference === true || sendsMessageReference)
+      ) {
+        const referenceUpdatedAt = yield* DateTime.now;
+        const item = sendsMessageReference
+          ? {
+              ...promptItem,
+              inputIntent:
+                promptItem.inputIntent === "queued_turn"
+                  ? ("steer" as const)
+                  : promptItem.inputIntent,
+              status: "pending" as const,
+              reference: true as const,
+              completedAt: null,
+              updatedAt: referenceUpdatedAt,
+            }
+          : (() => {
+              const { reference: _reference, ...withoutReference } = promptItem;
+              return {
+                ...withoutReference,
+                status: "completed" as const,
+                completedAt: referenceUpdatedAt,
+                updatedAt: referenceUpdatedAt,
+              };
+            })();
+        const referenceWrite = yield* eventSink.writeIfRunCurrent({
+          threadId: projection.thread.id,
+          runId: run.id,
+          activeAttemptId: attempt.id,
+          expectedStatus: "running",
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+              type: "turn-item.updated",
+              threadId: projection.thread.id,
+              runId: run.id,
+              nodeId: rootNode.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: referenceUpdatedAt,
+              payload: item,
+            },
+          ],
+        });
+        if (!referenceWrite.committed) return;
+      }
       const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

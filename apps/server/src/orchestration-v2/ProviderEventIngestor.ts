@@ -936,7 +936,8 @@ export const layer: Layer.Layer<
                   !(
                     status === "pending" &&
                     (input.event.atPromptStart === true ||
-                      (input.event.reference === true &&
+                      (item.type === "user_message" &&
+                        input.event.reference === true &&
                         (!("reference" in item) || item.reference !== true)))
                   )) ||
                 (item.status !== "pending" && item.status !== "completed") ||
@@ -958,7 +959,9 @@ export const layer: Layer.Layer<
                   payload: {
                     ...item,
                     status,
-                    ...(input.event.reference === true ? { reference: true as const } : {}),
+                    ...(item.type === "user_message" && input.event.reference === true
+                      ? { reference: true as const }
+                      : {}),
                     completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },

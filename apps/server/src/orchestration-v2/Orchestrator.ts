@@ -4003,22 +4003,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
-        inputIntent:
-          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
-            ? "steer"
-            : "queued_turn",
-        status:
-          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
-            ? "pending"
-            : "completed",
-        startedAt:
-          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
-            ? null
-            : now,
-        completedAt:
-          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
-            ? null
-            : now,
+        inputIntent: "queued_turn",
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
         updatedAt: now,
         ...(activeHandoff === null ? modelSwitchSince(projection, queuedRun.modelSelection) : {}),
       };
@@ -4674,6 +4662,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run === undefined ||
         message === undefined ||
         message.runId !== run.id ||
+        run.status === "queued" ||
         isActiveRun(run) ||
         (yield* awaitsCheckpointCapture(run))
       ) {
@@ -10582,12 +10571,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: message,
       });
       if (existingItem?.type === "user_message") {
-        // An unread steer can be requeued more than once. Keep its steer intent so a
-        // reference that was ignored again remains eligible for the next retry.
-        const inputIntent =
-          command.steerFollowUpOfRunId !== undefined && existingItem.reference === true
-            ? "steer"
-            : "queued_turn";
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -10601,7 +10584,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nodeId: rootNodeId,
             providerThreadId: queuedProviderThread.id,
             providerTurnId: null,
-            inputIntent,
+            // A queued follow-up is not an unread steer until its run starts. This prevents a
+            // later dispatch from requeueing the same pending queue entry before delivery.
+            inputIntent: "queued_turn",
             status: "pending",
             startedAt: null,
             completedAt: null,
@@ -15602,6 +15587,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
+      const { reference: _reference, ...editableTurnItem } = queuedTurnItem;
+      const wasUnreadReference = queuedTurnItem.reference === true;
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -15610,7 +15597,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
         payload: withoutGuestAttribution({
-          ...queuedTurnItem,
+          ...editableTurnItem,
+          ...(wasUnreadReference
+            ? {
+                inputIntent: "queued_turn" as const,
+                status: "completed" as const,
+                startedAt: now,
+                completedAt: now,
+              }
+            : {}),
           text,
           ...editedAttachments,
           ...(command.context ? { context: command.context } : {}),

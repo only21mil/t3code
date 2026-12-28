@@ -890,6 +890,14 @@ describe("Regressions: Steering & Stop Safety", () => {
     name: "steering-stop-restart-reference",
     providers: { codex: { prefersMessageReferences: true, reportsSteerAcceptance: true } },
   });
+  const queuedReferenceStory = Story.make({
+    name: "steering-stop-queued-reference",
+    defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    providers: {
+      codex: { driver: "codex", prefersMessageReferences: true, reportsSteerAcceptance: true },
+      codex_alt: { driver: "codex", prefersMessageReferences: false },
+    },
+  });
 
   it.effect(
     "a restart delivers pending agent steers once and leaves the sender free to continue",
@@ -954,6 +962,34 @@ describe("Regressions: Steering & Stop Safety", () => {
       Story.emit(Provider.turnCompleted(t)),
       Story.turnStarts(t, reference),
       Story.runs(t, ["completed", "completed", "running"]),
+    );
+  });
+
+  it.effect("does not requeue a queued reference steer when a later message arrives", () => {
+    const t = Thread.ref("queued-reference-later-message");
+    const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+    const sender = {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: Thread.ref("worker"),
+      deliveryIntent: "auto",
+    } as const;
+    return queuedReferenceStory(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.send(t, "long update ".repeat(200), sender)),
+      Story.call(Provider.steerTurn, { threadId: t, text: reference, reference: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t, { status: "pending", reference: true })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "later", sender)),
+      Story.projection(t, (p) => {
+        assert.lengthOf(p.runs, 3);
+        assert.lengthOf(
+          p.runs.filter((run) => run.status === "queued"),
+          1,
+        );
+      }),
+      Story.turnStarts(t, reference),
     );
   });
 
