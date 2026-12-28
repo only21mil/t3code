@@ -2574,7 +2574,9 @@ it.effect.skipIf(process.getuid?.() === 0)(
       const prepared = yield* driver.checkpoints.prepareRestore!({ cwd, checkpointRef: targetRef });
       assert.isDefined(prepared);
 
-      yield* fs.chmod(locked, 0o444);
+      // Read permission for the owner plus execute for another class is still non-traversable
+      // for this process. Checking the mode bits alone would incorrectly allow the rewind.
+      yield* fs.chmod(locked, 0o401);
       const error = yield* driver.checkpoints
         .restoreCheckpoint({
           cwd,
@@ -2668,6 +2670,42 @@ it.effect("rejects a truncated unreadable-path scan before restoring", () =>
     const turnFile = path.join(cwd, "turn.txt");
     yield* fs.writeFileString(turnFile, "turn\n");
     truncateScan = true;
+
+    const error = yield* driver.checkpoints
+      .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
+      .pipe(Effect.flip);
+
+    assert.include(error.message, "Could not determine unreadable paths");
+    assert.isTrue(yield* fs.exists(turnFile));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("rejects an invalid unreadable-path scan before restoring", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const live = yield* VcsProcess.VcsProcess;
+    let invalidateScan = false;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) =>
+          live
+            .run(input)
+            .pipe(
+              Effect.map((result) =>
+                invalidateScan && input.args.includes("--no-ignore")
+                  ? { ...result, stderrInvalidUtf8: true }
+                  : result,
+              ),
+            ),
+      }),
+    );
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-invalid-rewind-scan-" });
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const turnFile = path.join(cwd, "turn.txt");
+    yield* fs.writeFileString(turnFile, "turn\n");
+    invalidateScan = true;
 
     const error = yield* driver.checkpoints
       .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
