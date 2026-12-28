@@ -53,7 +53,7 @@ import { useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { AddProjectRoutes, DetailRoutes } from "../../routes.ts";
 import { useFilesystemReadAccess, filesystemEnvironment } from "../../state/filesystem.ts";
@@ -539,7 +539,7 @@ function LocalFolderScreen(props: {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<AnyStack>();
-  const focused = useIsFocused();
+  const closeScreen = useCloseScreen();
   const environment = useEnvironmentFromParam(workspace?.environmentId ?? props.environmentId);
   const canCreate = useEnvironmentScope(
     environment?.environmentId ?? null,
@@ -596,8 +596,8 @@ function LocalFolderScreen(props: {
       setSubmitting(false);
       if (result._tag === "Failure") {
         setError(failureMessage(result));
-      } else if (focused) {
-        navigation.goBack();
+      } else {
+        closeScreen();
       }
       return;
     }
@@ -709,7 +709,8 @@ export function AddProjectDestinationScreen() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<AnyStack>();
-  const params = useRoute().params as AddProjectRoutes["AddProjectDestination"];
+  const route = useRoute();
+  const params = route.params as AddProjectRoutes["AddProjectDestination"];
   const environment = useEnvironmentFromParam(params.environmentId);
   const canCreate = useEnvironmentScope(
     environment?.environmentId ?? null,
@@ -745,8 +746,9 @@ export function AddProjectDestinationScreen() {
     }
     dismissKeyboard();
     setError(null);
+    const isTopScreen = () => navigation.getState().routes.at(-1)?.key === route.key;
     const finishHandoff = async (projectId: ProjectId) => {
-      if (!handoff) return;
+      if (!handoff || !isTopScreen()) return;
       const result = await runAtomCommand(
         appAtomRegistry,
         threadHandoffEnvironment.start,
@@ -763,9 +765,8 @@ export function AddProjectDestinationScreen() {
       );
       if (result._tag === "Failure") {
         setError(failureMessage(result));
-      } else {
-        navigation.goBack();
-        if (handoff.turnItemId === undefined) navigation.goBack();
+      } else if (isTopScreen()) {
+        navigation.pop(handoff.turnItemId === undefined ? 2 : 1);
       }
     };
     if (clonedProject !== null && handoff) {

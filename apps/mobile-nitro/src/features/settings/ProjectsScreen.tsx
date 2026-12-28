@@ -24,6 +24,7 @@ import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import type { AddProjectRoutes, SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { moveUnsentNewChats } from "../../state/newChat.ts";
@@ -278,7 +279,7 @@ export function ProjectScreen() {
 }
 
 function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProject> }) {
-  const navigation = useNavigation<Navigation>();
+  const closeScreen = useCloseScreen();
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
@@ -344,11 +345,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
         void removeMembers(armed, (deleteMember) => runAll(targets, deleteMember)).then(
           (removed) => {
             if (!removed || targets.length !== members.length) return;
-            // goBack() closes whichever page is on top, and the user may have left this one.
-            const top = navigation.getState().routes.at(-1);
-            if (top?.name !== "Project") return;
-            const { groupKey } = top.params as SettingsRoutes["Project"];
-            if (groupKey === props.group.key) navigation.goBack();
+            closeScreen();
           },
         );
       },

@@ -9,10 +9,10 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { type NewChatDraft, newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -189,7 +189,7 @@ function BranchRow(props: {
 function BranchPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
-  const navigation = useNavigation();
+  const closeScreen = useCloseScreen();
   const context = useNewChatContext(props.draft);
   const { project, workspaceMode } = context;
   const worktree = workspaceMode === "worktree";
@@ -204,11 +204,11 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
     dismissKeyboard();
     if (worktree) {
       updateNewChat({ baseBranch: branch.name });
-      navigation.goBack();
+      closeScreen();
       return;
     }
     if (branch.current) {
-      navigation.goBack();
+      closeScreen();
       return;
     }
     setSwitching(branch.name);
@@ -223,7 +223,7 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
     );
     setSwitching(null);
     if (result._tag === "Success") {
-      navigation.goBack();
+      closeScreen();
       return;
     }
     const error = squashAtomCommandFailure(result);

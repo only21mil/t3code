@@ -2,10 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
-import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
+import { useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { useCloseScreen } from "../../lib/screenState.ts";
 import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { formatQueryError, pullRequests } from "../../state/forge.ts";
@@ -28,7 +29,7 @@ import { ErrorText, PrimaryButton } from "./PullRequestUI.tsx";
 export function PullRequestInlineCommentScreen() {
   const theme = useTheme();
   const m = useMessages();
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const closeScreen = useCloseScreen();
   const params = useRoute().params as DetailRoutes["PullRequestInlineComment"];
   const store = usePullRequestReviewDraft(params);
   const saved = store.draft.comments.find((draft) => draft.id === params.draftId);
@@ -82,7 +83,7 @@ export function PullRequestInlineCommentScreen() {
     const written = await store.flush();
     pending.current = false;
     setBusy(false);
-    if (written) navigation.goBack();
+    if (written) closeScreen();
   };
 
   const remove = async () => {
@@ -98,7 +99,7 @@ export function PullRequestInlineCommentScreen() {
       ...draft,
       comments: draft.comments.filter((comment) => comment.id !== saved.id),
     }));
-    navigation.goBack();
+    closeScreen();
   };
 
   return (
