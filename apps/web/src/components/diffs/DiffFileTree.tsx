@@ -39,7 +39,7 @@ interface DiffFileTreeProps {
   readonly expansionKey?: string | undefined;
   readonly onSelectFile: (path: string) => void;
   readonly selectedPath?: string | null;
-  readonly revealRequestId?: number;
+  readonly revealRequestId?: number | string;
   readonly ariaLabel: string;
   readonly headerAccessory?: ReactNode;
   readonly footer?: ReactNode;
@@ -81,7 +81,7 @@ export function DiffFileTree({
   const syncingSelectionRef = useRef(false);
   const handledRevealRef = useRef<{
     path: string;
-    revealRequestId: number;
+    revealRequestId: number | string;
   } | null>(null);
   const mountedPresentationRef = useRef<ReturnType<typeof diffFileTreeModel> | null>(null);
 

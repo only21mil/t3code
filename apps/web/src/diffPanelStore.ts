@@ -13,6 +13,7 @@ import { persist } from "zustand/middleware";
 
 import { withNewFilesFolded } from "./lib/diffCollapse";
 import { createTabMergedStorage } from "./lib/storage";
+import { randomUUID } from "./lib/utils";
 
 export interface ToolCallDiffTarget {
   readonly threadId: ThreadId;
@@ -32,7 +33,8 @@ export type DiffPanelSelection =
       turnId: RunId;
       /** From the thread's folder, so a tracked repository's file carries that repository's folder. */
       filePath: string | null;
-      revealRequestId: number;
+      /** A fresh identity for each reveal, including when two browser tabs select at once. */
+      revealRequestId: number | string;
       /** A turn diff section key to narrow to; absent shows every repository. */
       repository?: string;
     };
@@ -172,7 +174,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
                 kind: "turn",
                 turnId,
                 filePath: requestedPath,
-                revealRequestId: previous?.kind === "turn" ? previous.revealRequestId + 1 : 1,
+                revealRequestId: randomUUID(),
                 // A requested file may sit outside the repository the view was narrowed to.
                 ...(requestedPath === null &&
                 previous?.kind === "turn" &&
