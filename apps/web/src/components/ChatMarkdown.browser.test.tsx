@@ -241,6 +241,7 @@ vi.mock(import("../speech/readAloud"), async () => {
 });
 
 import ChatMarkdown from "./ChatMarkdown";
+import { ChatMarkdownImage } from "./chat/ChatMarkdownMedia";
 import { ChunkedMarkdown } from "./files/ChunkedMarkdown";
 import { markdownPieces } from "./files/markdownPieces";
 import {
@@ -1006,6 +1007,34 @@ describe("ChatMarkdown workspace file opens", () => {
 });
 
 describe("ChatMarkdown media previews", () => {
+  it("retries a failed chat image with the refreshed asset URL", async () => {
+    setup();
+    const refreshedSrc =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    const onRetry = vi.fn(async () => refreshedSrc);
+    await using screen = await render(
+      <ChatMarkdownImage
+        src="https://assets.test/first-attempt.png"
+        alt="Retry me"
+        copyMarkdown={undefined}
+        standalone
+        actionsSource={{ kind: "image", name: "Retry me", src: null }}
+        onRetry={onRetry}
+      />,
+    );
+
+    const image = screen.container.querySelector<HTMLImageElement>("img");
+    expect(image).not.toBeNull();
+    image!.dispatchEvent(new Event("error"));
+
+    await vi.waitFor(() => expect(onRetry).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
+        refreshedSrc,
+      ),
+    );
+  });
+
   it("previews a media link from the agent's working directory it names", async () => {
     setup();
     const threadRef = { environmentId: EnvironmentId.make("media"), threadId: ThreadId.make("t") };

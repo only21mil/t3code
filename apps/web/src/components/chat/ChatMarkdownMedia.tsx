@@ -18,6 +18,7 @@ import {
   createContext,
   memo,
   use,
+  type SyntheticEvent,
   useState,
   type ComponentProps,
   type CSSProperties,
@@ -251,14 +252,24 @@ export function ChatMarkdownImage(props: {
     | undefined;
   readonly actionsSource: MediaActionSource;
   readonly originalUrl?: string | undefined;
+  readonly onRetry?: (() => Promise<string | null>) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = props.src ?? loadedSrc;
-  const failed = props.sourceFailed === true || (src !== null && failedSrc === src);
+  const [retryState, setRetryState] = useState<{
+    readonly source: string;
+    readonly retrySrc: string | null;
+    readonly retrying: boolean;
+    readonly attempted: boolean;
+  } | null>(null);
+  const retriedSource =
+    retryState?.source === props.src && retryState.retrySrc !== null ? retryState.retrySrc : null;
+  const retrying = retryState?.source === props.src && retryState.retrying;
+  const src = retriedSource ?? props.src ?? loadedSrc;
+  const failed = props.sourceFailed === true || (!retrying && src !== null && failedSrc === src);
   const settled = src !== null && !failed && (!props.standalone || loadedSrc !== null);
   // Cached images are complete before `onLoad` can fire.
   const markLoadedIfComplete = (image: HTMLImageElement | null) => {
@@ -272,15 +283,41 @@ export function ChatMarkdownImage(props: {
     });
     return cancelDetachedImage(image);
   };
+  const retryImage = async (loadingSrc: string, event: SyntheticEvent<HTMLImageElement>) => {
+    if (!event.currentTarget.isConnected) return;
+    const source = props.src ?? loadingSrc;
+    const alreadyRetried = retryState?.source === source && retryState.attempted;
+    if (!props.onRetry || props.sourceFailed === true || alreadyRetried) {
+      setFailedSrc(loadingSrc);
+      setLoadedSrc(null);
+      return;
+    }
+    setRetryState({ source, retrySrc: null, retrying: true, attempted: true });
+    setLoadedSrc(null);
+    try {
+      const refreshedSrc = await props.onRetry();
+      if (refreshedSrc === null || refreshedSrc === loadingSrc) {
+        setRetryState((current) => (current?.source === source ? null : current));
+        setFailedSrc(loadingSrc);
+        return;
+      }
+      setRetryState((current) =>
+        current?.source === source
+          ? { source, retrySrc: refreshedSrc, retrying: false, attempted: true }
+          : current,
+      );
+      setFailedSrc(null);
+    } catch {
+      setRetryState((current) => (current?.source === source ? null : current));
+      setFailedSrc(loadingSrc);
+    }
+  };
   const imageEvents = (loadingSrc: string) => ({
     onLoad: () => {
       setLoadedSrc(loadingSrc);
       setFailedSrc(null);
     },
-    onError: () => {
-      setFailedSrc(loadingSrc);
-      setLoadedSrc(null);
-    },
+    onError: (event: SyntheticEvent<HTMLImageElement>) => void retryImage(loadingSrc, event),
   });
 
   if (settled) {
@@ -343,7 +380,7 @@ export function ChatMarkdownImage(props: {
           <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
             <ChatMarkdownMediaUnavailableLabel alt={props.alt} detail={props.unavailableDetail} />
           </span>
-        ) : src !== null ? (
+        ) : src !== null && !retrying ? (
           <img
             ref={markLoadedIfComplete}
             src={src}
@@ -559,6 +596,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         : undefined);
   // Kept until the image decodes: an SVG's URL arrives without dimensions.
   const frameStyle = props.style ?? (knownSize ? style : unsizedImageFrameStyle(maxHeightRem));
+  const refreshImageUrl = async () => {
+    const refreshedSrc = await refreshAssetUrl();
+    return refreshedSrc === null ? null : refreshedSrc + (props.srcFragment ?? "");
+  };
   const actionsSource = assetMediaActionsSource({
     environmentId: props.environmentId,
     resource,
@@ -607,6 +648,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       imageProps={props.imageProps}
       actionsSource={actionsSource}
       originalUrl={props.originalUrl}
+      onRetry={missingFileAccess ? undefined : refreshImageUrl}
       onImageExpand={props.onImageExpand}
     />
   );
