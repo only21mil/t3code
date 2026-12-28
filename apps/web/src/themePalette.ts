@@ -656,6 +656,7 @@ function themeIdIsTaken(
   return (
     RESERVED_THEME_IDS.has(themeId) ||
     BUILT_IN_THEME_DEFINITIONS.some((existing) => existing.id === themeId) ||
+    getEnvironmentThemes().some((existing) => existing.id === themeId) ||
     library.storedThemes.some((storedTheme) => storedThemeHasId(storedTheme, themeId))
   );
 }
@@ -751,7 +752,10 @@ export function replaceCustomThemeCollection(
       msg("Your installed themes changed while this package was downloading. Try again."),
     );
   }
-  const occupiedIds = new Set(BUILT_IN_THEME_DEFINITIONS.map((theme) => theme.id));
+  const occupiedIds = new Set([
+    ...BUILT_IN_THEME_DEFINITIONS.map((theme) => theme.id),
+    ...getEnvironmentThemes().map((theme) => theme.id),
+  ]);
   for (const storedTheme of library.storedThemes) {
     if (
       !storedThemeHasCollectionId(storedTheme, collectionId) &&

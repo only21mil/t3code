@@ -69,6 +69,45 @@ describe("theme files", () => {
     );
   });
 
+  it("avoids ids published by the environment when allocating a custom theme", () => {
+    const stored = new Map<string, string>([
+      [
+        "t3code:environment-themes:v1",
+        JSON.stringify([
+          {
+            id: "nightfall",
+            label: "Nightfall",
+            appearance: "dark",
+            colors: { canvas: "#101827", accent: "#4f8fe8" },
+          },
+        ]),
+      ],
+    ]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+      },
+    });
+
+    invalidateCustomThemes();
+    expect(() =>
+      installCustomTheme(
+        parseThemeFile({
+          version: THEME_FILE_VERSION,
+          id: "nightfall",
+          name: "Nightfall",
+          appearance: "dark",
+          colors: { canvas: "#101827", accent: "#4f8fe8" },
+        }),
+      ),
+    ).toThrow(/already installed/);
+    expect(getAvailableThemeId("Nightfall")).toBe("nightfall-2");
+
+    vi.unstubAllGlobals();
+    invalidateCustomThemes();
+  });
+
   it("matches a renumbered id to the installed theme only by old id and name", () => {
     const theme = (name: string, id?: string) =>
       parseThemeFile({
