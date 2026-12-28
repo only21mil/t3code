@@ -2971,8 +2971,40 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   (move) =>
                     move.reason.startsWith("checkout: moving from ") && move.from !== move.to,
                 );
-                const landedOn = switches.at(-1)?.to;
-                if (landedOn === undefined) return null;
+                const branchSwitches = switches.map((move) => {
+                  const [, branchFrom, branchTo] =
+                    /^checkout: moving from (\S+) to (\S+)$/.exec(move.reason) ?? [];
+                  return { ...move, branchFrom, branchTo };
+                });
+                if (
+                  branchSwitches.some(
+                    (move) => move.branchFrom === undefined || move.branchTo === undefined,
+                  )
+                )
+                  return null;
+
+                // Replay each branch from the first tip seen this turn so a later checkout cannot
+                // absorb the turn's own commits. The original branch starts at its checkpoint
+                // tree, which may contain dirty content from before the turn.
+                const branchHeads = new Map<string, string>();
+                const branchBases = new Map<string, string>();
+                const firstSwitch = branchSwitches[0];
+                if (firstSwitch !== undefined) {
+                  branchHeads.set(firstSwitch.branchFrom!, previous.commit);
+                  branchBases.set(firstSwitch.branchFrom!, previous.head);
+                }
+                const baselineSwitches = branchSwitches.map((move) => {
+                  const branchFrom = move.branchFrom!;
+                  const branchTo = move.branchTo!;
+                  if (!branchBases.has(branchFrom)) branchBases.set(branchFrom, move.from);
+                  const to = branchHeads.get(branchTo) ?? move.to;
+                  branchHeads.set(branchTo, to);
+                  if (!branchBases.has(branchTo)) branchBases.set(branchTo, move.to);
+                  return { ...move, to, branchFrom };
+                });
+                const lastSwitch = baselineSwitches.at(-1);
+                if (lastSwitch === undefined || lastSwitch.branchTo === undefined) return null;
+                const landedOn = branchBases.get(lastSwitch.branchTo) ?? lastSwitch.to;
 
                 yield* execute({
                   operation,
@@ -2980,7 +3012,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   args: [...indexConfig, "-c", "index.sparse=false", "read-tree", tree],
                   env: commitEnv,
                 });
-                for (const { from, to } of switches) {
+                const parseIndexEntries = (stdout: string) =>
+                  stdout.split("\n").flatMap((line) => {
+                    const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t(.*)$/.exec(
+                      line,
+                    );
+                    if (match === null) return [];
+                    const [, oldMode, newMode, object, path] = match;
+                    return oldMode === undefined ||
+                      newMode === undefined ||
+                      object === undefined ||
+                      path === undefined
+                      ? []
+                      : [{ oldMode, newMode, path, entry: `${newMode} ${object}\t${path}` }];
+                  });
+                for (const { from, to, branchFrom } of baselineSwitches) {
                   const changes = yield* execute({
                     operation,
                     cwd: input.cwd,
@@ -2998,16 +3044,58 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   });
                   // A switch succeeds only where the files it replaces were unmodified, so each
                   // changed path takes the destination's version. Mode 000000 drops the path.
-                  const entries = changes.stdout
-                    .split("\n")
+                  const switchEntries = parseIndexEntries(changes.stdout);
+                  const switchPaths = new Set(switchEntries.map((entry) => entry.path));
+                  const sourceBase = branchBases.get(branchFrom);
+                  const committedEntries =
+                    sourceBase === undefined || sourceBase === from
+                      ? []
+                      : parseIndexEntries(
+                          (yield* execute({
+                            operation,
+                            cwd: input.cwd,
+                            args: [
+                              "-c",
+                              "core.quotePath=true",
+                              "diff-tree",
+                              "-r",
+                              "--no-renames",
+                              tree,
+                              from,
+                            ],
+                            maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+                            outputMode: "error",
+                          })).stdout,
+                        ).filter((entry) => !switchPaths.has(entry.path));
+                  const authoredEntries =
+                    sourceBase === undefined || sourceBase === from
+                      ? new Set<string>()
+                      : new Set(
+                          parseIndexEntries(
+                            (yield* execute({
+                              operation,
+                              cwd: input.cwd,
+                              args: [
+                                "-c",
+                                "core.quotePath=true",
+                                "diff-tree",
+                                "-r",
+                                "--no-renames",
+                                sourceBase,
+                                from,
+                              ],
+                              maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+                              outputMode: "error",
+                            })).stdout,
+                          ).map((entry) => entry.path),
+                        );
+                  const entries = [
+                    ...switchEntries,
+                    ...committedEntries.filter((entry) => authoredEntries.has(entry.path)),
+                  ]
                     // A switch leaves a submodule's own checkout where it was.
-                    .filter((line) => line !== "" && !/^:(?:160000 |[0-7]{6} 160000 )/.test(line))
-                    .map((line) =>
-                      line.replace(
-                        /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z]\t/,
-                        "$1 $2\t",
-                      ),
-                    );
+                    .filter((entry) => entry.oldMode !== "160000" && entry.newMode !== "160000")
+                    .map((entry) => entry.entry);
                   if (entries.length === 0) continue;
                   yield* execute({
                     operation,
