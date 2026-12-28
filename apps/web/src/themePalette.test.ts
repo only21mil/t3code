@@ -5,6 +5,7 @@ import {
   getThemeModes,
   getCustomThemes,
   getAvailableThemeId,
+  isThemeIdTaken,
   getStoredCustomThemeCollection,
   invalidateCustomThemes,
   installCustomTheme,
@@ -91,6 +92,7 @@ describe("theme files", () => {
     });
 
     invalidateCustomThemes();
+    expect(isThemeIdTaken("nightfall")).toBe(true);
     expect(() =>
       installCustomTheme(
         parseThemeFile({

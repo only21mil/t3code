@@ -7,6 +7,7 @@ import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
 import {
   getCustomThemes,
+  isThemeIdTaken,
   installCustomTheme,
   removeCustomTheme,
   renameTheme,
@@ -45,10 +46,6 @@ function describeOversizedThemeFile(bytes: number, m: M): string | null {
   return m(
     msg`That file is ${{ size: formatBytes(bytes) }}. Theme files are only a few KB, so this one was not read (limit ${{ limit: formatBytes(MAX_THEME_FILE_BYTES) }}).`,
   );
-}
-
-function isThemeIdTaken(themeId: string): boolean {
-  return getCustomThemes().some((existing) => existing.id === themeId);
 }
 
 // A copy's name can belong to a theme installed under the id that name used to derive.
@@ -527,6 +524,9 @@ function ThemeImportBody({
           </div>
         );
         if (conflicts) {
+          const canUpdateConflicts = conflicts.every((theme) =>
+            getCustomThemes().some((existing) => existing.id === theme.id),
+          );
           return (
             <div className="space-y-3">
               <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
@@ -538,9 +538,11 @@ function ThemeImportBody({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => resolveConflicts("update")}>
-                  <T>Update existing</T>
-                </Button>
+                {canUpdateConflicts ? (
+                  <Button size="sm" onClick={() => resolveConflicts("update")}>
+                    <T>Update existing</T>
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="outline" onClick={() => resolveConflicts("copy")}>
                   <T>Keep both</T>
                 </Button>

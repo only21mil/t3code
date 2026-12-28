@@ -661,6 +661,17 @@ function themeIdIsTaken(
   );
 }
 
+export function isThemeIdTaken(themeId: string): boolean {
+  const library = getCustomThemeLibrarySnapshot();
+  return (
+    RESERVED_THEME_IDS.has(themeId) ||
+    BUILT_IN_THEME_DEFINITIONS.some((existing) => existing.id === themeId) ||
+    getEnvironmentThemes().some((existing) => existing.id === themeId) ||
+    (library.status === "ready" &&
+      library.storedThemes.some((storedTheme) => storedThemeHasId(storedTheme, themeId)))
+  );
+}
+
 function storedThemeHasCollectionId(storedTheme: unknown, collectionId: string): boolean {
   return (
     isRecord(storedTheme) &&
