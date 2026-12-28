@@ -4679,6 +4679,90 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("delegated Codex work without a tier uses Standard", () =>
+    Effect.gen(function* () {
+      const peerId = ProviderInstanceId.make("codex-peer");
+      const driver = ProviderDriverKind.make("codex");
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        childThreadId,
+        providerInstanceId: peerId,
+        driver,
+        model: "gpt-6.3-astra",
+        status: "running",
+      });
+      const providers = [
+        providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
+        {
+          ...providerSnapshot({ instanceId: peerId, driver, model: "gpt-6.3-astra" }),
+          models: [
+            {
+              slug: "gpt-6.3-astra",
+              name: "GPT-6.3 Astra",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    type: "select" as const,
+                    options: [
+                      { id: "default", label: "Standard" },
+                      { id: "priority", label: "Fast" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ];
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          task: "Review the change.",
+          target: { providerInstanceId: peerId, model: "gpt-6.3-astra" },
+          mode: "async",
+          clientRequestId: "codex-standard-tier",
+        });
+        assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+          instanceId: peerId,
+          model: "gpt-6.3-astra",
+          options: [{ id: "serviceTier", value: "default" }],
+        });
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers,
+            adapterInstanceIds: [codexInstanceId, peerId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection(commands.length > 0 ? [task] : [])
+                      : childProjection,
+                  ),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    commands.push(command);
+                    return {
+                      sequence: 1,
+                      storedEvents: [subagentUpdatedEvent(1, task)],
+                    };
+                  }),
+              }),
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>
     Effect.gen(function* () {
       const agentId = ProviderInstanceId.make("acp-agent");
