@@ -16,7 +16,7 @@ import {
   THEME_FILE_VERSION,
   createVividThemeColors,
   getCustomThemes,
-  getThemeDefinition,
+  getAvailableThemeId,
   getStandardThemeColors,
   getThemeColorsForMode,
   getThemeModes,
@@ -24,7 +24,6 @@ import {
   isThemeColor,
   parseThemeFile,
   removeCustomTheme,
-  themeIdFromName,
   updateThemeColorFamily,
   updateCustomTheme,
   type ThemeAppearance,
@@ -331,16 +330,6 @@ function retireMergedTheme(retired: ThemeDefinition, mergeTarget: ThemeDefinitio
       updateCustomTheme(mergeTarget);
     } catch {}
     throw cause;
-  }
-}
-
-function getAvailableThemeId(name: string): string {
-  const baseId = themeIdFromName(name);
-  if (getThemeDefinition(baseId) === null) return baseId;
-  for (let suffix = 2; ; suffix += 1) {
-    const suffixText = `-${suffix}`;
-    const candidate = `${baseId.slice(0, 48 - suffixText.length)}${suffixText}`;
-    if (getThemeDefinition(candidate) === null) return candidate;
   }
 }
 

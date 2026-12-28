@@ -4,11 +4,13 @@ import {
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
+  getAvailableThemeId,
   getStoredCustomThemeCollection,
   invalidateCustomThemes,
   installCustomTheme,
   parseThemeFile,
   removeCustomTheme,
+  renameTheme,
   replaceCustomThemeCollection,
   resolveDesktopTheme,
   resolveThemeAppearance,
@@ -369,6 +371,63 @@ describe("theme files", () => {
       ),
     ).toThrow(`Failed to read the theme library from ${CUSTOM_THEMES_STORAGE_KEY}.`);
     expect(setItem).not.toHaveBeenCalled();
+
+    vi.unstubAllGlobals();
+    invalidateCustomThemes();
+  });
+
+  it("allocates a released name while preserving reserved and built-in ids", () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+      },
+    });
+
+    invalidateCustomThemes();
+    const original = installCustomTheme(
+      parseThemeFile({
+        version: THEME_FILE_VERSION,
+        name: "Old Name",
+        appearance: "dark",
+        colors: { accent: "#5b6cff" },
+      }),
+    );
+    installCustomTheme(renameTheme(original, "Renamed Name"));
+    removeCustomTheme(original.id);
+    invalidateCustomThemes();
+
+    expect(getAvailableThemeId("Old Name")).toBe("old-name");
+    expect(getAvailableThemeId("Ocean")).toBe("ocean-2");
+    expect(getAvailableThemeId("Dark")).toBe("dark-2");
+
+    vi.unstubAllGlobals();
+    invalidateCustomThemes();
+  });
+
+  it("keeps unreadable stored ids occupied and avoids a doubled suffix hyphen", () => {
+    const longName = `${"a".repeat(45)}-bcd`;
+    const baseId = themeIdFromName(longName);
+    const stored = new Map<string, string>([
+      [
+        CUSTOM_THEMES_STORAGE_KEY,
+        JSON.stringify([
+          { id: "unreadable", label: "Unreadable", appearance: "dark", colors: null },
+          { id: baseId, label: "Long collision", appearance: "dark", colors: null },
+        ]),
+      ],
+    ]);
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+      },
+    });
+
+    invalidateCustomThemes();
+    expect(getAvailableThemeId("Unreadable")).toBe("unreadable-2");
+    expect(getAvailableThemeId(longName)).toBe(`${"a".repeat(45)}-2`);
 
     vi.unstubAllGlobals();
     invalidateCustomThemes();
