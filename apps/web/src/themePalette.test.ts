@@ -346,7 +346,7 @@ describe("theme files", () => {
     invalidateCustomThemes();
   });
 
-  it("keeps the old id occupied when an update renames a theme in place", () => {
+  it("keeps imported ids when updates use reserved display labels", () => {
     const stored = new Map<string, string>();
     vi.stubGlobal("window", {
       localStorage: {
@@ -356,20 +356,24 @@ describe("theme files", () => {
     });
 
     invalidateCustomThemes();
-    const original = installCustomTheme(
+    const imported = installCustomTheme(
       parseThemeFile({
         version: THEME_FILE_VERSION,
+        id: "old-name",
         name: "Old Name",
         appearance: "dark",
         colors: { accent: "#5b6cff" },
       }),
     );
-    const renamed = updateCustomTheme({ ...original, label: "Renamed Name" });
+    const renamed = updateCustomTheme({ ...imported, label: "Renamed Name" });
 
-    expect(renamed.id).toBe(original.id);
+    expect(renamed.id).toBe(imported.id);
     expect(getAvailableThemeId("Old Name")).toBe("old-name-2");
-    expect(() => updateCustomTheme({ ...renamed, label: "Dark" })).toThrow(/reserved/);
-    expect(() => updateCustomTheme({ ...renamed, label: "Ocean" })).toThrow(/reserved/);
+
+    const updated = updateCustomTheme({ ...renamed, label: "Dark" });
+
+    expect(updated).toMatchObject({ id: "old-name", label: "Dark" });
+    expect(getCustomThemes()).toContainEqual(updated);
 
     vi.unstubAllGlobals();
     invalidateCustomThemes();
