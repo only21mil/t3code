@@ -72,6 +72,17 @@ export function threadFindTarget(
   return match ? { ...match, runId: match.runId ?? null } : null;
 }
 
+/** The server's match is already the next result after a message opened as a whole row. */
+export function threadFindStepDelta(
+  match: OrchestrationV2SearchThreadResult["match"] | undefined,
+  openedEntryId: string | null,
+  direction: number,
+): number {
+  return openedEntryId !== null && match?.entryId !== openedEntryId && direction > 0
+    ? direction - 1
+    : direction;
+}
+
 function clampThreadFindIndex(index: number, total: number): number {
   if (total <= 0 || !Number.isFinite(index) || index < 0) return 0;
   return Math.min(Math.trunc(index), total - 1);

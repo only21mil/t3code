@@ -88,6 +88,26 @@ function Highlights(props: Parameters<typeof useThreadFindHighlights>[0]) {
   return null;
 }
 
+function Navigation(props: {
+  readonly container: HTMLElement;
+  readonly match: {
+    readonly entryId: string;
+    readonly runId: null;
+    readonly occurrence: number | null;
+  };
+  readonly onActiveRange: (range: Range | null) => void;
+}) {
+  useThreadFindHighlights({
+    container: props.container,
+    query: "needle",
+    activeRowId: props.match.entryId,
+    activeOccurrence: props.match.occurrence,
+    navigationId: 1,
+    onActiveRange: props.onActiveRange,
+  });
+  return null;
+}
+
 function mountTimeline(html: string) {
   const container = document.createElement("div");
   container.style.cssText = "height: 200px; width: 300px; overflow: auto";
@@ -174,6 +194,29 @@ it("opens a folded match when find navigates to it, and leaves a fold the user c
   await screen.rerender(highlights(3, 0));
   await shown();
   expect(reveals).toBe(3);
+});
+
+it("reselects the real occurrence after a whole-row target becomes a match", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="row">
+       <div data-thread-find-visual>whole row</div>
+       <div data-thread-find-text>needle</div>
+     </div>`,
+  );
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  const navigation = (occurrence: number | null) => (
+    <Navigation
+      container={timeline.container}
+      match={{ entryId: "row", runId: null, occurrence }}
+      onActiveRange={onActiveRange}
+    />
+  );
+
+  await using screen = await render(navigation(null));
+  await vi.waitFor(() => expect(onActiveRange.mock.lastCall?.[0]?.toString()).toBe("whole row"));
+
+  await screen.rerender(navigation(0));
+  await vi.waitFor(() => expect(onActiveRange.mock.lastCall?.[0]?.toString()).toBe("needle"));
 });
 
 it("starts at occurrence 0 when the top visible row forwards to another entry", () => {

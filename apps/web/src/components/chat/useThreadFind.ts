@@ -16,6 +16,7 @@ import { useDebouncedValue } from "~/state/queries";
 import type { ThemeAppearance } from "~/themePalette";
 import {
   buildThreadFindInput,
+  threadFindStepDelta,
   type ThreadFindMatch,
   type ThreadFindStart,
   stepThreadFindIndex,
@@ -127,10 +128,8 @@ export function useThreadFind({
     setTimeline(timeline);
   }
   const match = timeline.activeFindMatch;
-  const step = (direction: number) => {
+  const step = (direction: 1 | -1) => {
     if (count === 0 || counting) return;
-    // The match selected behind the opened message is already the next one after it.
-    const delta = showsOpenedEntry && direction > 0 ? direction - 1 : direction;
     setState((previous) => {
       const local = rebaseLocalSelection(
         previous.localSelection,
@@ -140,6 +139,8 @@ export function useThreadFind({
       );
       const pending = previous.navigationId !== (local?.navigationId ?? remote.navigationId);
       const selected = local?.match ?? remote.data?.match;
+      // Read this from the updater state so two batched steps consume the opened row once.
+      const delta = threadFindStepDelta(selected, previous.openedEntryId, direction);
       const nextIndex = stepThreadFindIndex(
         local?.activeIndex ?? remote.data?.activeIndex ?? 0,
         count,

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildThreadFindInput,
   nextThreadFindAnnouncement,
+  threadFindStepDelta,
   threadFindTarget,
   type ThreadFindAnnouncement,
 } from "./threadFind";
@@ -49,6 +50,22 @@ describe("threadFindTarget", () => {
     // A query typed into find goes to its nearest match, or nowhere.
     expect(threadFindTarget(inLater, null)).toEqual(inLater);
     expect(threadFindTarget(null, null)).toBeNull();
+  });
+});
+
+describe("threadFindStepDelta", () => {
+  it("consumes the opened whole-row target only on its first forward step", () => {
+    const match = { entryId: "later", runId: null, occurrence: 0 };
+    let openedEntryId: string | null = "opened";
+    const step = (direction: 1 | -1) => {
+      const delta = threadFindStepDelta(match, openedEntryId, direction);
+      openedEntryId = null;
+      return delta;
+    };
+
+    expect(step(1)).toBe(0);
+    expect(step(1)).toBe(1);
+    expect(threadFindStepDelta(match, "opened", -1)).toBe(-1);
   });
 });
 

@@ -265,7 +265,7 @@ export function useThreadFindHighlights(input: {
   readonly container: HTMLElement | null;
   readonly query: string;
   readonly activeRowId: string | null;
-  readonly activeOccurrence: number;
+  readonly activeOccurrence: number | null;
   readonly navigationId: number;
   readonly onActiveRange: (range: Range | null) => void;
 }): void {
@@ -612,7 +612,9 @@ function makeThreadFindHighlightPainter(container: HTMLElement) {
     let next =
       selection.activeRowId === null
         ? null
-        : (rangesByRow.get(selection.activeRowId)?.[selection.activeOccurrence] ?? null);
+        : selection.activeOccurrence === null
+          ? null
+          : (rangesByRow.get(selection.activeRowId)?.[selection.activeOccurrence] ?? null);
     // Without a range, Find never marks the visual as revealed and scrolls back on every timeline update.
     if (!next && selection.activeRowId !== null) {
       const visual = container.querySelector(
