@@ -457,6 +457,7 @@ export const layer: Layer.Layer<
                   }),
                 ),
                 attachments: message.attachments,
+                ...(message === storedMessage ? {} : { reference: true as const }),
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
                 ...(message.delegatedCompletion === undefined

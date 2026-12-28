@@ -137,6 +137,11 @@ export const ProviderAdapterTurnMessage = Schema.Struct({
   delegatedCompletion: OrchestrationV2ConversationMessage.fields.delegatedCompletion,
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
+  /**
+   * The text only names a message or result the agent opens with a tool. A steer like this stays
+   * `pending` once the provider records it, because that does not show the agent read it.
+   */
+  reference: Schema.optional(Schema.Literal(true)),
   /** Pending steers included in this prompt, in delivery order. */
   carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
 });

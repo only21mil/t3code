@@ -19651,7 +19651,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       if (unread.length === 0) return;
       const now = yield* DateTime.now;
-      const settled = (entries: typeof unread, status: "interrupted" | "cancelled") =>
+      const settled = (entries: typeof unread, status: "completed" | "interrupted" | "cancelled") =>
         entries.map(({ item }) => ({
           type: "turn-item.updated" as const,
           threadId,
@@ -19704,9 +19704,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         // Interrupted marks a dropped wake as handed to a new one, so it is reopened only once.
         // It commits with the tasks' reset, so neither can land without the other.
-        const markers = settled(accepted, "interrupted");
         if (nextTaskStates.size === 0) {
-          yield* writeSystemEvents(markers);
+          yield* writeSystemEvents(settled(accepted, "completed"));
           continue;
         }
         yield* settleDelegatedCompletionTasks({
@@ -19715,7 +19714,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cohort,
           nextTaskStates,
           now,
-          leadingEvents: markers,
+          leadingEvents: settled(accepted, "interrupted"),
         });
       }
     },
@@ -19760,8 +19759,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { type: "notification.delivery.accept" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const projection = yield* readNotificationAcceptance(command.threadId, command.messageId);
     const now = yield* DateTime.now;
+    const item = yield* projectionStore
+      .getTurnItem({
+        threadId: command.threadId,
+        itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+      })
+      .pipe(mapDispatchError(command));
+    if (item?.type === "user_message") {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: isUnreadSteer(item)
+          ? { ...item, status: "completed", completedAt: now, updatedAt: now }
+          : item,
+      });
+      return undefined;
+    }
+    const projection = yield* readNotificationAcceptance(command.threadId, command.messageId);
     // A wake whose run ended before this acceptance landed, still unread, stays undelivered
     // so it is offered again; that run's end already passed the reopen of accepted wakes.
     const hostRunId = projection.messages[0]?.runId ?? null;

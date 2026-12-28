@@ -596,6 +596,27 @@ export const Thread = {
       }),
     ),
 
+  /** The agent opens the last message steered into its run, as `t3_thread_read` does. */
+  readSteer: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "read steer",
+    threadId,
+    build: Effect.fn("Story.Thread.readSteer")(function* (ctx, tid) {
+      const message = yield* orFail(
+        (yield* projectionOf(ctx.orchestrator, tid)).messages.findLast(
+          (candidate) => candidate.role === "user",
+        ),
+        `Thread.readSteer: ${tid} has no message`,
+      );
+      return {
+        type: "notification.delivery.accept",
+        commandId: ctx.nextCommandId("read-steer"),
+        threadId: tid,
+        messageId: message.id,
+      };
+    }),
+  }),
+
   acknowledgeDelegated: (parentThreadId: ThreadId, child: ThreadId | number = 0): CommandBuilder =>
     delegatedTaskCommand("acknowledge", parentThreadId, child, (ctx, projection, taskId) =>
       orFail(

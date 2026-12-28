@@ -1090,6 +1090,64 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       }),
   );
 
+  it.effect("readThread marks a message steered to the reader as read, once", () => {
+    const itemId = TurnItemId.make("turn-item:message:order");
+    const messageId = MessageId.make("order");
+    const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
+    const projection = makeProjection(shell);
+    const row = makeTimelineRow({
+      position: 0,
+      visibility: "local",
+      sourceThreadId: parentThreadId,
+      sourceItemId: itemId,
+      runId: activeRunId,
+      title: null,
+      content: { messageId, text: "Start the next review." },
+    });
+    let status: "pending" | "completed" = "pending";
+    const dispatched: Array<OrchestrationV2ServerCommand> = [];
+    return Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const read = { threadId: parentThreadId, itemId };
+      // Someone else opening it says nothing about the thread it was sent to.
+      yield* service.readThread({ ...makeScope(), thread: undefined }, read);
+      expect(dispatched).toEqual([]);
+      yield* service.readThread(makeScope(), read);
+      expect(dispatched).toMatchObject([
+        { type: "notification.delivery.accept", threadId: parentThreadId, messageId },
+      ]);
+      status = "completed";
+      yield* service.readThread(makeScope(), read);
+      expect(dispatched).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        layerService({
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getThreadShell: () => Effect.succeed(shell),
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: [
+                {
+                  ...row,
+                  item: { ...row.item, status, inputIntent: "steer" } as OrchestrationV2TurnItem,
+                },
+              ],
+              totalItems: 1,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+          getRunCount: () => Effect.succeed(0),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+              return emptyDispatchResult;
+            }),
+        }),
+      ),
+    );
+  });
+
   it.effect("readThread names where a moved thread continues", () => {
     const movedTo = {
       environmentId: EnvironmentId.make("environment-destination"),

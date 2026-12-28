@@ -1522,6 +1522,14 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
 
   it.effect.each([
     { codex: "records it", recorded: true, rejected: false, end: "completed" as const },
+    // The agent has yet to open what the text points at.
+    {
+      codex: "records a reference",
+      recorded: true,
+      rejected: false,
+      reference: true,
+      end: "completed" as const,
+    },
     { codex: "drops it on Stop", recorded: false, rejected: false, end: "interrupted" as const },
     { codex: "rejects it", recorded: false, rejected: true, end: "completed" as const },
     // The orchestrator requeues this one, so it must see it as unread.
@@ -1590,6 +1598,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         .steer("Use the smaller change.", {
           messageId: steerMessageId,
           ...("requeuedIfUnread" in scenario ? { requeuedIfUnread: true } : {}),
+          ...("reference" in scenario ? { reference: true } : {}),
         })
         .pipe(Effect.exit);
       assert.equal(Exit.isFailure(steered), scenario.rejected);
@@ -1610,7 +1619,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             ? [
                 {
                   messageId: steerMessageId,
-                  status: "requeuedIfUnread" in scenario ? "cancelled" : "completed",
+                  status:
+                    "requeuedIfUnread" in scenario
+                      ? "cancelled"
+                      : "reference" in scenario
+                        ? "pending"
+                        : "completed",
                   runId: turn.runId,
                 },
               ]

@@ -932,7 +932,8 @@ export const layer: Layer.Layer<
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
-                item.status === status ||
+                (item.status === status &&
+                  !(status === "pending" && input.event.atPromptStart === true)) ||
                 (item.status !== "pending" && item.status !== "completed") ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.
                 (status === "cancelled" && isLaunchNoticeItem(item))
@@ -1103,7 +1104,7 @@ export const layer: Layer.Layer<
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...(input.event.type === "steer.updated" &&
-                  input.event.status === "completed" &&
+                  input.event.status !== "cancelled" &&
                   input.event.atPromptStart &&
                   update?.type === "turn-item.updated" &&
                   update.payload.type === "user_message"

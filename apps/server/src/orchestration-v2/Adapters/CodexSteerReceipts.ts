@@ -31,7 +31,9 @@ export function recordCodexSteers(
     context.pendingSteers?.delete(clientId);
     // Codex reads a finished task's notice mid-turn, but the user's prompt still drives Tab suggestions.
     if (steer.message.delegatedCompletion === undefined) context.lastRecordedSteer = steer.message;
-    return [{ ...steer.update, status: "completed", atPromptStart: true }];
+    // Recording a reference does not show that the agent opened the message it names.
+    const status = steer.message.reference === true ? "pending" : "completed";
+    return [{ ...steer.update, status, atPromptStart: true }];
   }
   // Both item/started and item/completed can report this prompt. A subagent shares its parent's input.
   const { message, threadId, runId } = context.input;

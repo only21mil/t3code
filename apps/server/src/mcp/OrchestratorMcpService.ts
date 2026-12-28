@@ -131,6 +131,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import { isUnreadSteer } from "../orchestration-v2/NotificationMailbox.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -4623,6 +4624,23 @@ const make = Effect.gen(function* () {
             );
           }
         }
+      }
+      // Codex gets another thread's message as a reference to read here; unread, it is sent again.
+      const steer = page.find((row) => row.sourceItemId === itemId)?.item;
+      if (
+        steer?.type === "user_message" &&
+        steer.threadId === scope.thread?.threadId &&
+        isUnreadSteer(steer) &&
+        !readPastEnd
+      ) {
+        yield* threadManagement
+          .dispatch({
+            type: "notification.delivery.accept",
+            commandId: CommandId.make(`command:steer-read:${steer.runId}:${steer.messageId}`),
+            threadId: steer.threadId,
+            messageId: steer.messageId,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
       }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;

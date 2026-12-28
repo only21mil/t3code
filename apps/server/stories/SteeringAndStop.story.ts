@@ -923,6 +923,33 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 
+  it.effect.each([{ read: true }, { read: false }])(
+    "a message sent as a reference opens the next turn unless the agent read it (read: $read)",
+    ({ read }) => {
+      const t = Thread.ref("steered-reference");
+      const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+      return story(
+        Story.runningTurn(t, "first"),
+        Story.when(
+          Thread.send(t, "long order ".repeat(200), {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: Thread.ref("lead"),
+            deliveryIntent: "auto",
+          }),
+        ),
+        Story.call(Provider.steerTurn, { threadId: t, text: reference, reference: true }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(t, { status: "pending", atPromptStart: true })),
+        ...(read ? [Story.when(Thread.readSteer(t))] : []),
+        Story.emit(Provider.turnCompleted(t)),
+        // The reference that opens a turn is the turn's task, so it is not sent a third time.
+        ...(read ? [] : [Story.turnStarts(t, reference), Story.emit(Provider.turnCompleted(t))]),
+        Story.runs(t, read ? ["completed"] : ["completed", "completed"]),
+      );
+    },
+  );
+
   it.effect("requeues an unread steer when the replacement drops its prompt", () => {
     const t = Thread.ref("dropped-restart");
     return story(
