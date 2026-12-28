@@ -234,7 +234,14 @@ export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
       input: { threadId: ref.threadId, runId },
     });
   }
-  if (workflow?.activeRun && workflow.canPromoteToSteer) {
+  const entry = workflow?.queuedRuns.find(({ run }) => run.id === runId);
+  if (
+    workflow?.activeRun &&
+    workflow.canPromoteToSteer &&
+    entry !== undefined &&
+    !entry.stopBlocksPromotion &&
+    (!entry.startsOwnTurn || workflow.promoteSkipsCompaction)
+  ) {
     return runAtomCommand(appAtomRegistry, threadEnvironment.promoteQueuedRun, {
       environmentId: ref.environmentId,
       input: { threadId: ref.threadId, queuedRunId: runId, targetRunId: workflow.activeRun.id },

@@ -131,6 +131,12 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     m,
   );
   const offersSend = workflow?.canPromoteToSteer === true || workflow?.canSendNow === true;
+  const canSendEntry = (entry: (typeof queuedRuns)[number]) =>
+    !workspaceMissing &&
+    (workflow?.canSendNow === true ||
+      (workflow?.canPromoteToSteer === true &&
+        !entry.stopBlocksPromotion &&
+        (!entry.startsOwnTurn || workflow.promoteSkipsCompaction === true)));
 
   const hadQueuedRuns = useRef(queuedRuns.length > 0);
   // Closes the native sheet once the server-side queue empties after it had runs.
@@ -177,7 +183,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     }
     const beforeRunId = movesFor(index).find(({ id }) => id === action)?.beforeRunId;
     if (action !== "steer" && action !== "remove" && beforeRunId === undefined) return;
-    if (action === "steer" && workspaceMissing) return;
+    if (action === "steer" && (editing?.runId === runId || !canSendEntry(entry))) return;
     setBusyRunId(runId);
     setFailure(null);
     const result =
@@ -245,15 +251,11 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           {m(msg("No messages waiting in this queue."))}
         </Text>
       ) : null}
-      {queuedRuns.map(({ run, text, attachments, context, message, startsOwnTurn }, index) => {
+      {queuedRuns.map((entry, index) => {
+        const { run, text, attachments, context, message } = entry;
         const isEditing = editing?.runId === run.id;
         const busy = resuming || busyRunId !== null;
-        const canSteer =
-          !workspaceMissing &&
-          (workflow?.canPromoteToSteer ?? false) &&
-          (!startsOwnTurn || workflow?.promoteSkipsCompaction === true);
-        const canSend =
-          !busy && !workspaceMissing && (canSteer || (workflow?.canSendNow ?? false)) && !isEditing;
+        const canSend = !busy && canSendEntry(entry) && !isEditing;
         const canEdit =
           !busy &&
           !savingEdit &&
