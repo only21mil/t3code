@@ -121,6 +121,6 @@ export function migrateLegacyTerminalContextPlaceholders(
   return prompt.replaceAll(INLINE_TERMINAL_CONTEXT_PLACEHOLDER, () => {
     const context = contexts[index];
     index += 1;
-    return context ? formatTerminalContextReference(context) : "";
+    return context ? formatTerminalContextReference(context) : INLINE_TERMINAL_CONTEXT_PLACEHOLDER;
   });
 }
