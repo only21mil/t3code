@@ -1,5 +1,5 @@
 diff --git a/react-native.js b/react-native.js
-index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e03bd283e 100644
+index 785118ab1ac204e831ea6167331a6e8dbc34ed98..acd48b024ad3062046467068499692ec4442d198 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -1344,7 +1344,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -12,7 +12,18 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
      const isAtEnd = isContentLess || distanceFromEnd <= EDGE_POSITION_EPSILON;
      const deferEndExit = !isAtEnd && state.measuringContainersInLayout && (maintainingScrollAtEnd === "pending-instant" || maintainingScrollAtEnd === "pending-animated") && !state.endFollowInterrupted && peek$(ctx, "isAtEnd");
      if (!deferEndExit) set$(ctx, "isAtEnd", isAtEnd);
-@@ -3717,7 +3718,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -2023,6 +2024,10 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+         }
+         positionDiff = endOffset - state.scroll;
+       }
++      // T3 patch: on iOS, end-follow owns item-size corrections; MVCP's stale anchor delta can jump the feed first.
++      if (Platform.OS === "ios" && adjustmentSource === "item-size" && peek$(ctx, "isFollowingEnd")) {
++        positionDiff = 0;
++      }
+       if (Platform.OS === "android" && !dataChanged && scrollTarget === void 0) {
+         const maxScroll = getScrollRangeEnd(ctx);
+         if (state.scroll > maxScroll + MVCP_POSITION_EPSILON) {
+@@ -3717,7 +3722,7 @@ function updateItemPositions(ctx, dataChanged, {
      positions,
      idCache,
      sizesKnown,
@@ -21,7 +32,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
      scrollingTo
    } = state;
    const previousTargetIndex = scrollingTo == null ? void 0 : scrollingTo.index;
-@@ -3812,7 +3813,12 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3812,7 +3817,12 @@ function updateItemPositions(ctx, dataChanged, {
        column = 1;
        maxSizeInRow = 0;
      }
@@ -35,7 +46,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
      const size = knownSize !== void 0 ? knownSize : getItemSize(ctx, id, i, data[i], useAverageSize, preferCachedSize, notifyTotalSizeWhileCachingSizes);
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
-@@ -5940,15 +5946,29 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -5940,15 +5950,29 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
  }) {
    const ctx = useStateContext();
    const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
@@ -69,7 +80,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -7486,6 +7506,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -7486,6 +7510,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -80,7 +91,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8288,7 +8312,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8288,7 +8316,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
@@ -93,7 +104,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..1aa45cf4caf821b7d50acda7b7b79e7e
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react-native.mjs b/react-native.mjs
-index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1834d2a82 100644
+index 8aae009e1fcd890150e5f216c488ef8ee1747940..a746d38fa1bf9299f5bd0f62c036781d92fb4a12 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -1323,7 +1323,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -106,7 +117,18 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1
      const isAtEnd = isContentLess || distanceFromEnd <= EDGE_POSITION_EPSILON;
      const deferEndExit = !isAtEnd && state.measuringContainersInLayout && (maintainingScrollAtEnd === "pending-instant" || maintainingScrollAtEnd === "pending-animated") && !state.endFollowInterrupted && peek$(ctx, "isAtEnd");
      if (!deferEndExit) set$(ctx, "isAtEnd", isAtEnd);
-@@ -3696,7 +3697,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -2002,6 +2003,10 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+         }
+         positionDiff = endOffset - state.scroll;
+       }
++      // T3 patch: on iOS, end-follow owns item-size corrections; MVCP's stale anchor delta can jump the feed first.
++      if (Platform.OS === "ios" && adjustmentSource === "item-size" && peek$(ctx, "isFollowingEnd")) {
++        positionDiff = 0;
++      }
+       if (Platform.OS === "android" && !dataChanged && scrollTarget === void 0) {
+         const maxScroll = getScrollRangeEnd(ctx);
+         if (state.scroll > maxScroll + MVCP_POSITION_EPSILON) {
+@@ -3696,7 +3701,7 @@ function updateItemPositions(ctx, dataChanged, {
      positions,
      idCache,
      sizesKnown,
@@ -115,7 +137,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1
      scrollingTo
    } = state;
    const previousTargetIndex = scrollingTo == null ? void 0 : scrollingTo.index;
-@@ -3791,7 +3792,12 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3791,7 +3796,12 @@ function updateItemPositions(ctx, dataChanged, {
        column = 1;
        maxSizeInRow = 0;
      }
@@ -129,7 +151,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1
      const size = knownSize !== void 0 ? knownSize : getItemSize(ctx, id, i, data[i], useAverageSize, preferCachedSize, notifyTotalSizeWhileCachingSizes);
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
-@@ -5919,15 +5925,29 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -5919,15 +5929,29 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
  }) {
    const ctx = useStateContext();
    const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
@@ -163,7 +185,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -7465,6 +7485,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -7465,6 +7489,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -174,7 +196,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..0a818dc8bcf75a3aed18e63dbec8fed1
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8267,7 +8291,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8267,7 +8295,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,

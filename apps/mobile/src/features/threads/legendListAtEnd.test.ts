@@ -14,6 +14,11 @@ const require = NodeModule.createRequire(import.meta.url);
 
 interface ListInternals {
   readonly checkAtBottom: (ctx: unknown) => void;
+  readonly prepareMVCP: (
+    ctx: unknown,
+    dataChanged: boolean,
+    adjustmentSource: string,
+  ) => (() => void) | undefined;
   readonly settleUserScroll: (ctx: unknown) => void;
 }
 
@@ -21,7 +26,7 @@ interface ListInternals {
 function loadPatchedListInternals(): ListInternals {
   const webBundlePath = require.resolve("@legendapp/list/react-native");
   const bundlePath = NodePath.join(NodePath.dirname(webBundlePath), "react-native.js");
-  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, settleUserScroll };`;
+  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, prepareMVCP, settleUserScroll };`;
   const inert: object = new Proxy(function () {}, {
     get: (_target, key) => (key === Symbol.toPrimitive ? () => "" : inert),
     apply: () => inert,
@@ -43,7 +48,7 @@ function loadPatchedListInternals(): ListInternals {
   return internals;
 }
 
-const { checkAtBottom } = loadPatchedListInternals();
+const { checkAtBottom, prepareMVCP } = loadPatchedListInternals();
 
 // iPhone 17 Pro thread feed: header inset 116, composer inset 142.5, rows 693.29,
 // so the end rests at -38.21 and the start at -116.
@@ -92,5 +97,42 @@ describe("patched LegendList end detection in the thread feed", () => {
       "a feed pulled to its start edge (scroll -116) is 77.8pt from its end",
     ).toBe(false);
     expect(isAtEnd(-114), "a feed just below its start edge is 75.8pt from its end").toBe(false);
+  });
+
+  it("does not apply a stale iOS item-size MVCP delta while following the end", () => {
+    const adjustments: number[] = [];
+    const values = new Map<string, unknown>([
+      ["isFollowingEnd", true],
+      ["readyToRender", true],
+      ["totalSize", 500],
+    ]);
+    const state = {
+      didContainersLayout: true,
+      didFinishInitialScroll: true,
+      idsInView: ["row"],
+      indexByKey: new Map([["row", 0]]),
+      isDragging: false,
+      positions: [100],
+      props: {
+        data: [{}],
+        keyExtractor: () => "row",
+        maintainScrollAtEnd: { animated: false, onItemLayout: true },
+        maintainVisibleContentPosition: { data: true, size: true },
+      },
+      refScroller: { current: undefined },
+      scroll: 100,
+      scrollAdjustHandler: { requestAdjust: (delta: number) => adjustments.push(delta) },
+      scrollLength: 300,
+      visibleContentAnchor: { key: "row", offset: 0, sizeOnly: true },
+    };
+    const ctx = { scrollAxisGap: 0, state, values };
+    const finishMVCP = prepareMVCP(ctx, false, "item-size");
+    expect(finishMVCP).toBeTypeOf("function");
+
+    state.positions[0] = 120;
+    finishMVCP?.();
+
+    expect(state.scroll).toBe(100);
+    expect(adjustments).toEqual([]);
   });
 });
