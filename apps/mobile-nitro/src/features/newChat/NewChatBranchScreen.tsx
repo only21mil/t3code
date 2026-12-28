@@ -8,7 +8,7 @@ import { sanitizeNewRefName } from "@t3tools/shared/git";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -28,6 +28,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import { useNewChatContext } from "./newChatContext.ts";
+import { runBranchPickerCheckout } from "./newChatBranchSelection.ts";
 
 const PAGE_SIZE = 100;
 const FIRST_PAGE: ReadonlyArray<number | undefined> = [undefined];
@@ -197,35 +198,43 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
   const [query, setQuery] = useState("");
   const pages = useBranchPages(project, sanitizeNewRefName(query.trim()));
   const [switching, setSwitching] = useState<string | null>(null);
+  const selectingBranchRef = useRef<string | null>(null);
   const selected = worktree ? context.baseBranch : context.currentBranch;
 
   const select = async (branch: VcsRef) => {
-    if (switching !== null || project === null) return;
+    if (selectingBranchRef.current !== null || project === null) return;
+    selectingBranchRef.current = branch.name;
     dismissKeyboard();
     if (worktree) {
       updateNewChat({ baseBranch: branch.name });
       navigation.goBack();
+      selectingBranchRef.current = null;
       return;
     }
     if (branch.current) {
       navigation.goBack();
+      selectingBranchRef.current = null;
       return;
     }
     setSwitching(branch.name);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      vcsEnvironment.switchRef,
-      {
-        environmentId: project.environmentId,
-        input: { cwd: project.workspaceRoot, refName: branch.name },
-      },
-      { reportFailure: false },
+    const { result, shouldClose } = await runBranchPickerCheckout(navigation, () =>
+      runAtomCommand(
+        appAtomRegistry,
+        vcsEnvironment.switchRef,
+        {
+          environmentId: project.environmentId,
+          input: { cwd: project.workspaceRoot, refName: branch.name },
+        },
+        { reportFailure: false },
+      ),
     );
     setSwitching(null);
     if (result._tag === "Success") {
-      navigation.goBack();
+      if (shouldClose) navigation.goBack();
+      selectingBranchRef.current = null;
       return;
     }
+    selectingBranchRef.current = null;
     const error = squashAtomCommandFailure(result);
     alert(
       mNow(msg("Could not switch branch")),
