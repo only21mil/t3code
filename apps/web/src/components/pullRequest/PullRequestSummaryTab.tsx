@@ -831,8 +831,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   };
   const saveBody = async (body: string) => {
     if (descriptionSaving) return;
+    const activeBodyScope = bodyScope;
     if (await saveDescription(body)) {
-      setBodyScope((current) => (current?.url === detail.url ? null : current));
+      setBodyScope((current) => (current === activeBodyScope ? null : current));
     }
   };
   const toggleTask = ({ markerOffset, checked }: { markerOffset: number; checked: boolean }) => {
@@ -854,6 +855,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       setCommentScope(comment === null ? null : { pullRequest: detail.url, commentId: comment.id }),
     onSave: async (comment, body) => {
       if (commentSaving || comment.kind === "review") return;
+      const activeCommentScope = commentScope;
       setCommentSaving(true);
       const result = await updateComment({
         environmentId,
@@ -864,9 +866,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
         toastManager.add({ type: "error", title: resolve(msg("Could not save the comment")) });
         return;
       }
-      setCommentScope((current) =>
-        current?.pullRequest === detail.url && current.commentId === comment.id ? null : current,
-      );
+      setCommentScope((current) => (current === activeCommentScope ? null : current));
       onRefresh();
     },
   };
