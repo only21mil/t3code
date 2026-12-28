@@ -2088,7 +2088,12 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
-      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+      const {
+        promptText,
+        promptAttachments,
+        carriedSteerMessageIds,
+        carriedSteerReferenceMessageIds,
+      } = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
@@ -4000,6 +4005,9 @@ export const layer: Layer.Layer<
           text: prompt.promptText,
           attachments: prompt.attachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
+          ...(carriedSteerReferenceMessageIds.length === 0
+            ? {}
+            : { carriedSteerReferenceMessageIds }),
           createdBy: message.createdBy,
           creationSource: message.creationSource,
           ...(message.scheduledTaskId === undefined

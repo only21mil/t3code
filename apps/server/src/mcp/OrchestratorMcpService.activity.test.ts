@@ -1119,6 +1119,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       status = "completed";
       yield* service.readThread(makeScope(), read);
       expect(dispatched).toHaveLength(1);
+
+      status = "pending";
+      dispatched.length = 0;
+      yield* service.readThread(makeScope(), { threadId: parentThreadId });
+      expect(dispatched).toMatchObject([
+        { type: "notification.delivery.accept", threadId: parentThreadId, messageId },
+      ]);
     }).pipe(
       Effect.provide(
         layerService({

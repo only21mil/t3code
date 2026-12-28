@@ -45,12 +45,14 @@ export function recordCodexSteers(
   )
     return [];
   context.carriedSteersRecorded = true;
+  const referenceMessageIds = new Set(message.carriedSteerReferenceMessageIds ?? []);
   return message.carriedSteerMessageIds.map((messageId) => ({
     type: "steer.updated",
     driver: ProviderDriverKind.make("codex"),
     threadId,
     runId,
     messageId,
-    status: "completed",
+    status: referenceMessageIds.has(messageId) ? "pending" : "completed",
+    ...(referenceMessageIds.has(messageId) ? { reference: true as const } : {}),
   }));
 }

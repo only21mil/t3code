@@ -1074,7 +1074,10 @@ export const ProviderEvents = {
       }),
     ),
 
-  restartPromptRecorded: (threadId: ThreadId) =>
+  restartPromptRecorded: (
+    threadId: ThreadId,
+    options: { readonly unreadReferences?: boolean } = {},
+  ) =>
     builder(threadId, "restart prompt recorded", (turn) =>
       Effect.succeed({
         events: turn.carriedSteerMessageIds.map((messageId) => ({
@@ -1083,7 +1086,15 @@ export const ProviderEvents = {
           threadId,
           runId: turn.runId,
           messageId,
-          status: "completed" as const,
+          status:
+            options.unreadReferences === true &&
+            turn.carriedSteerReferenceMessageIds.includes(messageId)
+              ? ("pending" as const)
+              : ("completed" as const),
+          ...(options.unreadReferences === true &&
+          turn.carriedSteerReferenceMessageIds.includes(messageId)
+            ? { reference: true as const }
+            : {}),
         })),
       }),
     ),
@@ -1094,6 +1105,7 @@ export const ProviderEvents = {
     input: {
       readonly status: "pending" | "completed" | "cancelled";
       readonly atPromptStart?: true;
+      readonly reference?: true;
     },
   ) =>
     builder(
@@ -1129,11 +1141,14 @@ export const ProviderEvents = {
               messageId,
               status: input.status,
               ...(input.atPromptStart === undefined ? {} : { atPromptStart: input.atPromptStart }),
+              ...(input.reference === undefined ? {} : { reference: input.reference }),
             },
           ],
-          // A repeated status, or a launch notice dropped unread, changes nothing.
+          // A repeated status, delayed prompt-start pending receipt, or a launch notice dropped
+          // unread changes nothing.
           ...(steer.status === input.status ||
-          (steer.type === "notification" && input.status === "cancelled")
+          (steer.type === "notification" && input.status === "cancelled") ||
+          (input.status === "pending" && input.atPromptStart === true)
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>

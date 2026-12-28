@@ -4626,13 +4626,23 @@ const make = Effect.gen(function* () {
         }
       }
       // Codex gets another thread's message as a reference to read here; unread, it is sent again.
-      const steer = page.find((row) => row.sourceItemId === itemId)?.item;
-      if (
-        steer?.type === "user_message" &&
-        steer.threadId === scope.thread?.threadId &&
-        isUnreadSteer(steer) &&
-        !readPastEnd
-      ) {
+      const steers = page.flatMap((row, index) => {
+        const returned = items[index];
+        const steer = row.item;
+        if (
+          returned === undefined ||
+          returned.text === null ||
+          returned.text === undefined ||
+          returned.textTruncated ||
+          readPastEnd ||
+          steer.type !== "user_message" ||
+          steer.threadId !== scope.thread?.threadId ||
+          !isUnreadSteer(steer)
+        )
+          return [];
+        return [steer];
+      });
+      for (const steer of steers) {
         yield* threadManagement
           .dispatch({
             type: "notification.delivery.accept",

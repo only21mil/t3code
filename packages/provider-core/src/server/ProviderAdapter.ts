@@ -144,6 +144,8 @@ export const ProviderAdapterTurnMessage = Schema.Struct({
   reference: Schema.optional(Schema.Literal(true)),
   /** Pending steers included in this prompt, in delivery order. */
   carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
+  /** Carried steers whose prompt text only references a message the agent must open. */
+  carriedSteerReferenceMessageIds: Schema.optional(Schema.Array(MessageId)),
 });
 export type ProviderAdapterTurnMessage = typeof ProviderAdapterTurnMessage.Type;
 
@@ -237,6 +239,8 @@ export const ProviderAdapterEvent = Schema.Union([
     runId: RunId,
     messageId: MessageId,
     status: Schema.Literals(["pending", "completed", "cancelled"]),
+    /** The steer text only references a message the agent must open. */
+    reference: Schema.optional(Schema.Literal(true)),
     /** Acceptance arrived before the provider emitted the reply to the steer. */
     atPromptStart: Schema.optional(Schema.Literal(true)),
   }),

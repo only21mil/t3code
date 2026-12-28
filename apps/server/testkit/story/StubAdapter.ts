@@ -76,6 +76,7 @@ export interface StubTurn {
   /** The turn this one replaced on the thread, so a story can replay its late events. */
   readonly previous: StubTurn | undefined;
   readonly carriedSteerMessageIds: ReadonlyArray<MessageId>;
+  readonly carriedSteerReferenceMessageIds: ReadonlyArray<MessageId>;
   readonly contextDeferred?: true;
 }
 
@@ -174,6 +175,8 @@ export const make = (input: {
           session: events,
           carriedSteerMessageIds:
             "message" in turn ? (turn.message.carriedSteerMessageIds ?? []) : [],
+          carriedSteerReferenceMessageIds:
+            "message" in turn ? (turn.message.carriedSteerReferenceMessageIds ?? []) : [],
           ...(contextDeferred ? { contextDeferred: true } : {}),
           previous: replaced === undefined ? undefined : { ...replaced, previous: undefined },
         });

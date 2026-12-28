@@ -4003,10 +4003,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
-        inputIntent: "queued_turn",
-        status: "completed",
-        startedAt: now,
-        completedAt: now,
+        inputIntent:
+          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
+            ? "steer"
+            : "queued_turn",
+        status:
+          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
+            ? "pending"
+            : "completed",
+        startedAt:
+          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
+            ? null
+            : now,
+        completedAt:
+          legacyQueuedTurnItem?.type === "user_message" && legacyQueuedTurnItem.reference === true
+            ? null
+            : now,
         updatedAt: now,
         ...(activeHandoff === null ? modelSwitchSince(projection, queuedRun.modelSelection) : {}),
       };
@@ -10570,6 +10582,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: message,
       });
       if (existingItem?.type === "user_message") {
+        // An unread steer can be requeued more than once. Keep its steer intent so a
+        // reference that was ignored again remains eligible for the next retry.
+        const inputIntent =
+          command.steerFollowUpOfRunId !== undefined && existingItem.reference === true
+            ? "steer"
+            : "queued_turn";
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -10583,7 +10601,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nodeId: rootNodeId,
             providerThreadId: queuedProviderThread.id,
             providerTurnId: null,
-            inputIntent: "queued_turn",
+            inputIntent,
             status: "pending",
             startedAt: null,
             completedAt: null,
@@ -10959,6 +10977,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(askingProviderThreadId === undefined ? {} : { askingProviderThreadId }),
         ...(notification === undefined ? {} : { notification }),
       };
+      const requeuedReference =
+        command.steerFollowUpOfRunId !== undefined &&
+        projection.turnItems.some(
+          (item) =>
+            item.type === "user_message" &&
+            item.messageId === command.messageId &&
+            item.reference === true,
+        );
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -10977,14 +11003,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeItemRef: null,
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal(projection),
-        status: "completed",
+        status: requeuedReference ? "pending" : "completed",
         title: null,
-        startedAt: now,
-        completedAt: now,
+        startedAt: requeuedReference ? null : now,
+        completedAt: requeuedReference ? null : now,
         updatedAt: now,
         type: "user_message",
         messageId: command.messageId,
-        inputIntent: "turn_start",
+        inputIntent: requeuedReference ? "steer" : "turn_start",
+        ...(requeuedReference ? { reference: true as const } : {}),
         text: dispatchText,
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,

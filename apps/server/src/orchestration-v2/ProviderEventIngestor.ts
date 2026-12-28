@@ -935,6 +935,12 @@ export const layer: Layer.Layer<
                 (item.status === status &&
                   !(status === "pending" && input.event.atPromptStart === true)) ||
                 (item.status !== "pending" && item.status !== "completed") ||
+                // A read acknowledgement wins over a delayed prompt-start receipt.
+                (status === "pending" &&
+                  item.status === "completed" &&
+                  item.type === "user_message" &&
+                  item.reference === true &&
+                  input.event.atPromptStart === true) ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.
                 (status === "cancelled" && isLaunchNoticeItem(item))
               ) {
@@ -948,6 +954,7 @@ export const layer: Layer.Layer<
                   payload: {
                     ...item,
                     status,
+                    ...(input.event.reference === true ? { reference: true as const } : {}),
                     completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },

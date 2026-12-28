@@ -2330,6 +2330,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
       modelSwitch: Schema.optional(OrchestrationV2ModelSwitch),
+      /** The prompt points at a message the agent must open before it is acknowledged. */
+      reference: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({
       ...base,

@@ -10664,6 +10664,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 runId: turnInput.runId,
                 messageId: turnInput.message.messageId,
                 status: "pending",
+                ...(turnInput.message.reference === true ? { reference: true as const } : {}),
               } satisfies CodexSteerUpdate;
               pendingSteers.set(clientUserMessageId, {
                 update: pendingSteer,

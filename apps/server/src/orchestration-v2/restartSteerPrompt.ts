@@ -3,6 +3,7 @@ import {
   getProviderAttachmentLimitError,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts/chatAttachment";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -121,6 +122,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
     // Read after the interrupt settles so late receipts from the previous turn are visible.
+    let carriedSteerReferenceMessageIds: Array<MessageId> = [];
     const carriedSteers =
       attempt.reason === "steering_restart" &&
       input.session.supportsRestartSteerReceipts?.() === true &&
@@ -139,16 +141,20 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             turnItemStatuses: ["pending"],
             turnItemRunIds: [attempt.runId],
           })).turnItems
-            .flatMap((item) =>
-              item.type === "user_message" &&
-              item.providerThreadId === attempt.providerThreadId &&
-              item.messageId !== providerMessage.id &&
-              !item.textOmitted &&
-              !isSlashCommandMessage({ role: "user", text: item.text }) &&
-              (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-                ? [withMessageReferences(item, input.session, false)]
-                : [],
-            )
+            .flatMap((item) => {
+              if (
+                item.type !== "user_message" ||
+                item.providerThreadId !== attempt.providerThreadId ||
+                item.messageId === providerMessage.id ||
+                item.textOmitted ||
+                isSlashCommandMessage({ role: "user", text: item.text }) ||
+                (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer")
+              )
+                return [];
+              const message = withMessageReferences(item, input.session, false);
+              if (message.text !== item.text) carriedSteerReferenceMessageIds.push(item.messageId);
+              return [message];
+            })
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
@@ -160,6 +166,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       promptText,
       promptAttachments,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
+      carriedSteerReferenceMessageIds,
     };
   },
 );

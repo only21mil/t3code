@@ -886,6 +886,10 @@ describe("Regressions: Steering & Stop Safety", () => {
     name: "steering-stop-regressions",
     providers: { codex: { prefersMessageReferences: true } },
   });
+  const restartReferenceStory = Story.make({
+    name: "steering-stop-restart-reference",
+    providers: { codex: { prefersMessageReferences: true, reportsSteerAcceptance: true } },
+  });
 
   it.effect(
     "a restart delivers pending agent steers once and leaves the sender free to continue",
@@ -923,6 +927,36 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 
+  it.effect("requeues a reference steer left unread by a restart", () => {
+    const t = Thread.ref("restart-reference-steer");
+    const reference = /t3_thread_read .*"itemId":"turn-item:message:/;
+    return restartReferenceStory(
+      Story.runningTurn(t, "first"),
+      Story.when(
+        Thread.send(t, "long update ".repeat(200), {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: Thread.ref("worker"),
+          deliveryIntent: "auto",
+        }),
+      ),
+      Story.call(Provider.steerTurn, { threadId: t, text: reference, reference: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(
+        Provider.steerUpdated(t, { status: "pending", atPromptStart: true, reference: true }),
+      ),
+      Story.when(Thread.restart(t, "replacement")),
+      Story.turnInterrupts(t),
+      Story.turnStarts(t, /t3_thread_read [^\n]*\n\nUser message:\nreplacement$/),
+      Story.emit(Provider.restartPromptRecorded(t, { unreadReferences: true })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, reference),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, reference),
+      Story.runs(t, ["completed", "completed", "running"]),
+    );
+  });
+
   it.effect.each([{ read: true }, { read: false }])(
     "a message sent as a reference opens the next turn unless the agent read it (read: $read)",
     ({ read }) => {
@@ -940,12 +974,32 @@ describe("Regressions: Steering & Stop Safety", () => {
         ),
         Story.call(Provider.steerTurn, { threadId: t, text: reference, reference: true }),
         Story.succeed(Provider.steerTurn),
-        Story.emit(Provider.steerUpdated(t, { status: "pending", atPromptStart: true })),
-        ...(read ? [Story.when(Thread.readSteer(t))] : []),
+        Story.emit(
+          Provider.steerUpdated(t, { status: "pending", atPromptStart: true, reference: true }),
+        ),
+        ...(read
+          ? [
+              Story.when(Thread.readSteer(t)),
+              // A delayed prompt receipt must not undo the read acknowledgement.
+              Story.emit(
+                Provider.steerUpdated(t, {
+                  status: "pending",
+                  atPromptStart: true,
+                  reference: true,
+                }),
+              ),
+            ]
+          : []),
         Story.emit(Provider.turnCompleted(t)),
-        // The reference that opens a turn is the turn's task, so it is not sent a third time.
-        ...(read ? [] : [Story.turnStarts(t, reference), Story.emit(Provider.turnCompleted(t))]),
-        Story.runs(t, read ? ["completed"] : ["completed", "completed"]),
+        // An unread reference stays pending and is offered again after the retry turn ends.
+        ...(read
+          ? []
+          : [
+              Story.turnStarts(t, reference),
+              Story.emit(Provider.turnCompleted(t)),
+              Story.turnStarts(t, reference),
+            ]),
+        Story.runs(t, read ? ["completed"] : ["completed", "completed", "running"]),
       );
     },
   );

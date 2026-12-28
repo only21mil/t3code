@@ -202,6 +202,36 @@ describe("CodexAdapter steer receipts", () => {
     );
     assert.deepEqual(recordCodexSteers(turn, messageId), []);
   });
+
+  it("keeps carried reference steers pending while completing inline steers", () => {
+    const messageId = MessageId.make("replacement-with-reference");
+    const inlineMessageId = MessageId.make("inline");
+    const referenceMessageId = MessageId.make("reference");
+    const turn = {
+      subagent: null,
+      input: {
+        threadId: ThreadId.make("thread"),
+        runId: RunId.make("run"),
+        message: {
+          messageId,
+          carriedSteerMessageIds: [inlineMessageId, referenceMessageId],
+          carriedSteerReferenceMessageIds: [referenceMessageId],
+          text: "inline\n\nt3_thread_read reference\n\nreplace",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      },
+    } satisfies Parameters<typeof recordCodexSteers>[0];
+
+    assert.deepEqual(
+      recordCodexSteers(turn, messageId).map((event) => [event.messageId, event.status]),
+      [
+        [inlineMessageId, "completed"],
+        [referenceMessageId, "pending"],
+      ],
+    );
+  });
 });
 
 describe("CodexAdapter assistant message streaming", () => {
@@ -1612,9 +1642,15 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           messageId: event.messageId,
           status: event.status,
           runId: event.runId,
+          atPromptStart: event.atPromptStart,
         })),
         [
-          { messageId: steerMessageId, status: "pending", runId: turn.runId },
+          {
+            messageId: steerMessageId,
+            status: "pending",
+            runId: turn.runId,
+            atPromptStart: undefined,
+          },
           ...(scenario.rejected || scenario.recorded
             ? [
                 {
@@ -1626,6 +1662,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                         ? "pending"
                         : "completed",
                   runId: turn.runId,
+                  atPromptStart: scenario.recorded ? true : undefined,
                 },
               ]
             : []),

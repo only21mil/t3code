@@ -107,6 +107,9 @@ export const turnMessage = (
   ...(overrides.carriedSteerMessageIds === undefined
     ? {}
     : { carriedSteerMessageIds: overrides.carriedSteerMessageIds }),
+  ...(overrides.carriedSteerReferenceMessageIds === undefined
+    ? {}
+    : { carriedSteerReferenceMessageIds: overrides.carriedSteerReferenceMessageIds }),
 });
 
 export const appThread = (input: {
@@ -218,6 +221,7 @@ export interface StartTurnOptions {
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
+  readonly carriedSteerReferenceMessageIds?: ReadonlyArray<MessageId>;
 }
 
 export interface TurnHandle {
@@ -762,6 +766,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
             ...(turnOptions.carriedSteerMessageIds === undefined
               ? {}
               : { carriedSteerMessageIds: turnOptions.carriedSteerMessageIds }),
+            ...(turnOptions.carriedSteerReferenceMessageIds === undefined
+              ? {}
+              : { carriedSteerReferenceMessageIds: turnOptions.carriedSteerReferenceMessageIds }),
           }),
           modelSelection: turnModel,
           runtimePolicy: turnPolicy,
