@@ -897,7 +897,7 @@ export const layer: Layer.Layer<
           completedAt: steer.reference === true ? null : now,
           type: "user_message",
           messageId: message.id,
-          inputIntent: steer.reference === true ? "steer" : "promoted_queued_to_steer",
+          inputIntent: "promoted_queued_to_steer",
           ...(steer.reference === true ? { reference: true as const } : {}),
         };
         const cancelled = {
@@ -3951,7 +3951,10 @@ export const layer: Layer.Layer<
         const item = sendsMessageReference
           ? {
               ...promptItem,
-              inputIntent: "steer" as const,
+              runId: run.id,
+              nodeId: rootNode.id,
+              providerThreadId: providerThread.id,
+              providerTurnId: null,
               status: "pending" as const,
               reference: true as const,
               completedAt: null,
@@ -3961,6 +3964,10 @@ export const layer: Layer.Layer<
               const { reference: _reference, ...withoutReference } = promptItem;
               return {
                 ...withoutReference,
+                runId: run.id,
+                nodeId: rootNode.id,
+                providerThreadId: providerThread.id,
+                providerTurnId: null,
                 status: "completed" as const,
                 completedAt: referenceUpdatedAt,
                 updatedAt: referenceUpdatedAt,

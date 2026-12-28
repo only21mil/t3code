@@ -85,7 +85,9 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   return (
     item.type === "user_message" &&
     item.status === "pending" &&
-    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+    (item.reference === true ||
+      item.inputIntent === "steer" ||
+      item.inputIntent === "promoted_queued_to_steer")
   );
 }
 

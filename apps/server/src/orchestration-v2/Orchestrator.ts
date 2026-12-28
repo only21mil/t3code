@@ -10962,14 +10962,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(askingProviderThreadId === undefined ? {} : { askingProviderThreadId }),
         ...(notification === undefined ? {} : { notification }),
       };
-      const requeuedReference =
-        command.steerFollowUpOfRunId !== undefined &&
-        projection.turnItems.some(
-          (item) =>
-            item.type === "user_message" &&
-            item.messageId === command.messageId &&
-            item.reference === true,
-        );
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -10988,15 +10980,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeItemRef: null,
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal(projection),
-        status: requeuedReference ? "pending" : "completed",
+        status: "completed",
         title: null,
-        startedAt: requeuedReference ? null : now,
-        completedAt: requeuedReference ? null : now,
+        startedAt: now,
+        completedAt: now,
         updatedAt: now,
         type: "user_message",
         messageId: command.messageId,
-        inputIntent: requeuedReference ? "steer" : "turn_start",
-        ...(requeuedReference ? { reference: true as const } : {}),
+        inputIntent: "turn_start",
         text: dispatchText,
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,
@@ -15587,8 +15578,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
-      const { reference: _reference, ...editableTurnItem } = queuedTurnItem;
-      const wasUnreadReference = queuedTurnItem.reference === true;
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -15597,15 +15586,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
         payload: withoutGuestAttribution({
-          ...editableTurnItem,
-          ...(wasUnreadReference
-            ? {
-                inputIntent: "queued_turn" as const,
-                status: "completed" as const,
-                startedAt: now,
-                completedAt: now,
-              }
-            : {}),
+          ...queuedTurnItem,
           text,
           ...editedAttachments,
           ...(command.context ? { context: command.context } : {}),

@@ -996,7 +996,7 @@ describe("Regressions: Steering & Stop Safety", () => {
         );
         assert.equal(referenceItem?.status, "pending");
         if (referenceItem?.type === "user_message")
-          assert.equal(referenceItem.inputIntent, "steer");
+          assert.equal(referenceItem.inputIntent, "queued_turn");
       }),
     );
   });
@@ -1020,7 +1020,7 @@ describe("Regressions: Steering & Stop Safety", () => {
           (candidate) => candidate.type === "user_message" && candidate.reference === true,
         );
         assert.equal(item?.status, "pending");
-        if (item?.type === "user_message") assert.equal(item.inputIntent, "steer");
+        if (item?.type === "user_message") assert.equal(item.inputIntent, "turn_start");
       }),
       Story.emit(Provider.turnCompleted(t)),
       Story.turnStarts(t, reference),
