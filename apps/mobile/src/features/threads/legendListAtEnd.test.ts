@@ -99,7 +99,7 @@ describe("patched LegendList end detection in the thread feed", () => {
     expect(isAtEnd(-114), "a feed just below its start edge is 75.8pt from its end").toBe(false);
   });
 
-  it("does not apply a stale iOS item-size MVCP delta while following the end", () => {
+  it("keeps MVCP active when end-follow does not own item-layout maintenance", () => {
     const adjustments: number[] = [];
     const values = new Map<string, unknown>([
       ["isFollowingEnd", true],
@@ -124,6 +124,42 @@ describe("patched LegendList end detection in the thread feed", () => {
       scrollAdjustHandler: { requestAdjust: (delta: number) => adjustments.push(delta) },
       scrollLength: 300,
       visibleContentAnchor: { key: "row", offset: 0, sizeOnly: true },
+    };
+    const ctx = { scrollAxisGap: 0, state, values };
+    const finishMVCP = prepareMVCP(ctx, false, "item-size");
+    expect(finishMVCP).toBeTypeOf("function");
+
+    state.positions[0] = 120;
+    finishMVCP?.();
+
+    expect(state.scroll).toBe(120);
+    expect(adjustments).toEqual([20]);
+  });
+
+  it("does not apply a stale iOS item-size MVCP delta when end-follow owns maintenance", () => {
+    const adjustments: number[] = [];
+    const values = new Map<string, unknown>([
+      ["isFollowingEnd", true],
+      ["readyToRender", true],
+      ["totalSize", 500],
+    ]);
+    const state = {
+      didContainersLayout: true,
+      didFinishInitialScroll: true,
+      idsInView: ["row"],
+      indexByKey: new Map([["row", 0]]),
+      isDragging: false,
+      positions: [100],
+      props: {
+        data: [{}],
+        keyExtractor: () => "row",
+        maintainScrollAtEnd: { animated: false, onItemLayout: true },
+        maintainVisibleContentPosition: { data: true, size: true },
+      },
+      refScroller: { current: undefined },
+      scroll: 100,
+      scrollAdjustHandler: { requestAdjust: (delta: number) => adjustments.push(delta) },
+      scrollLength: 300,
     };
     const ctx = { scrollAxisGap: 0, state, values };
     const finishMVCP = prepareMVCP(ctx, false, "item-size");

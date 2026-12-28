@@ -1,5 +1,5 @@
 diff --git a/react-native.js b/react-native.js
-index 785118ab1ac204e831ea6167331a6e8dbc34ed98..acd48b024ad3062046467068499692ec4442d198 100644
+index 785118ab1ac204e831ea6167331a6e8dbc34ed98..51d3bf4e03f45ed3a975129fadce5e4c33de78e7 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -1344,7 +1344,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -17,7 +17,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..acd48b024ad3062046467068499692ec
          positionDiff = endOffset - state.scroll;
        }
 +      // T3 patch: on iOS, end-follow owns item-size corrections; MVCP's stale anchor delta can jump the feed first.
-+      if (Platform.OS === "ios" && adjustmentSource === "item-size" && peek$(ctx, "isFollowingEnd")) {
++      if (Platform.OS === "ios" && adjustmentSource === "item-size" && shouldMaintainEnd) {
 +        positionDiff = 0;
 +      }
        if (Platform.OS === "android" && !dataChanged && scrollTarget === void 0) {
@@ -104,7 +104,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..acd48b024ad3062046467068499692ec
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react-native.mjs b/react-native.mjs
-index 8aae009e1fcd890150e5f216c488ef8ee1747940..a746d38fa1bf9299f5bd0f62c036781d92fb4a12 100644
+index 8aae009e1fcd890150e5f216c488ef8ee1747940..75119aecd6a0f4d72f6e125c35a691c1332f665e 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -1323,7 +1323,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -122,7 +122,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..a746d38fa1bf9299f5bd0f62c036781d
          positionDiff = endOffset - state.scroll;
        }
 +      // T3 patch: on iOS, end-follow owns item-size corrections; MVCP's stale anchor delta can jump the feed first.
-+      if (Platform.OS === "ios" && adjustmentSource === "item-size" && peek$(ctx, "isFollowingEnd")) {
++      if (Platform.OS === "ios" && adjustmentSource === "item-size" && shouldMaintainEnd) {
 +        positionDiff = 0;
 +      }
        if (Platform.OS === "android" && !dataChanged && scrollTarget === void 0) {
