@@ -461,6 +461,9 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
   if (previous !== null) discardEditDraft(ref, previous.runId);
   discardEditDraft(ref, edit.runId);
   const referenced = collectComposerContextIds(edit.originalText);
+  const queuedAttachmentIds = (edit.context?.records ?? []).flatMap((record) =>
+    "attachmentId" in record ? [record.contextId] : [],
+  );
   // The message keeps its own attachments; its mentions travel with the edit draft.
   restoreComposerDraft(
     queuedEditDraftKey(key, edit.runId),
@@ -468,6 +471,7 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
     (edit.context?.records ?? []).filter(
       (record) => !("attachmentId" in record) && referenced.has(record.contextId),
     ),
+    queuedAttachmentIds,
   );
   queuedRunEdits.begin(key, edit, {
     runs: makeQueuedRunsAtom({
