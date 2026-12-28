@@ -68,6 +68,22 @@ describe("composeSidebarThreadOverrides", () => {
     expect(override?.(renamed, renamed.id)).toEqual({ section: "active", thread: renamed });
     expect(override?.(dropped, dropped.id)).toEqual({ section: "pinned", thread: dropped });
   });
+
+  it("keeps the rename section while applying a same-row drop projection", () => {
+    const original = { id: "thread", title: "Original title" };
+    const override = composeSidebarThreadOverrides(
+      (thread: typeof original, key: string) =>
+        key === original.id
+          ? { section: "pinned" as const, thread: { ...thread, title: "Projected title" } }
+          : null,
+      { key: original.id, section: "active" },
+    );
+
+    expect(override?.(original, original.id)).toEqual({
+      section: "active",
+      thread: { id: original.id, title: "Projected title" },
+    });
+  });
 });
 
 describe("deleteSelectedThreadEntries", () => {
