@@ -659,13 +659,14 @@ it("loads a failed image once more, then calls it unavailable", async () => {
 it("keeps the retry spent after the replacement image loads", async () => {
   setup();
   const onRetry = vi.fn(async () => undefined);
+  const src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
   await using screen = await render(
     <ChatMarkdownImage
-      src="data:image/png;base64,AAAA"
+      src={src}
       alt="Broken"
       copyMarkdown={undefined}
       standalone
-      actionsSource={{ kind: "image", name: "Broken", src: "data:image/png;base64,AAAA" }}
+      actionsSource={{ kind: "image", name: "Broken", src }}
       onRetry={onRetry}
     />,
   );
