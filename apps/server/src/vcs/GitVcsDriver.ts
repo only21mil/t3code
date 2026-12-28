@@ -3849,13 +3849,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...longPaths, "rev-parse", "--show-prefix"],
         })).stdout.replace(/\n$/, "");
         const warningFolders = Array.from(
-          listed.stderr.matchAll(/^warning: could not open directory '(.+)': /gm),
+          listed.stderr.matchAll(/(?:^|\r?\n)warning: could not open directory '([\s\S]*?\/)': /g),
           (match): UnreadablePath => {
-            // With core.quotePath=false Git leaves a literal backslash unescaped in this warning.
+            // With core.quotePath=false Git leaves literal backslashes and newlines in this
+            // warning. The slash before the closing quote keeps the path separate from its reason.
             const root = normalizeGitPath(match[1]!);
             return { root };
           },
         );
+        const warningCount = Array.from(
+          listed.stderr.matchAll(/(?:^|\r?\n)warning: could not open directory '/g),
+        ).length;
+        if (warningFolders.length !== warningCount) {
+          return yield* new VcsProcessExitError({
+            operation,
+            command: "git ls-files",
+            cwd: input.cwd,
+            exitCode: listed.exitCode,
+            detail: "Could not determine unreadable paths before restoring.",
+          });
+        }
         const files = yield* Effect.filter(
           splitNullSeparatedGitStdoutPaths(listed),
           (file) =>

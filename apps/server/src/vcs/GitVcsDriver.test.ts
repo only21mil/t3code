@@ -2617,6 +2617,31 @@ it.effect.skipIf(process.getuid?.() === 0)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.skipIf(process.getuid?.() === 0)(
+  "keeps an unreadable empty POSIX directory containing a newline during rewind",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-newline-rewind-" });
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      const locked = path.join(cwd, "literal\nfolder");
+      yield* fs.makeDirectory(locked);
+      yield* fs.writeFileString(path.join(cwd, "remove.txt"), "remove\n");
+      yield* fs.chmod(locked, 0);
+      const restored = yield* driver.checkpoints
+        .restoreCheckpoint({ cwd, checkpointRef })
+        .pipe(Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+
+      assert.isTrue(restored);
+      assert.isTrue(yield* fs.exists(locked));
+      assert.isFalse(yield* fs.exists(path.join(cwd, "remove.txt")));
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("rejects a truncated unreadable-path scan before restoring", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
