@@ -17,12 +17,22 @@ import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
 import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ScrollView,
   ScrollViewContent,
   Text,
   TextInput,
+  type TextInputChange,
+  type TextInputRef,
   View,
   type ViewRef,
 } from "nitro-ui-renderer";
@@ -52,6 +62,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
 import { MarkdownImageLayoutContext, MessageMarkdown } from "./MessageMarkdown.tsx";
+import { syncPendingUserInputCustomAnswer } from "./RequestCards.logic.ts";
 
 const NOOP_SELECT = () => {};
 
@@ -368,6 +379,44 @@ export function StopOverlay(props: { readonly onStop: () => void }) {
   );
 }
 
+function PendingUserInputCustomAnswer(props: {
+  readonly customAnswer: string;
+  readonly placeholder: string;
+  readonly onTextChanged: (change: TextInputChange) => void;
+  readonly theme: { readonly inputBackground: string; readonly inputBorder: string };
+}) {
+  const input = useRef<TextInputRef>(null);
+
+  useLayoutEffect(() => {
+    syncPendingUserInputCustomAnswer(input.current, props.customAnswer);
+  }, [props.customAnswer]);
+
+  return (
+    <TextInput
+      ref={input}
+      multiline
+      defaultValue={props.customAnswer}
+      placeholder={props.placeholder}
+      onTextChanged={props.onTextChanged}
+      layout={{
+        minHeight: 48,
+        maxHeight: 140,
+        height: undefined,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 12,
+        paddingBottom: 12,
+        borderWidth: 1,
+      }}
+      style={{
+        background: props.theme.inputBackground,
+        cornerRadius: 16,
+        borderColor: props.theme.inputBorder,
+      }}
+    />
+  );
+}
+
 /**
  * apps/mobile's PendingUserInputCard: the agent's questions with their options and a written
  * answer, collapsible to a bar so the thread stays readable while the user thinks.
@@ -548,9 +597,8 @@ export function PendingUserInputCard(props: {
                   })}
                 </GroupedSection>
                 {question.allowCustomAnswer !== false ? (
-                  <TextInput
-                    multiline
-                    defaultValue={draft?.customAnswer ?? ""}
+                  <PendingUserInputCustomAnswer
+                    customAnswer={draft?.customAnswer ?? ""}
                     placeholder={
                       question.options.length === 0
                         ? m(msg("Type your answer"))
@@ -559,21 +607,7 @@ export function PendingUserInputCard(props: {
                     onTextChanged={(change) =>
                       setUserInputCustomAnswer(props.threadRef, request, question, change.text)
                     }
-                    layout={{
-                      minHeight: 48,
-                      maxHeight: 140,
-                      height: undefined,
-                      paddingLeft: 14,
-                      paddingRight: 14,
-                      paddingTop: 12,
-                      paddingBottom: 12,
-                      borderWidth: 1,
-                    }}
-                    style={{
-                      background: theme.inputBackground,
-                      cornerRadius: 16,
-                      borderColor: theme.inputBorder,
-                    }}
+                    theme={theme}
                   />
                 ) : null}
               </QuestionLayout>
