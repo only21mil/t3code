@@ -191,6 +191,33 @@ it("ticks a description checkbox placed after an attachment and edits from the t
   expect(screen.container.querySelector("textarea")!.value).toBe(ticked);
 });
 
+it("keeps a second pull request description editor open when the first save finishes", async () => {
+  setup();
+  const saved = Promise.withResolvers<{ _tag: "Success"; value: undefined }>();
+  state.update.mockReturnValueOnce(saved.promise);
+  const second = {
+    ...detail,
+    number: 2,
+    body: "Second description",
+    url: "https://github.com/owner/repo/pull/2",
+  };
+  await using screen = await render();
+
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>('[aria-label="Edit description"]')!,
+  );
+  await userEvent.type(screen.container.querySelector("textarea")!, " changed");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.rerender(tab(second));
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>('[aria-label="Edit description"]')!,
+  );
+  expect(screen.container.querySelector("textarea")!.value).toBe(second.body);
+
+  await act(async () => saved.resolve({ _tag: "Success", value: undefined }));
+  expect(screen.container.querySelector("textarea")!.value).toBe(second.body);
+});
+
 it("shows placeholders, not zero reviewers and comments, until activity loads", async () => {
   setup();
   await using screen = await renderUi(tab(detail, undefined, true));
