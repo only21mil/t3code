@@ -760,9 +760,9 @@ function ScheduledTaskEditor(props: {
       { environmentId: currentEnvId, input },
       { reportFailure: false },
     );
+    submissionPending.current = false;
     setSaving(false);
     if (result._tag === "Failure") {
-      submissionPending.current = false;
       alertFailure(m(msg("Could not save task")), result);
       return;
     }

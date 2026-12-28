@@ -212,6 +212,17 @@ describe("IssueDetailPanel", () => {
     await expect.element(description).toBeDisabled();
     await act(async () => savedAgain.resolve(AsyncResult.success(undefined)));
     await expect.element(description).toBeEnabled();
+
+    // Reopening the same editor while an earlier save is in flight must keep it open too.
+    const savedThird = Promise.withResolvers<AsyncResult.AsyncResult<void, string>>();
+    state.update.mockImplementationOnce(() => savedThird.promise);
+    await userEvent.click(page.getByRole("button", { name: "Edit title" }));
+    await userEvent.type(input, " once more{Enter}");
+    await userEvent.click(editDescriptionButton);
+    await userEvent.click(page.getByRole("button", { name: "Edit title" }));
+    await expect.element(input).toBeDisabled();
+    await act(async () => savedThird.resolve(AsyncResult.success(undefined)));
+    await expect.element(input).toBeEnabled();
   });
 
   it("keeps an unsent draft and its audience across issues until it posts", async () => {

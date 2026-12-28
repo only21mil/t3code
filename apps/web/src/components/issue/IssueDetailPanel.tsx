@@ -485,6 +485,7 @@ export function IssueDetailPanel({
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
   const [editing, setEditing] = useState<"title" | "body" | null>(null);
+  const editSessionRef = useRef(0);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
@@ -606,7 +607,14 @@ export function IssueDetailPanel({
     }
   };
 
+  const openEditor = (target: "title" | "body") => {
+    editSessionRef.current += 1;
+    if (target === "title") setTitleDraft(detail.title);
+    setEditing(target);
+  };
+
   const cancelEditing = (target: "title" | "body") => {
+    editSessionRef.current += 1;
     flushSync(() => setEditing(null));
     if (target === "title") {
       editTitleButtonRef.current?.focus({ preventScroll: true });
@@ -616,6 +624,7 @@ export function IssueDetailPanel({
   };
 
   const save = async (patch: { title?: string; body?: string }) => {
+    const session = editSessionRef.current;
     setSaving(true);
     const result = await update({ environmentId, input: { ...reference, ...patch } });
     setSaving(false);
@@ -631,15 +640,12 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
+    if (editSessionRef.current !== session) return;
     // The disabled input drops focus to body while saving; don't steal it if the user moved on.
     const active = document.activeElement;
-    const titleForm = titleFormRef.current;
-    const focusHeld = active === document.body || titleForm?.contains(active) === true;
-    if (patch.title !== undefined && titleForm !== null && focusHeld) cancelEditing("title");
-    else {
-      const saved = patch.title === undefined ? "body" : "title";
-      setEditing((current) => (current === saved ? null : current));
-    }
+    const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
+    if (patch.title !== undefined && focusHeld) cancelEditing("title");
+    else setEditing(null);
   };
 
   const moveTo = async (state: string) => {
@@ -833,10 +839,7 @@ export function IssueDetailPanel({
                 <PullRequestEditButton
                   ref={editTitleButtonRef}
                   aria-label={gt`Edit title`}
-                  onClick={() => {
-                    setTitleDraft(detail.title);
-                    setEditing("title");
-                  }}
+                  onClick={() => openEditor("title")}
                 />
               ) : null}
             </PullRequestDetailTitleRow>
@@ -876,7 +879,7 @@ export function IssueDetailPanel({
               <PullRequestEditButton
                 ref={editDescriptionButtonRef}
                 aria-label={gt`Edit description`}
-                onClick={() => setEditing("body")}
+                onClick={() => openEditor("body")}
               />
             ) : null
           }
