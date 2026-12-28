@@ -170,6 +170,8 @@ export function start(configuration: PreviewStreamConfiguration) {
         maxWidth: cap.width,
         maxHeight: cap.height,
         interactive,
+        paused: configuration.paused,
+        pausedForPdf: configuration.pausedForPdf,
       },
       {
         onFrame: (jpeg) => painter.paint(jpeg),
@@ -219,6 +221,8 @@ export function start(configuration: PreviewStreamConfiguration) {
           }
         },
         onConnectedChange: (connected) => {
+          if (connected && configuration.paused && !streaming && !stopped)
+            reportStatus("streaming");
           if (!connected) {
             control = null;
             clearInput();
