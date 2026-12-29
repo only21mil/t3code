@@ -31,9 +31,69 @@ export class DesktopUserDataInitializationError extends Schema.TaggedError<Deskt
   }
 }
 
+const PACKAGED_PROFILE_NAME = "t3code-v2";
+const MAX_PROFILE_LABEL_LENGTH = 32;
+const textEncoder = new TextEncoder();
+
+const normalizeComparisonPath = (
+  value: string,
+  platform: NodeJS.Platform,
+  path: Path.Path,
+): string => {
+  if (platform !== "win32") {
+    return path.resolve(value).replace(/\/+$/, "") || "/";
+  }
+  const isWindowsRooted = /^[a-zA-Z]:[\\/]/.test(value) || /^[\\/]{2}/.test(value);
+  const slashes = (isWindowsRooted ? value : path.resolve(value)).replaceAll("\\", "/");
+  const uncPrefix = slashes.startsWith("//") ? "//" : "";
+  const normalized =
+    uncPrefix + path.normalize(slashes.slice(uncPrefix.length)).replaceAll("\\", "/");
+  const trimmed = normalized.replace(/\/+$/, "");
+  return (
+    trimmed.length === 0 ? "/" : /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}/` : trimmed
+  ).toLowerCase();
+};
+
+const fnv1a64Hash8 = (value: string): string => {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of textEncoder.encode(value)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return Number((hash >> 32n) ^ (hash & 0xffffffffn))
+    .toString(16)
+    .padStart(8, "0");
+};
+
+const resolvePackagedProfileName = (input: {
+  readonly baseDir: string | undefined;
+  readonly homeDirectory: string | undefined;
+  readonly platform: NodeJS.Platform;
+  readonly path: Path.Path;
+}): string => {
+  if (input.baseDir === undefined || input.homeDirectory === undefined) {
+    return PACKAGED_PROFILE_NAME;
+  }
+  const normalizedBaseDir = normalizeComparisonPath(input.baseDir, input.platform, input.path);
+  const defaultBaseDir = normalizeComparisonPath(
+    input.path.join(input.homeDirectory, ".t3"),
+    input.platform,
+    input.path,
+  );
+  if (normalizedBaseDir === defaultBaseDir) return PACKAGED_PROFILE_NAME;
+  const label = (normalizedBaseDir.split("/").filter(Boolean).at(-1) ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, MAX_PROFILE_LABEL_LENGTH)
+    .replace(/[-._]+$/, "");
+  return `${PACKAGED_PROFILE_NAME}-${label || "custom"}-${fnv1a64Hash8(normalizedBaseDir)}`;
+};
+
 export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPath")(
   function* (input: {
     readonly appDataDirectory: string;
+    readonly homeDirectory?: string | undefined;
+    readonly baseDir?: string | undefined;
     readonly userDataDirectoryOverride?: string | undefined;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
@@ -43,11 +103,15 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     if (input.isDevelopment && input.userDataDirectoryOverride !== undefined) {
       return path.resolve(input.userDataDirectoryOverride);
     }
-    const names = input.isDevelopment
-      ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
-      : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
-    const destinationPath = path.join(input.appDataDirectory, names.current);
-    const legacyPath = path.join(input.appDataDirectory, names.legacy);
+    const profileName = input.isDevelopment
+      ? "t3code-dev"
+      : resolvePackagedProfileName({
+          baseDir: input.baseDir,
+          homeDirectory: input.homeDirectory,
+          platform: input.platform,
+          path,
+        });
+    const destinationPath = path.join(input.appDataDirectory, profileName);
     const inspect = (resourcePath: string) =>
       fs
         .exists(resourcePath)
@@ -57,17 +121,26 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
           ),
         );
     if (input.isDevelopment) {
+      const legacyPath = path.join(input.appDataDirectory, "T3 Code (Dev)");
       return (yield* inspect(legacyPath)) ? legacyPath : destinationPath;
     }
     // Chromium databases require their own profile for each running version.
     if (input.platform !== "win32") return destinationPath;
     const destinationState = path.join(destinationPath, "Local State");
     if (yield* inspect(destinationState)) return destinationPath;
-    const legacyState = path.join(legacyPath, "Local State");
-    const sourceState = (yield* inspect(legacyState))
-      ? legacyState
-      : path.join(input.appDataDirectory, "t3code", "Local State");
-    if (!(yield* inspect(sourceState))) return destinationPath;
+    const fallbackProfiles =
+      profileName === PACKAGED_PROFILE_NAME
+        ? ["T3 Code (Alpha)", "t3code"]
+        : [PACKAGED_PROFILE_NAME, "T3 Code (Alpha)", "t3code"];
+    let sourceState: string | undefined;
+    for (const candidate of fallbackProfiles) {
+      const candidateState = path.join(input.appDataDirectory, candidate, "Local State");
+      if (yield* inspect(candidateState)) {
+        sourceState = candidateState;
+        break;
+      }
+    }
+    if (sourceState === undefined) return destinationPath;
     // Windows safeStorage keys live here. Copy only these preferences, never locked databases.
     const state = yield* fs
       .readFileString(sourceState)
