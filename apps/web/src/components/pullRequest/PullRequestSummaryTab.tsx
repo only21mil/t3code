@@ -709,6 +709,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     reportFailure: false,
   });
   const canUpdate = useAtomValue(pullRequestEnvironment.update.permissionAtom(environmentId));
+  const canUpdateComment = useAtomValue(
+    pullRequestEnvironment.updateComment.permissionAtom(environmentId),
+  );
   const canEditDescription = canUpdate && canEditPullRequestChangeRequest(detail);
   // The editor keeps the body it opened from, so a failed save cannot reset what was typed.
   const [bodyScope, setBodyScope] = useState<{
@@ -848,7 +851,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     environmentId,
     completionScope,
     threadRef,
-    canEdit: (comment) => canEditPullRequestComment(detail, comment),
+    canEdit: (comment) => canUpdateComment && canEditPullRequestComment(detail, comment),
     editingId: editingCommentId,
     saving: commentSaving,
     onEdit: (comment) =>
@@ -960,7 +963,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             <CommentLocation comment={comment} thread={thread} onOpenFile={onOpenFile} />
           </div>
         )}
-        {body === null && !canEditPullRequestComment(detail, comment) ? null : (
+        {body === null && !commentEditing.canEdit(comment) ? null : (
           <CommentBody className="px-3 py-3" comment={comment} editing={commentEditing} />
         )}
       </article>

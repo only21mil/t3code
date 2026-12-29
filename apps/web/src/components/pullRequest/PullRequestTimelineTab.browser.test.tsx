@@ -13,6 +13,21 @@ vi.mock(import("~/browser/useOpenLink"), () => ({
     return linkState.openLink;
   },
 }));
+vi.mock(import("~/state/pullRequests"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allowed = Atom.make(true);
+  return {
+    ...actual,
+    pullRequestEnvironment: {
+      ...actual.pullRequestEnvironment,
+      updateComment: {
+        ...actual.pullRequestEnvironment.updateComment,
+        permissionAtom: () => allowed,
+      },
+    },
+  };
+});
 
 import { render } from "../../../test/render";
 import "../../index.css";

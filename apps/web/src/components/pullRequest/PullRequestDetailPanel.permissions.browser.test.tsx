@@ -207,6 +207,15 @@ it.each([AuthSourceControlWriteScope, AuthOrchestrationOperateScope])(
   },
 );
 
+it("hides Edit title when the connection lacks source-control write permission", async () => {
+  setup();
+  await using screen = await render(panel());
+  await expect.element(screen.getByRole("button", { name: "Edit title" })).toBeVisible();
+  permissions.checkout = false;
+  await screen.rerender(panel());
+  await expect.element(screen.getByRole("button", { name: "Edit title" })).not.toBeInTheDocument();
+});
+
 it("keeps a merge and a review on the head the reader was shown until they load new commits", async () => {
   setup();
   command.mockResolvedValue({ _tag: "Success", value: undefined });

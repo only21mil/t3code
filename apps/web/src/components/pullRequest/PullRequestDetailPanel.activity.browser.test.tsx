@@ -110,6 +110,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         ...actual.pullRequestEnvironment.update,
         permissionAtom: () => allowed,
       },
+      updateComment: {
+        ...actual.pullRequestEnvironment.updateComment,
+        permissionAtom: () => allowed,
+      },
     },
   };
 });

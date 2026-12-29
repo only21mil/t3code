@@ -687,6 +687,9 @@ function PullRequestCodeTab({
   const updateComment = useAtomCommand(pullRequestEnvironment.updateComment, {
     reportFailure: false,
   });
+  const canUpdateComment = useAtomValue(
+    pullRequestEnvironment.updateComment.permissionAtom(environmentId),
+  );
   const loadThreadComments = useAtomCommand(pullRequestEnvironment.threadComments, {
     reportFailure: false,
   });
@@ -1404,6 +1407,7 @@ function PullRequestCodeTab({
         )
       }
       canEditComment={(comment) =>
+        canUpdateComment &&
         canEditPullRequestComment(detail, {
           author: comment.author,
           kind: "review-comment",

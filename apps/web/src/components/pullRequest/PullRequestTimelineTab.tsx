@@ -3,6 +3,7 @@ import {
   pullRequestAnchorMatchesUrl,
   resolvePullRequestReviewAnchor,
 } from "@t3tools/shared/pullRequestAnchor";
+import { useAtomValue } from "@effect/atom-react";
 import { holdLinkedNodeInView, holdScrollTop } from "./holdLinkedNodeInView";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -979,12 +980,17 @@ export function PullRequestTimelineTab({
     onRefresh,
     setEditingIds,
   };
+  const canUpdateComment = useAtomValue(
+    pullRequestEnvironment.updateComment.permissionAtom(environmentId),
+  );
   const editable = new Map(
-    events
-      .flatMap((event) => [event, ...(event.thread?.replies ?? [])])
-      .flatMap((event) => (event.comment ? [event.comment] : []))
-      .filter((comment) => canEditPullRequestComment(detail, comment))
-      .map((comment) => [comment.id, comment] as const),
+    canUpdateComment
+      ? events
+          .flatMap((event) => [event, ...(event.thread?.replies ?? [])])
+          .flatMap((event) => (event.comment ? [event.comment] : []))
+          .filter((comment) => canEditPullRequestComment(detail, comment))
+          .map((comment) => [comment.id, comment] as const)
+      : [],
   );
   // Each order has its own position: the same offset would land on other events.
   const viewKey = `${environmentId}:${detail.url}:${order}`;

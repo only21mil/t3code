@@ -167,6 +167,8 @@ vi.mock(import("./usePullRequestFilesViewed"), async () => {
 });
 vi.mock(import("~/state/pullRequests"), async (original) => {
   const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allowed = Atom.make(true);
   return {
     ...actual,
     pullRequestEnvironment: {
@@ -179,6 +181,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
         return mocks.withTestFile ? testFileDiffAtom : diffAtom;
       }) as never,
+      updateComment: {
+        ...actual.pullRequestEnvironment.updateComment,
+        permissionAtom: () => allowed,
+      },
     },
   };
 });

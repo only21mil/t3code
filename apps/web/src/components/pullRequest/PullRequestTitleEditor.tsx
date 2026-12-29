@@ -88,7 +88,7 @@ export function PullRequestTitleEditor({
           }
           label={detail.title}
         />
-        {canEditPullRequestChangeRequest(detail) ? (
+        {canWriteSourceControl && canEditPullRequestChangeRequest(detail) ? (
           <PullRequestEditButton
             ref={editButtonRef}
             aria-label={gt`Edit title`}

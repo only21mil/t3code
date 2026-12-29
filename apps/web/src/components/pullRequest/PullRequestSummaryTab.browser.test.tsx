@@ -44,6 +44,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         ...actual.pullRequestEnvironment.update,
         permissionAtom: () => (state.canUpdate ? allowed : denied),
       },
+      updateComment: {
+        ...actual.pullRequestEnvironment.updateComment,
+        permissionAtom: () => (state.canUpdate ? allowed : denied),
+      },
     },
   };
 });
@@ -240,6 +244,26 @@ it("keeps another comment editor open when an earlier comment finishes saving", 
   await act(async () => saved.resolve(AsyncResult.success(undefined)));
   await expect.element(screen.container.querySelector("textarea")!).toHaveValue("Second comment");
   await expect.element(screen.container.querySelector("textarea")!).toBeEnabled();
+});
+
+it("hides Edit comment when updateComment permission is denied", async () => {
+  setup();
+  state.canUpdate = false;
+  const comment = {
+    id: "comment-1",
+    kind: "issue-comment" as const,
+    author: detail.author,
+    body: "Read-only comment",
+    createdAt: "2026-09-01T00:00:00Z",
+    url: null,
+    path: null,
+    reviewState: null,
+  };
+  await using screen = await render({ ...detail, comments: [comment], commentCount: 1 });
+  await expect.element(screen.getByText("Read-only comment")).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Edit comment" }))
+    .not.toBeInTheDocument();
 });
 
 it("shows placeholders, not zero reviewers and comments, until activity loads", async () => {
