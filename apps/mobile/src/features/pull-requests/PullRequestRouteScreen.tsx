@@ -3,6 +3,13 @@ import {
   withFileDiffFold,
   type FileDiffFoldChoices,
 } from "@t3tools/client-runtime/pull-request-diff-fold";
+import {
+  applyPullRequestDiffReload,
+  createPullRequestDiffHead,
+  isPullRequestDiffStale,
+  reloadPullRequestDiffQueries,
+  syncPullRequestDiffHead,
+} from "@t3tools/client-runtime/pull-request-diff-head";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
 import {
   parsePullRequestAnchor,
@@ -66,7 +73,6 @@ import {
   type PullRequestArtifactPage,
   type PullRequestArtifactSelection,
 } from "@t3tools/client-runtime/state/pull-requests";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   pullRequestReviewKey,
@@ -1312,16 +1318,29 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const [commitViewedPaths, setCommitViewedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const permissions = usePullRequestPermissions(route.params, detail.data);
   const scopeKey = pullRequestReviewKey(route.params);
-  const [diffHead, setDiffHead] = useState({ scopeKey, sha: detail.data?.headSha ?? null });
-  if (diffHead.scopeKey !== scopeKey || (!diffHead.sha && detail.data?.headSha))
-    setDiffHead({ scopeKey, sha: detail.data?.headSha ?? null });
-  const staleDiff = Boolean(
-    !commit && diffHead.sha && detail.data?.headSha && diffHead.sha !== detail.data.headSha,
+  const [diffHead, setDiffHead] = useState(() =>
+    createPullRequestDiffHead(scopeKey, detail.data?.headSha),
   );
+  const [reloadingScope, setReloadingScope] = useState<string | null>(null);
+  const reloadSeqRef = useRef(0);
+  const reloadScopeRef = useRef(scopeKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates in-flight reload completions when the pull request scope changes or unmounts
+  useEffect(() => {
+    reloadScopeRef.current = scopeKey;
+    return () => {
+      reloadSeqRef.current += 1;
+    };
+  }, [scopeKey]);
+  const syncedDiffHead = syncPullRequestDiffHead(diffHead, scopeKey, detail.data?.headSha);
+  if (syncedDiffHead !== diffHead) setDiffHead(syncedDiffHead);
+  const reloading = reloadingScope === scopeKey;
+  const staleDiff = !commit && isPullRequestDiffStale(syncedDiffHead, detail.data?.headSha);
   const canCommentOnDiff =
     permissions.canInlineComment &&
     !commit &&
     !staleDiff &&
+    !syncedDiffHead.unsynced &&
+    !reloading &&
     !detail.isPending &&
     !result.isPending &&
     !result.withheldRefetching &&
@@ -1337,9 +1356,9 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
     () =>
       annotatePullRequestDiff(
         { ...baseData, files: highlightFiles },
-        staleDiff || commit ? [] : (activity.data?.reviewThreads ?? []),
+        staleDiff || syncedDiffHead.unsynced || commit ? [] : (activity.data?.reviewThreads ?? []),
         commit ? [] : reviewDraft.draft.comments,
-        diffHead.sha ?? undefined,
+        syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined),
         messages,
       ),
     [
@@ -1349,7 +1368,8 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       commit,
       activity.data?.reviewThreads,
       reviewDraft.draft.comments,
-      diffHead.sha,
+      syncedDiffHead.sha,
+      syncedDiffHead.unsynced,
       messages,
     ],
   );
@@ -1361,13 +1381,13 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const selectedFile = data.files.find((file) => file.id === selectedRow?.fileId);
   const { draftId: replacingDraftId, resetOnReload } = reviewDraftReplacement(
     reviewDraft.draft,
-    reviewDraft.ready ? diffHead.sha : null,
+    reviewDraft.ready && !syncedDiffHead.unsynced ? syncedDiffHead.sha : null,
     route.params.replacingDraftId,
   );
   const commentOnLine = (rowId = selectedRowId) => {
-    const row = data.rows.find((row) => row.id === rowId);
-    const file = data.files.find((file) => file.id === row?.fileId);
-    if (!row || !file || !diffHead.sha || !canCommentOnDiff) return;
+    const row = data.rows.find((entry) => entry.id === rowId);
+    const file = data.files.find((entry) => entry.id === row?.fileId);
+    if (!row || !file || !syncedDiffHead.sha || !canCommentOnDiff) return;
     const position = reviewPosition(row);
     if (!position) return;
     const oldPath =
@@ -1380,7 +1400,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       path: file.path,
       ...(oldPath ? { oldPath } : {}),
       position,
-      headSha: diffHead.sha,
+      headSha: syncedDiffHead.sha,
       code: row.content ?? "",
     });
   };
@@ -1575,7 +1595,9 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 navigation.navigate("PullRequestReview", {
                   ...route.params,
                   mode: "review",
-                  reviewedHeadSha: diffHead.sha ?? undefined,
+                  reviewedHeadSha: syncedDiffHead.unsynced
+                    ? undefined
+                    : (syncedDiffHead.sha ?? undefined),
                 }),
             },
           ]
@@ -1641,6 +1663,38 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         : []),
     ],
   };
+  const reloadDiff = async () => {
+    if (resetOnReload) navigation.setParams(resetOnReload);
+    const target = requestTarget(route.params);
+    const reloadId = ++reloadSeqRef.current;
+    setReloadingScope(scopeKey);
+    // Invalidate first so detail, diff, viewed files, and activity all bypass cached host answers,
+    // and only advance diffHead once both diff and detail have settled for this reload.
+    const outcome = await reloadPullRequestDiffQueries({
+      registry,
+      invalidate: () =>
+        runAtomCommand(
+          registry,
+          composerPullRequests.invalidate,
+          { environmentId: target.environmentId, input: { reference: target.input } },
+          { reportFailure: false },
+        ),
+      detailAtom: composerPullRequests.detail(target),
+      refreshDiff: result.refreshAndWait,
+      refreshExtra: () => {
+        registry.refresh(composerPullRequests.activity(target));
+        registry.refresh(composerPullRequests.filesViewed(target));
+      },
+    });
+    if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
+    setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
+    if (outcome.diffSucceeded) {
+      jumpedUnder.current = null;
+      setSelectedRowId(null);
+      setFoldChoices(new Map());
+    }
+    setReloadingScope((current) => (current === scopeKey ? null : current));
+  };
   return (
     <View className="flex-1 android:bg-header ios:bg-screen">
       <AppBar
@@ -1694,28 +1748,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           <Button
             label={gt`Reload changes`}
             onPress={() => {
-              if (resetOnReload) navigation.setParams(resetOnReload);
-              const target = requestTarget(route.params);
-              // The host keeps answers from before the push, viewed marks among them.
-              void runAtomCommand(
-                registry,
-                composerPullRequests.invalidate,
-                { environmentId: target.environmentId, input: { reference: target.input } },
-                { reportFailure: false },
-              ).finally(() => {
-                result.refresh();
-                registry.refresh(composerPullRequests.filesViewed(target));
-                // Set with the diff refresh, not before it: until then the old rows are on screen
-                // and must stay stale so a line comment cannot anchor to them under the new head.
-                const head = AsyncResult.getOrElse(
-                  registry.get(composerPullRequests.detail(target)),
-                  () => null,
-                )?.headSha;
-                setDiffHead({ scopeKey, sha: head ?? null });
-                jumpedUnder.current = null;
-                setSelectedRowId(null);
-                setFoldChoices(new Map());
-              });
+              void reloadDiff();
             }}
           />
         </View>
@@ -1743,8 +1776,8 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 {...pullRequestDiffInitialPosition(targetFile?.id, focusIndex)}
                 {...(focusShown ? { initialRowIndex: -1 } : {})}
                 nativeViewRef={nativeView}
-                refreshing={result.refreshing}
-                onPullToRefresh={result.onPullRefresh}
+                refreshing={commit ? result.refreshing : reloading}
+                onPullToRefresh={commit ? result.onPullRefresh : () => void reloadDiff()}
                 style={StyleSheet.absoluteFill}
                 loadingFallback={
                   <PullRequestReadStatus pending error={null} terminology={terminology} />
@@ -1891,7 +1924,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       <PullRequestActionToolbar
         pr={detail.data}
         params={route.params}
-        reviewedHeadSha={diffHead.sha ?? undefined}
+        reviewedHeadSha={syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined)}
         filePath={visibleFile?.path}
         menu={diffMenu}
         onOpenFiles={() => navigation.navigate("PullRequestFiles", route.params)}

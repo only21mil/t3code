@@ -281,3 +281,28 @@ it("keeps diff pages from mixing revisions when the connection returns", async (
   expect(screen.current.patch).toContain("+after-reconnect");
   expect(screen.current.patch).not.toContain("+before-reconnect");
 });
+
+it("refreshAndWait restarts page one and reports whether the reload succeeded", async () => {
+  using screen = setup();
+  await screen.succeed(0, patch("first.ts", null, "shaA"));
+
+  let okResult: boolean | undefined;
+  const okPromise = act(async () => {
+    const pending = screen.current.refreshAndWait();
+    await Promise.resolve();
+    screen.requests[1]!.resolve(patch("first.ts", null, "shaB"));
+    okResult = await pending;
+  });
+  await okPromise;
+  expect(okResult).toBe(true);
+  expect(screen.current.patch).toContain("+shaB");
+
+  let failResult: boolean | undefined;
+  await act(async () => {
+    const pending = screen.current.refreshAndWait();
+    await Promise.resolve();
+    screen.requests[2]!.reject(new Error("Connection lost"));
+    failResult = await pending;
+  });
+  expect(failResult).toBe(false);
+});

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { refreshAtomQuery } from "@t3tools/client-runtime/pull-request-diff-head";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -26,7 +27,9 @@ import type { ReviewParsedDiff } from "../review/reviewModel.ts";
 
 export type PullRequestParams = DetailRoutes["PullRequest"];
 
-export function pullRequestTarget(params: PullRequestParams) {
+export function pullRequestTarget(
+  params: Pick<PullRequestParams, "environmentId" | "projectId" | "repository" | "number" | "host">,
+) {
   return {
     environmentId: params.environmentId,
     input: {
@@ -48,7 +51,17 @@ const NO_LOADS = new Map();
 export function usePullRequestDiff(params: PullRequestParams) {
   const m = useMessages();
   const locale = useLocale();
-  const target = useMemo(() => pullRequestTarget(params), [params]);
+  const target = useMemo(
+    () =>
+      pullRequestTarget({
+        environmentId: params.environmentId,
+        projectId: params.projectId,
+        repository: params.repository,
+        number: params.number,
+        ...(params.host ? { host: params.host } : {}),
+      }),
+    [params.environmentId, params.host, params.number, params.projectId, params.repository],
+  );
   const key = JSON.stringify(target);
   const [state, setState] = useState<{
     readonly key: string;
@@ -79,16 +92,13 @@ export function usePullRequestDiff(params: PullRequestParams) {
     if (nextCursor === null || nextCursor === cursor || pending || error !== null) return;
     setState({ key, cursor: nextCursor, pages });
   }, [cursor, error, key, nextCursor, pages, pending]);
-  /** Resolves once the first page was read again, also when that failed. */
+  /** Resolves with whether page one loaded again. */
   const refresh = useCallback(async () => {
     setState({ key, cursor: null, pages: NO_PAGES });
-    appAtomRegistry.refresh(pullRequests.diff(target));
     // The viewed marks shown beside these files may predate the change being reloaded.
     appAtomRegistry.refresh(pullRequests.filesViewed(target));
-    await executeAtomQuery(appAtomRegistry, pullRequests.diff(target), {
-      reportFailure: false,
-      reportDefect: false,
-    });
+    const refreshed = await refreshAtomQuery(appAtomRegistry, pullRequests.diff(target));
+    return refreshed._tag === "Success";
   }, [key, target]);
   return useMemo(
     () => ({
@@ -119,7 +129,17 @@ interface ViewedState {
 
 /** The host's viewed marks, with this screen's presses shown until the next read has them. */
 export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullRequestDetail | null) {
-  const target = useMemo(() => pullRequestTarget(params), [params]);
+  const target = useMemo(
+    () =>
+      pullRequestTarget({
+        environmentId: params.environmentId,
+        projectId: params.projectId,
+        repository: params.repository,
+        number: params.number,
+        ...(params.host ? { host: params.host } : {}),
+      }),
+    [params.environmentId, params.host, params.number, params.projectId, params.repository],
+  );
   const supported = Boolean(pr?.capabilities.viewedFiles);
   const allowed = useAtomValue(pullRequests.setFilesViewed.permissionAtom(target.environmentId));
   const result = useAtomValue(pullRequests.filesViewed(target));

@@ -5,6 +5,13 @@ import {
   withFileDiffFold,
 } from "@t3tools/client-runtime/pull-request-diff-fold";
 import {
+  applyPullRequestDiffReload,
+  createPullRequestDiffHead,
+  isPullRequestDiffStale,
+  reloadPullRequestDiffQueries,
+  syncPullRequestDiffHead,
+} from "@t3tools/client-runtime/pull-request-diff-head";
+import {
   pullRequestReviewKey,
   reviewDraftReplacement,
 } from "@t3tools/client-runtime/pull-request-review-drafts";
@@ -18,6 +25,7 @@ import { Platform } from "nitro-ui-core";
 import { View } from "nitro-ui-renderer";
 
 import { m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
 import { usePullRefresh } from "../../lib/usePullRefresh.ts";
 import {
   SplitInspector,
@@ -54,8 +62,24 @@ export function PullRequestDiffScreen() {
   const locale = useLocale();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const params = useRoute().params as DetailRoutes["PullRequestDiff"];
-  const pullRequest = pullRequestTarget(params);
-  const detail = AsyncResult.getOrElse(useAtomValue(pullRequests.detail(pullRequest)), () => null);
+  const pullRequest = useMemo(
+    () =>
+      pullRequestTarget({
+        environmentId: params.environmentId,
+        projectId: params.projectId,
+        repository: params.repository,
+        number: params.number,
+        ...(params.host ? { host: params.host } : {}),
+      }),
+    [params.environmentId, params.host, params.number, params.projectId, params.repository],
+  );
+  const detailResult = useAtomValue(pullRequests.detail(pullRequest));
+  const detail = AsyncResult.getOrElse(detailResult, () => null);
+  const detailPending = detailResult.waiting || detailResult._tag === "Initial";
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (focused) appAtomRegistry.refresh(pullRequests.detail(pullRequest));
+  }, [focused, pullRequest]);
   const activity = AsyncResult.getOrElse(
     useAtomValue(pullRequests.activity(pullRequest)),
     () => null,
@@ -75,15 +99,28 @@ export function PullRequestDiffScreen() {
   const [markedTargetId, setMarkedTargetId] = useState<string | null>(null);
   // The head the shown diff was read at; line comments anchor to it, as in apps/mobile.
   const scopeKey = pullRequestReviewKey(params);
-  const [diffHead, setDiffHead] = useState({ scopeKey, sha: detail?.headSha ?? null });
-  if (diffHead.scopeKey !== scopeKey) {
-    setDiffHead({ scopeKey, sha: detail?.headSha ?? null });
-    setFolds(new Map());
-    setMarkedTargetId(null);
-  } else if (diffHead.sha === null && detail?.headSha) {
-    setDiffHead({ scopeKey, sha: detail.headSha });
+  const [diffHead, setDiffHead] = useState(() =>
+    createPullRequestDiffHead(scopeKey, detail?.headSha),
+  );
+  const [reloadingScope, setReloadingScope] = useState<string | null>(null);
+  const reloadSeqRef = useRef(0);
+  const reloadScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    reloadScopeRef.current = scopeKey;
+    return () => {
+      reloadSeqRef.current += 1;
+    };
+  }, [scopeKey]);
+  const syncedDiffHead = syncPullRequestDiffHead(diffHead, scopeKey, detail?.headSha);
+  if (syncedDiffHead !== diffHead) {
+    if (diffHead.scopeKey !== scopeKey) {
+      setFolds(new Map());
+      setMarkedTargetId(null);
+    }
+    setDiffHead(syncedDiffHead);
   }
-  const staleDiff = Boolean(diffHead.sha && detail?.headSha && diffHead.sha !== detail.headSha);
+  const reloading = reloadingScope === scopeKey;
+  const staleDiff = isPullRequestDiffStale(syncedDiffHead, detail?.headSha);
   const parsed = withoutTestFiles(diff.parsed, hideTests);
   const baseData = useMemo(
     () => getCachedNativeReviewDiffData({ parsedDiff: parsed, locale, resolve: m }),
@@ -94,47 +131,66 @@ export function PullRequestDiffScreen() {
     () =>
       annotatePullRequestDiff(
         baseData,
-        staleDiff ? [] : (reviewThreads ?? []),
+        staleDiff || syncedDiffHead.unsynced ? [] : (reviewThreads ?? []),
         reviewDraft.draft.comments,
-        diffHead.sha ?? undefined,
+        syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined),
         m,
       ),
-    [baseData, staleDiff, reviewThreads, reviewDraft.draft.comments, diffHead.sha, m],
+    [
+      baseData,
+      staleDiff,
+      reviewThreads,
+      reviewDraft.draft.comments,
+      syncedDiffHead.sha,
+      syncedDiffHead.unsynced,
+      m,
+    ],
   );
   const handle = useRef<ReviewDiffHandle | null>(null);
   const { draftId: replacingDraftId, resetOnReload } = reviewDraftReplacement(
     reviewDraft.draft,
-    reviewDraft.ready ? diffHead.sha : null,
+    reviewDraft.ready && !syncedDiffHead.unsynced ? syncedDiffHead.sha : null,
     params.replacingDraftId,
   );
   const canCommentOnDiff =
-    permissions.canInlineComment && !staleDiff && !diff.pending && diff.error === null;
+    permissions.canInlineComment &&
+    !staleDiff &&
+    !syncedDiffHead.unsynced &&
+    !reloading &&
+    !detailPending &&
+    !diff.pending &&
+    diff.error === null;
 
   const reload = async () => {
     if (resetOnReload) navigation.setParams(resetOnReload);
-    // The host keeps each file's revision for a while and would answer a changed file as viewed.
-    await runAtomCommand(
-      appAtomRegistry,
-      pullRequests.invalidate,
-      { environmentId: pullRequest.environmentId, input: { reference: pullRequest.input } },
-      { reportFailure: false },
-    );
-    const refreshed = diff.refresh();
-    appAtomRegistry.refresh(pullRequests.activity(pullRequest));
-    // Set with the diff refresh, not before it: until then the old rows are still on screen and
-    // must stay marked stale so a tap cannot anchor a comment to them under the new head.
-    const head = AsyncResult.getOrElse(
-      appAtomRegistry.get(pullRequests.detail(pullRequest)),
-      () => null,
-    )?.headSha;
-    setDiffHead({ scopeKey, sha: head ?? null });
-    await refreshed;
+    const reloadId = ++reloadSeqRef.current;
+    setReloadingScope(scopeKey);
+    // Invalidate first so detail, diff, viewed files, and activity all bypass cached host answers,
+    // and only advance diffHead once both diff and detail have settled for this reload.
+    const outcome = await reloadPullRequestDiffQueries({
+      registry: appAtomRegistry,
+      invalidate: () =>
+        runAtomCommand(
+          appAtomRegistry,
+          pullRequests.invalidate,
+          { environmentId: pullRequest.environmentId, input: { reference: pullRequest.input } },
+          { reportFailure: false },
+        ),
+      detailAtom: pullRequests.detail(pullRequest),
+      refreshDiff: diff.refresh,
+      refreshExtra: () => {
+        appAtomRegistry.refresh(pullRequests.activity(pullRequest));
+      },
+    });
+    if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
+    setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
+    setReloadingScope((current) => (current === scopeKey ? null : current));
   };
   const pull = usePullRefresh(reload);
   const commentOnLine = (rowId: string) => {
     const row = data.rows.find((entry) => entry.id === rowId);
     const file = data.files.find((entry) => entry.id === row?.fileId);
-    if (row === undefined || file === undefined || diffHead.sha === null) return;
+    if (row === undefined || file === undefined || syncedDiffHead.sha === null) return;
     if (staleDiff) {
       alert(
         mNow(msg("The branch changed")),
@@ -155,7 +211,7 @@ export function PullRequestDiffScreen() {
       path: file.path,
       ...(oldPath ? { oldPath } : {}),
       position,
-      headSha: diffHead.sha,
+      headSha: syncedDiffHead.sha,
       code: row.content ?? "",
     });
   };
@@ -315,7 +371,7 @@ export function PullRequestDiffScreen() {
           : {})}
         actions={{
           items: [
-            ...(staleDiff
+            ...(staleDiff || syncedDiffHead.unsynced
               ? [{ id: "reload", title: m(msg("Reload changes")), systemImage: "arrow.clockwise" }]
               : []),
             { id: "files", title: m(msg("Jump to file")), systemImage: "list.bullet" },
