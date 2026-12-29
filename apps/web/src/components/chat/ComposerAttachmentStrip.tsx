@@ -635,8 +635,14 @@ export function ComposerFilePreviewDialog({
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
-        if (!open) onClose();
+      onOpenChange={(open, eventDetails) => {
+        if (!open) {
+          if (eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
+            eventDetails.cancel();
+            return;
+          }
+          onClose();
+        }
       }}
     >
       <DialogPopup
