@@ -24,6 +24,8 @@ function groupByDirectory<F>(files: ReadonlyArray<F>, pathOf: (file: F) => strin
   );
 }
 
+const DIFF_FILE_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
 /**
  * Review order shared by every client and server pagination: source, then tests, then generated
  * files, each by path, with every directory kept together so the list matches a file tree. It
@@ -37,7 +39,12 @@ export function orderDiffFilesForReview<F>(
     const path = pathOf(file);
     return { file, path, tier: reviewTier(path) };
   });
-  ranked.sort((left, right) => left.tier - right.tier || left.path.localeCompare(right.path));
+  ranked.sort(
+    (left, right) =>
+      left.tier - right.tier ||
+      DIFF_FILE_COLLATOR.compare(left.path, right.path) ||
+      (left.path < right.path ? -1 : left.path > right.path ? 1 : 0),
+  );
   return groupByDirectory(
     ranked.map(({ file }) => file),
     pathOf,

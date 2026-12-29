@@ -86,4 +86,22 @@ describe("orderDiffFilesForReview", () => {
       expect(order(prefix)).toEqual(prefix);
     }
   });
+
+  it("uses fixed en-locale natural ordering independent of runtime locale and input order", () => {
+    // Czech sorts "dog" before "chat" ("ch" is a digraph after "h"); Danish sorts "aa" after "z".
+    expect(order(["dog.ts", "chat.ts", "ab.ts", "aa.ts"])).toEqual([
+      "aa.ts",
+      "ab.ts",
+      "chat.ts",
+      "dog.ts",
+    ]);
+    // Natural numeric ordering keeps file2 ahead of file10.
+    expect(order(["src/file10.ts", "src/file2.ts", "src/file1.ts"])).toEqual([
+      "src/file1.ts",
+      "src/file2.ts",
+      "src/file10.ts",
+    ]);
+    // Case-only ties resolve deterministically regardless of input order.
+    expect(order(["src/foo.ts", "src/Foo.ts"])).toEqual(order(["src/Foo.ts", "src/foo.ts"]));
+  });
 });

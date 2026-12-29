@@ -9,8 +9,6 @@ interface Entry {
   newPath: string | null;
   deleted: boolean;
   revision: string | null;
-  /** After the first hunk, content can resemble file headers. */
-  inBody: boolean;
 }
 
 function quotedEnd(rest: string): number {
@@ -69,28 +67,30 @@ function headRevision(rest: string): string | null {
   return head.length === 0 ? null : head;
 }
 
-function parseEntries(patch: string): ReadonlyArray<Omit<Entry, "inBody">> {
-  const entries: Array<Omit<Entry, "inBody">> = [];
-  let entry: Entry | null = null;
+function nextEntry(patch: string, from: number): number {
+  const at = patch.indexOf(`\n${ENTRY}`, from);
+  return at === -1 ? -1 : at + 1;
+}
 
-  const close = () => {
-    if (entry === null) return;
-    const { inBody: _inBody, ...closed } = entry;
-    entries.push(closed);
-    entry = null;
-  };
+function parseSectionHeader(section: string): Entry | null {
+  if (!section.startsWith(ENTRY)) return null;
+  const firstEnd = section.indexOf("\n");
+  const firstRaw = firstEnd === -1 ? section : section.slice(0, firstEnd);
+  const firstLine = firstRaw.endsWith("\r") ? firstRaw.slice(0, -1) : firstRaw;
+  const [oldPath, newPath] = headerPaths(firstLine.slice(ENTRY.length));
+  const entry: Entry = { oldPath, newPath, deleted: false, revision: null };
+  if (firstEnd === -1) return entry;
 
-  for (const line of patch.split("\n")) {
-    if (line.startsWith(ENTRY)) {
-      close();
-      const [oldPath, newPath] = headerPaths(line.slice(ENTRY.length));
-      entry = { oldPath, newPath, deleted: false, revision: null, inBody: false };
-      continue;
+  let lineStart = firstEnd + 1;
+  while (lineStart < section.length) {
+    const lineEnd = section.indexOf("\n", lineStart);
+    const rawLine = lineEnd === -1 ? section.slice(lineStart) : section.slice(lineStart, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    // After the first hunk or binary marker, body lines can resemble file headers.
+    if (line.startsWith("@@") || line.startsWith("Binary files ") || line === "GIT binary patch") {
+      break;
     }
-    if (entry === null || entry.inBody) continue;
-    if (line.startsWith("@@")) {
-      entry.inBody = true;
-    } else if (line.startsWith("index ")) {
+    if (line.startsWith("index ")) {
       entry.revision = headRevision(line.slice("index ".length));
     } else if (line.startsWith("deleted file mode")) {
       entry.deleted = true;
@@ -109,8 +109,21 @@ function parseEntries(patch: string): ReadonlyArray<Omit<Entry, "inBody">> {
       entry.newPath = side;
       if (side === null) entry.deleted = true;
     }
+    if (lineEnd === -1) break;
+    lineStart = lineEnd + 1;
   }
-  close();
+  return entry;
+}
+
+function parseEntries(patch: string): ReadonlyArray<Entry> {
+  const entries: Array<Entry> = [];
+  let start = patch.startsWith(ENTRY) ? 0 : nextEntry(patch, 0);
+  while (start !== -1) {
+    const end = nextEntry(patch, start);
+    const entry = parseSectionHeader(end === -1 ? patch.slice(start) : patch.slice(start, end));
+    if (entry !== null) entries.push(entry);
+    start = end;
+  }
   return entries;
 }
 
@@ -134,56 +147,7 @@ export function parseDiffFilePaths(
   );
 }
 
-function nextEntry(patch: string, from: number): number {
-  const at = patch.indexOf(`\n${ENTRY}`, from);
-  return at === -1 ? -1 : at + 1;
-}
-
-function parseSectionHeader(section: string): Omit<Entry, "inBody"> | null {
-  if (!section.startsWith(ENTRY)) return null;
-  let entry: Entry | null = null;
-  let lineStart = 0;
-  while (lineStart < section.length) {
-    const lineEnd = section.indexOf("\n", lineStart);
-    const rawLine = lineEnd === -1 ? section.slice(lineStart) : section.slice(lineStart, lineEnd);
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (entry === null) {
-      const [oldPath, newPath] = headerPaths(line.slice(ENTRY.length));
-      entry = { oldPath, newPath, deleted: false, revision: null, inBody: false };
-    } else if (
-      line.startsWith("@@") ||
-      line.startsWith("Binary files ") ||
-      line === "GIT binary patch"
-    ) {
-      break;
-    } else if (line.startsWith("index ")) {
-      entry.revision = headRevision(line.slice("index ".length));
-    } else if (line.startsWith("deleted file mode")) {
-      entry.deleted = true;
-    } else if (line.startsWith("copy from ")) {
-      entry.oldPath = unquoteGitPatchPath(line.slice("copy from ".length));
-    } else if (line.startsWith("copy to ")) {
-      entry.newPath = unquoteGitPatchPath(line.slice("copy to ".length));
-    } else if (line.startsWith("rename from ")) {
-      entry.oldPath = unquoteGitPatchPath(line.slice("rename from ".length));
-    } else if (line.startsWith("rename to ")) {
-      entry.newPath = unquoteGitPatchPath(line.slice("rename to ".length));
-    } else if (line.startsWith("--- ")) {
-      entry.oldPath = sidePath(line.slice(4), "a/");
-    } else if (line.startsWith("+++ ")) {
-      const side = sidePath(line.slice(4), "b/");
-      entry.newPath = side;
-      if (side === null) entry.deleted = true;
-    }
-    if (lineEnd === -1) break;
-    lineStart = lineEnd + 1;
-  }
-  if (entry === null) return null;
-  const { inBody: _inBody, ...closed } = entry;
-  return closed;
-}
-
-function entryReviewPath(entry: Omit<Entry, "inBody">): string | null {
+function entryReviewPath(entry: Entry): string | null {
   return entry.deleted ? (entry.oldPath ?? entry.newPath) : (entry.newPath ?? entry.oldPath);
 }
 
@@ -225,8 +189,8 @@ export function splitDiffFileSections(patch: string) {
 }
 
 /** Joins split sections back into a patch without letting a missing trailing newline merge headers. */
-export function joinDiffFileSections(sections: ReadonlyArray<string>, preamble = ""): string {
-  let result = preamble;
+export function joinDiffFileSections(sections: ReadonlyArray<string>): string {
+  let result = "";
   for (const section of sections) {
     if (result.length > 0 && !result.endsWith("\n")) result += "\n";
     result += section;

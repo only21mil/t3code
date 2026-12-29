@@ -230,10 +230,7 @@ describe("splitDiffFileSections", () => {
       ],
     );
     assert.strictEqual(
-      joinDiffFileSections(
-        split.sections.map((section) => section.section),
-        split.preamble,
-      ),
+      `${split.preamble}${joinDiffFileSections(split.sections.map((section) => section.section))}`,
       patch,
     );
     // Moving a trailing section that lacked a final newline ahead of another keeps headers separate.
