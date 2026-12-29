@@ -1,8 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
+import {
+  beginIssueCommentPost,
+  clearIssueCommentDraftsEnvironment,
+  createIssueCommentPager,
+  editIssueCommentDraft,
+  finishIssueCommentPost,
+  issueCommentDraftAtom,
+} from "@t3tools/client-runtime/state/issues";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   IssueActor,
   IssueComment,
@@ -18,6 +26,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-renderer";
 
+import { clearWhenEnvironmentRemoved } from "../../connection/environmentOwnedData.ts";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import {
   SplitInspector,
@@ -725,6 +734,58 @@ function IssueDetailsInspectorPane(props: {
   );
 }
 
+const inFlightCommentPosts = new Map<string, Promise<string | null>>();
+const commentPostKey = (environmentId: EnvironmentId, issueUrl: string) =>
+  `${JSON.stringify(environmentId)}:${issueUrl}`;
+
+clearWhenEnvironmentRemoved((environmentId) => {
+  clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
+  const prefix = commentPostKey(environmentId, "");
+  for (const key of inFlightCommentPosts.keys()) {
+    if (key.startsWith(prefix)) inFlightCommentPosts.delete(key);
+  }
+});
+
+/** Reads the saved comment here, so typing does not redraw the issue's rows. */
+function IssueCommentComposer(props: {
+  readonly environmentId: EnvironmentId;
+  readonly issueUrl: string;
+  readonly placeholder: string;
+  readonly bottomInset: number;
+  readonly onSend: (body: string) => Promise<string | null>;
+}) {
+  const draftAtom = issueCommentDraftAtom(props.environmentId, props.issueUrl);
+  const draft = useAtomValue(draftAtom);
+  const postKey = commentPostKey(props.environmentId, props.issueUrl);
+  return (
+    <CommentComposer
+      key={postKey}
+      placeholder={props.placeholder}
+      bottomInset={props.bottomInset}
+      savedDraft={draft.body}
+      onDraftChange={(body) => editIssueCommentDraft(appAtomRegistry, draftAtom, { body })}
+      onSend={(body) => {
+        const pending = beginIssueCommentPost(appAtomRegistry, draftAtom, body);
+        if (pending === null) return inFlightCommentPosts.get(postKey) ?? Promise.resolve(null);
+        const run = Promise.resolve(pending.body)
+          .then(props.onSend)
+          .catch((error: unknown) =>
+            error instanceof Error && error.message ? error.message : String(error),
+          )
+          .then((failure) => {
+            finishIssueCommentPost(appAtomRegistry, draftAtom, pending, failure === null);
+            return failure;
+          })
+          .finally(() => {
+            if (inFlightCommentPosts.get(postKey) === run) inFlightCommentPosts.delete(postKey);
+          });
+        inFlightCommentPosts.set(postKey, run);
+        return run;
+      }}
+    />
+  );
+}
+
 export function IssueScreen() {
   const route = useRoute().params as DetailRoutes["Issue"];
   const params = useMemo(() => issueIdentity(route), [route]);
@@ -1022,11 +1083,13 @@ function IssueRoute(props: { readonly params: IssueParams }) {
               : {})}
             menu={{ title: m(msg("Issue actions")), items: menuItems }}
           />
-          {showComposer ? (
+          {detail?.capabilities.comment ? (
             // Native keyboard avoidance: the composer (last child) rides the keyboard.
             <KeyboardInset layout={{ flex: 1 }}>
               {list}
-              <CommentComposer
+              <IssueCommentComposer
+                environmentId={params.environmentId}
+                issueUrl={detail.url}
                 placeholder={
                   access?.comment === true
                     ? m(msg("Leave a comment"))
