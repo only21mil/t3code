@@ -11,12 +11,14 @@ import { act, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const mocks = vi.hoisted(() => ({ diff: vi.fn() }));
+const mocks = vi.hoisted(() => ({ diff: vi.fn(), diffLiveReadVersion: vi.fn() }));
 vi.mock("../../state/diff-preferences", async () => {
   const Atom = await import("effect/reactivity/Atom");
   return { diffIgnoreWhitespaceAtom: Atom.make(false) };
 });
-vi.mock("../../state/pull-requests", () => ({ composerPullRequests: { diff: mocks.diff } }));
+vi.mock("../../state/pull-requests", () => ({
+  composerPullRequests: { diff: mocks.diff, diffLiveReadVersion: mocks.diffLiveReadVersion },
+}));
 
 import { usePullRequestDiff, usePullRequestDiffEntry } from "./usePullRequestDiff";
 import * as reviewModel from "../review/reviewModel";
@@ -39,17 +41,29 @@ function setup() {
   const registry = AtomRegistry.make();
   const requests: {
     cursor: string | null;
-    resolve: (value: PullRequestDiffResult) => void;
+    resolve: (value: PullRequestDiffResult, options?: { readonly live?: boolean }) => void;
     reject: (error: Error) => void;
   }[] = [];
   const session = Atom.make(0);
+  const liveReadVersions = Atom.family((_cursor: string | null) =>
+    Atom.make(0).pipe(Atom.keepAlive),
+  );
   const queries = Atom.family((cursor: string | null) =>
     Atom.make((get) => {
       get(session);
       return Effect.tryPromise({
         try: () =>
           new Promise<PullRequestDiffResult>((resolve, reject) => {
-            requests.push({ cursor, resolve, reject });
+            requests.push({
+              cursor,
+              resolve: (value, options) => {
+                if (options?.live !== false) {
+                  registry.update(liveReadVersions(cursor), (version) => version + 1);
+                }
+                resolve(value);
+              },
+              reject,
+            });
           }),
         catch: (cause) =>
           new PullRequestOperationError({ operation: "diff", detail: "Connection lost", cause }),
@@ -58,6 +72,9 @@ function setup() {
   );
   mocks.diff.mockImplementation((target: { input: { cursor?: string } }) =>
     queries(target.input.cursor ?? null),
+  );
+  mocks.diffLiveReadVersion.mockImplementation((target: { input: { cursor?: string } }) =>
+    liveReadVersions(target.input.cursor ?? null),
   );
   const root = createRoot(document.createElement("div"));
   let current: ReturnType<typeof usePullRequestDiff>;
@@ -305,4 +322,14 @@ it("refreshAndWait restarts page one and reports whether the reload succeeded", 
     failResult = await pending;
   });
   expect(failResult).toBe(false);
+
+  // Offline persistence readbacks resolve to Success without advancing diffLiveReadVersion.
+  let cachedResult: boolean | undefined;
+  await act(async () => {
+    const pending = screen.current.refreshAndWait();
+    await Promise.resolve();
+    screen.requests[3]!.resolve(patch("first.ts", null, "shaB"), { live: false });
+    cachedResult = await pending;
+  });
+  expect(cachedResult).toBe(false);
 });

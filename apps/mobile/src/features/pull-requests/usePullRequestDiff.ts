@@ -268,8 +268,10 @@ export function usePullRequestDiff(
       staleContinuations: true,
     });
     refreshWithheldFiles();
-    const refreshed = await refreshAtomQuery(registry, firstPageAtom);
-    return refreshed._tag === "Success";
+    const { live } = await refreshAtomQuery(registry, firstPageAtom, {
+      readVersionAtom: composerPullRequests.diffLiveReadVersion(target),
+    });
+    return live;
   };
   return {
     ...query,

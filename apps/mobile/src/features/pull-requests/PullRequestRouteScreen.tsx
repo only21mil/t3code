@@ -1333,8 +1333,11 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   }, [scopeKey]);
   const syncedDiffHead = syncPullRequestDiffHead(diffHead, scopeKey, detail.data?.headSha);
   if (syncedDiffHead !== diffHead) setDiffHead(syncedDiffHead);
+  if (reloadingScope !== null && reloadingScope !== scopeKey) setReloadingScope(null);
   const reloading = reloadingScope === scopeKey;
   const staleDiff = !commit && isPullRequestDiffStale(syncedDiffHead, detail.data?.headSha);
+  const unsyncedDiff = !commit && syncedDiffHead.unsynced;
+  const needsReloadBanner = staleDiff || unsyncedDiff;
   const canCommentOnDiff =
     permissions.canInlineComment &&
     !commit &&
@@ -1680,18 +1683,21 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           { reportFailure: false },
         ),
       detailAtom: composerPullRequests.detail(target),
+      detailReadVersionAtom: composerPullRequests.detailLiveReadVersion(target),
       refreshDiff: result.refreshAndWait,
       refreshExtra: () => {
         registry.refresh(composerPullRequests.activity(target));
         registry.refresh(composerPullRequests.filesViewed(target));
       },
-    });
+    }).catch(() => null);
     if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
-    setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
-    if (outcome.diffSucceeded) {
-      jumpedUnder.current = null;
-      setSelectedRowId(null);
-      setFoldChoices(new Map());
+    if (outcome !== null) {
+      setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
+      if (outcome.diffSucceeded) {
+        jumpedUnder.current = null;
+        setSelectedRowId(null);
+        setFoldChoices(new Map());
+      }
     }
     setReloadingScope((current) => (current === scopeKey ? null : current));
   };
@@ -1737,13 +1743,17 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       {viewed.error ? (
         <Text className="px-4 py-2 text-xs text-danger-foreground">{viewed.error}</Text>
       ) : null}
-      {staleDiff ? (
+      {needsReloadBanner ? (
         <View
           className="flex-row items-center gap-2 px-4 py-2"
           style={{ paddingTop: contentTopInset + 8 }}
         >
           <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
-            <T>The branch changed. Reload before adding line comments.</T>
+            {staleDiff ? (
+              <T>The branch changed. Reload before adding line comments.</T>
+            ) : (
+              <T>Could not confirm the latest branch head. Reload before adding line comments.</T>
+            )}
           </Text>
           <Button
             label={gt`Reload changes`}
@@ -1756,7 +1766,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       <ScreenContent>
         <View className="flex-1" collapsable={false}>
           {loadingDiff || result.error ? (
-            <View style={{ paddingTop: staleDiff ? 0 : contentTopInset }}>
+            <View style={{ paddingTop: needsReloadBanner ? 0 : contentTopInset }}>
               <PullRequestReadStatus
                 pending={loadingDiff}
                 error={result.error}
@@ -1846,7 +1856,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 appearanceScheme={themeAppearance}
                 rowHeight={nativeReviewDiffStyle.rowHeight}
                 contentWidth={NATIVE_REVIEW_DIFF_CONTENT_WIDTH}
-                contentInsetTop={staleDiff ? 0 : contentTopInset}
+                contentInsetTop={needsReloadBanner ? 0 : contentTopInset}
                 contentInsetBottom={Platform.OS === "android" ? toolbarHeight : insets.bottom}
                 contentResetKey={`pull-request:${route.params.environmentId}:${route.params.repository}:${route.params.number}:${commit ?? "all"}`}
               />
@@ -1856,7 +1866,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
             !result.isPending &&
             !result.error &&
             !seekingFile ? (
-            <View style={{ paddingTop: contentTopInset }}>
+            <View style={{ paddingTop: needsReloadBanner ? 0 : contentTopInset }}>
               <EmptyState
                 title={gt`All files are hidden`}
                 detail={gt`Viewed files are hidden from this review.`}
@@ -1875,7 +1885,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
             !result.isPending &&
             !result.error &&
             !seekingFile ? (
-            <View style={{ paddingTop: contentTopInset }}>
+            <View style={{ paddingTop: needsReloadBanner ? 0 : contentTopInset }}>
               <EmptyState
                 title={gt`Only test files changed`}
                 detail={gt`Test files are hidden from this review.`}

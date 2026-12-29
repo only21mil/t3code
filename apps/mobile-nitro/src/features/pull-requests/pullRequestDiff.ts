@@ -63,23 +63,59 @@ export function usePullRequestDiff(params: PullRequestParams) {
     [params.environmentId, params.host, params.number, params.projectId, params.repository],
   );
   const key = JSON.stringify(target);
+  const firstPageAtom = pullRequests.diff(target);
+  const firstPage = useAtomValue(firstPageAtom);
   const [state, setState] = useState<{
     readonly key: string;
     readonly cursor: string | null;
     readonly pages: ReadonlyArray<PullRequestDiffPage>;
+    /** The first page as it stood when a reload was asked for; unset until one is. */
+    readonly reloadedFrom?: AsyncResult.AsyncResult<unknown, unknown>;
+    /** Pages past the first may be cached from an older head and must be read again. */
+    readonly staleContinuations?: boolean;
   }>({ key, cursor: null, pages: NO_PAGES });
+  const stored = state.key === key ? state.pages : NO_PAGES;
   const cursor = state.key === key ? state.cursor : null;
-  const pageAtom = pullRequests.diff({
-    ...target,
-    input: { ...target.input, ...(cursor ? { cursor } : {}) },
-  });
-  const result = useAtomValue(pageAtom);
-  const page = AsyncResult.getOrElse(result, () => null);
+  const reloadedFrom = state.key === key ? state.reloadedFrom : undefined;
+  const pageAtomFor = useCallback(
+    (pageCursor: string | null) =>
+      pullRequests.diff({
+        ...target,
+        input: { ...target.input, ...(pageCursor ? { cursor: pageCursor } : {}) },
+      }),
+    [target],
+  );
+  const result = useAtomValue(pageAtomFor(cursor));
+  // Past page one only a settled read counts; a refetch still holds the page an older head gave.
+  const page =
+    cursor === null
+      ? AsyncResult.getOrElse(result, () => null)
+      : result._tag === "Success" && !result.waiting
+        ? result.value
+        : null;
+  // Pages read again (after a reconnect, say) may come from a newer head than the pages beside
+  // them, so any changed page restarts from page one instead of joining the others.
+  const restarted =
+    cursor !== null &&
+    ((firstPage._tag === "Success" &&
+      !firstPage.waiting &&
+      retainPullRequestDiffPage(stored, null, firstPage.value) !== stored) ||
+      (page !== null &&
+        stored.some((entry) => entry.cursor === cursor) &&
+        retainPullRequestDiffPage(stored, cursor, page) !== stored));
+  const staleContinuations = state.key === key && (restarted || state.staleContinuations === true);
   const pages = useMemo(() => {
-    const loaded = state.key === key ? state.pages : NO_PAGES;
-    return page ? retainPullRequestDiffPage(loaded, cursor, page) : loaded;
-  }, [cursor, key, page, state.key, state.pages]);
-  if (state.key !== key || state.pages !== pages) setState({ key, cursor, pages });
+    if (restarted) return stored.slice(0, 1);
+    return page ? retainPullRequestDiffPage(stored, cursor, page) : stored;
+  }, [cursor, page, restarted, stored]);
+  if (state.key !== key || state.pages !== pages)
+    setState({
+      key,
+      cursor: restarted ? null : cursor,
+      pages,
+      reloadedFrom,
+      staleContinuations,
+    });
   const ignoreWhitespace = useAtomValue(preferencesAtom, (p) => p.diffIgnoreWhitespace);
   const parsed = useMemo(() => {
     const diff = getCachedPullRequestDiffPages(pages, key, m, locale, ignoreWhitespace);
@@ -88,18 +124,41 @@ export function usePullRequestDiff(params: PullRequestParams) {
   const nextCursor = pages.at(-1)?.result.nextCursor ?? null;
   const pending = result.waiting || result._tag === "Initial";
   const error = result._tag === "Failure" ? formatQueryError(result.cause) : null;
+  const reloadStarting = reloadedFrom !== undefined && firstPage === reloadedFrom;
   const loadMore = useCallback(() => {
-    if (nextCursor === null || nextCursor === cursor || pending || error !== null) return;
-    setState({ key, cursor: nextCursor, pages });
-  }, [cursor, error, key, nextCursor, pages, pending]);
-  /** Resolves with whether page one loaded again. */
+    if (nextCursor === null || nextCursor === cursor || pending || error !== null || reloadStarting)
+      return;
+    // Cursors are page numbers, so a page cached before the reload may hold an older head's lines.
+    if (staleContinuations) appAtomRegistry.refresh(pageAtomFor(nextCursor));
+    setState({ key, cursor: nextCursor, pages, reloadedFrom, staleContinuations });
+  }, [
+    cursor,
+    error,
+    key,
+    nextCursor,
+    pageAtomFor,
+    pages,
+    pending,
+    reloadStarting,
+    reloadedFrom,
+    staleContinuations,
+  ]);
+  /** Resolves with whether page one loaded live from the server again. */
   const refresh = useCallback(async () => {
-    setState({ key, cursor: null, pages: NO_PAGES });
+    setState({
+      key,
+      cursor: null,
+      pages: NO_PAGES,
+      reloadedFrom: appAtomRegistry.get(firstPageAtom),
+      staleContinuations: true,
+    });
     // The viewed marks shown beside these files may predate the change being reloaded.
     appAtomRegistry.refresh(pullRequests.filesViewed(target));
-    const refreshed = await refreshAtomQuery(appAtomRegistry, pullRequests.diff(target));
-    return refreshed._tag === "Success";
-  }, [key, target]);
+    const { live } = await refreshAtomQuery(appAtomRegistry, firstPageAtom, {
+      readVersionAtom: pullRequests.diffLiveReadVersion(target),
+    });
+    return live;
+  }, [firstPageAtom, key, target]);
   return useMemo(
     () => ({
       parsed,

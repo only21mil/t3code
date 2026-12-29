@@ -1,5 +1,7 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
@@ -8,6 +10,7 @@ import {
   applyPullRequestDiffReload,
   createPullRequestDiffHead,
   isPullRequestDiffStale,
+  refreshAtomQuery,
   reloadPullRequestDiffQueries,
   syncPullRequestDiffHead,
 } from "./pullRequestDiffHead.ts";
@@ -103,6 +106,7 @@ describe("reloadPullRequestDiffQueries", () => {
       resolve: (detail: { readonly headSha: string }) => void;
     }> = [];
 
+    const detailVersion = Atom.make(0).pipe(Atom.keepAlive);
     const detailAtom = Atom.make(() =>
       Effect.promise(
         () =>
@@ -110,6 +114,12 @@ describe("reloadPullRequestDiffQueries", () => {
             events.push(invalidated ? "detail:post-invalidate" : "detail:pre-invalidate");
             detailRequests.push({ postInvalidate: invalidated, resolve });
           }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            registry.update(detailVersion, (v) => v + 1);
+          }),
+        ),
       ),
     ).pipe(Atom.keepAlive);
 
@@ -123,8 +133,10 @@ describe("reloadPullRequestDiffQueries", () => {
       invalidate: async () => {
         events.push("invalidate");
         invalidated = true;
+        return AsyncResult.success(undefined);
       },
       detailAtom,
+      detailReadVersionAtom: detailVersion,
       refreshDiff: async () => {
         events.push("diff");
         return true;
@@ -162,19 +174,80 @@ describe("reloadPullRequestDiffQueries", () => {
     registry.dispose();
   });
 
-  it("still refreshes detail and diff when invalidate fails and reports partial failures accurately", async () => {
+  it("stops without advancing state when invalidate fails or rejects", async () => {
     const registry = AtomRegistry.make();
-    let failDetail = true;
+    let detailReads = 0;
+    let diffReads = 0;
+    let extraReads = 0;
     const detailAtom = Atom.make(() =>
-      failDetail ? Effect.fail(new TestDetailError()) : Effect.succeed({ headSha: "shaB" }),
+      Effect.sync(() => {
+        detailReads += 1;
+        return { headSha: "shaB" };
+      }),
     ).pipe(Atom.keepAlive);
 
-    const detailFailed = await reloadPullRequestDiffQueries({
+    const failedResult = await reloadPullRequestDiffQueries({
+      registry,
+      invalidate: async () => AsyncResult.failure(Cause.fail(new TestDetailError())),
+      detailAtom,
+      refreshDiff: async () => {
+        diffReads += 1;
+        return true;
+      },
+      refreshExtra: () => {
+        extraReads += 1;
+      },
+    });
+    expect(failedResult).toEqual({
+      diffSucceeded: false,
+      detailSucceeded: false,
+      detailHeadSha: null,
+    });
+
+    const rejectedResult = await reloadPullRequestDiffQueries({
       registry,
       invalidate: async () => {
         throw new Error("offline");
       },
       detailAtom,
+      refreshDiff: async () => {
+        diffReads += 1;
+        return true;
+      },
+      refreshExtra: () => {
+        extraReads += 1;
+      },
+    });
+    expect(rejectedResult).toEqual({
+      diffSucceeded: false,
+      detailSucceeded: false,
+      detailHeadSha: null,
+    });
+    expect(detailReads).toBe(0);
+    expect(diffReads).toBe(0);
+    expect(extraReads).toBe(0);
+
+    registry.dispose();
+  });
+
+  it("reports partial failures and rejects offline cached readbacks that do not advance readVersionAtom", async () => {
+    const registry = AtomRegistry.make();
+    let mode: "fail" | "cached" | "live" = "fail";
+    const detailVersion = Atom.make(0).pipe(Atom.keepAlive);
+    const detailAtom = Atom.make(() => {
+      if (mode === "fail") return Effect.fail(new TestDetailError());
+      if (mode === "cached") return Effect.succeed({ headSha: "shaB" });
+      return Effect.sync(() => {
+        registry.update(detailVersion, (v) => v + 1);
+        return { headSha: "shaB" };
+      });
+    }).pipe(Atom.keepAlive);
+
+    const detailFailed = await reloadPullRequestDiffQueries({
+      registry,
+      invalidate: async () => AsyncResult.success(undefined),
+      detailAtom,
+      detailReadVersionAtom: detailVersion,
       refreshDiff: async () => true,
     });
     expect(detailFailed).toEqual({
@@ -183,11 +256,30 @@ describe("reloadPullRequestDiffQueries", () => {
       detailHeadSha: null,
     });
 
-    failDetail = false;
+    // Offline persistence readback resolves as Success without advancing detailVersion.
+    mode = "cached";
+    const cachedDetail = await reloadPullRequestDiffQueries({
+      registry,
+      invalidate: async () => AsyncResult.success(undefined),
+      detailAtom,
+      detailReadVersionAtom: detailVersion,
+      refreshDiff: async () => true,
+    });
+    expect(cachedDetail).toEqual({
+      diffSucceeded: true,
+      detailSucceeded: false,
+      detailHeadSha: null,
+    });
+    expect(
+      (await refreshAtomQuery(registry, detailAtom, { readVersionAtom: detailVersion })).live,
+    ).toBe(false);
+
+    mode = "live";
     const diffFailed = await reloadPullRequestDiffQueries({
       registry,
-      invalidate: async () => undefined,
+      invalidate: async () => AsyncResult.success(undefined),
       detailAtom,
+      detailReadVersionAtom: detailVersion,
       refreshDiff: async () => false,
     });
     expect(diffFailed).toEqual({

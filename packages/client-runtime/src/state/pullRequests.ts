@@ -1698,6 +1698,19 @@ export function createPullRequestEnvironmentAtoms<R, E>(
   const detailReadVersion = normalizePullRequestQuery((target) =>
     detailReadVersions(detail(target))(detailAnswers(target)),
   );
+  const detailLiveReadVersions = Atom.family((answer: ReturnType<typeof detailAnswers>) =>
+    Atom.make((get) => get(answer)?.version ?? 0).pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const detailLiveReadVersion = normalizePullRequestQuery((target) =>
+    detailLiveReadVersions(detailAnswers(target)),
+  );
+  const diffLiveReadVersions = Atom.family((_key: string) =>
+    Atom.make(0).pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const diffLiveReadVersion = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PullRequestDiffInput & { readonly cacheHeadSha?: string };
+  }) => diffLiveReadVersions(JSON.stringify([target.environmentId, target.input]));
   const previewPersistence = persistQuery(PullRequestPreview);
   const previewQuery = (label: string) =>
     normalizePullRequestQuery(
@@ -2015,6 +2028,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     }),
     detail,
     detailReadVersion,
+    detailLiveReadVersion,
     preview,
     previewCard,
     checks,
@@ -2040,6 +2054,10 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       label: "environment-data:pull-requests:diff",
       persistence: persistQuery(PullRequestDiffResult),
       staleTimeMs: 60_000,
+      onAnswer: (target, _value, registry) =>
+        Effect.sync(() => {
+          registry.update(diffLiveReadVersion(target), (version) => version + 1);
+        }),
       // A guide tied to a commit must not reuse another push's cached pages.
       execute: ({
         cacheHeadSha: _cacheHeadSha,
@@ -2048,6 +2066,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         readonly cacheHeadSha?: string;
       }) => loadDiff(input),
     }),
+    diffLiveReadVersion,
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:diff-file-contents",
       tag: WS_METHODS.pullRequestsDiffFileContents,

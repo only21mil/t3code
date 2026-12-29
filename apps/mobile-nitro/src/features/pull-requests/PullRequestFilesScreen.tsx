@@ -227,6 +227,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
           { reportFailure: false },
         ),
       detailAtom: pullRequests.detail(target),
+      detailReadVersionAtom: pullRequests.detailLiveReadVersion(target),
       refreshDiff: ownDiff.refresh,
       refreshExtra: () => {
         appAtomRegistry.refresh(pullRequests.activity(target));

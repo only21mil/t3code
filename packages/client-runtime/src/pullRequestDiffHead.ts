@@ -78,46 +78,81 @@ export function applyPullRequestDiffReload(
 
 /**
  * Mounts an atom, unconditionally restarts it (superseding any pre-invalidate in-flight read),
- * and resolves once the new read settles.
+ * and resolves once the new read settles. When `readVersionAtom` is supplied, `live` is true only
+ * if a server answer advanced that version (filtering out offline persistence readbacks).
  */
 export async function refreshAtomQuery<A, E>(
   registry: AtomRegistry.AtomRegistry,
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  options?: {
+    readonly readVersionAtom?: Atom.Atom<number>;
+  },
 ) {
   const release = registry.mount(atom);
+  const releaseVersion = options?.readVersionAtom
+    ? registry.mount(options.readVersionAtom)
+    : undefined;
   try {
+    const versionBefore = options?.readVersionAtom
+      ? registry.get(options.readVersionAtom)
+      : undefined;
     registry.refresh(atom);
-    return await executeAtomQuery(registry, atom, {
+    const result = await executeAtomQuery(registry, atom, {
       reportFailure: false,
       reportDefect: false,
     });
+    const live =
+      result._tag === "Success" &&
+      (options?.readVersionAtom === undefined ||
+        registry.get(options.readVersionAtom) > versionBefore!);
+    return { result, live } as const;
   } finally {
+    releaseVersion?.();
     release();
   }
 }
 
 /**
  * Invalidates the host cache for a pull request, then refreshes detail, diff, and any companion
- * queries (activity, viewed files), settling once both detail and diff have answered.
+ * queries (activity, viewed files), settling once both detail and diff have answered live.
+ * Stops without advancing state when invalidation fails so offline persistence caches or
+ * uninvalidated server stale-diff snapshots cannot be mistaken for a fresh reload.
  */
 export async function reloadPullRequestDiffQueries<
   Detail extends { readonly headSha?: string | undefined },
 >(options: {
   readonly registry: AtomRegistry.AtomRegistry;
-  readonly invalidate: () => Promise<unknown>;
+  readonly invalidate: () => Promise<AsyncResult.AsyncResult<unknown, unknown>>;
   readonly detailAtom: Atom.Atom<AsyncResult.AsyncResult<Detail, unknown>>;
+  readonly detailReadVersionAtom?: Atom.Atom<number>;
   readonly refreshDiff: () => Promise<boolean>;
   readonly refreshExtra?: () => void;
 }): Promise<PullRequestDiffReloadResult> {
-  await options.invalidate().catch(() => undefined);
+  const invalidated = await options.invalidate().catch(() => null);
+  if (invalidated === null || invalidated._tag !== "Success") {
+    return {
+      diffSucceeded: false,
+      detailSucceeded: false,
+      detailHeadSha: null,
+    };
+  }
   options.refreshExtra?.();
-  const [diffSucceeded, detailResult] = await Promise.all([
+  const [diffSucceeded, detail] = await Promise.all([
     options.refreshDiff().catch(() => false),
-    refreshAtomQuery(options.registry, options.detailAtom),
+    refreshAtomQuery(
+      options.registry,
+      options.detailAtom,
+      options.detailReadVersionAtom === undefined
+        ? undefined
+        : { readVersionAtom: options.detailReadVersionAtom },
+    ),
   ]);
   return {
     diffSucceeded,
-    detailSucceeded: detailResult._tag === "Success",
-    detailHeadSha: detailResult._tag === "Success" ? (detailResult.value.headSha ?? null) : null,
+    detailSucceeded: detail.live,
+    detailHeadSha:
+      detail.live && detail.result._tag === "Success"
+        ? (detail.result.value.headSha ?? null)
+        : null,
   };
 }

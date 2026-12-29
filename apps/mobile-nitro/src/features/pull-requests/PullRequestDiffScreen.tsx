@@ -119,6 +119,9 @@ export function PullRequestDiffScreen() {
     }
     setDiffHead(syncedDiffHead);
   }
+  if (reloadingScope !== null && reloadingScope !== scopeKey) {
+    setReloadingScope(null);
+  }
   const reloading = reloadingScope === scopeKey;
   const staleDiff = isPullRequestDiffStale(syncedDiffHead, detail?.headSha);
   const parsed = withoutTestFiles(diff.parsed, hideTests);
@@ -177,28 +180,31 @@ export function PullRequestDiffScreen() {
           { reportFailure: false },
         ),
       detailAtom: pullRequests.detail(pullRequest),
+      detailReadVersionAtom: pullRequests.detailLiveReadVersion(pullRequest),
       refreshDiff: diff.refresh,
       refreshExtra: () => {
         appAtomRegistry.refresh(pullRequests.activity(pullRequest));
       },
-    });
+    }).catch(() => null);
     if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
-    setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
+    if (outcome !== null) {
+      setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
+    }
     setReloadingScope((current) => (current === scopeKey ? null : current));
   };
   const pull = usePullRefresh(reload);
   const commentOnLine = (rowId: string) => {
     const row = data.rows.find((entry) => entry.id === rowId);
     const file = data.files.find((entry) => entry.id === row?.fileId);
-    if (row === undefined || file === undefined || syncedDiffHead.sha === null) return;
-    if (staleDiff) {
+    if (row === undefined || file === undefined) return;
+    if (staleDiff || syncedDiffHead.unsynced) {
       alert(
-        mNow(msg("The branch changed")),
+        staleDiff ? mNow(msg("The branch changed")) : mNow(msg("Changes not synced")),
         mNow(msg("Reload the changes before adding line comments.")),
       );
       return;
     }
-    if (!canCommentOnDiff) return;
+    if (syncedDiffHead.sha === null || !canCommentOnDiff) return;
     const position = reviewPosition(row);
     if (position === null) return;
     const oldPath =
@@ -359,13 +365,15 @@ export function PullRequestDiffScreen() {
     <View layout={{ flex: 1 }} style={{ background: theme.codeBackground }}>
       {canUseInspector ? <SplitInspector config={inspectorConfig} /> : null}
       <NavigationBar
-        {...(staleDiff || replacingDraftId
+        {...(staleDiff || syncedDiffHead.unsynced || replacingDraftId
           ? {
               title: {
                 text: m(msg`#${{ number: params.number }} changes`),
                 subtitle: staleDiff
                   ? m(msg("Branch changed · Reload to comment"))
-                  : m(msg("Tap a line to move the draft")),
+                  : syncedDiffHead.unsynced
+                    ? m(msg("Reload changes before commenting"))
+                    : m(msg("Tap a line to move the draft")),
               },
             }
           : {})}
