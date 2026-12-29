@@ -76,6 +76,9 @@ const FONT_CODE_PAGES = new Map([
   [0, "windows-1252"],
   [77, "macintosh"],
   [78, "shift_jis"],
+  [79, "euc-kr"],
+  [80, "gbk"],
+  [81, "big5"],
   [89, MAC_CYRILLIC],
   // TextEdit's number for Simplified Chinese.
   [102, "gbk"],
@@ -173,12 +176,14 @@ function rtfDecoder(label: string): RtfDecoder {
   };
 }
 
-// Mac Japanese and Mac Simplified Chinese use a lone A0 as a no-break space. TextDecoder has no Mac
-// variant of either: it rejects A0 or pairs it with the next letter.
+// Mac Asian encodings use a lone A0 as a no-break space. TextDecoder has no Mac variant for them:
+// it rejects A0 or pairs it with the next byte.
 function macAsianRtfDecoder(label: string): RtfDecoder {
   const decoder = rtfDecoder(label);
   const startsPair = (byte: number) =>
-    byte > 0x80 && byte < 0xfd && (label === "gbk" || byte < 0xa0 || byte > 0xdf);
+    label === "shift_jis"
+      ? (byte >= 0x81 && byte <= 0x9f) || (byte >= 0xe0 && byte <= 0xfc)
+      : byte >= 0x81 && byte <= 0xfe;
   return {
     decode: (bytes) => {
       let text = "";
@@ -198,7 +203,9 @@ function macAsianRtfDecoder(label: string): RtfDecoder {
 export function rtfFontDecoder(charset: number) {
   const label = FONT_CODE_PAGES.get(charset);
   if (!label) return;
-  return charset === 78 || charset === 102 ? macAsianRtfDecoder(label) : rtfDecoder(label);
+  return (charset >= 78 && charset <= 81) || charset === 102
+    ? macAsianRtfDecoder(label)
+    : rtfDecoder(label);
 }
 
 export function rtfCodePageDecoder(value: number): RtfDecoder | undefined {
@@ -206,7 +213,10 @@ export function rtfCodePageDecoder(value: number): RtfDecoder | undefined {
   if (value === 850) return dosMultilingualDecoder;
   const label =
     RTF_CODE_PAGES.get(value) ?? (value >= 1250 && value <= 1258 ? `windows-${value}` : undefined);
-  return label ? rtfDecoder(label) : undefined;
+  if (!label) return;
+  return (value >= 10001 && value <= 10003) || value === 10008
+    ? macAsianRtfDecoder(label)
+    : rtfDecoder(label);
 }
 
 export interface RtfCharacterStyle {
