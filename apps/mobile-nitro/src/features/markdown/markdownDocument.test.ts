@@ -14,6 +14,7 @@ import {
   markdownLinksJson,
   markdownLinkUrls,
   markdownParts,
+  markdownWithoutFileLinks,
   markdownCitationRange,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
@@ -185,6 +186,9 @@ describe("markdownParts", () => {
       "[![Screenshot](screenshot.png)](https://example.com/)",
     );
     expect(preparedMarkdown("[ ![Screenshot](screenshot.png) ](https://example.com/)", true)).toBe(
+      "[![Screenshot](screenshot.png)](https://example.com/)",
+    );
+    expect(preparedMarkdown("[![Screenshot](screenshot.png) ](https://example.com/)", true)).toBe(
       "[![Screenshot](screenshot.png)](https://example.com/)",
     );
   });
@@ -451,6 +455,11 @@ describe("a streaming reply", () => {
       'href="https://example.com/a">this</a> and https://example.com/b.',
     ].join("\n\n"),
     "an HTML image": 'See <img src="/tmp/shot.png"> and `src/c.ts`.\n\nDone https://example.com/b.',
+    "linked images": [
+      "[![Build](https://img.shields.io/x.png)](https://ci.example.com)",
+      "[\n  ![Screenshot](screenshot.png)\n](https://example.com/)",
+      "[![Badge](badge.png) ](https://example.com/) and https://example.com/b.",
+    ].join("\n\n"),
     "bare file paths": [
       "Saved /home/user/report.md and *file:///home/user/notes.md*.",
       "- then /tmp/out.json:3\n- and `/tmp/code.ts`",
@@ -466,11 +475,8 @@ describe("a streaming reply", () => {
     ({ reply, nativeAutolinks }) => {
       for (let end = 0; end <= reply.length; end += 1) {
         const text = reply.slice(0, end);
-        const images = markdownWithHtmlImages(text);
         const whole = markdownWithProseFileLinks(
-          markdownWithMultilineFileLinks(
-            nativeAutolinks ? markdownWithNativeAutolinks(images) : images,
-          ),
+          markdownWithMultilineFileLinks(markdownWithoutFileLinks(text, nativeAutolinks)),
         );
         expect(preparedMarkdown(text, nativeAutolinks)).toBe(whole);
         expect([...markdownLinkUrls(whole)]).toEqual([

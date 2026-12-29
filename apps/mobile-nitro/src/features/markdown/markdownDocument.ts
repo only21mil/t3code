@@ -1075,7 +1075,7 @@ export const markdownWithHtmlImages = cached((markdown: string): string =>
   rewriteInlineMarkdownImageUrls(markdown, NO_REPLACEMENTS),
 );
 
-const HTML_OR_LINKED_IMAGE = /<img\b|\[[^[\]]*!\[/i;
+const HTML_IMAGE = /<img\b/i;
 
 /** For the iOS renderer, whose md4c reads display math only inside a paragraph. */
 export const markdownWithWholeMath = cached((text) => markdownWithWholeDisplayMath(text, true));
@@ -1088,16 +1088,17 @@ export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean)
 function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: boolean) {
   const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
   const prepared = (block: string) => {
+    const trimmed = markdownWithTrimmedLinkedImages(block);
     const { markdown, closed } = multilineFileLinks(
-      nativeAutolinks ? wrapNativeAutolinks(block) : block,
+      nativeAutolinks ? wrapNativeAutolinks(trimmed) : trimmed,
       fileLink,
     );
     return { markdown: markdownWithProseFileLinks(markdown, windowsDrivePaths), closed };
   };
   const fold = createMarkdownBlockFold(
-    // An `<img>` or linked image is rewritten with the link definitions of the whole document.
+    // An `<img>` is rewritten with the link definitions of the whole document.
     (source) => {
-      if (HTML_OR_LINKED_IMAGE.test(source)) return null;
+      if (HTML_IMAGE.test(source)) return null;
       const { markdown, closed } = prepared(source);
       return closed ? { source, markdown } : null;
     },
@@ -1115,7 +1116,7 @@ function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: 
     const blocks = fold(text);
     if (
       blocks === null ||
-      HTML_OR_LINKED_IMAGE.test(blocks.tail) ||
+      HTML_IMAGE.test(blocks.tail) ||
       (blocks.finished.opensTag && mayShareUnfinishedHtmlTag.later(blocks.tail))
     ) {
       return markdownWithProseFileLinks(
