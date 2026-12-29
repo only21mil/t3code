@@ -531,6 +531,8 @@ export interface ThreadFeedProps {
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
   readonly contentPresentation: ThreadContentPresentation;
+  /** Whether the thread's content is confirmed current (live server sync or local draft). */
+  readonly contentConfirmed?: boolean;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
@@ -4635,7 +4637,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // Opening at the last user message rides the same path once, from the first rows the feed shows.
   const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
   const openState = resolveThreadFeedOpenState({
-    contentPresentationKind: props.contentPresentation.kind,
+    canSettleEmpty:
+      props.contentPresentation.kind === "ready" &&
+      (props.detailRef === null || props.contentConfirmed === true),
     feedThreadKey,
     landedListKey,
     openAnchorMessageId,

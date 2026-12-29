@@ -290,12 +290,17 @@ function onlyOpenStatsChanged(
   );
 }
 
+function hasCachedThreadContent(projection: OrchestrationV2ThreadProjection): boolean {
+  return projection.visibleTurnItems.length > 0 || projection.messages.length > 0;
+}
+
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
   return {
     ...value,
     data: Option.map(value.data, restoreCachedProjectionVisibility),
     status:
-      value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
+      value.status === "deleted" ||
+      (value.status === "live" && Option.exists(value.data, hasCachedThreadContent))
         ? value.status
         : statusWithoutLiveData(value.data),
     error: Option.none(),

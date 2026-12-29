@@ -15,9 +15,9 @@ describe("resolveThreadFeedOpenState", () => {
     message: { id, role: "assistant" },
   });
 
-  it("settles a ready empty thread so the first sent message never masks or jumps to openAnchor", () => {
-    const emptyReady = resolveThreadFeedOpenState<string>({
-      contentPresentationKind: "ready",
+  it("settles a confirmed empty thread so the first sent message never masks or jumps to openAnchor", () => {
+    const emptyConfirmed = resolveThreadFeedOpenState<string>({
+      canSettleEmpty: true,
       feedThreadKey: "env:thread-1",
       landedListKey: null,
       openAnchorMessageId: undefined,
@@ -25,17 +25,17 @@ describe("resolveThreadFeedOpenState", () => {
       openAtLastUserMessage: true,
       hasJumpToMessage: false,
     });
-    expect(emptyReady).toEqual({
+    expect(emptyConfirmed).toEqual({
       landedListKey: "env:thread-1",
       openAnchorMessageId: null,
       settling: false,
     });
 
     const afterFirstSend = resolveThreadFeedOpenState<string>({
-      contentPresentationKind: "ready",
+      canSettleEmpty: true,
       feedThreadKey: "env:thread-1",
-      landedListKey: emptyReady.landedListKey,
-      openAnchorMessageId: emptyReady.openAnchorMessageId,
+      landedListKey: emptyConfirmed.landedListKey,
+      openAnchorMessageId: emptyConfirmed.openAnchorMessageId,
       feed: [userMessage("msg-1")],
       openAtLastUserMessage: true,
       hasJumpToMessage: false,
@@ -47,9 +47,9 @@ describe("resolveThreadFeedOpenState", () => {
     });
   });
 
-  it("keeps settling and openAtLastUserMessage intact when a non-empty thread transitions loading -> ready", () => {
-    const loading = resolveThreadFeedOpenState<string>({
-      contentPresentationKind: "loading",
+  it("keeps an unconfirmed cached empty thread unsettled so synced history still masks and anchors", () => {
+    const cachedEmpty = resolveThreadFeedOpenState<string>({
+      canSettleEmpty: false,
       feedThreadKey: "env:thread-2",
       landedListKey: null,
       openAnchorMessageId: undefined,
@@ -57,25 +57,51 @@ describe("resolveThreadFeedOpenState", () => {
       openAtLastUserMessage: true,
       hasJumpToMessage: false,
     });
-    expect(loading).toEqual({
+    expect(cachedEmpty).toEqual({
       landedListKey: null,
       openAnchorMessageId: undefined,
       settling: false,
     });
 
-    const readyWithHistory = resolveThreadFeedOpenState<string>({
-      contentPresentationKind: "ready",
+    const syncedHistory = resolveThreadFeedOpenState<string>({
+      canSettleEmpty: true,
       feedThreadKey: "env:thread-2",
-      landedListKey: loading.landedListKey,
-      openAnchorMessageId: loading.openAnchorMessageId,
+      landedListKey: cachedEmpty.landedListKey,
+      openAnchorMessageId: cachedEmpty.openAnchorMessageId,
       feed: [userMessage("u1"), assistantMessage("a1"), userMessage("u2"), assistantMessage("a2")],
       openAtLastUserMessage: true,
       hasJumpToMessage: false,
     });
-    expect(readyWithHistory).toEqual({
+    expect(syncedHistory).toEqual({
       landedListKey: null,
       openAnchorMessageId: "u2",
       settling: true,
+    });
+  });
+
+  it("settles once a cached empty thread is confirmed live with no new history", () => {
+    const cachedEmpty = resolveThreadFeedOpenState<string>({
+      canSettleEmpty: false,
+      feedThreadKey: "env:thread-3",
+      landedListKey: null,
+      openAnchorMessageId: undefined,
+      feed: [],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    const confirmedEmpty = resolveThreadFeedOpenState<string>({
+      canSettleEmpty: true,
+      feedThreadKey: "env:thread-3",
+      landedListKey: cachedEmpty.landedListKey,
+      openAnchorMessageId: cachedEmpty.openAnchorMessageId,
+      feed: [],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    expect(confirmedEmpty).toEqual({
+      landedListKey: "env:thread-3",
+      openAnchorMessageId: null,
+      settling: false,
     });
   });
 });

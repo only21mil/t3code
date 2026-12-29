@@ -2803,4 +2803,36 @@ describe("EnvironmentThreads", () => {
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE + 4);
     }),
   );
+
+  it.effect(
+    "does not keep live status on a warm-resumed empty thread before the server confirms",
+    () =>
+      Effect.gen(function* () {
+        const emptyProjection: OrchestrationV2ThreadProjection = {
+          ...BASE_PROJECTION,
+          messages: [],
+          turnItems: [],
+          visibleTurnItems: [],
+        };
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          owner: undefined,
+          snapshot: {
+            state: {
+              ...EMPTY_ENVIRONMENT_THREAD_STATE,
+              data: Option.some(emptyProjection),
+              status: "live",
+              sequence: CACHED_SNAPSHOT_SEQUENCE,
+            },
+            sequence: CACHED_SNAPSHOT_SEQUENCE,
+            persisted: true,
+          },
+        };
+        const harness = yield* makeHarness({ resumeCache, completionMarker: true });
+        expect((yield* SubscriptionRef.get(harness.threadState)).status).toBe("synchronizing");
+
+        yield* Queue.offer(harness.inputs, synchronized());
+        const live = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+        expect(Option.getOrThrow(live.data).messages).toEqual([]);
+      }),
+  );
 });

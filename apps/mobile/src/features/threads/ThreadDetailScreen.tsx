@@ -297,6 +297,8 @@ export interface ThreadDetailScreenProps {
   readonly onCloseBackground?: (() => void) | undefined;
   readonly onOpenAgentsInspector?: () => void;
   readonly contentPresentation: ThreadContentPresentation;
+  /** Whether the thread's content is confirmed current (live server sync or local draft). */
+  readonly contentConfirmed?: boolean;
   /** The thread's cached messages are checking in; see `ThreadFeedProps.syncing`. */
   readonly syncing?: boolean;
   readonly screenTone: StatusTone;
@@ -1865,6 +1867,7 @@ function ThreadDetailBody(
     onEditPendingMessage:
       isProviderSubagent || pendingMessageEditBlocked ? null : handleEditPendingMessage,
     contentPresentation: props.contentPresentation,
+    contentConfirmed: props.contentConfirmed,
     syncing: props.syncing,
     threadTitle: props.selectedThread.title,
     latestRun: props.activityRun,

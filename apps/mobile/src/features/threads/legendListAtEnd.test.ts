@@ -15,9 +15,7 @@ const require = NodeModule.createRequire(import.meta.url);
 interface ListInternals {
   readonly checkAtBottom: (ctx: unknown) => void;
   readonly createInitialScrollAtEndTarget: (options: unknown) => Record<string, unknown>;
-  readonly resolveInitialScrollOffset: (ctx: unknown, initialScroll: unknown) => number;
   readonly setDidLayout: (ctx: unknown) => void;
-  readonly settleUserScroll: (ctx: unknown) => void;
   readonly startBootstrapInitialScrollOnMount: (ctx: unknown, options: unknown) => void;
   readonly supersedeInitialScroll: (ctx: unknown) => void;
 }
@@ -26,7 +24,7 @@ interface ListInternals {
 function loadPatchedListInternals(os: "ios" | "android" = "ios"): ListInternals {
   const webBundlePath = require.resolve("@legendapp/list/react-native");
   const bundlePath = NodePath.join(NodePath.dirname(webBundlePath), "react-native.js");
-  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, createInitialScrollAtEndTarget, resolveInitialScrollOffset, setDidLayout, settleUserScroll, startBootstrapInitialScrollOnMount, supersedeInitialScroll };`;
+  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, createInitialScrollAtEndTarget, setDidLayout, startBootstrapInitialScrollOnMount, supersedeInitialScroll };`;
   const inert: object = new Proxy(function () {}, {
     get: (_target, key) => (key === Symbol.toPrimitive ? () => "" : inert),
     apply: () => inert,
@@ -104,8 +102,6 @@ describe("patched LegendList end detection in the thread feed", () => {
   it("seeds empty initialScrollAtEnd mounts at the resting offset instead of paddingTop off", () => {
     const createEmptyMountCtx = (options: {
       readonly contentInset?: { readonly top: number; readonly bottom?: number };
-      readonly initialScrollSessionKind?: "bootstrap" | "offset";
-      readonly initialScrollOffset?: number;
       readonly scrollLength?: number;
     }) => {
       const values = new Map<string, unknown>([
@@ -117,18 +113,13 @@ describe("patched LegendList end detection in the thread feed", () => {
         didFinishInitialScroll: false,
         didLoad: false,
         freshDataTransitionEpoch: 0,
-        initialScroll:
-          options.initialScrollSessionKind === "offset"
-            ? { contentOffset: options.initialScrollOffset }
-            : iosInternals.createInitialScrollAtEndTarget({
-                dataLength: 0,
-                footerSize: 0,
-                preserveForFooterLayout: false,
-                stylePaddingEnd: 0,
-              }),
-        initialScrollSession: {
-          kind: options.initialScrollSessionKind ?? "bootstrap",
-        },
+        initialScroll: iosInternals.createInitialScrollAtEndTarget({
+          dataLength: 0,
+          footerSize: 0,
+          preserveForFooterLayout: false,
+          stylePaddingEnd: 0,
+        }),
+        initialScrollSession: { kind: "bootstrap" },
         isUnmounted: false,
         loadStartTime: 0,
         positions: [] as number[],
@@ -172,23 +163,16 @@ describe("patched LegendList end detection in the thread feed", () => {
     });
     expect(androidMount.state.scroll).toBe(0);
     expect(androidMount.state.scrollPending).toBe(0);
-
-    const offsetSession = createEmptyMountCtx({
-      contentInset: { top: insetTop },
-      initialScrollSessionKind: "offset",
-      initialScrollOffset: 240,
-    });
-    expect(
-      iosInternals.resolveInitialScrollOffset(offsetSession.ctx, offsetSession.state.initialScroll),
-    ).toBe(240);
   });
 
-  it("recalculates layout when superseding an empty-to-first-item bootstrap before containers lay out", () => {
+  it("clears the bootstrap target before triggering full item recalculation when superseded before layout", () => {
     const values = new Map<string, unknown>([
       ["readyToRender", false],
       ["totalSize", 80],
     ]);
     const onReady = vi.fn();
+    let seenBootstrapDuringRecalc: unknown = "not-called";
+    let seenInitialScrollDuringRecalc: unknown = "not-called";
     const state = {
       didContainersLayout: false,
       didFinishInitialScroll: false,
@@ -225,9 +209,9 @@ describe("patched LegendList end detection in the thread feed", () => {
     };
     const ctx = { values, listeners: new Map(), scrollAxisGap: 0, state };
     state.triggerCalculateItemsInView.mockImplementation(() => {
-      if (!state.initialScrollSession?.bootstrap && !state.didContainersLayout) {
-        iosInternals.setDidLayout(ctx);
-      }
+      seenBootstrapDuringRecalc = state.initialScrollSession?.bootstrap;
+      seenInitialScrollDuringRecalc = state.initialScroll;
+      iosInternals.setDidLayout(ctx);
     });
 
     iosInternals.supersedeInitialScroll(ctx);
@@ -235,7 +219,8 @@ describe("patched LegendList end detection in the thread feed", () => {
     expect(state.triggerCalculateItemsInView).toHaveBeenCalledWith({
       forceFullItemPositions: true,
     });
-    expect(state.didContainersLayout).toBe(true);
+    expect(seenBootstrapDuringRecalc).toBeUndefined();
+    expect(seenInitialScrollDuringRecalc).toBeUndefined();
     expect(state.didFinishInitialScroll).toBe(true);
     expect(values.get("readyToRender")).toBe(true);
     expect(onReady).toHaveBeenCalledTimes(1);

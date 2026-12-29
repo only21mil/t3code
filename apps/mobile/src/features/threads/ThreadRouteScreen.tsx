@@ -1548,6 +1548,11 @@ function ThreadRouteContent(
   const delayedConnectionLabel = useDelayedStatus(statusKey, connectionStatusLabel);
   const delayedSyncLabel = useDelayedStatus(statusKey, threadSyncLabel, SYNCING_SHOW_DELAY_MS);
   const threadStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const contentConfirmed =
+    selectedThreadDetailRef === null ||
+    (props.detailStatus === "live" &&
+      !environmentUnconfirmed &&
+      !composer.selectedThreadDetailBehindShell);
   const syncingMessages =
     delayedConnectionLabel === null &&
     delayedSyncLabel !== null &&
@@ -1693,6 +1698,7 @@ function ThreadRouteContent(
         onCloseBackground={activity?.kind === "background" ? hideActivity : undefined}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}
         contentPresentation={contentPresentation}
+        contentConfirmed={contentConfirmed}
         syncing={syncingMessages}
         screenTone={connectionTone(
           routeConnectionState,
