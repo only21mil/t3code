@@ -154,26 +154,13 @@ function entryReviewPath(entry: Entry): string | null {
 /** Splits a multi-file git patch into exact per-file sections and any leading preamble. */
 export function splitDiffFileSections(patch: string) {
   const first = patch.startsWith(ENTRY) ? 0 : nextEntry(patch, 0);
-  if (first === -1) {
-    return {
-      preamble: patch,
-      sections: [] as ReadonlyArray<{
-        readonly oldPath: string | null;
-        readonly newPath: string | null;
-        readonly path: string | null;
-        readonly section: string;
-      }>,
-    };
-  }
-  const preamble = patch.slice(0, first);
   const sections: Array<{
     readonly oldPath: string | null;
     readonly newPath: string | null;
     readonly path: string | null;
     readonly section: string;
   }> = [];
-  let start = first;
-  while (start !== -1) {
+  for (let start = first; start !== -1;) {
     const end = nextEntry(patch, start);
     const section = end === -1 ? patch.slice(start) : patch.slice(start, end);
     const entry = parseSectionHeader(section);
@@ -185,7 +172,7 @@ export function splitDiffFileSections(patch: string) {
     });
     start = end;
   }
-  return { preamble, sections };
+  return { preamble: first === -1 ? patch : patch.slice(0, first), sections };
 }
 
 /** Joins split sections back into a patch without letting a missing trailing newline merge headers. */
