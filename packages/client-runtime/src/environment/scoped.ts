@@ -74,3 +74,21 @@ export function parseScopedThreadKey(key: string): ScopedThreadRef | null {
     threadId: ThreadId.make(parsed.localId),
   };
 }
+
+/** Canonical environment ID order for query and subscription keys, independent of UI pin order. */
+export function sortEnvironmentIds<Id extends string>(
+  environmentIds: ReadonlyArray<Id>,
+): Array<Id> {
+  return [...environmentIds].sort((left, right) => left.localeCompare(right));
+}
+
+/** Canonical target order by `environmentId` for merged queries, independent of UI pin order. */
+export function sortByEnvironmentId<Target extends { readonly environmentId: string }>(
+  targets: ReadonlyArray<Target>,
+): Array<Target> {
+  return [...targets].sort((left, right) => left.environmentId.localeCompare(right.environmentId));
+}
+
+export function canonicalEnvironmentIdsKey(environmentIds: ReadonlyArray<string>): string {
+  return JSON.stringify(sortEnvironmentIds(environmentIds));
+}
