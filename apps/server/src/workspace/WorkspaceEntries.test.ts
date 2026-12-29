@@ -674,6 +674,53 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
               }
             }
           }
+
+          const mixedGlobCwd = yield* makeTempDir({
+            prefix: "t3code-workspace-korean-glob-excl-mixed-",
+          });
+          yield* writeTextFile(mixedGlobCwd, `${nfdDraft}/보고서.md`);
+          yield* writeTextFile(mixedGlobCwd, `${nfdDraft}/sub/보고서.md`);
+          yield* writeTextFile(mixedGlobCwd, "최종/보고서.md");
+          for (const query of [
+            "보고서 !**/초안/*",
+            "보고서 !**/{초안}/*",
+            "보고서 !**/{초안,zz}/*",
+          ]) {
+            for (const kind of ["file", undefined] as const) {
+              const res = yield* workspaceEntries.search({
+                cwd: mixedGlobCwd,
+                query,
+                limit: 20,
+                ...(kind ? { kind } : {}),
+              });
+              const filePaths = res.entries
+                .filter((entry) => entry.kind === "file")
+                .map((entry) => entry.path.normalize("NFC"))
+                .toSorted();
+              expect(filePaths, `mixed ${String(kind)} ${query}`).toEqual([
+                "초안/sub/보고서.md",
+                "최종/보고서.md",
+              ]);
+            }
+          }
+          const exactMixedExcl = yield* workspaceEntries.search({
+            cwd: mixedGlobCwd,
+            query: "보고서 !**/초안/보고서.md",
+            limit: 20,
+            kind: "file",
+          });
+          expect(
+            exactMixedExcl.entries.map((entry) => entry.path.normalize("NFC")).toSorted(),
+          ).toEqual(["초안/sub/보고서.md", "최종/보고서.md"]);
+          const subtreeMixedExcl = yield* workspaceEntries.search({
+            cwd: mixedGlobCwd,
+            query: "보고서 !**/초안/**",
+            limit: 20,
+            kind: "file",
+          });
+          expect(
+            subtreeMixedExcl.entries.map((entry) => entry.path.normalize("NFC")).toSorted(),
+          ).toEqual(["최종/보고서.md"]);
         }).pipe(
           Effect.provide(
             Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(

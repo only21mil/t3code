@@ -1110,11 +1110,11 @@ export function createExclusionFilter(query: string): (path: string) => boolean 
   const exclusions = query
     .split(/\s+/)
     .filter((word) => word.normalize("NFC") !== word.normalize("NFD") && isFffExclusionWord(word))
-    .map((word) => exclusionMatcher(word.slice(1)));
+    .map((word) => exclusionMatcher(word.slice(1), true));
   return (path) => exclusions.every((excluded) => !excluded(path));
 }
 
-function exclusionMatcher(word: string): (path: string) => boolean {
+function exclusionMatcher(word: string, recursiveSegmentStar = false): (path: string) => boolean {
   const extension = EXTENSION_GLOB.exec(word)?.[1]?.toLowerCase();
   if (extension) return (path) => path.toLowerCase().endsWith(`.${extension}`);
   const needle = word.toLowerCase();
@@ -1123,15 +1123,18 @@ function exclusionMatcher(word: string): (path: string) => boolean {
     const folders = `/${needle.replace(/^\/+|\/+$/g, "")}/`;
     return (path) => `/${path.toLowerCase()}`.includes(folders);
   }
-  if (/[*?{]/.test(word)) return globMatcher(word);
+  if (/[*?{]/.test(word)) return globMatcher(word, recursiveSegmentStar && word.includes("**"));
   return (path) => path.toLowerCase().includes(needle);
 }
 
 type GlobToken =
   | { readonly kind: "literal"; readonly value: string }
   | { readonly kind: "any"; readonly count: number }
+  | { readonly kind: "segmentAny"; readonly count: number }
   | { readonly kind: "star" }
+  | { readonly kind: "segmentStar" }
   | { readonly kind: "folders" }
+  | { readonly kind: "trailingFolders" }
   | { readonly kind: "alternatives"; readonly options: ReadonlyArray<ReadonlyArray<GlobToken>> };
 
 function maxAlternativeDepth(tokens: ReadonlyArray<GlobToken>): number {
@@ -1151,7 +1154,7 @@ function minTokenLength(tokens: ReadonlyArray<GlobToken>): number {
   let total = 0;
   for (const token of tokens) {
     if (token.kind === "literal") total += token.value.length;
-    else if (token.kind === "any") total += token.count;
+    else if (token.kind === "any" || token.kind === "segmentAny") total += token.count;
     else if (token.kind === "alternatives" && token.options.length > 0) {
       let shortest = Number.POSITIVE_INFINITY;
       for (const option of token.options) {
@@ -1167,16 +1170,21 @@ function minTokenLength(tokens: ReadonlyArray<GlobToken>): number {
 // fff's `*` and `?` cross folders, and `?` consumes one UTF-8 byte. Matching tracks every
 // reachable path offset at once, so a typed glob costs its length times the path length,
 // however many wildcards or braces it has.
-function globMatcher(glob: string): (path: string) => boolean {
-  if (glob.includes("?")) {
-    const match = compileGlobMatcher(globBytes(glob));
-    return (path) => match(globBytes(path));
+function globMatcher(glob: string, literalSeparator = false): (path: string) => boolean {
+  const compiled = glob.includes("?")
+    ? (() => {
+        const match = compileGlobMatcher(globBytes(glob), literalSeparator);
+        return (path: string) => match(globBytes(path));
+      })()
+    : compileGlobMatcher(glob, literalSeparator);
+  if (literalSeparator && !glob.endsWith("/")) {
+    return (path) => compiled(path.endsWith("/") ? path.slice(0, -1) : path);
   }
-  return compileGlobMatcher(glob);
+  return compiled;
 }
 
-function compileGlobMatcher(glob: string): (path: string) => boolean {
-  const tokens = parseGlob(glob, 0, glob.length, 0);
+function compileGlobMatcher(glob: string, literalSeparator = false): (path: string) => boolean {
+  const tokens = parseGlob(glob, 0, glob.length, 0, literalSeparator);
   if (tokens.length === 0) return (path) => path.length === 0;
   const firstToken = tokens[0]!;
   if (tokens.length === 1) {
@@ -1386,13 +1394,43 @@ function compileGlobMatcher(glob: string): (path: string) => boolean {
           if (nMin === -1 || after < nMin) nMin = after;
           if (after > nMax) nMax = after;
         }
-      } else if (token.kind === "any") {
+      } else if (token.kind === "segmentStar") {
+        let active = false;
+        for (let pos = rMin; pos <= pathLen; pos += 1) {
+          if (pos <= rMax && slab[reachBase + pos] === 1) active = true;
+          if (active) {
+            slab[otherBase + pos] = 1;
+            if (nMin === -1) nMin = pos;
+            nMax = pos;
+          }
+          if (pos < pathLen && path.charCodeAt(pos) === 0x2f) active = false;
+        }
+      } else if (token.kind === "trailingFolders") {
+        for (let offset = rMin; offset <= rMax; offset += 1) {
+          if (slab[reachBase + offset] !== 1) continue;
+          slab[otherBase + offset] = 1;
+          if (nMin === -1) nMin = offset;
+          if (offset > nMax) nMax = offset;
+          if (offset < pathLen && path.charCodeAt(offset) === 0x2f) {
+            for (let pos = offset + 1; pos <= pathLen; pos += 1) {
+              slab[otherBase + pos] = 1;
+            }
+            nMax = pathLen;
+            break;
+          }
+        }
+      } else if (token.kind === "any" || token.kind === "segmentAny") {
         const count = token.count;
         const limit = pathLen - count;
+        const disallowSlash = token.kind === "segmentAny";
         if (rMin <= limit) {
           const maxStart = rMax < limit ? rMax : limit;
           for (let offset = rMin; offset <= maxStart; offset += 1) {
             if (slab[reachBase + offset] === 1) {
+              if (disallowSlash) {
+                const slash = path.indexOf("/", offset);
+                if (slash !== -1 && slash < offset + count) continue;
+              }
               const endOffset = offset + count;
               slab[otherBase + endOffset] = 1;
               if (nMin === -1) nMin = endOffset;
@@ -1487,7 +1525,13 @@ function compileGlobMatcher(glob: string): (path: string) => boolean {
 // Deeper braces read as literal text, which bounds parse and match recursion on hostile queries.
 const GLOB_BRACE_DEPTH_MAX = 8;
 
-function parseGlob(glob: string, start: number, end: number, braceDepth: number): GlobToken[] {
+function parseGlob(
+  glob: string,
+  start: number,
+  end: number,
+  braceDepth: number,
+  literalSeparator = false,
+): GlobToken[] {
   const tokens: GlobToken[] = [];
   let literal = "";
   const flushLiteral = () => {
@@ -1503,11 +1547,23 @@ function parseGlob(glob: string, start: number, end: number, braceDepth: number)
       tokens.push({ kind: "star" });
     }
   };
+  const pushSegmentStar = () => {
+    flushLiteral();
+    if (tokens.at(-1)?.kind !== "segmentStar") {
+      tokens.push({ kind: "segmentStar" });
+    }
+  };
   const pushFolders = () => {
     flushLiteral();
     const lastKind = tokens.at(-1)?.kind;
     if (lastKind !== "star" && lastKind !== "folders") {
       tokens.push({ kind: "folders" });
+    }
+  };
+  const pushTrailingFolders = () => {
+    flushLiteral();
+    if (tokens.at(-1)?.kind !== "trailingFolders") {
+      tokens.push({ kind: "trailingFolders" });
     }
   };
   const pushAny = (count = 1) => {
@@ -1519,18 +1575,54 @@ function parseGlob(glob: string, start: number, end: number, braceDepth: number)
       tokens.push({ kind: "any", count });
     }
   };
+  const pushSegmentAny = (count = 1) => {
+    flushLiteral();
+    const last = tokens.at(-1);
+    if (last?.kind === "segmentAny") {
+      tokens[tokens.length - 1] = { kind: "segmentAny", count: last.count + count };
+    } else {
+      tokens.push({ kind: "segmentAny", count });
+    }
+  };
   let index = start;
   while (index < end) {
     const char = glob[index]!;
-    // `**/` is zero or more folders.
-    if (glob.startsWith("**/", index) && (index === start || glob[index - 1] === "/")) {
+    if (literalSeparator && char === "*") {
+      let starEnd = index + 1;
+      while (starEnd < end && glob[starEnd] === "*") starEnd += 1;
+      const starCount = starEnd - index;
+      const atSegmentStart = index === start || glob[index - 1] === "/";
+      if (starCount === 2 && atSegmentStart && starEnd < end && glob[starEnd] === "/") {
+        pushFolders();
+        index = starEnd + 1;
+      } else if (starCount === 2 && atSegmentStart && starEnd === end) {
+        if (literal.endsWith("/")) {
+          literal = literal.slice(0, -1);
+          pushTrailingFolders();
+        } else if (tokens.length === 0 && literal === "") {
+          pushStar();
+        } else {
+          pushTrailingFolders();
+        }
+        index = starEnd;
+      } else {
+        pushSegmentStar();
+        index = starEnd;
+      }
+    } else if (
+      !literalSeparator &&
+      glob.startsWith("**/", index) &&
+      (index === start || glob[index - 1] === "/")
+    ) {
+      // `**/` is zero or more folders.
       pushFolders();
       index += 3;
     } else if (char === "*") {
       pushStar();
       index += 1;
     } else if (char === "?") {
-      pushAny();
+      if (literalSeparator) pushSegmentAny();
+      else pushAny();
       index += 1;
     } else if (char === "{") {
       const close = braceDepth < GLOB_BRACE_DEPTH_MAX ? closingBrace(glob, index, end) : undefined;
@@ -1546,17 +1638,20 @@ function parseGlob(glob: string, start: number, end: number, braceDepth: number)
         if (glob[cursor] === "{") depth += 1;
         else if (glob[cursor] === "}") depth -= 1;
         else if (glob[cursor] === "," && depth === 0) {
-          options.push(parseGlob(glob, optionStart, cursor, braceDepth + 1));
+          options.push(parseGlob(glob, optionStart, cursor, braceDepth + 1, literalSeparator));
           optionStart = cursor + 1;
         }
       }
-      options.push(parseGlob(glob, optionStart, close, braceDepth + 1));
+      options.push(parseGlob(glob, optionStart, close, braceDepth + 1, literalSeparator));
       if (options.length === 1) {
         for (const token of options[0]!) {
           if (token.kind === "literal") literal += token.value;
           else if (token.kind === "star") pushStar();
+          else if (token.kind === "segmentStar") pushSegmentStar();
           else if (token.kind === "folders") pushFolders();
+          else if (token.kind === "trailingFolders") pushTrailingFolders();
           else if (token.kind === "any") pushAny(token.count);
+          else if (token.kind === "segmentAny") pushSegmentAny(token.count);
           else {
             flushLiteral();
             tokens.push(token);
