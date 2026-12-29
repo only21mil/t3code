@@ -40,8 +40,16 @@ type GnomeExtensionMetadata = typeof Metadata.Type;
 type InstalledBundle =
   | { readonly kind: "missing" }
   | { readonly kind: "non-directory" }
-  | { readonly kind: "damaged"; readonly metadata?: GnomeExtensionMetadata }
-  | { readonly kind: "valid"; readonly metadata: GnomeExtensionMetadata };
+  | {
+      readonly kind: "damaged";
+      readonly isSymlink: boolean;
+      readonly metadata?: GnomeExtensionMetadata;
+    }
+  | {
+      readonly kind: "valid";
+      readonly isSymlink: boolean;
+      readonly metadata: GnomeExtensionMetadata;
+    };
 
 function ignoreEnoent(error: NodeJS.ErrnoException): undefined {
   if (error.code !== "ENOENT") throw error;
@@ -73,15 +81,14 @@ async function readInstalledMetadata(target: string): Promise<GnomeExtensionMeta
 }
 
 async function inspectInstalledBundle(target: string): Promise<InstalledBundle> {
-  const existing = await NodeFSP.stat(target).catch(ignoreMissingOrLoop);
-  if (!existing) {
-    const entry = await NodeFSP.lstat(target).catch(ignoreEnoent);
-    return entry ? { kind: "non-directory" } : { kind: "missing" };
-  }
-  if (!existing.isDirectory()) return { kind: "non-directory" };
+  const entry = await NodeFSP.lstat(target).catch(ignoreEnoent);
+  if (!entry) return { kind: "missing" };
+  const isSymlink = entry.isSymbolicLink();
+  const existing = isSymlink ? await NodeFSP.stat(target).catch(ignoreMissingOrLoop) : entry;
+  if (!existing?.isDirectory()) return { kind: "non-directory" };
 
   const metadata = await readInstalledMetadata(target);
-  if (!metadata) return { kind: "damaged" };
+  if (!metadata) return { kind: "damaged", isSymlink };
 
   const payloadStats = await Promise.all(
     GNOME_CAPTURE_FILES.filter((name) => name !== "metadata.json").map((name) =>
@@ -89,10 +96,10 @@ async function inspectInstalledBundle(target: string): Promise<InstalledBundle> 
     ),
   );
   if (payloadStats.some((stat) => !stat?.isFile())) {
-    return { kind: "damaged", metadata };
+    return { kind: "damaged", isSymlink, metadata };
   }
 
-  return { kind: "valid", metadata };
+  return { kind: "valid", isSymlink, metadata };
 }
 
 export async function installGnomeCaptureBundle({ bundle, dataHome }: SetupPaths) {
@@ -217,13 +224,24 @@ export class GnomeCaptureSetup {
           status: "error",
           message: NON_DIRECTORY_MESSAGE,
         };
-      const damaged =
-        installed.kind === "damaged" &&
-        (!installed.metadata || installed.metadata.version <= bundled.version);
+      const isSymlink = installed.kind !== "missing" && installed.isSymlink;
+      const installedVersion =
+        installed.kind === "valid" || installed.kind === "damaged"
+          ? installed.metadata?.version
+          : undefined;
+      const effectiveVersion = installedVersion ?? info.version?.value ?? 0;
+      const damaged = installed.kind === "damaged" && effectiveVersion <= bundled.version;
       const installedMetadata =
         !damaged && (installed.kind === "valid" || installed.kind === "damaged")
           ? installed.metadata
           : undefined;
+      const needsInstall =
+        damaged || (!info.state && !installedMetadata) || effectiveVersion < bundled.version;
+      if (needsInstall && isSymlink)
+        return {
+          status: "error",
+          message: NON_DIRECTORY_MESSAGE,
+        };
       if (!info.state && !installedMetadata)
         return {
           status: "not-installed",
@@ -236,7 +254,7 @@ export class GnomeCaptureSetup {
           message:
             "The installed extension files are incomplete or damaged. Reinstall the bundled extension, then sign out and back in.",
         };
-      if ((installedMetadata?.version ?? info.version?.value ?? 0) < bundled.version)
+      if (effectiveVersion < bundled.version)
         return {
           status: "update-required",
           message:

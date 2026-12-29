@@ -214,20 +214,103 @@ it.each([
   },
 );
 
-it("keeps the downgrade guard when a newer extension version is installed", async () => {
-  await NodeFSP.mkdir(installedPath(), { recursive: true });
-  await NodeFSP.writeFile(
-    NodePath.join(installedPath(), "metadata.json"),
-    JSON.stringify({
-      uuid: GNOME_CAPTURE_UUID,
-      version: 4,
-      "shell-version": ["50"],
-    }),
-  );
-  const { setup } = fixture({ state: 1, version: 4 });
-  expect((await setup.state()).status).toBe("enabled");
-  await expect(installGnomeCaptureBundle({ bundle, dataHome })).rejects.toThrow(
-    "A newer extension is installed. Update T3 Code instead of replacing it.",
-  );
-  setup.close();
-});
+it.each([
+  [
+    "damaged symlinked directory with GNOME record",
+    async () => {
+      const target = NodePath.join(dataHome, "external-damaged");
+      await NodeFSP.mkdir(target, { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(target, "metadata.json"), "{broken");
+      await NodeFSP.mkdir(NodePath.dirname(installedPath()), { recursive: true });
+      await NodeFSP.symlink(target, installedPath());
+    },
+    { state: 3, version: 3 },
+  ],
+  [
+    "damaged symlinked directory without GNOME record",
+    async () => {
+      const target = NodePath.join(dataHome, "external-empty");
+      await NodeFSP.mkdir(target, { recursive: true });
+      await NodeFSP.mkdir(NodePath.dirname(installedPath()), { recursive: true });
+      await NodeFSP.symlink(target, installedPath());
+    },
+    {},
+  ],
+  [
+    "outdated symlinked directory",
+    async () => {
+      const target = NodePath.join(dataHome, "external-old");
+      await NodeFSP.mkdir(target, { recursive: true });
+      for (const file of GNOME_CAPTURE_FILES) {
+        await NodeFSP.copyFile(NodePath.join(bundle, file), NodePath.join(target, file));
+      }
+      await NodeFSP.writeFile(
+        NodePath.join(target, "metadata.json"),
+        JSON.stringify({
+          uuid: GNOME_CAPTURE_UUID,
+          version: 2,
+          "shell-version": ["50"],
+        }),
+      );
+      await NodeFSP.mkdir(NodePath.dirname(installedPath()), { recursive: true });
+      await NodeFSP.symlink(target, installedPath());
+    },
+    { state: 1, version: 2 },
+  ],
+] as const)(
+  "directs unrepairable symlinked installs to GNOME Extensions (%s)",
+  async (_label, prepare, options) => {
+    await prepare();
+    const { setup } = fixture(options);
+    const state = await setup.state();
+    expect(state).toEqual({
+      status: "error",
+      message:
+        "The extension installation is not a regular directory. Manage it in GNOME Extensions instead.",
+    });
+    await expect(setup.perform("install-extension")).rejects.toThrow(state.message);
+    await expect(setup.perform("enable-extension")).rejects.toThrow(state.message);
+    setup.close();
+  },
+);
+
+it.each([
+  [
+    "valid newer metadata with missing payload",
+    async () => {
+      await NodeFSP.mkdir(installedPath(), { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(installedPath(), "metadata.json"),
+        JSON.stringify({
+          uuid: GNOME_CAPTURE_UUID,
+          version: 4,
+          "shell-version": ["50"],
+        }),
+      );
+    },
+    true,
+  ],
+  [
+    "corrupt metadata when GNOME reports a newer version",
+    async () => {
+      await NodeFSP.mkdir(installedPath(), { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(installedPath(), "metadata.json"), "{broken");
+    },
+    false,
+  ],
+] as const)(
+  "keeps the downgrade guard when a newer extension version is installed (%s)",
+  async (_label, prepare, refusesDirectInstall) => {
+    await prepare();
+    const { setup } = fixture({ state: 1, version: 4 });
+    const state = await setup.state();
+    expect(state.status).toBe("enabled");
+    await expect(setup.perform("install-extension")).rejects.toThrow(state.message);
+    if (refusesDirectInstall) {
+      await expect(installGnomeCaptureBundle({ bundle, dataHome })).rejects.toThrow(
+        "A newer extension is installed. Update T3 Code instead of replacing it.",
+      );
+    }
+    setup.close();
+  },
+);
