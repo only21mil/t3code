@@ -495,14 +495,21 @@ function ThreadFilesBrowser(props: {
     }
 
     const merged = new Map<string, ProjectEntry>();
+    if (search !== "" && rootResult !== null) {
+      for (const entry of AsyncResult.getOrElse(rootResult, () => null)?.entries ?? [])
+        merged.set(entry.path, entry);
+    }
     for (const entries of directoryEntries.values())
       for (const entry of entries) merged.set(entry.path, entry);
-    for (const entry of activeValue.entries) merged.set(entry.path, entry);
+    for (const entry of activeValue.entries) {
+      const existing = merged.get(entry.path);
+      merged.set(entry.path, existing?.ignored ? { ...entry, ignored: true } : entry);
+    }
 
     const tree = buildFileTree([...merged.values()]);
     const searchResultPaths =
       search !== "" ? new Set(activeValue.entries.map((entry) => entry.path)) : null;
-    const view = searchTree.flatten(tree, searchResultPaths, searchExpansion?.overrides);
+    const view = searchTree.flatten(tree, searchResultPaths, searchExpansion?.overrides, search);
     const visibleNodes = view?.visible ?? flattenFileTree({ nodes: tree, expanded: expandedPaths });
 
     const items: Array<ListItem<Rows>> = visibleNodes.map(({ node, depth }) => ({
