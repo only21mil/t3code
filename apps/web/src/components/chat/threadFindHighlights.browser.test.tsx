@@ -1,11 +1,15 @@
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { RenderedMarkdownFind } from "~/components/files/RenderedMarkdownFind";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { render } from "../../../test/render";
 
 import {
   collectFindRuns,
   collectThreadFindRanges,
   findRunRange,
+  revealFolded,
   useThreadFindHighlights,
 } from "./threadFindHighlights";
 import { readThreadFindPosition } from "./threadFindPosition";
@@ -241,4 +245,203 @@ it("anchors hidden matches to their enclosing rendered box in readThreadFindPosi
   } finally {
     wrapper.remove();
   }
+});
+
+it("uses the owning pop-out window for ranges, computed styles, beforematch events, and animation frames", async () => {
+  const popout = window.open("about:blank", "", "popup,width=640,height=480");
+  if (!popout) throw new Error("could not open test pop-out");
+  using _popout = { [Symbol.dispose]: () => popout.close() };
+  const view = popout as typeof window;
+
+  const container = view.document.createElement("div");
+  container.style.cssText = "height: 200px; width: 300px; overflow: auto";
+  container.innerHTML =
+    `<div data-timeline-row-id="row-1">` +
+    `<div data-thread-find-text>` +
+    `<p style="white-space: pre-wrap">a  b</p>` +
+    `<p>needle</p>` +
+    `</div>` +
+    `<div hidden="until-found"><div data-thread-find-text>hidden-needle</div></div>` +
+    `</div>`;
+  view.document.body.append(container);
+
+  using mainGetComputedStyle = vi.spyOn(window, "getComputedStyle");
+  using popoutGetComputedStyle = vi.spyOn(view, "getComputedStyle");
+  const runs = collectFindRuns(container, true);
+  expect(runs.map((run) => run.text)).toEqual(["a  b", "needle", "hidden-needle"]);
+  const range = findRunRange(runs[1]!, 0, 6);
+  expect(range instanceof view.Range).toBe(true);
+  expect(range?.toString()).toBe("needle");
+  expect(popoutGetComputedStyle).toHaveBeenCalled();
+  expect(mainGetComputedStyle).not.toHaveBeenCalled();
+
+  const fold = container.querySelector("[hidden]")!;
+  const beforeMatchEvents: Event[] = [];
+  fold.addEventListener("beforematch", (event) => {
+    beforeMatchEvents.push(event);
+  });
+  const hiddenRange = findRunRange(runs[2]!, 0, 13)!;
+  expect(revealFolded(hiddenRange, container)).toBe(true);
+  expect(beforeMatchEvents).toHaveLength(1);
+  expect(beforeMatchEvents[0] instanceof view.Event).toBe(true);
+
+  // Freeze main-window rAF to simulate an occluded main window while the pop-out animates.
+  using _mainRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+  using popoutRaf = vi.spyOn(view, "requestAnimationFrame");
+  using popoutCancelRaf = vi.spyOn(view, "cancelAnimationFrame");
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  {
+    await using screen = await render(
+      <Highlights
+        container={container}
+        query="needle"
+        activeRowId="row-1"
+        activeOccurrence={0}
+        navigationId={0}
+        onActiveRange={onActiveRange}
+      />,
+    );
+    const textHost = container.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    expect(view.CSS.highlights.get("t3-thread-find-active")?.size).toBe(1);
+    expect(view.CSS.highlights.get("t3-thread-find")?.size).toBe(0);
+
+    textHost.append(" needle");
+    await vi.waitFor(() => expect(view.CSS.highlights.get("t3-thread-find")?.size).toBe(1));
+    expect(popoutRaf).toHaveBeenCalled();
+    expect(mainGetComputedStyle).not.toHaveBeenCalled();
+
+    // Navigating to the folded match dispatches beforematch from the owning pop-out window.
+    await screen.rerender(
+      <Highlights
+        container={container}
+        query="needle"
+        activeRowId="row-1"
+        activeOccurrence={2}
+        navigationId={1}
+        onActiveRange={onActiveRange}
+      />,
+    );
+    expect(beforeMatchEvents).toHaveLength(2);
+    expect(beforeMatchEvents[1] instanceof view.Event).toBe(true);
+
+    // Queue a pending pop-out frame and ensure unmount cancels it on the pop-out window.
+    const callsBeforePending = popoutRaf.mock.calls.length;
+    popoutRaf.mockImplementationOnce(() => 4242);
+    textHost.append(" needle");
+    await vi.waitFor(() => expect(popoutRaf).toHaveBeenCalledTimes(callsBeforePending + 1));
+  }
+  expect(popoutCancelRaf).toHaveBeenCalledWith(4242);
+});
+
+it("handles pop-out DOM mutations, scrolling, Escape close, and focus restore in RenderedMarkdownFind", async () => {
+  const popout = window.open("about:blank", "", "popup,width=640,height=480");
+  if (!popout) throw new Error("could not open test pop-out");
+  using _popout = { [Symbol.dispose]: () => popout.close() };
+  const view = popout as typeof window;
+
+  const host = view.document.createElement("div");
+  host.style.cssText = "height: 300px; width: 400px; display: flex; flex-direction: column";
+  view.document.body.append(host);
+
+  using mainGetComputedStyle = vi.spyOn(window, "getComputedStyle");
+  using popoutGetComputedStyle = vi.spyOn(view, "getComputedStyle");
+  using _mainRaf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+  using popoutRaf = vi.spyOn(view, "requestAnimationFrame");
+  using popoutCancelRaf = vi.spyOn(view, "cancelAnimationFrame");
+
+  await using _screen = await render(
+    createPortal(
+      <OwnerWindowContext value={view}>
+        <div
+          data-preview-panel-mode="inline"
+          style={{ display: "flex", flexDirection: "column", height: "300px" }}
+        >
+          <RenderedMarkdownFind fileKey="popout.md" content="v1" rowCount={1}>
+            <div data-scroller style={{ overflow: "auto", height: "120px" }}>
+              <button type="button" data-opener>
+                Opener
+              </button>
+              <div style={{ height: "400px" }} />
+              <div data-markdown-find-row={0} style={{ overflow: "auto", height: "80px" }}>
+                <div style={{ height: "240px" }} />
+                <span data-markdown-math="inline" data-thread-find-math="needle">
+                  needle
+                </span>
+              </div>
+            </div>
+          </RenderedMarkdownFind>
+        </div>
+      </OwnerWindowContext>,
+      host,
+    ),
+  );
+
+  const opener = view.document.querySelector<HTMLButtonElement>("[data-opener]")!;
+  expect(opener instanceof HTMLElement).toBe(false);
+  opener.focus();
+  expect(view.document.activeElement).toBe(opener);
+
+  const mod = navigator.platform.toLowerCase().includes("mac") ? "metaKey" : "ctrlKey";
+  opener.dispatchEvent(
+    new view.KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      [mod]: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+
+  const searchInput = await vi.waitFor(() => {
+    const input = view.document.querySelector<HTMLInputElement>('input[role="searchbox"]');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  expect(searchInput instanceof Node).toBe(false);
+
+  const valueSetter = Object.getOwnPropertyDescriptor(
+    view.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+  valueSetter.call(searchInput, "needle");
+  searchInput.dispatchEvent(new view.Event("input", { bubbles: true }));
+
+  const scroller = view.document.querySelector<HTMLElement>("[data-scroller]")!;
+  const rowEl = view.document.querySelector<HTMLElement>("[data-markdown-find-row]")!;
+  expect(rowEl instanceof Element).toBe(false);
+  await vi.waitFor(() => {
+    expect(view.document.querySelector('[role="status"]')?.textContent).toBe("1/1");
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    // The match is an element range whose startContainer is rowEl itself; scrollRangeIntoView must scroll it.
+    expect(rowEl.scrollTop).toBeGreaterThan(0);
+  });
+  expect(popoutGetComputedStyle).toHaveBeenCalled();
+  expect(mainGetComputedStyle).not.toHaveBeenCalled();
+
+  // Mutate the pop-out row element directly (not a child text node) to verify Element check + pop-out rAF.
+  rowEl.innerHTML = "<p>needle</p><p>needle</p>";
+  await vi.waitFor(() => {
+    expect(view.document.querySelector('[role="status"]')?.textContent).toBe("1/2");
+  });
+  expect(popoutRaf).toHaveBeenCalled();
+
+  // Queue a pending pop-out frame before closing to verify cleanup cancels on the pop-out window.
+  const callsBeforePending = popoutRaf.mock.calls.length;
+  popoutRaf.mockImplementationOnce(() => 7373);
+  rowEl.innerHTML = "<p>needle</p><p>needle</p><p>needle</p>";
+  await vi.waitFor(() => expect(popoutRaf).toHaveBeenCalledTimes(callsBeforePending + 1));
+
+  searchInput.dispatchEvent(
+    new view.KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(view.document.querySelector('input[role="searchbox"]')).toBeNull();
+  });
+  expect(popoutCancelRaf).toHaveBeenCalledWith(7373);
+  expect(view.document.activeElement).toBe(opener);
 });

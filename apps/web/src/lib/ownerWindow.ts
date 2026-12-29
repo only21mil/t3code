@@ -17,6 +17,11 @@ export function eventDocument(event: Event): Document {
   return "document" in target ? (target as Window).document : document;
 }
 
+/** `instanceof Node` for a node of either window. */
+export function isNodeOfAnyWindow(target: EventTarget | null): target is Node {
+  return target !== null && "nodeType" in target && typeof target.nodeType === "number";
+}
+
 /**
  * `instanceof Element` for an element of either window. Markup parsed from HTML in a thread
  * pop-out, such as a highlighted code block, is made by the pop-out's window.
