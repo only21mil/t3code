@@ -92,11 +92,13 @@ export function PullRequestDiscussionScreen() {
   // Replies from "Load more" live only here, outside the activity an edit refreshes. After one
   // is edited, drop the loaded pages so the next load reads the new body instead of the old one.
   const extraEdited = useRef(false);
+  const extraGeneration = useRef(0);
   useEffect(
     () =>
       navigation.addListener("focus", () => {
         if (!extraEdited.current) return;
         extraEdited.current = false;
+        extraGeneration.current += 1;
         setExtra([]);
         setCursor(undefined);
       }),
@@ -134,12 +136,14 @@ export function PullRequestDiscussionScreen() {
   const more = () =>
     operation(async () => {
       if (!thread || !nextCursor) return null;
+      const generation = extraGeneration.current;
       const result = await runAtomCommand(
         appAtomRegistry,
         pullRequests.threadComments,
         { ...target, input: { ...target.input, threadId: thread.id, cursor: nextCursor } },
         { reportFailure: false },
       );
+      if (extraGeneration.current !== generation) return null;
       if (result._tag === "Success") {
         setExtra((comments) => [...comments, ...result.value.comments]);
         setCursor(result.value.nextCursor);
