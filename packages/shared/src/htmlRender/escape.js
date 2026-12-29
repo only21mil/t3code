@@ -13,6 +13,7 @@ if (window.parent !== window) {
         document.querySelector(":modal")
       )
         return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       // Register during capture to run after the page's existing bubble listeners.
       const forward = (bubbled) => {
         if (bubbled !== event || event.defaultPrevented || event.cancelBubble) return;

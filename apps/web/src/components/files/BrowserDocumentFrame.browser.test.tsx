@@ -35,6 +35,7 @@ vi.mock(import("~/state/server"), async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "ctrl+shift+u", command: "chat.citeSelection" },
+    { key: "ctrl+shift+escape", command: "sidebar.toggle" },
     { key: "mod+shift+]", command: "thread.next" },
     { key: "mod+f", command: "preview.find", when: "previewFocus" },
     { key: "mod+f", command: "chat.find", when: "!previewFocus" },
@@ -135,9 +136,11 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(3));
   });
 
-  it("closes the selection toolbar of an inline preview on Escape", async () => {
+  it("closes the selection toolbar of an inline preview only on plain non-repeating Escape", async () => {
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><span>Revenue</span><script>
-      addEventListener("keydown", ({ key }) => parent.postMessage({ pressed: key }, "*"));
+      addEventListener("keydown", ({ key, shiftKey, ctrlKey, repeat }) =>
+        parent.postMessage({ pressed: { key, shiftKey, ctrlKey, repeat } }, "*"),
+      );
     </script></body></html>`);
     const pressed = vi.fn();
     const listener = new AbortController();
@@ -155,8 +158,45 @@ describe("HtmlRenderDocument", () => {
     await page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue").dblClick();
     const cite = screen.getByRole("button", { name: "Cite selection in composer" });
     await expect.element(cite).toBeVisible();
+    for (const keyEvent of [
+      {
+        modifiers: 8,
+        autoRepeat: false,
+        expected: { key: "Escape", shiftKey: true, ctrlKey: false, repeat: false },
+      },
+      {
+        modifiers: 2,
+        autoRepeat: false,
+        expected: { key: "Escape", shiftKey: false, ctrlKey: true, repeat: false },
+      },
+      {
+        modifiers: 0,
+        autoRepeat: true,
+        expected: { key: "Escape", shiftKey: false, ctrlKey: false, repeat: true },
+      },
+    ]) {
+      for (const type of ["rawKeyDown", "keyUp"] as const) {
+        await cdp().send("Input.dispatchKeyEvent", {
+          type,
+          modifiers: keyEvent.modifiers,
+          autoRepeat: type === "rawKeyDown" ? keyEvent.autoRepeat : false,
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+        });
+      }
+      await vi.waitFor(() => expect(pressed).toHaveBeenCalledWith(keyEvent.expected));
+      await expect.element(cite).toBeVisible();
+    }
     await userEvent.keyboard("{Escape}");
-    await vi.waitFor(() => expect(pressed).toHaveBeenCalledWith("Escape"));
+    await vi.waitFor(() =>
+      expect(pressed).toHaveBeenCalledWith({
+        key: "Escape",
+        shiftKey: false,
+        ctrlKey: false,
+        repeat: false,
+      }),
+    );
     await expect.element(cite).not.toBeInTheDocument();
   });
 
@@ -193,7 +233,7 @@ describe("HtmlRenderDocument", () => {
     await expect.element(cite).not.toBeInTheDocument();
   });
 
-  it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
+  it("focuses the fullscreen document and closes only on a plain non-repeating unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();
     using _listener = { [Symbol.dispose]: () => listener.abort() };
@@ -203,8 +243,23 @@ describe("HtmlRenderDocument", () => {
     const html =
       injectHtmlRenderBootstrap(`<!doctype html><html><body><script>
       parent.postMessage("Preview loaded", "*");
+      addEventListener("message", (event) => {
+        if (event.data?.params?.shortcuts) parent.postMessage("Shortcuts loaded", "*");
+        if (event.data === "send-repeat-escape") {
+          parent.postMessage(
+            { jsonrpc: "2.0", method: "t3/notifications/keydown", params: { key: "Escape", code: "Escape", repeat: true } },
+            "*",
+          );
+          parent.postMessage("Repeat escape sent", "*");
+        }
+      });
       document.addEventListener("keydown", (event) => {
-        if (event.key !== "Escape" || document.body.dataset.escaped) return;
+        if (event.key !== "Escape") return;
+        if (event.shiftKey && !event.ctrlKey) {
+          parent.postMessage("Shift Escape seen", "*");
+          return;
+        }
+        if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || document.body.dataset.escaped) return;
         event.preventDefault();
         document.body.dataset.escaped = "true";
         parent.postMessage("Preview handled Escape", "*");
@@ -213,6 +268,7 @@ describe("HtmlRenderDocument", () => {
     const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
     const onClose = vi.fn();
+    const forwarded = vi.fn();
     await using _screen = await render(
       <HtmlRenderDialog
         src={src}
@@ -222,10 +278,55 @@ describe("HtmlRenderDocument", () => {
     );
 
     const frame = page.getByRole("dialog").getByTitle("Report");
+    const iframe = frame.element() as HTMLIFrameElement;
+    window.addEventListener(
+      "keydown",
+      (event) =>
+        forwarded({
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+        }),
+      { signal: listener.signal },
+    );
     await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Preview loaded"));
+    await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Shortcuts loaded"));
     await expect.element(frame).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Preview handled Escape"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Unbound modified Escape must not close the dialog.
+    for (const type of ["rawKeyDown", "keyUp"] as const) {
+      await cdp().send("Input.dispatchKeyEvent", {
+        type,
+        modifiers: 8,
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+    }
+    await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Shift Escape seen"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Bound modified Escape must fall through to shortcut dispatch without closing the dialog.
+    for (const type of ["rawKeyDown", "keyUp"] as const) {
+      await cdp().send("Input.dispatchKeyEvent", {
+        type,
+        modifiers: 10,
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+    }
+    await vi.waitFor(() =>
+      expect(forwarded).toHaveBeenCalledWith({ key: "Escape", ctrlKey: true, shiftKey: true }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Repeated plain Escape must not close the dialog even if forwarded over the bridge.
+    iframe.contentWindow?.postMessage("send-repeat-escape", "*");
+    await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Repeat escape sent"));
     expect(onClose).not.toHaveBeenCalled();
 
     await userEvent.keyboard("{Escape}");

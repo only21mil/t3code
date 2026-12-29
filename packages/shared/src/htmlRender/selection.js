@@ -44,7 +44,8 @@ if (window.parent !== window || window.ReactNativeWebView) {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (event.key === "Escape" && !event.isComposing) dismiss(false);
+      if (event.key !== "Escape" || event.isComposing || event.repeat) return;
+      if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) dismiss(false);
     },
     true,
   );

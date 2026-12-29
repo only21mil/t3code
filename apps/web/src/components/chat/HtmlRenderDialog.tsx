@@ -45,7 +45,21 @@ export function HtmlRenderDialog(props: {
   // at every level, and the frame is as tall as the page so only the card scrolls.
   const height = htmlRenderFitHeight(props.htmlRender, width / zoom, contentHeight);
   return (
-    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+    <Dialog
+      open
+      onOpenChange={(open, details) => {
+        if (open) return;
+        if (details.reason === "escape-key") {
+          const { metaKey, ctrlKey, shiftKey, altKey } = details.event;
+          if (metaKey || ctrlKey || shiftKey || altKey) {
+            details.cancel();
+            details.allowPropagation();
+            return;
+          }
+        }
+        props.onClose();
+      }}
+    >
       <DialogPopup
         variant="media"
         showCloseButton={false}
