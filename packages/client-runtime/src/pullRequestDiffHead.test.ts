@@ -223,6 +223,24 @@ describe("reloadPullRequestDiffQueries", () => {
       detailSucceeded: false,
       detailHeadSha: null,
     });
+
+    const waitingResult = await reloadPullRequestDiffQueries({
+      registry,
+      invalidate: async () => AsyncResult.success(undefined, { waiting: true }),
+      detailAtom,
+      refreshDiff: async () => {
+        diffReads += 1;
+        return true;
+      },
+      refreshExtra: () => {
+        extraReads += 1;
+      },
+    });
+    expect(waitingResult).toEqual({
+      diffSucceeded: false,
+      detailSucceeded: false,
+      detailHeadSha: null,
+    });
     expect(detailReads).toBe(0);
     expect(diffReads).toBe(0);
     expect(extraReads).toBe(0);

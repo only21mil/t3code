@@ -103,6 +103,7 @@ export async function refreshAtomQuery<A, E>(
     });
     const live =
       result._tag === "Success" &&
+      !result.waiting &&
       (options?.readVersionAtom === undefined ||
         registry.get(options.readVersionAtom) > versionBefore!);
     return { result, live } as const;
@@ -129,7 +130,7 @@ export async function reloadPullRequestDiffQueries<
   readonly refreshExtra?: () => void;
 }): Promise<PullRequestDiffReloadResult> {
   const invalidated = await options.invalidate().catch(() => null);
-  if (invalidated === null || invalidated._tag !== "Success") {
+  if (invalidated === null || invalidated._tag !== "Success" || invalidated.waiting) {
     return {
       diffSucceeded: false,
       detailSucceeded: false,

@@ -326,6 +326,7 @@ const defaultHostConfig = (traceLabel: string) => {
     providerUnsupportedRouting: false,
     failSummary: null as PullRequestOperationError | null,
     failMutation: null as PullRequestOperationError | null,
+    failInvalidation: null as PullRequestOperationError | null,
     failRunActionOnExpectedAccountId: null as {
       readonly expectedAccountId: string;
       readonly error: PullRequestOperationError;
@@ -908,6 +909,7 @@ const installHostHandlers = (host: FakeHost, sim: HostSim, trace: StoryTrace) =>
     Effect.gen(function* () {
       trace.calls.push(`${cfg.traceLabel}:invalidate`);
       trace.invalidations.push({ environment: cfg.traceLabel, input: request.payload });
+      if (cfg.failInvalidation !== null) return failPr(socket, request.id, cfg.failInvalidation);
       if (cfg.gate === "invalidation") {
         yield* Deferred.succeed(sim.gates.invalidation.started, undefined);
         yield* Deferred.await(interrupted).pipe(Effect.ensuring(Effect.void));

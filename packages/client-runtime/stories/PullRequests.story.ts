@@ -589,6 +589,104 @@ describe("Spec: Pull Requests Routing, Mutations, Optimistic State, Persistence,
     );
 
     it.effect(
+      "fails explicit invalidation when a connected alternate fails or stalls, and blocks stale alternate reads until invalidated",
+      () => {
+        const reference: PullRequestRef = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/web",
+          number: 7,
+        };
+        const hostedReference = { ...reference, host: "github.com", allowStale: false };
+        const invalidateError = new PullRequestOperationError({
+          operation: "invalidate",
+          detail: "alternate cache invalidation failed",
+        });
+
+        return Story.make({
+          name: "pr-routed-invalidation-strict-and-stale-guard",
+          hosts: [ORIGIN_HOST, LOCAL_HOST],
+        })(
+          ...connectRoutingPair(
+            {
+              routingResult: { accountId: "123" },
+              detail: makeDetail({ number: 7, headSha: "shaB" }),
+            },
+            {
+              routingIdentity: { accountId: "123" },
+              detail: makeDetail({ number: 7, headSha: "shaA" }),
+            },
+          ),
+          PullRequests.openClient(),
+
+          // Initial read routes through the connected local alternate (caching shaA there).
+          PullRequests.route(ORIGIN_HOST, "detail", reference, { router: "shared" }),
+          PullRequests.expectLastResult({ successMatch: { number: 7, headSha: "shaA" } }),
+
+          // 1. Connected alternate rejects invalidate: explicit invalidate fails instead of claiming Success,
+          //    and a follow-up detail read falls back to origin rather than reading the uninvalidated alternate.
+          PullRequests.configureHost(LOCAL_HOST, { failInvalidation: invalidateError }),
+          PullRequests.route(
+            ORIGIN_HOST,
+            "invalidate",
+            { reference },
+            { router: "refresh", allowFailure: true },
+          ),
+          PullRequests.expectLastResult({ failureEqual: invalidateError }),
+
+          PullRequests.resetTraces(),
+          PullRequests.route(ORIGIN_HOST, "detail", reference, { router: "shared" }),
+          PullRequests.expectLastResult({ successMatch: { number: 7, headSha: "shaB" } }),
+          PullRequests.expectTrace({
+            invalidationsContaining: [
+              { environment: "local", input: { reference: hostedReference } },
+            ],
+          }),
+
+          // 2. Connected alternate stalls past 5s timeout: explicit invalidate fails with unavailable error.
+          PullRequests.configureHost(LOCAL_HOST, { failInvalidation: null, gate: "invalidation" }),
+          PullRequests.route(
+            ORIGIN_HOST,
+            "invalidate",
+            { reference },
+            { router: "refresh", fork: "stalled-invalidate" },
+          ),
+          PullRequests.awaitHostGate(LOCAL_HOST, "invalidation"),
+          Story.advance("5 seconds"),
+          PullRequests.joinFork("stalled-invalidate"),
+          PullRequests.expectLastResult({ failureTag: "EnvironmentRpcUnavailableError" }),
+
+          // 3. Disconnected alternate does not fail origin invalidate, and must be invalidated before serving on reconnect.
+          PullRequests.configureHost(LOCAL_HOST, {
+            gate: null,
+            detail: makeDetail({ number: 7, headSha: "shaC" }),
+          }),
+          Story.Host.configure(LOCAL_HOST, "hold sockets closed during disconnect", (h) => {
+            h.endpointBehavior(h.httpBaseUrl).failSocketOpen = true;
+          }),
+          Story.Host.dropSockets(LOCAL_HOST),
+          Story.Client.awaitPhase(LOCAL_HOST, "backoff"),
+          PullRequests.route(ORIGIN_HOST, "invalidate", { reference }, { router: "refresh" }),
+          PullRequests.expectLastResult("success"),
+
+          // Reconnect the alternate: next detail read invalidates the alternate first, then reads shaC from it.
+          Story.Host.configure(LOCAL_HOST, "allow sockets open", (h) => {
+            h.endpointBehavior(h.httpBaseUrl).failSocketOpen = false;
+          }),
+          Story.Client.retryNow(LOCAL_HOST),
+          Story.Client.awaitConnected(LOCAL_HOST),
+          PullRequests.resetTraces(),
+          PullRequests.route(ORIGIN_HOST, "detail", reference, { router: "shared" }),
+          PullRequests.expectLastResult({ successMatch: { number: 7, headSha: "shaC" } }),
+          PullRequests.expectTrace({
+            invalidationsContaining: [
+              { environment: "local", input: { reference: hostedReference } },
+            ],
+          }),
+        );
+      },
+    );
+
+    it.effect(
       "skips 30s timeout and strict allowStale when no alternate is connected or routing is provider-unsupported",
       () => {
         const adoRef: PullRequestRef = {
