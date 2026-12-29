@@ -22,27 +22,18 @@ const SHORTCUTS = "org.freedesktop.portal.GlobalShortcuts";
 const REQUEST = "org.freedesktop.portal.Request";
 const SESSION = "org.freedesktop.portal.Session";
 const DBUS = "org.freedesktop.DBus";
-const OWNER_MATCH_RULE = `type='signal',sender='org.freedesktop.DBus',interface='${DBUS}',member='NameOwnerChanged',arg0='${PORTAL}'`;
+const OWNER_MATCH_RULE = `type='signal',sender='${DBUS}',interface='${DBUS}',member='NameOwnerChanged',arg0='${PORTAL}'`;
 const PORTAL_WAIT_TIMEOUT_MS = 10_000;
-const TRANSIENT_PORTAL_ERRORS = new Set([
-  `${DBUS}.Error.NameHasNoOwner`,
-  `${DBUS}.Error.ServiceUnknown`,
-]);
-const matchMessage = (member: "AddMatch" | "RemoveMatch", rule: string): MessageLike => ({
+const isTransientPortalError = (error: unknown) =>
+  error instanceof DBusError &&
+  (error.type === `${DBUS}.Error.NameHasNoOwner` || error.type === `${DBUS}.Error.ServiceUnknown`);
+const dbusMessage = (member: string, signature: string, body: unknown[]): MessageLike => ({
   destination: DBUS,
   path: "/org/freedesktop/DBus",
   interface: DBUS,
   member,
-  signature: "s",
-  body: [rule],
-});
-const startServiceMessage = (): MessageLike => ({
-  destination: DBUS,
-  path: "/org/freedesktop/DBus",
-  interface: DBUS,
-  member: "StartServiceByName",
-  signature: "su",
-  body: [PORTAL, 0],
+  signature,
+  body,
 });
 const string = Schema.decodeUnknownSync(Schema.String);
 const StringVariant = Schema.Struct({ signature: Schema.Literal("s"), value: Schema.String });
@@ -97,8 +88,7 @@ export class PortalCaptureShortcut {
   private senderMatchRule = "";
   private watchingOwner = false;
   private waitingForPortal = false;
-  private hasConnected = false;
-  private activationAttempts = 0;
+  private activationAttempted = false;
   private portalWaitTimer: ReturnType<typeof setTimeout> | undefined;
   private namespace = "";
   private session = "";
@@ -148,87 +138,55 @@ export class PortalCaptureShortcut {
     void this.stopped.catch(() => undefined);
   }
 
-  private waitingMessage() {
-    if (this.hasConnected) return "The desktop shortcut service restarted. Reconnecting…";
-    return this.managedByHyprland
-      ? "Connecting to Hyprland shortcuts…"
-      : "Waiting for the desktop shortcut service…";
+  private setPending() {
+    this.update({
+      shortcutRegistered: false,
+      shortcutActionRegistered: false,
+      shortcutPending: true,
+      shortcutMessage: this.namespace
+        ? "The desktop shortcut service restarted. Reconnecting…"
+        : this.managedByHyprland
+          ? "Connecting to Hyprland shortcuts…"
+          : "Waiting for the desktop shortcut service…",
+    });
   }
 
-  private clearPortalWaitTimer() {
-    if (!this.portalWaitTimer) return;
-    clearTimeout(this.portalWaitTimer);
-    this.portalWaitTimer = undefined;
-  }
-
-  private armPortalWaitTimer(connection: number) {
-    this.clearPortalWaitTimer();
-    this.portalWaitTimer = setTimeout(() => {
-      this.portalWaitTimer = undefined;
-      if (connection !== this.connection || this.closed || !this.waitingForPortal) return;
-      this.update({
-        shortcutRegistered: false,
-        shortcutActionRegistered: false,
-        shortcutPending: false,
-        shortcutCanRetry: !this.managedByHyprland,
-        shortcutMessage: this.managedByHyprland
-          ? "Couldn't connect to Hyprland shortcuts. Make sure xdg-desktop-portal-hyprland is running, then restart T3 Code."
-          : "Could not reach the desktop shortcut service. Retry the shortcut request.",
-      });
-    }, PORTAL_WAIT_TIMEOUT_MS);
-  }
-
-  private async activatePortal(connection: number) {
-    if (this.activationAttempts >= 1) return;
-    this.activationAttempts++;
+  private async tryActivate(connection: number) {
+    if (this.activationAttempted) return false;
+    this.activationAttempted = true;
     try {
-      await this.call(startServiceMessage());
+      await this.call(dbusMessage("StartServiceByName", "su", [PORTAL, 0]));
     } catch {
-      return;
+      return false;
     }
-    if (connection !== this.connection || this.closed || !this.waitingForPortal) return;
-    void this.connect();
+    return connection === this.connection && !this.closed;
   }
 
   private connect(expectedOwner = "") {
     const connection = ++this.connection;
-    this.clearPortalWaitTimer();
+    clearTimeout(this.portalWaitTimer);
     this.waitingForPortal = false;
     this.connectingOwner = expectedOwner;
     this.observedOwner = "";
-    if (!this.state.shortcutPending) {
-      this.update({
-        shortcutRegistered: false,
-        shortcutActionRegistered: false,
-        shortcutPending: true,
-        shortcutMessage: this.waitingMessage(),
-      });
-    }
+    if (!this.state.shortcutPending) this.setPending();
     return this.initialize(connection).catch((error: unknown) => {
       if (connection !== this.connection || this.closed) return;
-      if (error instanceof DBusError && TRANSIENT_PORTAL_ERRORS.has(error.type)) {
-        const nextOwner = this.observedOwner;
-        this.observedOwner = "";
-        this.portalGone(nextOwner);
-        return;
-      }
-      this.failed(error);
+      if (isTransientPortalError(error)) this.portalGone(this.observedOwner);
+      else this.failed(error);
     });
-  }
-
-  private removeSenderMatch() {
-    const rule = this.senderMatchRule;
-    if (!rule) return;
-    this.senderMatchRule = "";
-    void this.bus.call(new Message(matchMessage("RemoveMatch", rule))).catch(() => undefined);
   }
 
   private portalGone(newOwner = "") {
     const connection = ++this.connection;
-    this.clearPortalWaitTimer();
+    clearTimeout(this.portalWaitTimer);
     this.rejectStopped(new Error("The desktop shortcut service restarted."));
     this.resetStopped();
-    this.removeSenderMatch();
+    if (this.senderMatchRule) {
+      void this.bus
+        .call(new Message(dbusMessage("RemoveMatch", "s", [this.senderMatchRule])))
+        .catch(() => undefined);
+      this.senderMatchRule = "";
+    }
     this.owner = "";
     this.connectingOwner = "";
     this.observedOwner = "";
@@ -236,26 +194,33 @@ export class PortalCaptureShortcut {
     this.pending = undefined;
     this.responses.clear();
     this.waitingForPortal = !newOwner;
-    this.update({
-      shortcutRegistered: false,
-      shortcutActionRegistered: false,
-      shortcutPending: true,
-      shortcutMessage: this.waitingMessage(),
-    });
+    this.setPending();
     if (connection !== this.connection || this.closed) return;
     if (newOwner) {
       void this.connect(newOwner);
       return;
     }
-    this.armPortalWaitTimer(connection);
+    this.portalWaitTimer = setTimeout(() => {
+      if (connection !== this.connection || this.closed || !this.waitingForPortal) return;
+      this.update({
+        shortcutRegistered: false,
+        shortcutActionRegistered: false,
+        shortcutPending: false,
+        shortcutMessage: this.managedByHyprland
+          ? "Couldn't connect to Hyprland shortcuts. Make sure xdg-desktop-portal-hyprland is running, then restart T3 Code."
+          : "Could not reach the desktop shortcut service. Retry the shortcut request.",
+      });
+    }, PORTAL_WAIT_TIMEOUT_MS);
     // xdg-desktop-portal is Type=dbus without Restart=, so an ownerless exit needs activation.
-    void this.activatePortal(connection);
+    void this.tryActivate(connection).then((ok) => {
+      if (ok && this.waitingForPortal) void this.connect();
+    });
   }
 
   close = () => {
     if (this.closed) return;
     this.closed = true;
-    this.clearPortalWaitTimer();
+    clearTimeout(this.portalWaitTimer);
     this.rejectStopped(new Error("Capture shortcut registration closed."));
     try {
       if (this.pending) this.closeObject(this.pending.path, REQUEST);
@@ -499,51 +464,26 @@ export class PortalCaptureShortcut {
     });
   }
 
-  private async resolvePortalOwner(connection: number) {
-    const getOwner = () =>
-      this.call({
-        destination: DBUS,
-        path: "/org/freedesktop/DBus",
-        interface: DBUS,
-        member: "GetNameOwner",
-        signature: "s",
-        body: [PORTAL],
-      });
-    try {
-      return await getOwner();
-    } catch (error: unknown) {
-      if (
-        connection !== this.connection ||
-        this.closed ||
-        !(error instanceof DBusError && error.type === `${DBUS}.Error.NameHasNoOwner`) ||
-        this.activationAttempts >= 1
-      )
-        throw error;
-      this.connectingOwner = "";
-      this.activationAttempts++;
-      try {
-        await this.call(startServiceMessage());
-      } catch (startError: unknown) {
-        if (connection !== this.connection || this.closed) throw startError;
-      }
-      return await getOwner();
-    }
-  }
-
   private async initialize(connection: number) {
     const trigger = this.trigger;
     if (!this.watchingOwner) {
-      await this.call(matchMessage("AddMatch", OWNER_MATCH_RULE));
+      await this.call(dbusMessage("AddMatch", "s", [OWNER_MATCH_RULE]));
       this.watchingOwner = true;
     }
-    const owner = await this.resolvePortalOwner(connection);
+    const getOwner = () => this.call(dbusMessage("GetNameOwner", "s", [PORTAL]));
+    const owner = await getOwner().catch(async (error: unknown) => {
+      if (!(error instanceof DBusError && error.type === `${DBUS}.Error.NameHasNoOwner`))
+        throw error;
+      this.connectingOwner = "";
+      if (!(await this.tryActivate(connection))) throw error;
+      return getOwner();
+    });
     const portalOwner = string(owner.body[0]);
     if (!portalOwner)
       throw new DBusError(`${DBUS}.Error.NameHasNoOwner`, `No owner for ${PORTAL}.`);
     this.owner = portalOwner;
     this.connectingOwner = "";
     this.observedOwner = "";
-    this.hasConnected = true;
     this.namespace = `${PATH}/request/${owner.destination.slice(1).replaceAll(".", "_")}/`;
     // Target the resolved unique name so a successor portal cannot receive a duplicate Register.
     if (!process.env.FLATPAK_ID && !process.env.SNAP && this.registeredOwner !== this.owner) {
@@ -575,9 +515,8 @@ export class PortalCaptureShortcut {
     });
     this.version = decodeVersion(version.body[0]).value;
     const rule = `type='signal',sender='${this.owner}',path_namespace='${PATH}'`;
-    this.removeSenderMatch();
     this.senderMatchRule = rule;
-    await this.call(matchMessage("AddMatch", rule));
+    await this.call(dbusMessage("AddMatch", "s", [rule]));
     const created = await this.request("CreateSession", "", [], {
       session_handle_token: new Variant(
         "s",
@@ -588,7 +527,7 @@ export class PortalCaptureShortcut {
     const sessionNamespace = this.namespace.replace("/request/", "/session/");
     if (!session.startsWith(sessionNamespace)) throw new Error("Invalid shortcut session handle.");
     this.session = session;
-    this.activationAttempts = 0;
+    this.activationAttempted = false;
     this.shortcutId = this.managedByHyprland
       ? HYPRLAND_CAPTURE_ACTION
       : `t3-snap-shot-${NodeCrypto.createHash("sha256").update(trigger).digest("hex").slice(0, 16)}`;
