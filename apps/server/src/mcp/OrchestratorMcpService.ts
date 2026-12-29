@@ -108,6 +108,7 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
+import { sanitizeControlChars } from "@t3tools/shared/String";
 import { bareThreadLinkHref, formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
@@ -132,7 +133,6 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
-import { sanitizeControlChars } from "@t3tools/provider-core/server/handoffBudget";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1463,12 +1463,11 @@ function threadDetail(
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
-  const title = sanitizeControlChars(projection.thread.title);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
-    title,
-    link: threadLinkFor(scope, projection.thread.id, title),
+    title: sanitizeControlChars(projection.thread.title),
+    link: threadLinkFor(scope, projection.thread.id, projection.thread.title),
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
     status: threadStatus(shell),
@@ -1711,6 +1710,9 @@ function commandPage(
   };
 }
 
+const sanitizeNullable = (text: string | null) =>
+  text === null ? null : sanitizeControlChars(text);
+
 // A single large item can take many budget probes. Format and redact the full source once.
 function prepareTimelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
@@ -1726,7 +1728,7 @@ function prepareTimelineItem(input: {
       ? null
       : sanitizeControlChars(withoutWebhookUrlToken(itemText + input.pastedTextSources));
   const offset = textPageStart(text, input.textOffset ?? 0);
-  const title = item.title === null ? null : sanitizeControlChars(item.title);
+  const title = sanitizeNullable(item.title);
   const description =
     offset === 0 && item.type === "command_execution" && item.description !== undefined
       ? sanitizeControlChars(withoutWebhookUrlToken(item.description))
@@ -2653,12 +2655,11 @@ const make = Effect.gen(function* () {
         },
         run,
       ).text;
-    const rawDerivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
-    const derivedResult = rawDerivedResult === null ? null : sanitizeControlChars(rawDerivedResult);
-    const rawLatestTerminalSummary =
-      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+    const derivedResult = sanitizeNullable(
+      summaryRun === undefined ? task.result : resultText(summaryRun),
+    );
     const latestTerminalSummary =
-      rawLatestTerminalSummary === null ? null : sanitizeControlChars(rawLatestTerminalSummary);
+      latestSummaryRun === undefined ? null : sanitizeNullable(resultText(latestSummaryRun));
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -2692,7 +2693,7 @@ const make = Effect.gen(function* () {
       childThreadId: task.childThreadId,
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
-        sanitizeControlChars(childControls.thread.title),
+        childControls.thread.title,
       ),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
@@ -2896,12 +2897,7 @@ const make = Effect.gen(function* () {
         ? {}
         : {
             remoteChild: task.remoteChild,
-            link: formatThreadLink(
-              task.remoteChild,
-              task.remoteChild.title === undefined
-                ? undefined
-                : sanitizeControlChars(task.remoteChild.title),
-            ),
+            link: formatThreadLink(task.remoteChild, task.remoteChild.title),
           }),
       childRunId: null,
       childNodeId: task.id,
@@ -2912,7 +2908,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
-      summary: task.result === null ? null : sanitizeControlChars(task.result),
+      summary: sanitizeNullable(task.result),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -4396,16 +4392,15 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
-              const createdTitle = sanitizeControlChars(projection.thread.title);
               return {
                 threadId,
                 link: formatThreadLink(
                   { environmentId: scope.environmentId, threadId },
-                  createdTitle,
+                  projection.thread.title,
                 ),
                 runId: run?.id ?? null,
                 status: run?.status ?? "idle",
-                title: createdTitle,
+                title: sanitizeControlChars(projection.thread.title),
                 createdBy: projection.thread.createdBy,
                 creationSource: projection.thread.creationSource,
                 providerInstanceId: projection.thread.modelSelection.instanceId,

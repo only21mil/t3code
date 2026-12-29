@@ -31,9 +31,9 @@ import {
   historicalMessage,
   limitCommandOutput,
   renderHistory,
-  sanitizeControlChars,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
+import { sanitizeControlChars } from "@t3tools/shared/String";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   collectComposerContextReferences,
@@ -382,17 +382,15 @@ export function makeSideChatContext(input: {
       omitted = true;
       break;
     }
-    kept.unshift(line);
+    kept.unshift(sanitizeControlChars(line));
     remaining -= line.length + 1;
   }
-  return sanitizeControlChars(
-    [
-      framing,
-      ...(kept.length === 0 ? [] : ["", header, ...(omitted ? [truncated] : []), ...kept]),
-      "",
-      footer,
-    ].join("\n"),
-  );
+  return [
+    framing,
+    ...(kept.length === 0 ? [] : ["", header, ...(omitted ? [truncated] : []), ...kept]),
+    "",
+    footer,
+  ].join("\n");
 }
 
 /** Side chat context is prepended to the provider prompt, never replayed as budgeted history. */

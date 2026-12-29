@@ -15,7 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { sanitizeControlChars } from "@t3tools/provider-core/server/handoffBudget";
+import { sanitizeControlChars } from "@t3tools/shared/String";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";

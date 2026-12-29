@@ -98,8 +98,8 @@ import {
   contextUsageForHandoff,
   historicalMessage,
   latestNativeContextUsage,
-  sanitizeControlChars,
 } from "@t3tools/provider-core/server/handoffBudget";
+import { sanitizeControlChars } from "@t3tools/shared/String";
 import {
   deliverContextHandoffs,
   groupedCommandName,

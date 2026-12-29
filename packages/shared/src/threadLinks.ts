@@ -16,6 +16,7 @@ import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { decodeMarkdownString, UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
 import { scanRawHtmlAnchors } from "./markdownRawHtmlAnchors.ts";
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
+import { sanitizeControlChars } from "./String.ts";
 import { parseUrl } from "./url.ts";
 
 export const THREAD_LINK_PROTOCOL = "t3-thread";
@@ -214,7 +215,7 @@ export function bareThreadLinkHref(ref: ScopedThreadRef, hostedAppUrl?: string):
 // Renderers keep escapes inside a drive path literally (`remarkKeepWindowsPaths`), so there
 // characters are written as character references instead.
 const linkLabel = (label: string | undefined) =>
-  label
+  (label === undefined ? undefined : sanitizeControlChars(label))
     ?.replace(/\s+/g, " ")
     .trim()
     .replace(/[[\]\\*_`~<&|$]/g, (character, index: number, text: string) =>

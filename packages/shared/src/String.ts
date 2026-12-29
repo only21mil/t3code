@@ -162,3 +162,7 @@ export function normalizeThreadSearchQuery(query: string): string {
   end = graphemeCutIndex(characters, end);
   return trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "");
 }
+
+// DEL can break Claude requests; 1-to-1 U+FFFD preserves paging offsets.
+export const sanitizeControlChars = (text: string): string =>
+  text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "\uFFFD");
