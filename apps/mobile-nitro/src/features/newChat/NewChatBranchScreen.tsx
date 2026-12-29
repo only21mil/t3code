@@ -2,11 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { mergeBranchRefPages } from "@t3tools/client-runtime/state/vcs";
+import { nextBranchRefCursors, summarizeBranchRefPages } from "@t3tools/client-runtime/state/vcs";
 import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
 import type { VcsListRefsResult, VcsRef } from "@t3tools/contracts/git";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useState } from "react";
@@ -57,11 +57,13 @@ function branchBadge(
 
 /** Each page of the project's refs matching `query`; a new query starts again from the first. */
 function useBranchPages(project: EnvironmentProject | null, query: string) {
-  const [pagination, setPagination] = useState<{
-    readonly query: string;
-    readonly cursors: ReadonlyArray<number | undefined>;
-  }>({ query, cursors: FIRST_PAGE });
-  const cursors = pagination.query === query ? pagination.cursors : FIRST_PAGE;
+  const m = useMessages();
+  const key =
+    project === null || project.workspaceRoot === ""
+      ? null
+      : `${project.environmentId}\0${project.workspaceRoot}\0${query}`;
+  const [pagination, setPagination] = useState({ key, cursors: FIRST_PAGE });
+  const cursors = pagination.key === key ? pagination.cursors : FIRST_PAGE;
   const pagesAtom = useMemo(
     () =>
       project === null || project.workspaceRoot === ""
@@ -83,21 +85,32 @@ function useBranchPages(project: EnvironmentProject | null, query: string) {
           ),
     [cursors, project, query],
   );
-  const results = useAtomValue(pagesAtom);
-  const pages = results.flatMap((result) => {
-    const page = AsyncResult.getOrElse(result, () => null);
-    return page === null ? [] : [page];
-  });
-  const failed = results.find((result) => result._tag === "Failure");
-  const nextCursor = pages.length === results.length ? (pages.at(-1)?.nextCursor ?? null) : null;
+  const summary = summarizeBranchRefPages(useAtomValue(pagesAtom), cursors);
+  const { failedCursorIndex } = summary;
   return {
-    branches: mergeBranchRefPages(pages),
-    loading: results.length > 0 && pages.length < results.length && failed === undefined,
-    error: failed?._tag === "Failure" ? formatQueryError(failed.cause) : null,
+    ...summary,
+    error: summary.errorCause === null ? null : formatQueryError(summary.errorCause, m),
     loadMore:
-      nextCursor === null
+      summary.nextCursor === null
         ? null
-        : () => setPagination({ query, cursors: [...cursors, nextCursor] }),
+        : () => setPagination((cur) => nextBranchRefCursors(cur, key, summary.nextCursor)),
+    retry:
+      project === null || project.workspaceRoot === "" || failedCursorIndex === null
+        ? null
+        : () => {
+            const cursor = cursors[failedCursorIndex];
+            appAtomRegistry.refresh(
+              vcsEnvironment.listRefs({
+                environmentId: project.environmentId,
+                input: {
+                  cwd: project.workspaceRoot,
+                  limit: PAGE_SIZE,
+                  ...(query.length > 0 ? { query } : {}),
+                  ...(cursor === undefined ? {} : { cursor }),
+                },
+              }),
+            );
+          },
   };
 }
 
@@ -301,6 +314,9 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
                     : m(msg("No branches available"))
             }
             {...(pages.error === null ? {} : { detail: pages.error })}
+            {...(pages.retry === null
+              ? {}
+              : { actionLabel: m(msg("Retry")), onAction: pages.retry })}
           />
         ) : null}
         {/* One List cell per branch, so a long ref list only mounts the rows on screen. */}
@@ -330,7 +346,16 @@ function BranchPicker(props: { readonly draft: NewChatDraft }) {
             />
           );
         })}
-        {pages.loadMore === null ? null : (
+        {branches.length > 0 && pages.error !== null && pages.retry !== null ? (
+          <View key="error" layout={{ alignItems: "center", padding: 16 }}>
+            <Text fontSize={13} color={theme.secondary} numberOfLines={3} textAlign="center">
+              {pages.error}
+            </Text>
+            <TextButton label={m(msg("Retry"))} onPress={pages.retry} />
+          </View>
+        ) : pages.loadingMore ? (
+          <TextButton key="loading-more" label={m(msg("Load more"))} busy onPress={() => {}} />
+        ) : pages.loadMore === null ? null : (
           <MoreRow key={`more:${branches.length}`} onLoad={pages.loadMore} />
         )}
       </ScrollPage>

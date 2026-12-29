@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  INITIAL_BRANCH_REF_CURSORS,
+  nextBranchRefCursors,
+  summarizeBranchRefPages,
+} from "@t3tools/client-runtime/state/vcs";
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
-import type { VcsRef } from "@t3tools/contracts/git";
+import type { VcsListRefsResult } from "@t3tools/contracts/git";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
 import * as Atom from "effect/reactivity/Atom";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -13,6 +18,7 @@ import { View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../../i18n/messages.ts";
 import type { DetailRoutes } from "../../../routes.ts";
+import { formatQueryError } from "../../../state/forge.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { vcsEnvironment } from "../../../state/vcs.ts";
 import { Button } from "../../../ui/Button.tsx";
@@ -31,7 +37,7 @@ import {
 } from "./threadGit.ts";
 
 const PAGE_SIZE = 100;
-const NO_PAGES = Atom.make<ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>>>([]);
+const NO_PAGES = Atom.make<ReadonlyArray<AsyncResult.AsyncResult<VcsListRefsResult, unknown>>>([]);
 
 /** apps/mobile's GitBranchesSheet: a new branch, a new worktree, or an existing local branch. */
 export function GitBranchesScreen() {
@@ -60,7 +66,9 @@ export function GitBranchesScreen() {
     );
   }, [cwd, threadRef.environmentId]);
 
-  const [cursors, setCursors] = useState<ReadonlyArray<number | undefined>>([undefined]);
+  const key = cwd === null ? null : `${threadRef.environmentId}\0${cwd}`;
+  const [pagination, setPagination] = useState({ key, cursors: INITIAL_BRANCH_REF_CURSORS });
+  const cursors = pagination.key === key ? pagination.cursors : INITIAL_BRANCH_REF_CURSORS;
   const pagesAtom = useMemo(
     () =>
       cwd === null
@@ -82,18 +90,28 @@ export function GitBranchesScreen() {
           ),
     [cursors, cwd, threadRef.environmentId],
   );
-  const pages = useAtomValue(pagesAtom).flatMap((result) => {
-    const page = AsyncResult.getOrElse(result, () => null) as {
-      readonly refs: ReadonlyArray<VcsRef>;
-      readonly nextCursor: number | null;
-    } | null;
-    return page === null ? [] : [page];
-  });
-  const seen = new Map<string, VcsRef>();
-  for (const page of pages) for (const ref of page.refs) if (!ref.isRemote) seen.set(ref.name, ref);
-  const branches = [...seen.values()];
-  const nextCursor = pages.at(-1)?.nextCursor ?? null;
-  const loading = pages.length === 0;
+  const summary = summarizeBranchRefPages(useAtomValue(pagesAtom), cursors);
+  const branches = summary.branches.filter((branch) => !branch.isRemote);
+  const loading = summary.loading;
+  const error = summary.errorCause === null ? null : formatQueryError(summary.errorCause, m);
+  const { failedCursorIndex } = summary;
+  const retry =
+    cwd === null || failedCursorIndex === null
+      ? null
+      : () => {
+          const cursor = cursors[failedCursorIndex];
+          appAtomRegistry.refresh(
+            vcsEnvironment.listRefs({
+              environmentId: threadRef.environmentId,
+              input: {
+                cwd,
+                refKind: "local",
+                limit: PAGE_SIZE,
+                ...(cursor === undefined ? {} : { cursor }),
+              },
+            }),
+          );
+        };
 
   const currentBranch = resolveCheckoutBranch(
     git.status,
@@ -172,11 +190,14 @@ export function GitBranchesScreen() {
         <GroupedSection
           key="existing"
           title={m(msg("Existing branches"))}
+          problem={error === null ? undefined : m(msg("Couldn't load branches"))}
           {...(loading
             ? { footer: m(msg("Loading branches...")) }
-            : branches.length === 0
-              ? { footer: m(msg("No local branches found.")) }
-              : {})}
+            : error !== null
+              ? { footer: error }
+              : branches.length === 0
+                ? { footer: m(msg("No local branches found.")) }
+                : {})}
         >
           {branches.map((branch) => {
             const elsewhere =
@@ -204,15 +225,26 @@ export function GitBranchesScreen() {
             );
           })}
         </GroupedSection>
-        {nextCursor === null ? null : (
+        {retry !== null ? (
+          <Button
+            key="retry"
+            label={m(msg("Retry"))}
+            icon="arrow.clockwise"
+            fullWidth
+            onPress={retry}
+          />
+        ) : summary.nextCursor !== null || summary.loadingMore ? (
           <Button
             key="more"
             label={m(msg("Load more"))}
             icon="arrow.down.circle"
             fullWidth
-            onPress={() => setCursors((current) => [...current, nextCursor])}
+            disabled={summary.loadingMore}
+            onPress={() =>
+              setPagination((cur) => nextBranchRefCursors(cur, key, summary.nextCursor))
+            }
           />
-        )}
+        ) : null}
       </ScrollPage>
     </View>
   );

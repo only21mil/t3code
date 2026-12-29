@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/scheduled-task-worktree";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
-import { mergeBranchRefPages } from "@t3tools/client-runtime/state/vcs";
+import { nextBranchRefCursors, summarizeBranchRefPages } from "@t3tools/client-runtime/state/vcs";
 import {
   trimAsciiWhitespace,
   type EnvironmentId,
@@ -23,6 +23,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { formatQueryError } from "../../state/forge.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
 import {
   environmentProjects,
@@ -104,11 +105,13 @@ export function useScheduledTaskBranches(
   cwd: string | null,
   query: string,
 ) {
-  const [pagination, setPagination] = useState<{
-    readonly query: string;
-    readonly cursors: ReadonlyArray<number | undefined>;
-  }>({ query, cursors: FIRST_PAGE });
-  const cursors = pagination.query === query ? pagination.cursors : FIRST_PAGE;
+  const m = useMessages();
+  const key =
+    environmentId === null || cwd === null || cwd === ""
+      ? null
+      : `${environmentId}\0${cwd}\0${query}`;
+  const [pagination, setPagination] = useState({ key, cursors: FIRST_PAGE });
+  const cursors = pagination.key === key ? pagination.cursors : FIRST_PAGE;
   const pagesAtom = useMemo(
     () =>
       environmentId === null || cwd === null || cwd === ""
@@ -130,22 +133,32 @@ export function useScheduledTaskBranches(
           ),
     [cursors, cwd, environmentId, query],
   );
-  const results = useAtomValue(pagesAtom);
-  const pages = results.flatMap((result) => {
-    const page = AsyncResult.getOrElse(result, () => null);
-    return page === null ? [] : [page];
-  });
-  const failed = results.find((result) => result._tag === "Failure");
-  const nextCursor = pages.length === results.length ? (pages.at(-1)?.nextCursor ?? null) : null;
+  const summary = summarizeBranchRefPages(useAtomValue(pagesAtom), cursors);
+  const { failedCursorIndex } = summary;
   return {
-    branches: mergeBranchRefPages(pages),
-    loaded: pages.length > 0,
-    loading: results.length > 0 && pages.length < results.length && failed === undefined,
-    error: failed?._tag === "Failure" ? formatQueryError(failed.cause) : null,
+    ...summary,
+    error: summary.errorCause === null ? null : formatQueryError(summary.errorCause, m),
     loadMore:
-      nextCursor === null
+      summary.nextCursor === null
         ? null
-        : () => setPagination({ query, cursors: [...cursors, nextCursor] }),
+        : () => setPagination((cur) => nextBranchRefCursors(cur, key, summary.nextCursor)),
+    retry:
+      environmentId === null || cwd === null || cwd === "" || failedCursorIndex === null
+        ? null
+        : () => {
+            const cursor = cursors[failedCursorIndex];
+            appAtomRegistry.refresh(
+              vcsEnvironment.listRefs({
+                environmentId,
+                input: {
+                  cwd,
+                  limit: PAGE_SIZE,
+                  ...(query.length > 0 ? { query } : {}),
+                  ...(cursor === undefined ? {} : { cursor }),
+                },
+              }),
+            );
+          },
   };
 }
 
@@ -234,6 +247,9 @@ export function ScheduledTaskBranchScreen() {
                       : m(msg("No branches found"))
             }
             {...(pages.error !== null ? { detail: pages.error } : {})}
+            {...(pages.retry !== null
+              ? { actionLabel: m(msg("Retry")), onAction: pages.retry }
+              : {})}
           />
         ) : (
           visibleBranches.map((branch) => {
@@ -286,7 +302,16 @@ export function ScheduledTaskBranchScreen() {
             );
           })
         )}
-        {pages.loadMore === null ? null : (
+        {visibleBranches.length > 0 && pages.error !== null && pages.retry !== null ? (
+          <View key="error" layout={{ alignItems: "center", padding: 16 }}>
+            <Text fontSize={13} color={theme.secondary} numberOfLines={3} textAlign="center">
+              {pages.error}
+            </Text>
+            <TextButton label={m(msg("Retry"))} onPress={pages.retry} />
+          </View>
+        ) : pages.loadingMore ? (
+          <TextButton key="loading-more" label={m(msg("Load more"))} busy onPress={() => {}} />
+        ) : pages.loadMore === null ? null : (
           <MoreRow key={`more:${visibleBranches.length}`} onLoad={pages.loadMore} />
         )}
       </ScrollPage>
