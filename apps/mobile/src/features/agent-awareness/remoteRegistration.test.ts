@@ -41,6 +41,7 @@ import {
   refreshAgentAwarenessRegistration,
   registerLiveActivityPushToken,
   setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -794,6 +795,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           connectEnvironment: unexpected,
           registerDevice: unexpected,
           unregisterDevice: unexpected,
+          ensureAccessToken: unexpected,
           registerLiveActivity: unexpected,
           getAgentActivitySnapshot,
           resetTokenCache: Effect.void,
@@ -852,6 +854,73 @@ describe("makeRelayDeviceRegistrationRequest", () => {
 
         expect(publishWidgetMock).not.toHaveBeenCalled();
       }),
+    );
+  });
+
+  describe("device unregistration", () => {
+    it.effect(
+      "unregisters using the departing account's cached DPoP token when Clerk returns null and surfaces retryable failures",
+      () => {
+        Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+        let deleteAttempts = 0;
+        const deleteAuthHeaders: Array<string | null> = [];
+        const fetchMock = vi.fn((request: RequestInfo | URL, init?: RequestInit) => {
+          const url = request instanceof Request ? request.url : String(request);
+          const method = request instanceof Request ? request.method : (init?.method ?? "GET");
+          if (url.endsWith("/v1/client/dpop-token")) {
+            return Promise.resolve(
+              Response.json({
+                access_token: "cached-user-a-dpop-token",
+                issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                token_type: "DPoP",
+                expires_in: 300,
+                scope: "mobile:registration",
+              }),
+            );
+          }
+          if (method === "DELETE" && url.endsWith("/v1/mobile/devices/device-1")) {
+            deleteAttempts += 1;
+            const headers =
+              request instanceof Request ? request.headers : new Headers(init?.headers);
+            deleteAuthHeaders.push(headers.get("authorization"));
+            if (deleteAttempts === 1) {
+              return Promise.resolve(new Response("relay unavailable", { status: 503 }));
+            }
+            return Promise.resolve(Response.json({ ok: true }));
+          }
+          return Promise.resolve(Response.json({ ok: true }));
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const encode = (value: unknown) =>
+          btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+        const jwtForA = `${encode({ alg: "RS256" })}.${encode({ sub: "user-a" })}.sig`;
+
+        return Effect.gen(function* () {
+          const client = yield* ManagedRelay.ManagedRelayClient;
+          yield* client.ensureAccessToken({
+            clerkToken: jwtForA,
+            scopes: ["mobile:registration"],
+          });
+
+          const firstExit = yield* Effect.exit(
+            unregisterAgentAwarenessDeviceForCurrentUser(async () => null, "user-a"),
+          );
+          expect(Exit.isFailure(firstExit)).toBe(true);
+
+          const secondExit = yield* Effect.exit(
+            unregisterAgentAwarenessDeviceForCurrentUser(async () => null, "user-a"),
+          );
+          expect(Exit.isSuccess(secondExit)).toBe(true);
+          expect(deleteAuthHeaders).toEqual([
+            "DPoP cached-user-a-dpop-token",
+            "DPoP cached-user-a-dpop-token",
+          ]);
+        }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+          Effect.provide(layerRelayTest),
+        );
+      },
     );
   });
 });

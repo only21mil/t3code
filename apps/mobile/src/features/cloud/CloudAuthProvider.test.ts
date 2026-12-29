@@ -1,4 +1,4 @@
-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { ManagedRelay, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Exit from "effect/Exit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -72,6 +72,7 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   releaseAgentAwarenessRelayTokenProvider: vi.fn(),
   setAgentAwarenessRelayTokenProvider: vi.fn(),
   unregisterAgentAwarenessDeviceForCurrentUser: vi.fn(),
+  warmAgentAwarenessUnregistrationToken: vi.fn(),
 }));
 
 type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
@@ -186,9 +187,10 @@ describe("cloudAccountService", () => {
     await vi.waitFor(() =>
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-b"),
     );
-    const firstReader = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[0]?.[0];
-    expect(firstReader).toBeTypeOf("function");
-    expect(await firstReader?.()).toBe("token-a-retained");
+    const firstCall = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[0];
+    expect(firstCall?.[0]).toBeTypeOf("function");
+    expect(firstCall?.[1]).toBe("account-a");
+    expect(await firstCall?.[0]?.()).toBe("token-a-retained");
     expect(sessionB.getToken).not.toHaveBeenCalled();
 
     // Switch to account-c when account-b's session is already gone from Clerk.
@@ -204,9 +206,63 @@ describe("cloudAccountService", () => {
     await vi.waitFor(() =>
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-c"),
     );
-    const secondReader = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[1]?.[0];
-    expect(secondReader).toBeTypeOf("function");
-    expect(await secondReader?.()).toBeNull();
+    const secondCall = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[1];
+    expect(secondCall?.[0]).toBeTypeOf("function");
+    expect(secondCall?.[1]).toBe("account-b");
+    expect(await secondCall?.[0]?.()).toBeNull();
     expect(sessionC.getToken).not.toHaveBeenCalled();
+  });
+
+  it("passes the departing accountId on sign-out and retries a failed unregister before resetting the token cache", async () => {
+    runAtomCommandMock.mockResolvedValue(AsyncResult.success(undefined));
+    let unregisterAttempts = 0;
+    let resetCalls = 0;
+    const unregisterSentinel = Symbol("unregister");
+    vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockReturnValue(
+      unregisterSentinel as unknown as ReturnType<
+        typeof unregisterAgentAwarenessDeviceForCurrentUser
+      >,
+    );
+    runPromiseExitMock.mockImplementation(async (effect: unknown) => {
+      if (effect === unregisterSentinel) {
+        unregisterAttempts += 1;
+        return unregisterAttempts === 1
+          ? Exit.fail(
+              new ManagedRelay.ManagedRelayRequestTimeoutError({
+                activity: "Relay mobile device unregistration",
+                timeoutMs: 10_000,
+                traceId: null,
+              }),
+            )
+          : Exit.void;
+      }
+      resetCalls += 1;
+      return Exit.void;
+    });
+
+    const { clerk, emit } = fakeClerk();
+    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+
+    emit("account-a");
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-a"),
+    );
+
+    // Clerk clears user before emitting sign-out.
+    emit(null);
+    await vi.waitFor(() =>
+      expect(cloudAccountService.getState()).toMatchObject({ _tag: "Failed", accountId: null }),
+    );
+    expect(unregisterAttempts).toBe(1);
+    expect(resetCalls).toBe(0);
+    const call = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[0];
+    expect(call?.[1]).toBe("account-a");
+    expect(await call?.[0]?.()).toBeNull();
+
+    // Foreground retry succeeds and only then clears the relay token cache.
+    cloudAccountService.retry();
+    await vi.waitFor(() => expect(cloudAccountService.getState()).toEqual({ _tag: "SignedOut" }));
+    expect(unregisterAttempts).toBe(2);
+    expect(resetCalls).toBe(1);
   });
 });

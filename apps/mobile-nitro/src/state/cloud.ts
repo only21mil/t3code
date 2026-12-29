@@ -29,6 +29,7 @@ import type { ViewController } from "nitro-ui-renderer";
 import {
   setPushRegistrationSession,
   unregisterPushDevice,
+  warmPushUnregistrationToken,
 } from "../features/notifications/pushRegistration.ts";
 import { CLERK_PUBLISHABLE_KEY, CLERK_RELAY_JWT_TEMPLATE } from "../cloud/config.ts";
 import { connectionAtomRuntime, relayAtomRuntime } from "../connection/runtime.ts";
@@ -180,14 +181,22 @@ const cloudAccountLifecycle = createNitroCloudAccountLifecycle({
     appAtomRegistry.set(cloudAccountLoadedAtom, true);
   },
   unregisterPushDevice,
-  cleanUpRelayState: async () => {
-    for (const command of [environmentCatalog.removeRelayEnvironments, resetRelayTokenCache]) {
-      const result = await runAtomCommand(appAtomRegistry, command, undefined, {
-        reportFailure: false,
-        reportDefect: false,
-      });
-      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-    }
+  warmPushUnregistrationToken,
+  removeRelayEnvironments: async () => {
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      environmentCatalog.removeRelayEnvironments,
+      undefined,
+      { reportFailure: false, reportDefect: false },
+    );
+    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+  },
+  resetRelayTokenCache: async () => {
+    const result = await runAtomCommand(appAtomRegistry, resetRelayTokenCache, undefined, {
+      reportFailure: false,
+      reportDefect: false,
+    });
+    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
   },
 });
 

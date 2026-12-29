@@ -18,11 +18,19 @@ function makeHarness() {
     log.push(`clerkSignOut:${user?.id ?? "none"}`);
     user = undefined;
   });
-  const unregisterPushDevice = vi.fn(async (readToken: () => Promise<string | null>) => {
-    log.push(`unregisterPush:${(await readToken()) ?? "none"}`);
+  const unregisterPushDevice = vi.fn(
+    async (readToken: () => Promise<string | null>, accountId: string) => {
+      log.push(`unregisterPush:${accountId}:${(await readToken()) ?? "none"}`);
+    },
+  );
+  const warmPushUnregistrationToken = vi.fn(async (readToken: () => Promise<string | null>) => {
+    await readToken();
   });
-  const cleanUpRelayState = vi.fn(async () => {
-    log.push("cleanUpRelayState");
+  const removeRelayEnvironments = vi.fn(async () => {
+    log.push("removeRelayEnvironments");
+  });
+  const resetRelayTokenCache = vi.fn(async () => {
+    log.push("resetRelayTokenCache");
   });
 
   const lifecycle = createNitroCloudAccountLifecycle({
@@ -50,7 +58,9 @@ function makeHarness() {
       loaded = true;
     },
     unregisterPushDevice,
-    cleanUpRelayState,
+    warmPushUnregistrationToken,
+    removeRelayEnvironments,
+    resetRelayTokenCache,
   });
 
   const present = (onAccountSignedIn?: (accountId: string) => void) =>
@@ -63,7 +73,9 @@ function makeHarness() {
     log,
     signOut,
     unregisterPushDevice,
-    cleanUpRelayState,
+    warmPushUnregistrationToken,
+    removeRelayEnvironments,
+    resetRelayTokenCache,
     present,
     getUser: () => user,
     setUser: (next: NitroClerkUser | undefined) => {
@@ -76,13 +88,13 @@ function makeHarness() {
 }
 
 describe("createNitroCloudAccountLifecycle", () => {
-  it("blocks the next account until a failed native sign-out cleanup succeeds and never signs out the new account", async () => {
+  it("blocks the next account until a failed native sign-out cleanup succeeds and preserves onboarding across sheet dismissal", async () => {
     const h = makeHarness();
     let failCleanUp = true;
     let cleanUpAttempts = 0;
-    h.cleanUpRelayState.mockImplementation(async () => {
+    h.removeRelayEnvironments.mockImplementation(async () => {
       cleanUpAttempts += 1;
-      h.log.push(`cleanUpRelayState:${cleanUpAttempts}`);
+      h.log.push(`removeRelayEnvironments:${cleanUpAttempts}`);
       if (failCleanUp) throw new Error("storage failed");
     });
 
@@ -93,18 +105,17 @@ describe("createNitroCloudAccountLifecycle", () => {
 
     const onAccountSignedIn = vi.fn();
     await h.present(onAccountSignedIn);
+    expect(h.warmPushUnregistrationToken).toHaveBeenCalledTimes(1);
 
-    // Native profile signs out A while environment removal fails.
+    // Native profile signs out A while environment removal fails; B signs in from the same sheet
+    // and the sheet is dismissed before cleanup recovers.
     h.setUser(undefined);
     h.getSheet()?.onSignedOut();
     expect(h.getActiveAccountId()).toBeNull();
     await vi.waitFor(() =>
       expect(h.lifecycle.getState()).toMatchObject({ _tag: "Failed", accountId: null }),
     );
-    h.getSheet()?.onDismiss();
 
-    // B signs in while removal still fails: B must stay blocked and never be signed out.
-    await h.present(onAccountSignedIn);
     h.setUser({ id: "account-b", primaryEmail: "b@example.com" });
     h.getSheet()?.onSignedIn();
     await vi.waitFor(() =>
@@ -113,25 +124,33 @@ describe("createNitroCloudAccountLifecycle", () => {
     expect(h.getActiveAccountId()).toBeNull();
     expect(h.signOut).not.toHaveBeenCalled();
 
-    // Once storage recovers, foreground sync retries cleanup and activates B.
+    h.getSheet()?.onDismiss();
+    await vi.waitFor(() =>
+      expect(h.lifecycle.getState()).toMatchObject({ _tag: "Failed", accountId: "account-b" }),
+    );
+    expect(onAccountSignedIn).not.toHaveBeenCalled();
+    expect(h.resetRelayTokenCache).not.toHaveBeenCalled();
+
+    // Once storage recovers, foreground sync retries cleanup, activates B, and runs onboarding.
     failCleanUp = false;
     h.lifecycle.sync();
     await vi.waitFor(() => expect(h.getActiveAccountId()).toBe("account-b"));
     expect(h.signOut).not.toHaveBeenCalled();
-
-    h.getSheet()?.onDismiss();
+    expect(h.unregisterPushDevice).toHaveBeenCalledWith(expect.any(Function), "account-a");
+    expect(h.resetRelayTokenCache).toHaveBeenCalledTimes(1);
+    expect(onAccountSignedIn).toHaveBeenCalledTimes(1);
     expect(onAccountSignedIn).toHaveBeenCalledWith("account-b");
   });
 
-  it("serializes a racing sign-in behind in-flight sign-out cleanup without signing out the new account", async () => {
+  it("serializes a racing sign-in behind in-flight sign-out cleanup and unregisters account-a before resetting the token cache", async () => {
     const h = makeHarness();
     const cleanUpStarted = Promise.withResolvers<void>();
     const cleanUpGate = Promise.withResolvers<void>();
-    h.cleanUpRelayState.mockImplementationOnce(async () => {
-      h.log.push("cleanUpRelayState:start");
+    h.removeRelayEnvironments.mockImplementationOnce(async () => {
+      h.log.push("removeRelayEnvironments:start");
       cleanUpStarted.resolve();
       await cleanUpGate.promise;
-      h.log.push("cleanUpRelayState:end");
+      h.log.push("removeRelayEnvironments:end");
     });
 
     h.setUser({ id: "account-a", primaryEmail: "a@example.com" });
@@ -153,19 +172,45 @@ describe("createNitroCloudAccountLifecycle", () => {
     expect(h.log).toEqual([
       "activate:account-a",
       "deactivate",
-      "unregisterPush:none",
-      "cleanUpRelayState:start",
-      "cleanUpRelayState:end",
+      "removeRelayEnvironments:start",
+      "removeRelayEnvironments:end",
+      "unregisterPush:account-a:none",
+      "resetRelayTokenCache",
       "activate:account-b",
     ]);
+  });
+
+  it("preserves the token cache and retries when push unregistration fails transiently on native sign-out", async () => {
+    const h = makeHarness();
+    let failUnregister = true;
+    h.unregisterPushDevice.mockImplementation(async (readToken, accountId) => {
+      h.log.push(`unregisterPush:${accountId}:${(await readToken()) ?? "none"}`);
+      if (failUnregister) throw new Error("relay unavailable");
+    });
+
+    h.setUser({ id: "account-a", primaryEmail: "a@example.com" });
+    await h.lifecycle.start();
+    await h.present();
+
+    h.setUser(undefined);
+    h.getSheet()?.onSignedOut();
+    await vi.waitFor(() =>
+      expect(h.lifecycle.getState()).toMatchObject({ _tag: "Failed", accountId: null }),
+    );
+    expect(h.resetRelayTokenCache).not.toHaveBeenCalled();
+
+    failUnregister = false;
+    h.lifecycle.sync();
+    await vi.waitFor(() => expect(h.lifecycle.getState()).toEqual({ _tag: "SignedOut" }));
+    expect(h.resetRelayTokenCache).toHaveBeenCalledTimes(1);
   });
 
   it("does not call native signOut on a newer account when signOut races with sign-in", async () => {
     const h = makeHarness();
     const unregisterStarted = Promise.withResolvers<void>();
     const unregisterGate = Promise.withResolvers<void>();
-    h.unregisterPushDevice.mockImplementationOnce(async (readToken) => {
-      h.log.push(`unregisterPush:${(await readToken()) ?? "none"}`);
+    h.unregisterPushDevice.mockImplementationOnce(async (readToken, accountId) => {
+      h.log.push(`unregisterPush:${accountId}:${(await readToken()) ?? "none"}`);
       unregisterStarted.resolve();
       await unregisterGate.promise;
     });

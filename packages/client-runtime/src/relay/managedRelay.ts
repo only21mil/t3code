@@ -463,9 +463,14 @@ export class ManagedRelayClient extends Context.Service<
       readonly payload: RelayDeviceRegistrationRequest;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
     readonly unregisterDevice: (input: {
-      readonly clerkToken: string;
+      readonly clerkToken?: string | null;
+      readonly accountId?: string;
       readonly deviceId: string;
     }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+    readonly ensureAccessToken: (input: {
+      readonly clerkToken: string;
+      readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+    }) => Effect.Effect<void, ManagedRelayClientError>;
     readonly registerLiveActivity: (input: {
       readonly clerkToken: string;
       readonly payload: RelayLiveActivityRegistrationRequest;
@@ -479,10 +484,23 @@ export class ManagedRelayClient extends Context.Service<
 
 const isRelayProtectedError = Schema.is(RelayProtectedError);
 const isRequestFailure = Schema.is(ManagedRelayRequestFailedError);
+const isRequestTimeout = Schema.is(ManagedRelayRequestTimeoutError);
 const isMissingDevice = Schema.is(RelayMobileDeviceNotRegisteredError);
 
 export function isDeviceNotRegisteredError(error: unknown): boolean {
   return isRequestFailure(error) && isMissingDevice(error.cause);
+}
+
+/** True when retrying the same request later can succeed without new credentials. */
+export function isRetryableRelayError(
+  error: unknown,
+): error is ManagedRelayRequestFailedError | ManagedRelayRequestTimeoutError {
+  if (isRequestTimeout(error)) return true;
+  if (!isRequestFailure(error)) return false;
+  if (error.transportFailed) return true;
+  if (error.relayError?._tag === "RelayInternalError") return true;
+  const status = error.status;
+  return status !== undefined && (status === 408 || status === 429 || status >= 500);
 }
 
 const TRACEPARENT_TRACE_ID = /^[\da-f]{2}-([\da-f]{32})-[\da-f]{16}-[\da-f]{2}$/i;
@@ -615,6 +633,7 @@ function disabledManagedRelayClient(relayUrl: string): ManagedRelayClient["Servi
     connectEnvironment: unavailable("clientRuntime.managedRelay.connectEnvironment"),
     registerDevice: unavailable("clientRuntime.managedRelay.registerDevice"),
     unregisterDevice: unavailable("clientRuntime.managedRelay.unregisterDevice"),
+    ensureAccessToken: unavailable("clientRuntime.managedRelay.ensureAccessToken"),
     registerLiveActivity: unavailable("clientRuntime.managedRelay.registerLiveActivity"),
     getAgentActivitySnapshot: unavailable("clientRuntime.managedRelay.getAgentActivitySnapshot"),
     resetTokenCache: Effect.void.pipe(
@@ -1176,23 +1195,95 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       Effect.withSpan("clientRuntime.managedRelay.registerDevice"),
       withRelayClientTracing,
     ),
+    ensureAccessToken: Effect.fnUntraced(
+      function* (input) {
+        const { generation } = yield* SynchronizedRef.get(cachedTokens);
+        const thumbprint = yield* signer.thumbprint;
+        yield* obtainAccessToken({
+          startGeneration: generation,
+          clerkToken: input.clerkToken,
+          scopes: input.scopes,
+          thumbprint,
+        });
+      },
+      Effect.withSpan("clientRuntime.managedRelay.ensureAccessToken"),
+      withRelayClientTracing,
+    ),
     unregisterDevice: Effect.fnUntraced(
       function* (input) {
-        return yield* mobileRegistrationRequest(
-          {
-            clerkToken: input.clerkToken,
-            target: dpopProofTargets.unregisterDevice(input.deviceId),
-          },
-          (authorization) =>
-            client.mobile
-              .unregisterDevice({
-                headers: dpopHeaders(authorization),
-                params: { deviceId: input.deviceId },
-              })
-              .pipe(
-                Effect.mapError(relayRequestError("unregister relay mobile device")),
-                timeoutRelayRequest("Relay mobile device unregistration"),
-              ),
+        const target = dpopProofTargets.unregisterDevice(input.deviceId);
+        const send = (authorization: ManagedRelayAuthorization) =>
+          client.mobile
+            .unregisterDevice({
+              headers: dpopHeaders(authorization),
+              params: { deviceId: input.deviceId },
+            })
+            .pipe(
+              Effect.mapError(relayRequestError("unregister relay mobile device")),
+              timeoutRelayRequest("Relay mobile device unregistration"),
+            );
+
+        let clerkToken = input.clerkToken ?? null;
+        if (clerkToken && input.accountId) {
+          const tokenAccountId = yield* relayAccountId(clerkToken);
+          if (Option.isSome(tokenAccountId) && tokenAccountId.value !== input.accountId) {
+            clerkToken = null;
+          }
+        }
+        if (clerkToken) {
+          return yield* mobileRegistrationRequest({ clerkToken, target }, send);
+        }
+
+        const accountId = input.accountId;
+        if (!accountId) {
+          return { ok: false } satisfies RelayOkResponse;
+        }
+
+        // Clerk clears the session before sign-out/switch cleanup runs; reuse the departing
+        // account's cached DPoP access token until resetTokenCache clears it.
+        const thumbprint = yield* signer.thumbprint;
+        const findCached = (
+          tokens: ReadonlyArray<ManagedRelayAccessTokenCacheEntry>,
+          nowMillis: number,
+        ) =>
+          resetsInFlight === 0
+            ? tokens.find((token) =>
+                tokenMatches(token, {
+                  accountId,
+                  clientId: options.clientId,
+                  relayUrl,
+                  thumbprint,
+                  scopes: [RelayMobileRegistrationScope],
+                  nowMillis,
+                }),
+              )
+            : undefined;
+        let snapshot = yield* SynchronizedRef.get(cachedTokens);
+        let cached = findCached(snapshot.tokens, yield* Clock.currentTimeMillis);
+        if (!cached) {
+          // Wait for any in-flight registerDevice / ensureAccessToken exchange to finish.
+          snapshot = yield* SynchronizedRef.modify(
+            cachedTokens,
+            (state) => [state, state] as const,
+          );
+          cached = findCached(snapshot.tokens, yield* Clock.currentTimeMillis);
+        }
+        if (!cached) {
+          return { ok: false } satisfies RelayOkResponse;
+        }
+        const proof = yield* signer
+          .createProof({ ...target, accessToken: cached.accessToken })
+          .pipe(
+            Effect.mapError(
+              (error) => new ManagedRelayRequestProofCreationError(proofCreationErrorFields(error)),
+            ),
+          );
+        return yield* send({ accessToken: cached.accessToken, proof, thumbprint }).pipe(
+          Effect.catchIf(isRejectedDpopAccessToken, (error) =>
+            invalidateAccessToken(cached.accessToken, snapshot.generation).pipe(
+              Effect.andThen(Effect.fail(error)),
+            ),
+          ),
         );
       },
       Effect.withSpan("clientRuntime.managedRelay.unregisterDevice"),

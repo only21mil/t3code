@@ -2,6 +2,7 @@ import { ClerkProvider, getClerkInstance } from "@clerk/expo";
 import { resourceCache } from "@clerk/expo/resource-cache";
 import { tokenCache } from "@clerk/expo/token-cache";
 import type { ReactNode } from "react";
+import { AppState } from "react-native";
 
 import { cloudAccountService, deactivateCloudRelayAccount } from "./cloudAccountService";
 import { resolveCloudPublicConfig } from "./publicConfig";
@@ -18,6 +19,9 @@ if (publishableKey) {
   cloudAccountService.attach(
     getClerkInstance({ publishableKey, __experimental_resourceCache: resourceCache }),
   );
+  AppState.addEventListener("change", (state) => {
+    if (state === "active") cloudAccountService.retry();
+  });
 } else {
   // Without cloud config no account can ever activate, so drop anything a
   // previous build with cloud enabled left registered.

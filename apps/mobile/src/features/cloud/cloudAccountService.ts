@@ -78,10 +78,10 @@ const cleanUpCloudAccount = async (
   if (wasActive && accountId !== null) {
     const unregisterResult = await settleAsyncResult(() =>
       runtime.runPromiseExit(
-        unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk, accountId)),
+        unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk, accountId), accountId),
       ),
     );
-    reportAtomCommandResult(unregisterResult, { label: "cloud account cleanup" });
+    if (unregisterResult._tag !== "Success") throw squashAtomCommandFailure(unregisterResult);
   }
   const resetResult = await settleAsyncResult(() =>
     runtime.runPromiseExit(

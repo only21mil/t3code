@@ -1,11 +1,16 @@
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
-import { createRuntimeCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  createRuntimeCommand,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  RelayAgentActivitySnapshotResponse,
-  RelayDeviceRegistrationRequest,
-  RelayLiveActivityRegistrationRequest,
+import {
+  type RelayAgentActivitySnapshotResponse,
+  type RelayDeviceRegistrationRequest,
+  type RelayLiveActivityRegistrationRequest,
+  RelayMobileRegistrationScope,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
@@ -59,9 +64,26 @@ const registerDevice = createRuntimeCommand(connectionAtomRuntime, {
 
 const unregisterDevice = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:push:unregister-device",
-  execute: (input: { readonly clerkToken: string; readonly deviceId: string }) =>
+  execute: (input: {
+    readonly clerkToken?: string | null;
+    readonly accountId?: string;
+    readonly deviceId: string;
+  }) =>
     ManagedRelay.ManagedRelayClient.pipe(
       Effect.flatMap((client) => client.unregisterDevice(input)),
+    ),
+});
+
+const ensureMobileRegistrationToken = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:push:ensure-registration-token",
+  execute: (clerkToken: string) =>
+    ManagedRelay.ManagedRelayClient.pipe(
+      Effect.flatMap((client) =>
+        client.ensureAccessToken({
+          clerkToken,
+          scopes: [RelayMobileRegistrationScope],
+        }),
+      ),
     ),
 });
 
@@ -551,13 +573,43 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
   }, INITIAL_RECONCILE_DELAY_MS);
 }
 
-/** Removes this device from the account before sign-out, so its pushes stop. Best effort. */
-export async function unregisterPushDevice(readClerkToken: () => Promise<string | null>) {
+/** Ensures a cached mobile:registration DPoP token exists before Clerk can end the session. */
+export async function warmPushUnregistrationToken(
+  readClerkToken: () => Promise<string | null>,
+): Promise<void> {
   const deviceId = loadDeviceId();
   if (!deviceId) return;
   const clerkToken = await readClerkToken().catch(() => null);
   if (!clerkToken) return;
-  await runAtomCommand(appAtomRegistry, unregisterDevice, { clerkToken, deviceId });
+  await runAtomCommand(appAtomRegistry, ensureMobileRegistrationToken, clerkToken, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+}
+
+/** Removes this device from the account on sign-out or switch; throws on retryable relay errors. */
+export async function unregisterPushDevice(
+  readClerkToken: () => Promise<string | null>,
+  accountId?: string,
+): Promise<void> {
+  const deviceId = loadDeviceId();
+  if (!deviceId) return;
+  const clerkToken = await readClerkToken().catch(() => null);
+  if (!clerkToken && !accountId) return;
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    unregisterDevice,
+    {
+      clerkToken,
+      ...(accountId ? { accountId } : {}),
+      deviceId,
+    },
+    { reportFailure: false, reportDefect: false },
+  );
+  if (result._tag !== "Success") {
+    const failure = squashAtomCommandFailure(result);
+    if (ManagedRelay.isRetryableRelayError(failure)) throw failure;
+  }
 }
 
 export type NotificationPermission = "granted" | "denied" | "undetermined";

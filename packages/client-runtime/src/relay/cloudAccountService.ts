@@ -124,6 +124,8 @@ export interface CloudAccountService<S extends CloudAccountSource> {
    */
   readonly attach: (source: S) => () => void;
   readonly getState: () => CloudAccountState;
+  /** Retries a failed cleanup or activation for the currently observed account. */
+  readonly retry: () => void;
 }
 
 export function createCloudAccountService<S extends CloudAccountSource>(
@@ -286,5 +288,10 @@ export function createCloudAccountService<S extends CloudAccountSource>(
       };
     },
     getState: () => state,
+    retry() {
+      if (attached && state._tag === "Failed") {
+        observe(attached.source, state.accountId);
+      }
+    },
   };
 }

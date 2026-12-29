@@ -16,6 +16,7 @@ import {
   type RelayDeviceRegistrationRequest,
   type RelayAgentActivitySnapshotResponse,
   type RelayLiveActivityRegistrationRequest,
+  RelayMobileRegistrationScope,
 } from "@t3tools/contracts/relay";
 import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
@@ -484,6 +485,7 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
   function* (input: {
     readonly deviceId: string;
     readonly tokenProvider: () => Promise<string | null>;
+    readonly accountId?: string;
   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!readRelayConfig()) return;
     const token = yield* Effect.tryPromise({
@@ -493,14 +495,24 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
           operation: "read-device-unregistration-relay-token",
           cause,
         }),
-    });
-    if (!token) {
+    }).pipe(
+      Effect.catch((error) =>
+        input.accountId
+          ? Effect.sync(() => {
+              logRegistrationError("device unregistration relay token read failed", error);
+              return null;
+            })
+          : Effect.fail(error),
+      ),
+    );
+    if (!token && !input.accountId) {
       return;
     }
 
     const client = yield* ManagedRelay.ManagedRelayClient;
     yield* client.unregisterDevice({
       clerkToken: token,
+      ...(input.accountId ? { accountId: input.accountId } : {}),
       deviceId: input.deviceId,
     });
   },
@@ -926,33 +938,56 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   widgetSnapshotReads = 0;
 }
 
+/** Ensures a cached mobile:registration DPoP token exists before Clerk can end the session. */
+export function warmAgentAwarenessUnregistrationToken(): void {
+  if (!relayTokenProvider || !readRelayConfig()) {
+    return;
+  }
+  runRegistrationInBackground(
+    Effect.gen(function* () {
+      const token = yield* relayToken("read-device-registration-relay-token");
+      if (!token) return;
+      const client = yield* ManagedRelay.ManagedRelayClient;
+      yield* client.ensureAccessToken({
+        clerkToken: token,
+        scopes: [RelayMobileRegistrationScope],
+      });
+    }),
+    "device unregistration token warm failed",
+  );
+}
+
 export const unregisterAgentAwarenessDeviceForCurrentUser: (
   tokenProvider: () => Promise<string | null>,
-) => Effect.Effect<void, never, AgentAwarenessRegistrationServices> = Effect.fn(
-  "remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser",
-)(
-  function* (tokenProvider: () => Promise<string | null>) {
-    const storage = yield* MobileStorage.MobileStorage;
-    const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
-      Effect.mapError(
-        (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-device-unregistration-identifier",
-            cause,
-          }),
-      ),
-    );
-    if (!deviceId) {
-      return;
-    }
-    yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
-  },
-  Effect.catch((error) =>
-    Effect.sync(() => {
+  accountId?: string,
+) => Effect.Effect<void, ManagedRelay.ManagedRelayClientError, AgentAwarenessRegistrationServices> =
+  Effect.fn("remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser")(
+    function* (tokenProvider: () => Promise<string | null>, accountId?: string) {
+      const storage = yield* MobileStorage.MobileStorage;
+      const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentAwarenessOperationError({
+              operation: "load-device-unregistration-identifier",
+              cause,
+            }),
+        ),
+      );
+      if (!deviceId) {
+        return;
+      }
+      yield* unregisterDeviceWithRelay({
+        deviceId,
+        tokenProvider,
+        ...(accountId ? { accountId } : {}),
+      });
+    },
+    Effect.catch((error) => {
       logRegistrationError("device unregistration failed", error);
+      // Retryable relay failures leave the cached DPoP token valid, so propagate them for retry.
+      return ManagedRelay.isRetryableRelayError(error) ? Effect.fail(error) : Effect.void;
     }),
-  ),
-);
+  );
 
 export const registerLiveActivityPushToken = Effect.fn(
   "remoteRegistration.registerLiveActivityPushToken",

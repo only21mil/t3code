@@ -2,6 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
+  RelayMobileRegistrationScope,
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -321,4 +322,73 @@ describe("ManagedRelayClient", () => {
       ]);
     }).pipe(Effect.provide(layerManagedRelayTest(fetchFn, undefined, accessTokenStore)));
   });
+
+  it.effect(
+    "unregisters a departing account with its cached DPoP token when Clerk no longer has its session",
+    () => {
+      let tokenExchangeCount = 0;
+      const deleteAuthorizations: Array<string | null> = [];
+      const fetchFn = ((input, init) => {
+        const url = String(input);
+        if (url.endsWith("/v1/client/dpop-token")) {
+          tokenExchangeCount += 1;
+          return Promise.resolve(
+            Response.json({
+              access_token: "account-a-mobile-token",
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 1_800,
+              scope: RelayMobileRegistrationScope,
+            }),
+          );
+        }
+        deleteAuthorizations.push(new Headers(init?.headers).get("authorization"));
+        return Promise.resolve(Response.json({ ok: true }));
+      }) satisfies typeof globalThis.fetch;
+
+      return Effect.gen(function* () {
+        const relayClient = yield* ManagedRelay.ManagedRelayClient;
+        yield* relayClient.ensureAccessToken({
+          clerkToken: clerkToken("account-a", "session-a"),
+          scopes: [RelayMobileRegistrationScope],
+        });
+        // Second call is a cache hit and must not exchange again.
+        yield* relayClient.ensureAccessToken({
+          clerkToken: clerkToken("account-a", "session-a"),
+          scopes: [RelayMobileRegistrationScope],
+        });
+        expect(tokenExchangeCount).toBe(1);
+
+        // After sign-out, Clerk returns null; cached DPoP token still authorizes DELETE.
+        const signedOutResult = yield* relayClient.unregisterDevice({
+          clerkToken: null,
+          accountId: "account-a",
+          deviceId: "device-1",
+        });
+        expect(signedOutResult).toEqual({ ok: true });
+
+        // Mismatched account B's Clerk token is ignored in favor of account A's cached token.
+        const switchedResult = yield* relayClient.unregisterDevice({
+          clerkToken: clerkToken("account-b", "session-b"),
+          accountId: "account-a",
+          deviceId: "device-1",
+        });
+        expect(switchedResult).toEqual({ ok: true });
+        expect(deleteAuthorizations).toEqual([
+          "DPoP account-a-mobile-token",
+          "DPoP account-a-mobile-token",
+        ]);
+        expect(tokenExchangeCount).toBe(1);
+
+        // Another account never reuses account A's cached DPoP token.
+        const otherResult = yield* relayClient.unregisterDevice({
+          clerkToken: null,
+          accountId: "account-b",
+          deviceId: "device-1",
+        });
+        expect(otherResult).toEqual({ ok: false });
+        expect(deleteAuthorizations).toHaveLength(2);
+      }).pipe(Effect.provide(layerManagedRelayTest(fetchFn)));
+    },
+  );
 });

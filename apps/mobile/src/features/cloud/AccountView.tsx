@@ -7,6 +7,7 @@ import {
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 
+import { warmAgentAwarenessUnregistrationToken } from "../agent-awareness/remoteRegistration";
 import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
 
 const USER_PROFILE_CUSTOM_PAGES = [
@@ -33,6 +34,11 @@ export function AccountView(props: { readonly onClose: () => void }) {
   useEffect(() => {
     if (shownSignedIn !== null && isLoaded && (isSignedIn === true) !== shownSignedIn) onClose();
   }, [isLoaded, isSignedIn, onClose, shownSignedIn]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms the mobile registration DPoP token while Clerk holds the session so sign-out can unregister this device
+  useEffect(() => {
+    if (shownSignedIn === true) warmAgentAwarenessUnregistrationToken();
+  }, [shownSignedIn]);
 
   return (
     <View collapsable={false} className="flex-1 overflow-hidden bg-sheet">

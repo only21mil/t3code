@@ -597,4 +597,44 @@ describe("createCloudAccountService", () => {
       }
     }
   });
+
+  it("retries a failed sign-out cleanup when retry() is called without a new source emission", async () => {
+    const log: string[] = [];
+    const activatedA = Promise.withResolvers<void>();
+    const failed = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let failOnce = true;
+    const service = createCloudAccountService<CloudAccountSource>({
+      deactivate: () => log.push("deactivate"),
+      detach: () => log.push("detach"),
+      onSignOutTransition: () => log.push("signOutTransition"),
+      cleanUp: async ({ accountId, wasActive }) => {
+        log.push(`cleanUp:${accountId}:${wasActive}`);
+        if (failOnce) {
+          failOnce = false;
+          queueMicrotask(failed.resolve);
+          throw new Error("relay offline");
+        }
+        queueMicrotask(recovered.resolve);
+      },
+      activate: ({ accountId }) => {
+        log.push(`activate:${accountId}`);
+        if (accountId === "a") activatedA.resolve();
+      },
+    });
+    const { source, emit } = makeSource();
+    service.attach(source);
+    emit({ id: "a" });
+    await activatedA.promise;
+    log.length = 0;
+
+    emit(null);
+    await failed.promise;
+    expect(service.getState()).toMatchObject({ _tag: "Failed", accountId: null });
+
+    service.retry();
+    await recovered.promise;
+    expect(service.getState()).toEqual({ _tag: "SignedOut" });
+    expect(log).toEqual(["signOutTransition", "deactivate", "cleanUp:a:true", "cleanUp:a:true"]);
+  });
 });
