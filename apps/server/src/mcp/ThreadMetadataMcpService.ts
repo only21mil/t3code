@@ -15,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { sanitizeControlChars } from "@t3tools/provider-core/server/handoffBudget";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -98,7 +99,7 @@ function resultFromThread(input: {
     action: input.action,
     commandId: input.commandId,
     sequence: input.sequence,
-    title: input.thread.title,
+    title: sanitizeControlChars(input.thread.title),
     titleRegeneration:
       input.thread.titleRegeneration === undefined || input.thread.titleRegeneration === null
         ? null

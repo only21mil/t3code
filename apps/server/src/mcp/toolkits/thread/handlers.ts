@@ -33,6 +33,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import { sanitizeControlChars } from "@t3tools/provider-core/server/handoffBudget";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -235,6 +236,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         currentThreadId: scope.thread?.threadId ?? null,
         matches: matches.map((match) => ({
           ...match,
+          title: sanitizeControlChars(match.title),
+          ...(match.snippet === undefined ? {} : { snippet: sanitizeControlChars(match.snippet) }),
           link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
         })),
       };

@@ -1285,7 +1285,7 @@ function listItemFromShell(
   return {
     threadId: shell.id,
     projectId: shell.projectId,
-    title: shell.title,
+    title: sanitizeControlChars(shell.title),
     link: bareThreadLinkHref(
       { environmentId: scope.environmentId, threadId: shell.id },
       scope.client?.hostedAppUrl,
@@ -2510,7 +2510,7 @@ const make = Effect.gen(function* () {
     );
     const listed = open
       .slice(0, MAX_LISTED_TASKS)
-      .map((task) => (task.title ? `${task.id} (${task.title})` : task.id))
+      .map((task) => (task.title ? `${task.id} (${sanitizeControlChars(task.title)})` : task.id))
       .join(", ");
     const more =
       open.length > MAX_LISTED_TASKS ? `, and ${open.length - MAX_LISTED_TASKS} more` : "";
@@ -2653,9 +2653,12 @@ const make = Effect.gen(function* () {
         },
         run,
       ).text;
-    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
-    const latestTerminalSummary =
+    const rawDerivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const derivedResult = rawDerivedResult === null ? null : sanitizeControlChars(rawDerivedResult);
+    const rawLatestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+    const latestTerminalSummary =
+      rawLatestTerminalSummary === null ? null : sanitizeControlChars(rawLatestTerminalSummary);
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -2689,7 +2692,7 @@ const make = Effect.gen(function* () {
       childThreadId: task.childThreadId,
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
-        childControls.thread.title,
+        sanitizeControlChars(childControls.thread.title),
       ),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
@@ -2893,7 +2896,12 @@ const make = Effect.gen(function* () {
         ? {}
         : {
             remoteChild: task.remoteChild,
-            link: formatThreadLink(task.remoteChild, task.remoteChild.title),
+            link: formatThreadLink(
+              task.remoteChild,
+              task.remoteChild.title === undefined
+                ? undefined
+                : sanitizeControlChars(task.remoteChild.title),
+            ),
           }),
       childRunId: null,
       childNodeId: task.id,
@@ -2904,7 +2912,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
-      summary: task.result,
+      summary: task.result === null ? null : sanitizeControlChars(task.result),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -4388,15 +4396,16 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
+              const createdTitle = sanitizeControlChars(projection.thread.title);
               return {
                 threadId,
                 link: formatThreadLink(
                   { environmentId: scope.environmentId, threadId },
-                  projection.thread.title,
+                  createdTitle,
                 ),
                 runId: run?.id ?? null,
                 status: run?.status ?? "idle",
-                title: projection.thread.title,
+                title: createdTitle,
                 createdBy: projection.thread.createdBy,
                 creationSource: projection.thread.creationSource,
                 providerInstanceId: projection.thread.modelSelection.instanceId,

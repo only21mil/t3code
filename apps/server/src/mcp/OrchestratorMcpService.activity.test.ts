@@ -20,7 +20,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadReadPage } from "@t3tools/contracts/orchestratorMcp";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SECRET_FILE_NOTE, SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
@@ -39,13 +39,16 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 
 type SecretRequestRecord = Extract<
   OrchestrationV2ServerCommand,
@@ -1755,5 +1758,188 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "sanitizes control characters in thread titles, links, and task summaries across MCP responses",
+    () =>
+      Effect.gen(function* () {
+        const dirtyTitle = "run\x7f";
+        const cleanTitle = "run\uFFFD";
+        const remoteTaskId = NodeId.make("node-mcp-remote-task");
+        const parentShell = makeShell({ threadId: parentThreadId, title: "Parent" });
+        const childShell = makeShell({
+          threadId: childThreadId,
+          title: dirtyTitle,
+          status: "completed",
+          lineage: {
+            parentThreadId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentThreadId,
+          },
+        });
+        const threads = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [parentThreadId, parentShell],
+          [childThreadId, childShell],
+        ]);
+        const localTask = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: activeRunId,
+          parentNodeId: NodeId.make("node-mcp-root"),
+          origin: "app_owned" as const,
+          createdBy: "agent" as const,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: parentInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "check",
+          title: dirtyTitle,
+          model: "gpt-5.4",
+          status: "completed" as const,
+          result: "done\x7f",
+          startedAt: now,
+          completedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const remoteTask = {
+          ...localTask,
+          id: remoteTaskId,
+          childThreadId: null,
+          remoteChild: {
+            environmentId: EnvironmentId.make("environment-remote"),
+            threadId: ThreadId.make("thread-remote"),
+            label: "Remote",
+            title: "remote\x7f",
+          },
+        };
+        const projection = (threadId: ThreadId) => {
+          const shell = threads.get(threadId)!;
+          return makeProjection(shell, {
+            runs: [
+              makeRun({
+                id: activeRunId,
+                threadId,
+                ordinal: 1,
+                status: threadId === parentThreadId ? "running" : "completed",
+                rootNodeId: threadId === parentThreadId ? NodeId.make("node-mcp-root") : null,
+              }),
+            ],
+            subagents: threadId === parentThreadId ? [localTask, remoteTask] : [],
+          });
+        };
+
+        const threadOverrides = Layer.effect(
+          ThreadManagementService.ThreadManagementService,
+          Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadRecords: (threadId) => Effect.succeed(projection(threadId)),
+              getProjectThreadRecords: (input) => Effect.succeed(projection(input.threadId)),
+              getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
+              listActiveThreadPage: () =>
+                Effect.succeed({ threads: [...threads.values()], total: threads.size }),
+              readShellSnapshot: () =>
+                Effect.succeed(Effect.succeed(makeShellSnapshot([...threads.values()]))),
+              sendToThread: (input) =>
+                Effect.succeed(makeSendResult(input, RunId.make("run-send-clean"))),
+              dispatch: (command) => {
+                if (command.type === "thread.create") {
+                  threads.set(
+                    command.threadId,
+                    makeShell({
+                      threadId: command.threadId,
+                      title: command.title,
+                      status: "idle",
+                    }),
+                  );
+                } else if (
+                  command.type === "thread.metadata.update" &&
+                  command.title !== undefined
+                ) {
+                  const existing = threads.get(command.threadId);
+                  if (existing !== undefined) {
+                    threads.set(command.threadId, { ...existing, title: command.title });
+                  }
+                }
+                return Effect.succeed(emptyDispatchResult);
+              },
+            }),
+          ),
+        );
+        const providerRegistry = ProviderRegistryMock.layer([
+          {
+            instanceId: parentInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            version: "test",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-08-04T12:00:00.000Z",
+            models: [{ slug: "gpt-5.4", name: "gpt-5.4", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          },
+        ]);
+        const adapterRegistry = Layer.succeed(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+            list: () => Effect.succeed([parentInstanceId]),
+            get: (instanceId) =>
+              Effect.fail(
+                new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+              ),
+          }),
+        );
+        const layer = Layer.mergeAll(
+          OrchestratorMcpService.layer,
+          ThreadMetadataMcpService.layer,
+        ).pipe(Layer.provide(Layer.mergeAll(threadOverrides, providerRegistry, adapterRegistry)));
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const metadata = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
+
+          const listed = yield* service.listThreads(makeScope(), {});
+          const listedChild = listed.threads.find((item) => item.threadId === childThreadId);
+          expect(listedChild?.title).toBe(cleanTitle);
+
+          const status = yield* service.taskStatus(makeScope(), taskId);
+          expect(status.link).toContain(`[${cleanTitle}](`);
+          expect(status.summary).toBe("done\uFFFD");
+
+          const remoteStatus = yield* service.taskStatus(makeScope(), remoteTaskId);
+          expect(remoteStatus.link).toContain("[remote\uFFFD](");
+          expect(remoteStatus.summary).toBe("done\uFFFD");
+
+          const missing = yield* service
+            .taskStatus(makeScope(), NodeId.make("node-mcp-missing"))
+            .pipe(Effect.flip);
+          expect(missing.message).toContain(`(${cleanTitle})`);
+          expect(missing.message).not.toContain("\x7f");
+
+          const created = yield* service.createThreads(makeScope(), {
+            threads: [{ title: dirtyTitle }],
+          });
+          expect(created.threads[0]?.title).toBe(cleanTitle);
+          expect(created.threads[0]?.link).toContain(`[${cleanTitle}](`);
+
+          const sent = yield* service.sendToThread(makeScope(), {
+            threadId: childThreadId,
+            message: "ping",
+          });
+          expect(sent.link).toContain(`[${cleanTitle}](`);
+
+          const renamed = yield* metadata.update(makeScope(), {
+            action: "rename",
+            threadId: childThreadId,
+            title: dirtyTitle,
+          });
+          expect(renamed.title).toBe(cleanTitle);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 });

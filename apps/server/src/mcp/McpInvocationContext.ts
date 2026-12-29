@@ -17,6 +17,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import { sanitizeControlChars } from "@t3tools/provider-core/server/handoffBudget";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
@@ -206,7 +207,7 @@ export const threadLinkFor = (
   const hostedAppUrl = scope.client?.hostedAppUrl;
   const ref = { environmentId: scope.environmentId, threadId };
   return hostedAppUrl === undefined
-    ? formatThreadLink(ref, title)
+    ? formatThreadLink(ref, title === undefined ? undefined : sanitizeControlChars(title))
     : hostedThreadLink(ref, hostedAppUrl);
 };
 
