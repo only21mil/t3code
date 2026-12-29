@@ -263,3 +263,74 @@ it.each(["app"])(
     }
   },
 );
+
+it("prunes stale cache files in the active runtime directory while preserving server caches", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const helper = new URL("./compile-cache.ts", import.meta.url).href;
+  const root = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-active-cache-")),
+  );
+  const env = {
+    ...process.env,
+    APPIMAGE: undefined,
+    NODE_COMPILE_CACHE: undefined,
+    NODE_DISABLE_COMPILE_CACHE: undefined,
+  };
+  const enable = (cacheRoot: string, serverDir?: string) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { enableRuntimeCompileCache } from ${JSON.stringify(helper)};
+         const active = enableRuntimeCompileCache(${JSON.stringify(cacheRoot)}, ${serverDir ? JSON.stringify(serverDir) : "undefined"});
+         if (!active) throw new Error("cache disabled");
+         process.stdout.write(active);`,
+      ],
+      { env, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  try {
+    const active = enable(root);
+    const staleFile = NodePath.join(active, "deadbeef");
+    const freshFile = NodePath.join(active, "11111111");
+    const recentlyReadFile = NodePath.join(active, "22222222");
+    const nonMatchingFile = NodePath.join(active, "manifest.json");
+    const staleDir = NodePath.join(active, "cafebabe");
+    const outsideTarget = NodePath.join(root, "outside-target");
+    const staleSymlink = NodePath.join(active, "feedface");
+    for (const file of [staleFile, freshFile, recentlyReadFile, nonMatchingFile, outsideTarget]) {
+      NodeFS.writeFileSync(file, "cached");
+    }
+    NodeFS.mkdirSync(staleDir);
+    NodeFS.symlinkSync(outsideTarget, staleSymlink);
+    for (const entry of [staleFile, nonMatchingFile, staleDir, outsideTarget]) {
+      NodeFS.utimesSync(entry, 1, 1);
+    }
+    NodeFS.lutimesSync(staleSymlink, 1, 1);
+    NodeFS.utimesSync(recentlyReadFile, NodeFS.statSync(recentlyReadFile).atime, 1);
+
+    const serverDir = NodePath.join(root, "server", "1234abcd");
+    NodeFS.mkdirSync(serverDir, { recursive: true });
+    const serverActive = enable(root, serverDir);
+    const staleServerFile = NodePath.join(serverActive, "a1b2c3d4");
+    NodeFS.writeFileSync(staleServerFile, "prepared");
+    NodeFS.utimesSync(staleServerFile, 1, 1);
+
+    expect(enable(root)).toBe(active);
+    expect(NodeFS.existsSync(staleFile)).toBe(false);
+    expect(NodeFS.existsSync(freshFile)).toBe(true);
+    expect(NodeFS.existsSync(recentlyReadFile)).toBe(true);
+    expect(NodeFS.existsSync(nonMatchingFile)).toBe(true);
+    expect(NodeFS.existsSync(staleDir)).toBe(true);
+    expect(NodeFS.lstatSync(staleSymlink).isSymbolicLink()).toBe(true);
+    expect(NodeFS.existsSync(outsideTarget)).toBe(true);
+
+    expect(enable(root, serverDir)).toBe(serverActive);
+    expect(NodeFS.existsSync(staleServerFile)).toBe(true);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
