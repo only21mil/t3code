@@ -1002,7 +1002,7 @@ export const layer: Layer.Layer<
         if (!shouldFinalizeRun) {
           const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
           const unpairedInterruptEvents =
-            input.terminal.status === "interrupted" &&
+            (input.terminal.status === "interrupted" || input.terminal.status === "failed") &&
             (input.hasUnpairedRunInterruptRequest === undefined
               ? false
               : yield* input.hasUnpairedRunInterruptRequest())
@@ -1047,12 +1047,14 @@ export const layer: Layer.Layer<
             runId: input.run.id,
           });
         }
-        const reason =
-          input.terminal.status === "interrupted"
-            ? ((input.loadRunInterruptReason === undefined
-                ? undefined
-                : yield* input.loadRunInterruptReason()) ?? input.terminal.reason)
-            : undefined;
+        const isFailed = input.terminal.status === "failed";
+        const emitInterruptResult =
+          input.terminal.status === "interrupted" ||
+          (isFailed && (yield* input.hasUnpairedRunInterruptRequest?.() ?? Effect.succeed(false)));
+        const reason = emitInterruptResult
+          ? ((yield* input.loadRunInterruptReason?.() ?? Effect.undefined) ??
+            (isFailed ? input.terminal.failure.message : input.terminal.reason))
+          : undefined;
         const open = input.openRunOwnedSubagents ?? emptyOpenRunOwnedSubagentProjection();
         const hasOpenSubagentProjection =
           open.subagents.size > 0 ||
@@ -1189,7 +1191,7 @@ export const layer: Layer.Layer<
               occurredAt: completedAt,
               payload: finalizedAttempt,
             },
-            ...(input.terminal.status === "interrupted"
+            ...(emitInterruptResult
               ? [
                   {
                     id: yield* allocateEventId(),
@@ -1436,6 +1438,14 @@ export const layer: Layer.Layer<
           failure,
           threadDisposition: "reusable",
         });
+        const interruptControls = {
+          ...(input.hasUnpairedRunInterruptRequest === undefined
+            ? {}
+            : { hasUnpairedRunInterruptRequest: input.hasUnpairedRunInterruptRequest }),
+          ...(input.loadRunInterruptReason === undefined
+            ? {}
+            : { loadRunInterruptReason: input.loadRunInterruptReason }),
+        };
         const loadProviderThread = Effect.gen(function* () {
           if (input.loadPendingBackgroundTasks === undefined) return input.providerThread;
           const pendingBackgroundTasks = yield* input.loadPendingBackgroundTasks();
@@ -1473,6 +1483,7 @@ export const layer: Layer.Layer<
                 checkpointScope: input.checkpointScope,
                 providerThread: yield* loadProviderThread,
                 attempt: input.attempt,
+                ...interruptControls,
                 terminal: makeFailedTerminalEvent(
                   makeProviderFailure({
                     cause: Cause.squash(cause),
@@ -2880,6 +2891,7 @@ export const layer: Layer.Layer<
                       checkpointScope: input.checkpointScope,
                       providerThread,
                       attempt: input.attempt,
+                      ...interruptControls,
                       writeIfRunCurrent: {
                         activeAttemptId: input.attempt.id,
                         expectedStatus: "running",
@@ -3100,6 +3112,7 @@ export const layer: Layer.Layer<
                           checkpointScope: input.checkpointScope,
                           providerThread,
                           attempt: input.attempt,
+                          ...interruptControls,
                           writeIfRunCurrent: {
                             activeAttemptId: input.attempt.id,
                             expectedStatus: "running",
