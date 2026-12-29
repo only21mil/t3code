@@ -1028,8 +1028,15 @@ function decideByIgnoreFiles(
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
 
-export function isSearchFilterWord(word: string): boolean {
-  return isFffExclusionWord(word) || GLOB_WORD.test(word);
+export function isSearchFilterWord(word: string, wordCount = 1): boolean {
+  return (
+    isFffExclusionWord(word) ||
+    GLOB_WORD.test(word) ||
+    word.startsWith("type:") ||
+    (!isLonePathSearchWord(word, wordCount) &&
+      (word.startsWith("/") || word.endsWith("/")) &&
+      /[^/]/.test(word))
+  );
 }
 
 // fff matches plain words smart-case but globs case-sensitively, so only plain words fold.
@@ -1082,7 +1089,7 @@ function parseGlobQuery(query: string) {
 export function createExclusionFilter(query: string): (path: string) => boolean {
   const exclusions = query
     .split(/\s+/)
-    .filter(isFffExclusionWord)
+    .filter((word) => word.normalize("NFC") !== word.normalize("NFD") && isFffExclusionWord(word))
     .map((word) => exclusionMatcher(word.slice(1)));
   return (path) => exclusions.every((excluded) => !excluded(path));
 }

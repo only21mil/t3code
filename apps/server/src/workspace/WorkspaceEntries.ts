@@ -170,13 +170,26 @@ const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 // instead of rebuilding them after every turn for the full idle TTL.
 const PASSIVE_REFRESH_ACTIVE_WINDOW = Duration.minutes(2);
 
+function pathDepth(entryPath: string): number {
+  let depth = 0;
+  for (
+    let index = entryPath.indexOf("/");
+    index !== -1;
+    index = entryPath.indexOf("/", index + 1)
+  ) {
+    depth += 1;
+  }
+  return depth;
+}
+
 /** Lower is closer. Both arguments must be in the same Unicode form. */
 function scorePathMatch(entryPath: string, query: string): number {
   const value = entryPath.toLowerCase();
   const basename = value.slice(value.lastIndexOf("/") + 1);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   let total = 0;
-  for (const word of query.toLowerCase().split(/\s+/)) {
-    if (WorkspaceSearchIndex.isSearchFilterWord(word)) continue;
+  for (const word of words) {
+    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length)) continue;
     const scores = [value, basename].map(
       (candidate) =>
         scoreQueryMatch({
@@ -444,20 +457,34 @@ export const make = Effect.gen(function* () {
           (query) => searchIndex.search(query, input.limit, input.kind, input.imageOnly),
           { concurrency: "unbounded" },
         );
+        if (spellings.length === 1) return results[0]!;
         const truncated = results.some((found) => found.truncated);
         const matchesExclusions = WorkspaceSearchIndex.createExclusionFilter(composedQuery);
         const pages = results
           .map((found) =>
-            found.entries.filter((entry) => matchesExclusions(comparablePath(entry.path))),
+            found.entries.filter((entry) => {
+              const comparable = comparablePath(entry.path);
+              return matchesExclusions(entry.kind === "directory" ? `${comparable}/` : comparable);
+            }),
           )
           .filter((page) => page.length > 0);
         if (pages.length <= 1) return { entries: pages[0] ?? [], truncated };
         const ranked = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()]
-          .map((entry) => ({
-            entry,
-            score: scorePathMatch(comparablePath(entry.path), composedQuery),
-          }))
-          .toSorted((left, right) => (left.score === right.score ? 0 : left.score - right.score));
+          .map((entry) => {
+            const comparable = comparablePath(entry.path);
+            return {
+              entry,
+              comparable,
+              depth: pathDepth(comparable),
+              score: scorePathMatch(comparable, composedQuery),
+            };
+          })
+          .toSorted(
+            (left, right) =>
+              (left.score === right.score ? 0 : left.score - right.score) ||
+              left.depth - right.depth ||
+              left.comparable.length - right.comparable.length,
+          );
         return {
           entries: ranked.slice(0, input.limit).map(({ entry }) => entry),
           truncated: truncated || ranked.length > input.limit,

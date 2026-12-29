@@ -383,6 +383,145 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       ),
     );
 
+    it.effect(
+      "excludes matching macOS Unicode directories for !dir/ and !dir/* across mixed and directory searches",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-dir-exclusion-" });
+          const nfdDraft = "초안".normalize("NFD");
+          const nfdSub = "하위".normalize("NFD");
+          yield* writeTextFile(cwd, `${nfdDraft}/a.md`);
+          yield* writeTextFile(cwd, `${nfdDraft}/${nfdSub}/b.md`);
+          yield* writeTextFile(cwd, `docs/${nfdDraft}/${nfdSub}/c.md`);
+          yield* writeTextFile(cwd, "최종/보고서.md");
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          for (const kind of ["directory", undefined] as const) {
+            const slashExcluded = yield* workspaceEntries.search({
+              cwd,
+              query: "!초안/",
+              limit: 50,
+              ...(kind ? { kind } : {}),
+            });
+            const slashPaths = slashExcluded.entries.map((entry) => entry.path.normalize("NFC"));
+            expect(slashPaths, `${String(kind)} !초안/`).not.toContain("초안");
+            expect(slashPaths, `${String(kind)} !초안/`).not.toContain("초안/하위");
+            expect(slashPaths, `${String(kind)} !초안/`).not.toContain("docs/초안");
+            expect(slashPaths, `${String(kind)} !초안/`).not.toContain("docs/초안/하위");
+            expect(slashPaths, `${String(kind)} !초안/`).toContain("최종");
+
+            const globExcluded = yield* workspaceEntries.search({
+              cwd,
+              query: "!초안/*",
+              limit: 50,
+              ...(kind ? { kind } : {}),
+            });
+            const globPaths = globExcluded.entries.map((entry) => entry.path.normalize("NFC"));
+            expect(globPaths, `${String(kind)} !초안/*`).not.toContain("초안");
+            expect(globPaths, `${String(kind)} !초안/*`).not.toContain("초안/하위");
+            expect(globPaths, `${String(kind)} !초안/*`).toContain("docs/초안");
+            expect(globPaths, `${String(kind)} !초안/*`).toContain("최종");
+          }
+        }).pipe(
+          Effect.provide(
+            Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+              Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+              Layer.provide(VcsProcess.layer),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+            ),
+          ),
+        ),
+    );
+
+    it.effect(
+      "keeps single-spelling index results without running the macOS exclusion post-filter",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-single-spelling-" });
+          yield* writeTextFile(cwd, "misc/!bar{x}.txt");
+          yield* writeTextFile(cwd, "src/index.ts");
+          yield* writeTextFile(cwd, "a/keep.ts");
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const braceResult = yield* workspaceEntries.search({
+            cwd,
+            query: "!{x}",
+            limit: 20,
+            kind: "file",
+          });
+          expect(braceResult.entries.map((entry) => entry.path)).toContain("misc/!bar{x}.txt");
+
+          const mixedSlashResult = yield* workspaceEntries.search({
+            cwd,
+            query: "!/src",
+            limit: 20,
+          });
+          expect(
+            mixedSlashResult.entries
+              .filter((entry) => entry.kind === "file")
+              .map((entry) => entry.path),
+          ).toContain("src/index.ts");
+        }),
+    );
+
+    it.effect(
+      "skips slash and type filters during macOS ranking and breaks exact-basename ties toward shallower paths",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-filter-tiebreak-" });
+          const exactTop = "보고서.md".normalize("NFD");
+          const exactSrc = `src/${"보고서.md".normalize("NFD")}`;
+          const exactDeep = "a/b/c/보고서.md";
+          yield* writeTextFile(cwd, exactTop);
+          yield* writeTextFile(cwd, exactSrc);
+          yield* writeTextFile(cwd, exactDeep);
+          yield* writeTextFile(cwd, "a/src/보_고_서.md");
+          yield* writeTextFile(cwd, "archive/보_고_서.md");
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+
+          const slashFiltered = yield* workspaceEntries.search({
+            cwd,
+            query: "보고서.md /src",
+            limit: 5,
+            kind: "file",
+          });
+          expect(slashFiltered.entries.map((entry) => entry.path)[0]).toBe(exactSrc);
+
+          const typeFiltered = yield* workspaceEntries.search({
+            cwd,
+            query: "보고서.md type:markdown",
+            limit: 5,
+            kind: "file",
+          });
+          expect(typeFiltered.entries.map((entry) => entry.path)[0]).toBe(exactTop);
+
+          const shallowExact = yield* workspaceEntries.search({
+            cwd,
+            query: "보고서.md",
+            limit: 5,
+            kind: "file",
+          });
+          expect(shallowExact.entries.map((entry) => entry.path)[0]).toBe(exactTop);
+
+          const fullPathExact = yield* workspaceEntries.search({
+            cwd,
+            query: "a/b/c/보고서.md",
+            limit: 5,
+            kind: "file",
+          });
+          expect(fullPathExact.entries.map((entry) => entry.path)[0]).toBe(exactDeep);
+        }).pipe(
+          Effect.provide(
+            Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+              Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+              Layer.provide(VcsProcess.layer),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+            ),
+          ),
+        ),
+    );
+
     it.effect("applies the file filter before limiting search results", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-file-limit-" });
