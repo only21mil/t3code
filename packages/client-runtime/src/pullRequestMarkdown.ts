@@ -736,17 +736,65 @@ export function expandGithubEmojiAliases(
 
 // Every code span, fence and indented block starts with one of these.
 const CODE_OPENER_PATTERN = /`|~~~|\t| {4}/u;
+const NON_PROSE_OPENER_PATTERN = /`|~~~|\t| {4}|\]\(|\]:|<|https?:\/\/|www\./iu;
+// Comments, angle-bracket autolinks, and HTML tags share one pass so quotes cannot mask `<!--`.
+const HTML_OR_AUTOLINK_PATTERN =
+  /<!--(?:-?>|[\s\S]*?(?:-->|$))|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<\/[A-Za-z][A-Za-z0-9-]*\s*>|<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>`]+))?)*\s*\/?>/gu;
+const REFERENCE_DEFINITION_PATTERN =
+  /^([ ]{0,3}(?:>[ \t]*)*\[(?:\\[^\r\n]|[^\]\\\r\n])+\]:[ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)*)?)(<[^>\r\n]*>|[^\s]+)/gmu;
+const BARE_GFM_URL_PATTERN = /(?<![A-Za-z0-9])(?:https?:\/\/|www\.[^\s<>.:/]+\.)[^\s<>]+/giu;
 
-/** Expands aliases in Markdown source, leaving its code as written. */
+const blankNonLineBreaks = (value: string) => value.replace(/[^\r\n]/gu, " ");
+
+function blankNonProseMarkdown(markdown: string, prefix: string): string {
+  let prose = CODE_OPENER_PATTERN.test(prefix) ? blankMarkdownCode(markdown) : markdown;
+  if (prose.includes("<")) prose = prose.replace(HTML_OR_AUTOLINK_PATTERN, blankNonLineBreaks);
+  if (prose.includes("](")) {
+    const scanDestination = markdownLinkDestinationScanner(prose);
+    let masked = "";
+    let cursor = 0;
+    for (let at = prose.indexOf("]("); at >= 0;) {
+      let slashes = 0;
+      while (prose[at - 1 - slashes] === "\\") slashes += 1;
+      const link = slashes % 2 === 0 ? scanDestination(at + 1) : null;
+      if (link !== null && link.hrefEnd > link.hrefStart) {
+        masked +=
+          prose.slice(cursor, link.hrefStart) +
+          blankNonLineBreaks(prose.slice(link.hrefStart, link.hrefEnd));
+        cursor = link.hrefEnd;
+        at = prose.indexOf("](", link.end);
+      } else {
+        at = prose.indexOf("](", at + 2);
+      }
+    }
+    if (cursor > 0) prose = masked + prose.slice(cursor);
+  }
+  if (prose.includes("]:")) {
+    prose = prose.replace(
+      REFERENCE_DEFINITION_PATTERN,
+      (match, defPrefix: string, destination: string, offset: number) =>
+        /[^ \t>]/u.test(markdown.slice(offset, offset + defPrefix.indexOf("["))) ||
+        /[^ \t>\r\n]/u.test(
+          markdown.slice(offset + defPrefix.lastIndexOf("]:") + 2, offset + defPrefix.length),
+        )
+          ? match
+          : defPrefix + " ".repeat(destination.length),
+    );
+  }
+  return prose.replace(BARE_GFM_URL_PATTERN, (match) => " ".repeat(match.length));
+}
+
+/** Expands aliases in Markdown source, leaving code, links, raw HTML, and URLs as written. */
 export function expandGithubEmojiAliasesInMarkdown(markdown: string): string {
   const aliases = githubEmojiAliases(markdown);
   const last = aliases.at(-1);
   if (last === undefined) return markdown;
-  // Only an alias after something that can open code pays for the code scan.
-  if (!CODE_OPENER_PATTERN.test(markdown.slice(0, last.index))) {
+  const prefix = markdown.slice(0, last.index);
+  // Only an alias after something that can open non-prose pays for the mask scan.
+  if (!NON_PROSE_OPENER_PATTERN.test(prefix)) {
     return expandGithubEmojiAliases(markdown, aliases);
   }
-  const prose = blankMarkdownCode(markdown);
+  const prose = blankNonProseMarkdown(markdown, prefix);
   return expandGithubEmojiAliases(
     markdown,
     aliases.filter((alias) => prose[alias.index] === ":"),
