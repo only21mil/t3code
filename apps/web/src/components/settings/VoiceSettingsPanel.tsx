@@ -1279,6 +1279,7 @@ function SpeechModelBrowser(props: {
           className="mb-2 flex flex-col items-start gap-2 @min-[28rem]/voice-models:flex-row @min-[28rem]/voice-models:items-center"
           onSubmit={(event) => {
             event.preventDefault();
+            if (controlsDisabled || !existingPath.trim()) return;
             void run(gt`Could not use a model from that path`, async () => {
               await runEnvironmentSpeech(linkEnvironmentSpeechModels(prepared, existingPath));
               setExistingPath("");
@@ -1291,6 +1292,7 @@ function SpeechModelBrowser(props: {
               aria-label={gt`Path to a model file or folder already on this environment`}
               placeholder={gt`Already downloaded elsewhere? Paste the model file or folder path`}
               dir="ltr"
+              disabled={controlsDisabled}
               value={existingPath}
               onChange={(e) => setExistingPath(e.target.value)}
             />
