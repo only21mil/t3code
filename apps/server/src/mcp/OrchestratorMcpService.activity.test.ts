@@ -983,7 +983,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
     "readThread keeps an activity page within an MCP client's output limit and pages the rest",
     () =>
       Effect.gen(function* () {
-        let threadTitle = "Parent";
+        let threadTitle = "Parent\x7f\x00";
         const currentShell = () => makeShell({ threadId: parentThreadId, title: threadTitle });
         const currentProjection = () =>
           makeProjection(currentShell(), {
@@ -1041,6 +1041,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             });
             // Claude Code rejects MCP results over 25k tokens; CJK text is about a token per char.
             expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
+            expect(result.thread.title).toBe("Parent\uFFFD\uFFFD");
+            expect(result.thread.link).toContain("[Parent\uFFFD\uFFFD](");
             if (page === 0) expect(result.hasMore).toBe(true);
             for (const item of result.items) {
               if (item.position === 1) expect(item.title?.startsWith("run\uFFFD")).toBe(true);

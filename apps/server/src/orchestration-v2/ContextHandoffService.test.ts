@@ -514,6 +514,7 @@ it.effect("caps the side chat context block without summarizing discarded parent
     const multiFilePatch = ContextHandoffService.makeSideChatContext({
       parentThreadId,
       digest: [
+        "- User: check\x7f\x19output",
         {
           id: TurnItemId.make("turn-item:patch"),
           threadId: parentThreadId,
@@ -539,6 +540,8 @@ it.effect("caps the side chat context block without summarizing discarded parent
         },
       ],
     });
+    assert.include(multiFilePatch, "- User: check\uFFFD\uFFFDoutput");
+    assert.notInclude(multiFilePatch, "\x7f");
     assert.include(multiFilePatch, "- File change: src/a.ts, src/b.ts, src/new.ts");
   }).pipe(Effect.provide(layerTest)),
 );

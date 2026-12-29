@@ -20,6 +20,7 @@ const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
 // agy runs a known command found anywhere in the prompt, so a word joiner keeps quoted ones inert.
 const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
 const quoteSlashCommands = (text: string) => text.replace(QUOTED_SLASH_COMMAND, "/\u2060");
+const sanitizeInline = (text: string) => sanitizeControlChars(quoteSlashCommands(text));
 
 /** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
 export const isSlashCommandMessage = (message: {
@@ -90,6 +91,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           }`,
       )
       .join("\n");
+    coverage = sanitizeControlChars(coverage);
     if (historyCost([], coverage) > Math.min(4_000, budget / 2)) {
       const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
       coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
@@ -109,20 +111,20 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       ...(isCompactionCommandMessage(message)
         ? { compactionCommand: message.compactionCommand === true }
         : {}),
-      text: sanitizeControlChars(quoteSlashCommands(message.text)),
+      text: sanitizeInline(message.text),
     }));
     const attached = (index: number) => {
       const { attachedComments, attachedExcerpts } = stored[index]!;
       return {
         ...(attachedComments === undefined
           ? {}
-          : { attachedComments: sanitizeControlChars(quoteSlashCommands(attachedComments)) }),
+          : { attachedComments: sanitizeInline(attachedComments) }),
         ...(attachedExcerpts === undefined
           ? {}
-          : { attachedExcerpts: sanitizeControlChars(quoteSlashCommands(attachedExcerpts)) }),
+          : { attachedExcerpts: sanitizeInline(attachedExcerpts) }),
       };
     };
-    const oldContext = quoteSlashCommands(
+    const oldContext = sanitizeInline(
       pending
         .filter((handoff) => handoff.history === undefined)
         .map((handoff) => handoff.summaryText)
@@ -139,7 +141,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       )
         ? { attached }
         : {}),
-      coverage: sanitizeControlChars(fullCoverage),
+      coverage: fullCoverage,
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,

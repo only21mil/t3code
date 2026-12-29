@@ -98,6 +98,7 @@ import {
   contextUsageForHandoff,
   historicalMessage,
   latestNativeContextUsage,
+  sanitizeControlChars,
 } from "@t3tools/provider-core/server/handoffBudget";
 import {
   deliverContextHandoffs,
@@ -3783,7 +3784,7 @@ export const layer: Layer.Layer<
           const sideChatContext =
             activeSideChatHandoff === undefined || deferSideChatContext
               ? ""
-              : activeSideChatHandoff.summaryText;
+              : sanitizeControlChars(activeSideChatHandoff.summaryText);
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>

@@ -1011,6 +1011,34 @@ describe("handoff delivery", () => {
   );
 
   it.effect(
+    "budgets legacy summaryText after sanitizing control characters that expand in UTF-8",
+    () =>
+      Effect.gen(function* () {
+        const { history: _history, ...legacy } = handoff;
+        const oversized = yield* deliverContextHandoffs({
+          handoffs: [{ ...legacy, summaryText: "\x7f".repeat(20_000) }],
+          providerThread,
+          budget: 40_000,
+          alreadyDeliveredItemIds: new Set(),
+          persist: () => Effect.void,
+        });
+        assert.isAtMost(historyCost([], oversized.context), 40_000);
+        assert.notInclude(oversized.context, "\x7f");
+        assert.notInclude(oversized.context, "\uFFFD".repeat(100));
+
+        const fitting = yield* deliverContextHandoffs({
+          handoffs: [{ ...legacy, summaryText: "legacy\x7f\x19note" }],
+          providerThread,
+          budget: 40_000,
+          alreadyDeliveredItemIds: new Set(),
+          persist: () => Effect.void,
+        });
+        assert.include(fitting.context, "legacy\uFFFD\uFFFDnote");
+        assert.notInclude(fitting.context, "\x7f");
+      }),
+  );
+
+  it.effect(
     "defers unsupported compaction history until a normal turn without marking delivery uncertain",
     () =>
       Effect.gen(function* () {
