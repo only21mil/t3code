@@ -195,17 +195,13 @@ function scorePathMatch(
   const baseCandidates = isDirectory
     ? [`${value}/`, value, `${basename}/`, basename]
     : [value, basename];
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  let total = 0;
-  for (const word of words) {
-    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length, fileSearch, directoryOnly)) {
-      continue;
-    }
+  const scoreWord = (word: string) => {
     const candidates = word.startsWith("/")
       ? [...baseCandidates, isDirectory ? `/${value}/` : `/${value}`]
       : baseCandidates;
-    const scores = candidates.map(
-      (candidate) =>
+    let best = Number.POSITIVE_INFINITY;
+    for (const candidate of candidates) {
+      const score =
         scoreQueryMatch({
           value: candidate,
           query: word,
@@ -214,9 +210,24 @@ function scorePathMatch(
           boundaryBase: 20,
           includesBase: 30,
           fuzzyBase: 40,
-        }) ?? Number.POSITIVE_INFINITY,
-    );
-    total += Math.min(...scores);
+        }) ?? Number.POSITIVE_INFINITY;
+      if (score < best) best = score;
+    }
+    return best;
+  };
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  let total = 0;
+  for (const word of words) {
+    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length, fileSearch, directoryOnly)) {
+      continue;
+    }
+    let best = scoreWord(word);
+    // fff ignores a `:line[:column]` suffix on path words; prefer a literal colon match on ties.
+    const { path: unpositioned } = splitFilePathPosition(word);
+    if (unpositioned && unpositioned !== word) {
+      best = Math.min(best, scoreWord(unpositioned) + 1);
+    }
+    total += best;
   }
   return total;
 }
@@ -489,44 +500,28 @@ export const make = Effect.gen(function* () {
           )
           .filter((page) => page.length > 0);
         if (pages.length <= 1) return { entries: pages[0] ?? [], truncated };
-        const candidates = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()];
-        const rawScored = candidates.map((entry) => {
-          const comparable = comparablePath(entry.path);
-          return {
-            entry,
-            comparable,
-            depth: pathDepth(comparable),
-            score: scorePathMatch(
+        const ranked = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()]
+          .map((entry) => {
+            const comparable = comparablePath(entry.path);
+            return {
+              entry,
               comparable,
-              composedQuery,
-              entry.kind === "directory",
-              fileSearch,
-              directoryOnly,
-            ),
-          };
-        });
-        const { path: unpositionedQuery } = splitFilePathPosition(composedQuery);
-        const scored =
-          unpositionedQuery &&
-          unpositionedQuery !== composedQuery &&
-          rawScored.every((item) => !Number.isFinite(item.score))
-            ? rawScored.map((item) => ({
-                ...item,
-                score: scorePathMatch(
-                  item.comparable,
-                  unpositionedQuery,
-                  item.entry.kind === "directory",
-                  fileSearch,
-                  directoryOnly,
-                ),
-              }))
-            : rawScored;
-        const ranked = scored.toSorted(
-          (left, right) =>
-            (left.score === right.score ? 0 : left.score - right.score) ||
-            left.depth - right.depth ||
-            left.comparable.length - right.comparable.length,
-        );
+              depth: pathDepth(comparable),
+              score: scorePathMatch(
+                comparable,
+                composedQuery,
+                entry.kind === "directory",
+                fileSearch,
+                directoryOnly,
+              ),
+            };
+          })
+          .toSorted(
+            (left, right) =>
+              (left.score === right.score ? 0 : left.score - right.score) ||
+              left.depth - right.depth ||
+              left.comparable.length - right.comparable.length,
+          );
         return {
           entries: ranked.slice(0, input.limit).map(({ entry }) => entry),
           truncated: truncated || ranked.length > input.limit,

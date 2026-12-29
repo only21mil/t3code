@@ -604,7 +604,17 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           yield* writeTextFile(posCwd, posExact);
           yield* writeTextFile(posCwd, "보_고_서.md");
           yield* writeTextFile(posCwd, "d_o_c_s/보_고_서.md");
-          for (const query of ["보고서.md:12", "docs/보고서.md:12:3"]) {
+          yield* writeTextFile(posCwd, "zzz/nested/보고서.md");
+          for (const query of [
+            "보고서.md:12",
+            "보고서.md:12 *.md",
+            "*.md 보고서.md:12",
+            "보고서.md:12 type:markdown",
+            "type:markdown 보고서.md:12",
+            "docs/보고서.md:12:3",
+            "docs/보고서.md:12:3 !zzz/",
+            "!zzz/ docs/보고서.md:12:3",
+          ]) {
             const posRes = yield* workspaceEntries.search({
               cwd: posCwd,
               query,
