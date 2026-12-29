@@ -20,6 +20,7 @@ import {
   isPastedFileUri,
   pickComposerFiles,
   pickComposerMedia,
+  readComposerAttachmentContentDigest,
   type ComposerMediaSource,
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -44,8 +45,7 @@ async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<st
   if (!item.fileUri) return undefined;
   const cached = cache.get(item.fileUri);
   if (cached) return cached;
-  const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
+  const digest = await readComposerAttachmentContentDigest(item.fileUri);
   if (digest) cache.set(item.fileUri, digest);
   return digest;
 }
@@ -75,20 +75,21 @@ export function useComposerAttachmentActions(props: {
     attachments: ReadonlyArray<DraftComposerAttachment>,
     insertion: ComposerDraftInsertion,
   ) => {
-    if (!operation.signal.aborted) {
+    const readExisting = () => {
       const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
-      attachments = await dedupeComposerAttachments(
-        existing,
-        attachments,
-        (item) => readAttachmentDigest(item, fileDigests.current),
-        (item) => scheduleUnusedComposerAttachmentCleanup([item]),
-      );
-    }
-    if (operation.signal.aborted) {
+      return currentKey === key
+        ? getComposerDraftAfterSelection(currentKey, insertion).attachments
+        : getComposerDraftSnapshot(currentKey).attachments;
+    };
+    const deduped = operation.signal.aborted
+      ? null
+      : await dedupeComposerAttachments(
+          readExisting,
+          attachments,
+          (item) => readAttachmentDigest(item, fileDigests.current),
+          () => operation.signal.aborted,
+        );
+    if (operation.signal.aborted || deduped === null) {
       await Promise.all(
         attachments.flatMap((item) =>
           item.fileUri ? [removePersistedComposerAttachmentFile(item.fileUri)] : [],
@@ -96,11 +97,14 @@ export function useComposerAttachmentActions(props: {
       );
       return 0;
     }
+    if (deduped.duplicates.length > 0) {
+      scheduleUnusedComposerAttachmentCleanup(deduped.duplicates);
+    }
     const target = operation.draftKey();
     const moved = target !== key;
     const edit = moved ? null : readEdit();
     const { text } = getComposerDraftSnapshot(target);
-    return appendComposerDraftAttachments(target, attachments, {
+    return appendComposerDraftAttachments(target, deduped.kept, {
       appendReference: true,
       skipImageReferencesWithoutText: true,
       addition: operation.addition,

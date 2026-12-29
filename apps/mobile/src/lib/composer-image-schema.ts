@@ -1,6 +1,22 @@
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
+import { isAttachmentSha256Digest } from "@t3tools/client-runtime/state/attachments";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PastedTextAttachmentSource } from "@t3tools/contracts/chatAttachment";
+
+// Earlier builds stored an unprefixed SHA-256 of the base64 string; drop legacy digests on decode
+// so raw-byte deduplication recomputes them from the persisted file.
+const PersistedContentDigestSchema = Schema.optional(Schema.String).pipe(
+  Schema.decodeTo(
+    Schema.optional(Schema.String),
+    SchemaTransformation.transformOptional({
+      decode: (digest): Option.Option<string | undefined> =>
+        Option.filter(digest, isAttachmentSha256Digest),
+      encode: (digest) => digest,
+    }),
+  ),
+);
 
 export const DraftComposerImageAttachmentSchema = Schema.Struct({
   id: Schema.String,
@@ -11,7 +27,7 @@ export const DraftComposerImageAttachmentSchema = Schema.Struct({
   sizeBytes: Schema.Number,
   fileUri: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
   dataUrl: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
-  contentDigest: Schema.optional(Schema.String),
+  contentDigest: PersistedContentDigestSchema,
   uploadedAttachmentId: Schema.optional(Schema.String),
   uploadEnvironmentId: Schema.optional(EnvironmentId),
 }).check(
@@ -30,7 +46,7 @@ export const DraftComposerFileAttachmentSchema = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   fileUri: Schema.String,
-  contentDigest: Schema.optional(Schema.String),
+  contentDigest: PersistedContentDigestSchema,
   source: Schema.optional(PastedTextAttachmentSource),
   uploadedAttachmentId: Schema.optional(Schema.String),
   uploadEnvironmentId: Schema.optional(EnvironmentId),

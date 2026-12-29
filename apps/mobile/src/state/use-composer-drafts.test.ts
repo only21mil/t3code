@@ -995,6 +995,23 @@ describe("mobile composer drafts", () => {
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
     ).toEqual(["red", "green", "legacy"]);
     await repeatCleanup.promise;
+
+    const migrated = decodePersistedComposerState({
+      schemaVersion: 1,
+      drafts: {
+        migrated: {
+          text: "",
+          attachments: [
+            makeStoredPaste("legacy-base64", "a".repeat(64)),
+            makeStoredPaste("current-bytes", "sha256:2cf24dba5fb0a30e"),
+          ],
+        },
+      },
+    }).drafts.migrated;
+    expect(migrated?.attachments.map((attachment) => attachment.contentDigest)).toEqual([
+      undefined,
+      "sha256:2cf24dba5fb0a30e",
+    ]);
   });
 
   it("keeps shared attachment files until every draft releases them", async () => {

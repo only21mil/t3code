@@ -13,6 +13,7 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   addedOrderIndex,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
   insertInAddedOrder,
   previewFileMimeType,
@@ -178,5 +179,107 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("dedupeComposerAttachments", () => {
+  interface TestAttachment {
+    readonly id: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+    readonly fileUri?: string;
+    readonly contentDigest?: string;
+  }
+
+  const makeItem = (id: string, overrides: Partial<TestAttachment> = {}): TestAttachment => ({
+    id,
+    name: "pasted-image.png",
+    mimeType: "image/png",
+    sizeBytes: 5,
+    fileUri: `file:///attachments/${id}.png`,
+    ...overrides,
+  });
+
+  it("re-checks the live draft after async hashing so removing a matching item keeps the incoming copy", async () => {
+    const existingItem = makeItem("existing");
+    const incomingItem = makeItem("incoming");
+    let liveDraft: ReadonlyArray<TestAttachment> = [existingItem];
+    const hashStarted = Promise.withResolvers<void>();
+    const releaseHash = Promise.withResolvers<void>();
+
+    const dedupePromise = dedupeComposerAttachments(
+      () => liveDraft,
+      [incomingItem],
+      async (item) => {
+        if (item.id === "existing") {
+          hashStarted.resolve();
+          await releaseHash.promise;
+        }
+        return "sha256:same-bytes";
+      },
+    );
+
+    await hashStarted.promise;
+    liveDraft = [];
+    releaseHash.resolve();
+
+    const result = await dedupePromise;
+    expect(result.duplicates).toEqual([]);
+    expect(result.kept).toEqual([{ ...incomingItem, contentDigest: "sha256:same-bytes" }]);
+  });
+
+  it("recomputes legacy unprefixed digests against versioned sha256 digests and fails open when unreadable", async () => {
+    const legacySaved = makeItem("saved", {
+      contentDigest: "a".repeat(64),
+    });
+    const sameBytesPaste = makeItem("paste-same", {
+      contentDigest: "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    });
+    const distinctPaste = makeItem("paste-distinct", {
+      contentDigest: "sha256:different-bytes",
+    });
+
+    const deduped = await dedupeComposerAttachments(
+      () => [legacySaved],
+      [sameBytesPaste, distinctPaste],
+      async (item) =>
+        item.id === "saved"
+          ? "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+          : undefined,
+    );
+    expect(deduped.duplicates.map(({ id }) => id)).toEqual(["paste-same"]);
+    expect(deduped.kept.map(({ id }) => id)).toEqual(["paste-distinct"]);
+
+    // When the legacy file can no longer be hashed, fail open and keep the incoming attachment.
+    const unreadable = await dedupeComposerAttachments(
+      () => [legacySaved],
+      [sameBytesPaste],
+      async () => undefined,
+    );
+    expect(unreadable.duplicates).toEqual([]);
+    expect(unreadable.kept.map(({ id }) => id)).toEqual(["paste-same"]);
+  });
+
+  it("stops hashing and returns no duplicates when aborted mid-flight", async () => {
+    const existingItem = makeItem("existing");
+    const incomingItem = makeItem("incoming");
+    let aborted = false;
+    const digestsRead: string[] = [];
+
+    const result = await dedupeComposerAttachments(
+      () => [existingItem],
+      [incomingItem],
+      async (item) => {
+        digestsRead.push(item.id);
+        aborted = true;
+        return "sha256:same-bytes";
+      },
+      () => aborted,
+    );
+
+    expect(digestsRead).toEqual(["existing"]);
+    expect(result.duplicates).toEqual([]);
+    expect(result.kept).toEqual([incomingItem]);
   });
 });
