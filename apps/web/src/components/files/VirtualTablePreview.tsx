@@ -597,7 +597,8 @@ function ScaledRows(
   useLayoutEffect(() => {
     const probe = rowProbeRef.current;
     if (!props.hasHorizontalOverflow || !probe) return;
-    const probeStyle = getComputedStyle(probe);
+    const view = probe.ownerDocument.defaultView ?? window;
+    const probeStyle = view.getComputedStyle(probe);
     const cacheKey = `${sizesKey}|${probeStyle.font}`;
     if (rowHeightCacheRef.current.key !== cacheKey) {
       rowHeightCacheRef.current = { key: cacheKey, entries: new Map() };
@@ -660,8 +661,8 @@ function ScaledRows(
         : { key: cacheKey, heights: next },
     );
     if (hasRemainingUncached) {
-      const frameId = requestAnimationFrame(() => setRowMeasureTick((tick) => tick + 1));
-      return () => cancelAnimationFrame(frameId);
+      const frameId = view.requestAnimationFrame(() => setRowMeasureTick((tick) => tick + 1));
+      return () => view.cancelAnimationFrame(frameId);
     }
     return undefined;
   });

@@ -49,6 +49,7 @@ import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipb
 import { useClientSettings } from "~/hooks/useSettings";
 import { useFileContextMenu } from "~/fileContextMenu";
 import { lazyPanel } from "~/lib/lazyPanel";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { focusFullscreenVideo } from "~/lib/videoFullscreenFocus";
 
@@ -163,6 +164,7 @@ export function AttachmentFilePreview(props: {
   const attachmentId =
     props.asset && "attachmentId" in props.asset ? props.asset.attachmentId : undefined;
   const gt = useGT();
+  const view = useOwnerWindow();
   const locale = useFormattingLocale();
   const sizeFormat = new Intl.NumberFormat(locale);
   const messages = useMessages();
@@ -394,7 +396,9 @@ export function AttachmentFilePreview(props: {
       const downloadUrl = URL.createObjectURL(file);
       // Scheduled before the click so the URL is revoked even if the click throws.
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-      const anchor = document.createElement("a");
+      // Pop-outs bind createElement to the main document, so adopt the link into the pop-out unless it already closed.
+      const targetDoc = view.closed ? document : view.document;
+      const anchor = targetDoc.adoptNode(document.createElement("a"));
       anchor.href = downloadUrl;
       anchor.download = props.name;
       anchor.click();

@@ -15,6 +15,7 @@ import {
 import { renderedMarkdownFragmentId } from "~/components/chat/markdownFragments";
 import { hastPlainTextDeep } from "~/components/chat/markdownHast.logic";
 import { Spinner } from "~/components/ui/spinner";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { type MarkdownFileLinkMeta, normalizeMarkdownLinkHrefKey } from "~/markdown-links";
 import { serverEnvironment } from "~/state/server";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
@@ -319,7 +320,7 @@ export function ChunkedMarkdown(props: {
       return;
     }
     const target = event.target;
-    if (!(target instanceof Element)) return;
+    if (!isElementOfAnyWindow(target)) return;
     const anchor = target.closest<HTMLAnchorElement>('a[href^="#"]');
     if (!anchor) return;
     const href = anchor.getAttribute("href");
