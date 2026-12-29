@@ -1,4 +1,5 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { sortEnvironmentIds } from "@t3tools/client-runtime/environment";
 import {
   pullRequestProjectRefKey,
   type EnvironmentPullRequestEntry,
@@ -75,19 +76,21 @@ export function usePullRequestScope(
   const { environments } = useEnvironments();
   const allProjects = useProjects();
   const projectsKnown = useAllEnvironmentShellsBootstrapped();
-  const capableEnvironments = environments
-    .filter((environment) => environment.serverConfig !== null)
-    .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
+  const capableEnvironments = environments.filter(
+    (environment) => environment.serverConfig !== null,
+  );
   const scopedEnvironmentId =
     capableEnvironments.find((environment) => environment.environmentId === search.environmentId)
       ?.environmentId ?? null;
   const knownEnvironmentIds = new Set(environments.map((environment) => environment.environmentId));
-  const environmentIds = capableEnvironments
-    .filter(
-      (environment) =>
-        scopedEnvironmentId === null || environment.environmentId === scopedEnvironmentId,
-    )
-    .map((environment) => environment.environmentId);
+  const environmentIds = sortEnvironmentIds(
+    capableEnvironments
+      .filter(
+        (environment) =>
+          scopedEnvironmentId === null || environment.environmentId === scopedEnvironmentId,
+      )
+      .map((environment) => environment.environmentId),
+  );
   const environmentKey = pullRequestEnvironmentSetKey(environmentIds);
   const capabilityKnown = environments.some((environment) => environment.serverConfig !== null);
   const pullRequestsSupported = environmentIds.length > 0;

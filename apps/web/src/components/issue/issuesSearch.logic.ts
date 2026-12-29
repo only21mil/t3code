@@ -1,3 +1,4 @@
+import { sortEnvironmentIds } from "@t3tools/client-runtime/environment";
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -81,9 +82,10 @@ export function issueListTargets(
   hidden: IssuesSearch["hideProjects"],
   input: IssueListInput,
 ): ReadonlyArray<IssueListTarget> {
-  if (!hidden?.length) return environmentIds.map((environmentId) => ({ environmentId, input }));
+  const orderedIds = sortEnvironmentIds(environmentIds);
+  if (!hidden?.length) return orderedIds.map((environmentId) => ({ environmentId, input }));
   const keys = issueProjectKeys(hidden);
-  return environmentIds.flatMap((environmentId) => {
+  return orderedIds.flatMap((environmentId) => {
     const own = projects.filter((project) => project.environmentId === environmentId);
     if (own.length > 0 && own.every((project) => keys.has(projectKey(project)))) return [];
     const excludeProjectIds = (

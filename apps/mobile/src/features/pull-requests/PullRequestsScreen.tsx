@@ -1,5 +1,6 @@
 import { usePaneRole } from "../../components/ui/Pane";
 import { Button } from "../../components/ui/Button";
+import { sortByEnvironmentId } from "@t3tools/client-runtime/environment";
 import {
   applyPullRequestFilterChange,
   parsePullRequestQuery,
@@ -159,19 +160,18 @@ export function PullRequestsScreen(
   );
   const targets = useMemo(
     () =>
-      environments
-        .filter(
+      sortByEnvironmentId(
+        environments.filter(
           (environment) =>
             configs.get(environment.environmentId) !== undefined &&
             (environmentId === null || environment.environmentId === environmentId) &&
             (!controls.projectEnvironmentId ||
               environment.environmentId === controls.projectEnvironmentId),
-        )
-        .sort((left, right) => left.environmentId.localeCompare(right.environmentId))
-        .map((environment) => ({
-          environmentId: environment.environmentId,
-          input: pullRequestListInput(controls, query),
-        })),
+        ),
+      ).map((environment) => ({
+        environmentId: environment.environmentId,
+        input: pullRequestListInput(controls, query),
+      })),
     [environments, environmentId, configs, controls, query],
   );
   const result = usePullRequestList(targets);

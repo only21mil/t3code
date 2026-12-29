@@ -74,3 +74,19 @@ export function parseScopedThreadKey(key: string): ScopedThreadRef | null {
     threadId: ThreadId.make(parsed.localId),
   };
 }
+
+export function sortEnvironmentIds<Id extends string>(
+  environmentIds: ReadonlyArray<Id>,
+): Array<Id> {
+  return [...environmentIds].sort((left, right) => left.localeCompare(right));
+}
+
+export function sortByEnvironmentId<T extends { readonly environmentId: string }>(
+  items: ReadonlyArray<T>,
+): Array<T> {
+  return [...items].sort((left, right) => left.environmentId.localeCompare(right.environmentId));
+}
+
+export function canonicalEnvironmentIdsKey(environmentIds: ReadonlyArray<string>): string {
+  return JSON.stringify(sortEnvironmentIds(environmentIds));
+}
