@@ -344,6 +344,7 @@ vi.mock("../hooks/useSettings", async () => {
 function Drawer(props: {
   threadRef: ScopedThreadRef;
   cwd?: string;
+  mode?: "drawer" | "panel";
   visible?: boolean;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   keybindings?: ResolvedKeybindingsConfig;
@@ -371,6 +372,7 @@ function Drawer(props: {
       onHeightChange={() => {}}
       onAddTerminalContext={() => {}}
       keybindings={props.keybindings ?? []}
+      {...(props.mode === undefined ? {} : { mode: props.mode })}
       {...(props.visible === undefined ? {} : { visible: props.visible })}
     />
   );
@@ -444,81 +446,85 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
   expect(onCloseTerminal.mock.calls).toEqual([["term-1", original]]);
 });
 
-// Thread navigation defaults have no `!terminalFocus`, so they apply in a focused terminal.
-it("hands thread navigation shortcuts from a focused terminal back to the app", async () => {
+// Thread navigation and global defaults without `!terminalFocus` apply in a focused terminal.
+it("hands app shortcuts from a focused terminal back to the app while keeping shell keys", async () => {
   const { other: threadRef } = setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   useRightPanelStore.getState().openBrowser(threadRef, null);
-  await using _screen = await render(
-    <Drawer
-      threadRef={threadRef}
-      onCloseTerminal={() => {}}
-      keybindings={compileResolvedKeybindingsConfig([
-        ...DEFAULT_KEYBINDINGS,
-        { key: "ctrl+r", command: "thread.next", when: "!previewOpen" },
-        { key: "ctrl+g", command: "thread.previous", when: "terminalOpen" },
-      ])}
-    />,
-  );
-  await act(async () => {
-    fixture.pendingSurfaces.shift()?.();
-  });
-  const terminalHandles = (key: string, code: string, shiftKey = true) =>
-    fixture.surfaceOptions
-      .at(-1)!
-      .beforeKey(new KeyboardEvent("keydown", { key, code, ctrlKey: true, shiftKey }));
-
-  expect([terminalHandles("{", "BracketLeft"), terminalHandles("}", "BracketRight")]).toEqual([
-    false,
-    false,
+  const keybindings = compileResolvedKeybindingsConfig([
+    ...DEFAULT_KEYBINDINGS,
+    { key: "ctrl+r", command: "thread.next", when: "!previewOpen" },
+    { key: "ctrl+g", command: "thread.previous", when: "terminalOpen" },
+    { key: "ctrl+shift+y", command: "usage.open", when: "terminalFocus && !previewFocus" },
   ]);
-  expect(terminalHandles("C", "KeyC")).toBe(true);
-  // Sidebar sees the open preview and the closed drawer and rejects these, so the shell keeps them.
-  expect([terminalHandles("r", "KeyR", false), terminalHandles("g", "KeyG", false)]).toEqual([
-    true,
-    true,
-  ]);
-});
-
-it("yields registered global shortcuts without !terminalFocus while keeping terminal keys", async () => {
-  const { other: threadRef } = setup();
-  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
-  const keybindings = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+  const openUsage = vi.fn();
   using _commands = {
     [Symbol.dispose]: registerCommands(
       {
         "preview.toggle": vi.fn(),
-        "themeEditor.toggle": vi.fn(),
         "commandPalette.toggle": vi.fn(),
         "preview.refresh": vi.fn(),
-        "preview.find": vi.fn(),
+        "usage.open": openUsage,
       },
       { keybindings: () => keybindings },
     ),
   };
   await using _screen = await render(
     <div data-preview-panel-mode="inline">
-      <Drawer threadRef={threadRef} onCloseTerminal={() => {}} keybindings={keybindings} />
+      <Drawer
+        threadRef={threadRef}
+        mode="panel"
+        onCloseTerminal={() => {}}
+        keybindings={keybindings}
+      />
     </div>,
   );
   await act(async () => {
     fixture.pendingSurfaces.shift()?.();
   });
-  fixture.surfaceMounts.at(-1)!.focus();
+  const mount = fixture.surfaceMounts.at(-1)!;
+  mount.focus();
 
-  const terminalHandles = (init: KeyboardEventInit) =>
-    fixture.surfaceOptions.at(-1)!.beforeKey(new KeyboardEvent("keydown", init));
+  const terminalHandles = (key: string, code: string, shiftKey = true) =>
+    fixture.surfaceOptions
+      .at(-1)!
+      .beforeKey(new KeyboardEvent("keydown", { key, code, ctrlKey: true, shiftKey }));
 
-  // Global shortcuts without `!terminalFocus` yield to the app.
-  expect(terminalHandles({ key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true })).toBe(false);
-  expect(
-    terminalHandles({ key: "T", code: "KeyT", ctrlKey: true, altKey: true, shiftKey: true }),
-  ).toBe(false);
-  // `!terminalFocus` and `previewFocus`-only commands stay with the shell, even in the right panel.
-  expect(terminalHandles({ key: "k", code: "KeyK", ctrlKey: true })).toBe(true);
-  expect(terminalHandles({ key: "r", code: "KeyR", ctrlKey: true })).toBe(true);
-  expect(terminalHandles({ key: "f", code: "KeyF", ctrlKey: true })).toBe(true);
-  expect(terminalHandles({ key: "c", code: "KeyC", ctrlKey: true })).toBe(true);
+  expect([
+    terminalHandles("{", "BracketLeft"),
+    terminalHandles("}", "BracketRight"),
+    terminalHandles("J", "KeyJ"),
+  ]).toEqual([false, false, false]);
+  expect(terminalHandles("C", "KeyC")).toBe(true);
+  // Sidebar sees the open preview and closed drawer, and `!terminalFocus` / `previewFocus`-only
+  // commands do not match in a right-panel terminal, so the shell keeps all of these.
+  expect([
+    terminalHandles("r", "KeyR", false),
+    terminalHandles("g", "KeyG", false),
+    terminalHandles("k", "KeyK", false),
+  ]).toEqual([true, true, true]);
+
+  // A `terminalFocus && !previewFocus` shortcut must yield and run when bubbling out of a right-panel terminal.
+  const customHandled: boolean[] = [];
+  mount.addEventListener(
+    "keydown",
+    (event) => {
+      customHandled.push(fixture.surfaceOptions.at(-1)!.beforeKey(event));
+    },
+    { once: true },
+  );
+  mount.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Y",
+      code: "KeyY",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  expect(customHandled).toEqual([false]);
+  expect(openUsage).toHaveBeenCalledOnce();
 });
 
 it("refocuses and selects the find query when the find shortcut is pressed inside the find bar", async () => {

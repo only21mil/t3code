@@ -1204,8 +1204,7 @@ function TerminalSessionViewport({
           isDiffToggleShortcut(event, currentKeybindings, options) ||
           // Match Sidebar's context, or a key it will reject skips the shell.
           isThreadNavigationShortcut(event, currentKeybindings, options) ||
-          // Right-panel terminals sit inside `[data-preview-panel-mode]`, so force `previewFocus: false`.
-          hasCommandForKeyDown(event, { terminalFocus: true, previewFocus: false })
+          hasCommandForKeyDown(event, { terminalFocus: true })
         ) {
           return false;
         }
