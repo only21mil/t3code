@@ -48,16 +48,11 @@ export function HtmlRenderDialog(props: {
     <Dialog
       open
       onOpenChange={(open, details) => {
-        if (open) return;
-        if (details.reason === "escape-key") {
-          const { metaKey, ctrlKey, shiftKey, altKey } = details.event;
-          if (metaKey || ctrlKey || shiftKey || altKey) {
-            details.cancel();
-            details.allowPropagation();
-            return;
-          }
-        }
-        props.onClose();
+        const event = !open && details.reason === "escape-key" ? details.event : null;
+        if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {
+          details.cancel();
+          details.allowPropagation();
+        } else if (!open) props.onClose();
       }}
     >
       <DialogPopup
