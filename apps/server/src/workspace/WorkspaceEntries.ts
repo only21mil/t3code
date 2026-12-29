@@ -495,6 +495,10 @@ export const make = Effect.gen(function* () {
           .map((found) =>
             found.entries.filter((entry) => {
               const comparable = comparablePath(entry.path);
+              // Uniform NFC/NFD paths were already filtered by fff against both expanded spellings.
+              if (entry.path === comparable || entry.path === comparable.normalize("NFD")) {
+                return true;
+              }
               return matchesExclusions(entry.kind === "directory" ? `${comparable}/` : comparable);
             }),
           )

@@ -643,6 +643,37 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             });
             expect(typoRes.entries.map((entry) => entry.path)[0], targetForm).toBe(typoTarget);
           }
+
+          for (const diskForm of ["NFC", "NFD"] as const) {
+            const globExclCwd = yield* makeTempDir({
+              prefix: `t3code-workspace-korean-glob-excl-${diskForm.toLowerCase()}-`,
+            });
+            yield* writeTextFile(globExclCwd, "초안/a-보고서.md".normalize(diskForm));
+            yield* writeTextFile(globExclCwd, "초안/하위/보고서.md".normalize(diskForm));
+            yield* writeTextFile(globExclCwd, "최종/보고서.md".normalize(diskForm));
+            for (const query of [
+              "보고서 !**/초안/*",
+              "보고서 !**/{초안}/*",
+              "보고서 !**/{초안,zz}/*",
+            ]) {
+              for (const kind of ["file", undefined] as const) {
+                const res = yield* workspaceEntries.search({
+                  cwd: globExclCwd,
+                  query,
+                  limit: 20,
+                  ...(kind ? { kind } : {}),
+                });
+                const filePaths = res.entries
+                  .filter((entry) => entry.kind === "file")
+                  .map((entry) => entry.path.normalize("NFC"))
+                  .toSorted();
+                expect(filePaths, `${diskForm} ${String(kind)} ${query}`).toEqual([
+                  "초안/하위/보고서.md",
+                  "최종/보고서.md",
+                ]);
+              }
+            }
+          }
         }).pipe(
           Effect.provide(
             Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
