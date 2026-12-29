@@ -670,6 +670,116 @@ describe("stalled image read timeouts", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps a same-file attachment alive across thumbnail timeout and multiple worker resets", async () => {
+    vi.useFakeTimers();
+    const mainThreadDecode = vi.fn(async () => ({ width: 800, height: 600, close: vi.fn() }));
+    vi.stubGlobal("createImageBitmap", mainThreadDecode);
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext() {
+          return { drawImage: vi.fn() };
+        }
+      },
+    );
+    let workerCount = 0;
+    vi.stubGlobal(
+      "Worker",
+      class extends EventTarget {
+        readonly index = ++workerCount;
+        terminated = false;
+        postMessage(message: { id: number; task: { kind: string; file?: Blob } }) {
+          // Workers 1 and 2 stay wedged; worker 3 (after two resets) answers healthy tasks.
+          if (this.index < 3) return;
+          queueMicrotask(() => {
+            if (this.terminated) return;
+            const value = message.task.kind === "decode" ? true : null;
+            this.dispatchEvent(new MessageEvent("message", { data: { id: message.id, value } }));
+          });
+        }
+        terminate() {
+          this.terminated = true;
+        }
+      },
+    );
+
+    const sibling = makeFile(512);
+    const otherStalled = makeFile(512);
+    // Tile B's thumbnail mounts at t=0, another stalled tile starts at t=5s, and tile B's
+    // attachment preparation begins sequentially at t=12s with its own full 20s budget.
+    const siblingThumb = createComposerImageThumbnail(sibling);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const otherPrep = prepareImageForAttachment(otherStalled, 10 * 1024 * 1024);
+    await vi.advanceTimersByTimeAsync(7_000);
+    const siblingPrep = prepareImageForAttachment(sibling, 10 * 1024 * 1024);
+
+    // At t=20s siblingThumb expires (worker 1 resets); at t=25s otherPrep expires (worker 2 resets).
+    // siblingPrep still has 7s left and must survive both resets on worker 3 without main-thread fallback.
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS - 12_000);
+    await expect(siblingThumb).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(otherPrep).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await expect(siblingPrep).resolves.toEqual({ ok: true, file: sibling, recompressed: false });
+    expect(workerCount).toBe(3);
+    expect(mainThreadDecode).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives queued HEIC files their own turn budget, frees the queue on abort, and allows retries", async () => {
+    vi.useFakeTimers();
+    const { close } = stubCanvasPipeline(() => 4);
+    vi.mocked(createImageBitmap).mockRejectedValue(new Error("HEIC is not supported natively"));
+    mocks.heicTo.mockImplementation(async () => ({ width: 800, height: 600, close }));
+
+    // 1) Stalled HEIC A and B time out sequentially; healthy HEIC C pasted at 5s still succeeds at 40s.
+    const stalledA = makeStalledFile("a.heic", "image/heic");
+    const stalledB = makeStalledFile("b.heic", "image/heic");
+    const healthyC = makeHeicFile({ name: "c.heic" });
+    const prepA = prepareImageForAttachment(stalledA, 10 * 1024 * 1024);
+    const prepB = prepareImageForAttachment(stalledB, 10 * 1024 * 1024);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const prepC = prepareImageForAttachment(healthyC, 10 * 1024 * 1024);
+
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS - 5_000);
+    await expect(prepA).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    await expect(prepB).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await expect(prepC).resolves.toMatchObject({ ok: true, recompressed: true });
+
+    // 2) Removing stuck HEIC tiles A and B at 2s (even when thumbnails queued first) frees C immediately.
+    const stuckA = makeStalledFile("stuck-a.heic", "image/heic");
+    const stuckB = makeStalledFile("stuck-b.heic", "image/heic");
+    const healthyAfterRemove = makeHeicFile({ name: "after-remove.heic" });
+    const controllerA = new AbortController();
+    const controllerB = new AbortController();
+    const thumbA = createComposerImageThumbnail(stuckA, { signal: controllerA.signal });
+    const thumbB = createComposerImageThumbnail(stuckB, { signal: controllerB.signal });
+    const stuckPrepA = prepareImageForAttachment(stuckA, 10 * 1024 * 1024, {
+      signal: controllerA.signal,
+    });
+    const afterRemovePrep = prepareImageForAttachment(healthyAfterRemove, 10 * 1024 * 1024);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    controllerA.abort();
+    controllerB.abort();
+    await expect(stuckPrepA).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await expect(thumbA).resolves.toBeNull();
+    await expect(thumbB).resolves.toBeNull();
+    await expect(afterRemovePrep).resolves.toMatchObject({ ok: true, recompressed: true });
+
+    // 3) Retrying the same HEIC File after cancellation or timeout is not poisoned by cache.
+    const retryable = makeHeicFile({ name: "retry.heic" });
+    const stalledOnce = Promise.withResolvers<unknown>();
+    mocks.heicTo.mockImplementationOnce(() => stalledOnce.promise);
+    const firstAttempt = prepareImageForAttachment(retryable, 10 * 1024 * 1024);
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    await expect(firstAttempt).resolves.toEqual({ ok: false, reason: "unreadable" });
+
+    const secondAttempt = prepareImageForAttachment(retryable, 10 * 1024 * 1024);
+    await expect(secondAttempt).resolves.toMatchObject({ ok: true, recompressed: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("aborts a stalled FileReader and bounds main-thread reads without leaking timers or bitmaps", async () => {
     vi.useFakeTimers();
     const abort = vi.fn();
@@ -715,8 +825,8 @@ describe("stalled image read timeouts", () => {
     // Stalled HEIC metadata read and readComposerImageBytes both settle on timeout.
     const stalledHeic = makeStalledFile("cloud.heic", "image/heic");
     const heicPrep = prepareImageForAttachment(stalledHeic, 10 * 1024 * 1024, { timeoutMs: 500 });
-    const bytesRead = readComposerImageBytes(makeStalledFile("cloud.png"), { timeoutMs: 500 });
-    await vi.advanceTimersByTimeAsync(500);
+    const bytesRead = readComposerImageBytes(makeStalledFile("cloud.png"));
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
     await expect(heicPrep).resolves.toEqual({ ok: false, reason: "unreadable" });
     await expect(bytesRead).resolves.toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);

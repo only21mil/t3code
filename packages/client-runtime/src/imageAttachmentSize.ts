@@ -39,19 +39,21 @@ export function createImagePreparationBudget(options?: {
   };
 }
 
-function abortErrorFor(signal: AbortSignal): unknown {
+export function imagePreparationAbortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("Image preparation aborted.", "AbortError");
+}
+
+function runLateResolve<T>(value: T, onLateResolve?: (value: T) => void): void {
+  try {
+    onLateResolve?.(value);
+  } catch {
+    // Ignore cleanup failures for work that settled after timeout or abort.
+  }
 }
 
 function settleLate<T>(promise: Promise<T>, onLateResolve?: (value: T) => void): void {
   void promise.then(
-    (value) => {
-      try {
-        onLateResolve?.(value);
-      } catch {
-        // Ignore cleanup failures for work that settled after timeout or abort.
-      }
-    },
+    (value) => runLateResolve(value, onLateResolve),
     () => undefined,
   );
 }
@@ -70,7 +72,7 @@ export function withImagePreparationTimeout<T>(
 
   if (signal?.aborted) {
     settleLate(promise, onLateResolve);
-    return Promise.reject(abortErrorFor(signal));
+    return Promise.reject(imagePreparationAbortError(signal));
   }
   if (timeoutMs <= 0) {
     settleLate(promise, onLateResolve);
@@ -87,7 +89,7 @@ export function withImagePreparationTimeout<T>(
       if (settled || !signal) return;
       settled = true;
       cleanup();
-      reject(abortErrorFor(signal));
+      reject(imagePreparationAbortError(signal));
     };
     const timer = setTimeout(() => {
       if (settled) return;
@@ -101,11 +103,7 @@ export function withImagePreparationTimeout<T>(
     promise.then(
       (value) => {
         if (settled) {
-          try {
-            onLateResolve?.(value);
-          } catch {
-            // Ignore cleanup failures for work that settled after timeout or abort.
-          }
+          runLateResolve(value, onLateResolve);
           return;
         }
         settled = true;

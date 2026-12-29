@@ -652,7 +652,10 @@ export function useComposerAttachmentIntake(input: {
     const stillPreparingIds = removePreparingComposerImages(
       completionTargetKey,
       new Set(preparingImages.map((image) => image.id)),
-      { cancelSubmission: completionErrors.length > 0 || unrestoredImageNames.length > 0 },
+      {
+        cancelSubmission: completionErrors.length > 0 || unrestoredImageNames.length > 0,
+        completedIds: storedImageIds,
+      },
     );
     if (questionAttachmentTarget && !movedThread)
       changeQuestionAttachmentPreparation(questionAttachmentTarget, -stillPreparingIds.size);

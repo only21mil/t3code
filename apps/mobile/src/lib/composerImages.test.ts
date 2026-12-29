@@ -133,6 +133,8 @@ vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
 
+import { IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS } from "@t3tools/client-runtime/image-attachment-size";
+import { fitComposerImageFile } from "./composerImageFit";
 import { convertPastedImagesToAttachments } from "./composerImages";
 
 const STORED = "file:///documents/t3-composer-attachments/attachment-id";
@@ -285,10 +287,9 @@ describe("native pasted image cleanup", () => {
     const pending = convertPastedImagesToAttachments({
       uris: [stalledUri, healthyUri],
       existingCount: 0,
-      timeoutMs: 500,
     });
 
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
     const result = await pending;
 
     expect(result.error).toBe("Could not read a pasted image.");
@@ -304,6 +305,64 @@ describe("native pasted image cleanup", () => {
     await Promise.resolve();
     expect(lateImageRelease).toHaveBeenCalledOnce();
     expect(stalledContextRelease).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("defers image release until a timed-out saveAsync settles and shares one budget across header read and render", async () => {
+    vi.useFakeTimers();
+    const saveImageRelease = vi.fn<() => void>();
+    const lateSave = Promise.withResolvers<{ uri: string; base64: string }>();
+    const saveUri = "content://media/external/images/media/48";
+    files.set(saveUri, { base64: "b3JpZ2luYWw=", deleted: false, mimeType: "image/heic" });
+    manipulator.manipulate.mockImplementationOnce(() => ({
+      release: vi.fn(),
+      resize: vi.fn(),
+      renderAsync: vi.fn(async () => ({
+        width: 100,
+        height: 100,
+        release: saveImageRelease,
+        saveAsync: vi.fn(() => lateSave.promise),
+      })),
+    }));
+
+    const pending = convertPastedImagesToAttachments({ uris: [saveUri], existingCount: 0 });
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    const result = await pending;
+    expect(result.error).toBe("Could not read a pasted image.");
+    // Must not release the native ImageRef while saveAsync is still running.
+    expect(saveImageRelease).not.toHaveBeenCalled();
+
+    files.set("file:///cache/late-save.jpeg", { base64: "cmVuZGVyZWQ=", deleted: false });
+    lateSave.resolve({ uri: "file:///cache/late-save.jpeg", base64: "cmVuZGVyZWQ=" });
+    await vi.waitFor(() => {
+      expect(saveImageRelease).toHaveBeenCalledOnce();
+      expect(files.get("file:///cache/late-save.jpeg")?.deleted).toBe(true);
+    });
+
+    // Shared budget in fitComposerImageFile: 12s spent reading header leaves only 8s for fallback decode.
+    const slowHeaderUri = "content://media/external/images/media/49";
+    const slowHeader = Promise.withResolvers<string>();
+    const base64Spy = vi
+      .spyOn((await import("expo-file-system")).File.prototype, "base64")
+      .mockImplementationOnce(() => slowHeader.promise);
+    const stalledDecode =
+      Promise.withResolvers<
+        Awaited<ReturnType<ReturnType<typeof manipulator.manipulate>["renderAsync"]>>
+      >();
+    manipulator.manipulate.mockImplementationOnce(() => ({
+      release: vi.fn(),
+      resize: vi.fn(),
+      renderAsync: vi.fn(() => stalledDecode.promise),
+    }));
+
+    const fitPending = fitComposerImageFile({ uri: slowHeaderUri, mimeType: "image/jpeg" });
+    const fitRejection = expect(fitPending).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(12_000);
+    // Unrecognized header forces fallback decode inside the remaining 8s budget.
+    slowHeader.resolve("aGVsbG8=");
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS - 12_000);
+    await fitRejection;
+    base64Spy.mockRestore();
     expect(vi.getTimerCount()).toBe(0);
   });
 });

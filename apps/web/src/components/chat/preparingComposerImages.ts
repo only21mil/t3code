@@ -142,7 +142,10 @@ export function isPreparingComposerImage(targetKey: string, imageId: string): bo
 export function removePreparingComposerImages(
   targetKey: string,
   imageIds: ReadonlySet<string>,
-  options?: { readonly cancelSubmission?: boolean },
+  options?: {
+    readonly cancelSubmission?: boolean;
+    readonly completedIds?: ReadonlySet<string>;
+  },
 ): ReadonlySet<string> {
   const current =
     usePreparingComposerImageStore.getState().byTargetKey[targetKey] ?? NO_PREPARING_IMAGES;
@@ -153,7 +156,9 @@ export function removePreparingComposerImages(
   for (const image of current) {
     if (removed.has(image.id)) {
       movedImageThreads.delete(image);
-      preparingImageControllers.get(image)?.abort();
+      if (!options?.completedIds?.has(image.id)) {
+        preparingImageControllers.get(image)?.abort();
+      }
     }
   }
   if (options?.cancelSubmission) invalidatePendingSubmit(targetKey);
@@ -315,7 +320,6 @@ export function cancelPreparingComposerImages(targetKey: string): void {
   const current = usePreparingComposerImageStore.getState().byTargetKey[targetKey];
   if (!current) return;
   for (const image of current) {
-    movedImageThreads.delete(image);
     preparingImageControllers.get(image)?.abort();
   }
   usePreparingComposerImageStore.setState((state) => {

@@ -56,7 +56,10 @@ import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 import { isQueuedFileAttachment } from "./queuedMessageEdit";
 import { fileFitsUploadLimit } from "./composerAttachmentFiles";
 import { composerFloatingLayerProps } from "./composerEventScope";
-import type { PreparingComposerImage } from "./preparingComposerImages";
+import {
+  preparingComposerImageSignal,
+  type PreparingComposerImage,
+} from "./preparingComposerImages";
 import {
   attachVideoThumbnail,
   buildAttachmentVideoAsset,
@@ -245,10 +248,16 @@ export function ComposerAttachmentMediaRow({
     id: string;
     image: ComposerImageAttachment | PreparingComposerImage;
     ready: ComposerImageAttachment | null;
-  }[] = expandedImages.map((image) => ({ id: image.id, image, ready: image }));
+    preparing: PreparingComposerImage | null;
+  }[] = expandedImages.map((image) => ({ id: image.id, image, ready: image, preparing: null }));
   // A preparing image's tile sits where the image will join the draft, ahead of ones added later.
   for (const image of preparingImages) {
-    tiles.splice(addedOrderIndex(tiles, image.addition), 0, { id: image.id, image, ready: null });
+    tiles.splice(addedOrderIndex(tiles, image.addition), 0, {
+      id: image.id,
+      image,
+      ready: null,
+      preparing: image,
+    });
   }
   return (
     <div
@@ -263,7 +272,7 @@ export function ComposerAttachmentMediaRow({
       {/* A preparing image renders through the same tile, keyed by the id its compressed image
           takes, so the thumbnail element survives the swap. */}
       {tiles
-        .map(({ image, ready }) => {
+        .map(({ image, ready, preparing }) => {
           const upload =
             ready && supportsAttachmentUploads ? uploadsByImageId[image.id] : undefined;
           const source = ready?.source;
@@ -309,6 +318,7 @@ export function ComposerAttachmentMediaRow({
                   <ComposerImageThumbnail
                     file={image.file}
                     alt={image.name}
+                    signal={preparing ? preparingComposerImageSignal(preparing) : undefined}
                     className="h-full w-full object-cover"
                     fallback={
                       ready && isHeicImageFile({ name: ready.name, type: ready.mimeType }) ? (

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS } from "@t3tools/client-runtime/image-attachment-size";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { ImagePickerAsset } from "expo-image-picker";
 
@@ -723,6 +724,53 @@ describe("composer file attachments", () => {
       ],
       error: null,
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("times out a stalled Android content URI copy, cleans up late copies, and keeps a healthy sibling", async () => {
+    vi.useFakeTimers();
+    const stalledCopy = Promise.withResolvers<boolean>();
+    const stalledUri = "content://com.google.android.apps.docs.storage/document/stalled";
+    const healthyUri = "content://media/external/file/healthy";
+    mocks.size.mockImplementation((uri: string) => (uri.startsWith("content:") ? 0 : 42));
+    mocks.copyContentWithinLimit
+      .mockImplementationOnce(() => stalledCopy.promise)
+      .mockResolvedValueOnce(true);
+    mocks.pickFile.mockResolvedValue({
+      canceled: false,
+      assets: [
+        { uri: stalledUri, name: "cloud.pdf", mimeType: "application/pdf", size: null },
+        { uri: healthyUri, name: "local.pdf", mimeType: "application/pdf", size: 42 },
+      ],
+    });
+
+    const pending = pickComposerFiles({ existingCount: 0 });
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    const result = await pending;
+
+    expect(result).toEqual({
+      files: [
+        {
+          id: "attachment-id",
+          type: "file",
+          name: "local.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 42,
+          fileUri: `${STORED}-local.pdf`,
+        },
+      ],
+      error: "Could not read 'cloud.pdf'.",
+    });
+    expect(mocks.delete).toHaveBeenCalledWith(`${STORED}-cloud.pdf`);
+
+    mocks.delete.mockClear();
+    stalledCopy.resolve(true);
+    await Promise.resolve();
+    expect(mocks.delete).toHaveBeenCalledWith(`${STORED}-cloud.pdf`);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stops at the limit when an Android pick of unknown size is too large to store", async () => {

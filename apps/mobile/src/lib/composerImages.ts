@@ -2,7 +2,11 @@ import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
-import { withImagePreparationTimeout } from "@t3tools/client-runtime/image-attachment-size";
+import {
+  createImagePreparationBudget,
+  type ImagePreparationBudget,
+  withImagePreparationTimeout,
+} from "@t3tools/client-runtime/image-attachment-size";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -184,6 +188,7 @@ export async function persistComposerAttachmentFile(
   uri: string,
   name: string,
   maxBytes?: number,
+  budget?: ImagePreparationBudget,
 ): Promise<string> {
   const m = await getMessages();
   const { Directory, File, Paths } = await import("expo-file-system");
@@ -196,12 +201,32 @@ export async function persistComposerAttachmentFile(
     directory,
     prefix + safeComposerAttachmentName(name).slice(-nameBudget),
   );
+  const cleanupDestination = () => {
+    try {
+      if (destination.exists) destination.delete();
+    } catch (cleanupError) {
+      console.warn("[composer-attachments] could not remove a partial copy", cleanupError);
+    }
+  };
+  const timeoutOption = {
+    ...(budget !== undefined ? { timeoutMs: budget.remainingMs() } : {}),
+    onLateResolve: cleanupDestination,
+  };
   if (maxBytes !== undefined && uri.startsWith("content:")) {
     // Android providers may report no size or a wrong one, and copy() would store the whole file.
     const { requireNativeModule } = await import("expo");
-    const fits = await requireNativeModule<{
-      copyContentWithinLimit(uri: string, target: string, maxBytes: number): Promise<boolean>;
-    }>("T3NativeControls").copyContentWithinLimit(uri, destination.uri, maxBytes);
+    let fits: boolean;
+    try {
+      fits = await withImagePreparationTimeout(
+        requireNativeModule<{
+          copyContentWithinLimit(uri: string, target: string, maxBytes: number): Promise<boolean>;
+        }>("T3NativeControls").copyContentWithinLimit(uri, destination.uri, maxBytes),
+        timeoutOption,
+      );
+    } catch (error) {
+      cleanupDestination();
+      throw error;
+    }
     if (!fits) {
       throw new ComposerFileValidationError({
         message: fileAttachmentTooLargeMessage(name, maxBytes, m),
@@ -218,20 +243,10 @@ export async function persistComposerAttachmentFile(
     });
   }
   try {
-    await withImagePreparationTimeout(Promise.resolve(source.copy(destination)), {
-      onLateResolve: () => {
-        if (destination.exists) destination.delete();
-      },
-    });
+    await withImagePreparationTimeout(Promise.resolve(source.copy(destination)), timeoutOption);
   } catch (error) {
     // Failed copies may leave untracked partial files; delete before surfacing failure.
-    try {
-      if (destination.exists) {
-        destination.delete();
-      }
-    } catch (cleanupError) {
-      console.warn("[composer-attachments] could not remove a partial copy", cleanupError);
-    }
+    cleanupDestination();
     throw error;
   }
   // Android content streams may exceed reported size; validate the persisted copy.
@@ -436,11 +451,13 @@ export async function pickComposerFiles(input: {
         }
         let fileUri = attachment.fileUri;
         let renderUri: string | undefined;
+        const budget = createImagePreparationBudget();
         try {
           const candidate = await fitComposerImageFile({
             uri: fileUri,
             mimeType,
             resize: input.resizeImages,
+            budget,
           }).catch(() => {
             throw new Error(m(msg`'${{ name }}' is empty or could not be read.`));
           });
@@ -454,6 +471,7 @@ export async function pickComposerFiles(input: {
               fitted.uri,
               name,
               PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+              budget,
             );
             await removePersistedComposerAttachmentFile(attachment.fileUri);
           }
@@ -655,12 +673,14 @@ async function prepareComposerMedia(
         : null;
 
     let image: { sizeBytes: number; mimeType: string; name: string; uri: string };
+    const budget = createImagePreparationBudget();
     try {
       if (originalMimeType !== null) {
         const fitted = await fitComposerImageFile({
           uri: asset.uri,
           mimeType: originalMimeType,
           resize: resizeImages,
+          budget,
         });
         image = {
           sizeBytes: fitted?.sizeBytes ?? sourceBytes!,
@@ -671,6 +691,7 @@ async function prepareComposerMedia(
       } else {
         const rendered = await renderPhotoFile(asset.uri, "jpeg", {
           resize: resizeImages,
+          budget,
         });
         image = {
           sizeBytes: rendered.sizeBytes,
@@ -693,6 +714,7 @@ async function prepareComposerMedia(
         image.uri,
         image.name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+        budget,
       );
       attachments.push(
         await ownedComposerImageAttachment({ fileUri, name: image.name, mimeType: image.mimeType }),
@@ -802,7 +824,6 @@ export async function convertPastedImagesToAttachments(input: {
   readonly existingCount?: number;
   readonly previewNames?: ReadonlyArray<string>;
   readonly resizeImages?: boolean;
-  readonly timeoutMs?: number;
 }): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
@@ -815,10 +836,10 @@ export async function convertPastedImagesToAttachments(input: {
       : PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount;
   const attachments: DraftComposerImageAttachment[] = [];
   let error: string | null = null;
-  const timeoutOption = input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {};
 
   for (const [index, uri] of input.uris.entries()) {
     const temporaryUris = isOwnedPastedImageUri(uri) ? [uri] : [];
+    const budget = createImagePreparationBudget();
     try {
       if (index >= Math.max(0, remainingSlots)) {
         continue;
@@ -829,7 +850,7 @@ export async function convertPastedImagesToAttachments(input: {
       const previewBase64 =
         originalName === undefined
           ? undefined
-          : await withImagePreparationTimeout(file.base64(), timeoutOption);
+          : await withImagePreparationTimeout(file.base64(), { timeoutMs: budget.remainingMs() });
       const sourceMimeType =
         previewBase64 !== undefined
           ? (imageMimeTypeFromBytes(
@@ -844,11 +865,11 @@ export async function convertPastedImagesToAttachments(input: {
       const rendered =
         mimeType === sourceMimeType
           ? null
-          : await renderPhoto(uri, "jpeg", { resize: input.resizeImages, ...timeoutOption });
+          : await renderPhoto(uri, "jpeg", { resize: input.resizeImages, budget });
       const pastedBase64 =
         rendered?.base64 ??
         previewBase64 ??
-        (await withImagePreparationTimeout(file.base64(), timeoutOption));
+        (await withImagePreparationTimeout(file.base64(), { timeoutMs: budget.remainingMs() }));
       const fitted =
         rendered ??
         (await fitComposerImage({
@@ -856,7 +877,7 @@ export async function convertPastedImagesToAttachments(input: {
           mimeType,
           base64: pastedBase64,
           resize: input.resizeImages,
-          ...timeoutOption,
+          budget,
         }));
       if (fitted !== null) {
         temporaryUris.push(fitted.uri);
@@ -869,7 +890,7 @@ export async function convertPastedImagesToAttachments(input: {
       ) {
         const jpeg = await renderPhoto(uri, "jpeg", {
           resize: input.resizeImages,
-          ...timeoutOption,
+          budget,
         });
         temporaryUris.push(jpeg.uri);
         mimeType = "image/jpeg";
@@ -896,6 +917,7 @@ export async function convertPastedImagesToAttachments(input: {
         sourceUri,
         name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+        budget,
       );
       attachments.push(
         await ownedComposerImageAttachment({ fileUri, name, mimeType, contentDigest }),

@@ -629,14 +629,48 @@ export async function uploadAttachmentsForSend(
 
 let picker: T3UIKit | undefined;
 
+function importUrlDisplayName(url: string): string {
+  const stripped = url.split(/[?#]/, 1)[0] ?? url;
+  const segment = stripped.slice(stripped.lastIndexOf("/") + 1);
+  if (!segment) return "file";
+  try {
+    return decodeURIComponent(segment) || "file";
+  } catch {
+    return segment;
+  }
+}
+
 async function importAttachmentFilesBounded(
   fileURLs: ReadonlyArray<string>,
   options: ReturnType<typeof pickerOptions>,
-) {
+  shouldContinue?: () => boolean,
+): Promise<Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>> {
   picker ??= new T3UIKit();
-  return withImagePreparationTimeout(picker.importAttachmentFiles([...fileURLs], options), {
-    onLateResolve: (late) => discardAttachmentFiles(late.attachments),
-  });
+  const singleOptions = { ...options, selectionLimit: 1 };
+  const attachments: PickedAttachment[] = [];
+  const failedNames: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const url of fileURLs) {
+    if (shouldContinue?.() === false) {
+      discardAttachmentFiles(attachments);
+      return { attachments: [], failedNames: [] };
+    }
+    try {
+      const imported = await withImagePreparationTimeout(
+        picker.importAttachmentFiles([url], singleOptions),
+        { onLateResolve: (late) => discardAttachmentFiles(late.attachments) },
+      );
+      for (const attachment of imported.attachments) {
+        if (seenPaths.has(attachment.path)) continue;
+        seenPaths.add(attachment.path);
+        attachments.push(attachment);
+      }
+      failedNames.push(...imported.failedNames);
+    } catch {
+      failedNames.push(importUrlDisplayName(url));
+    }
+  }
+  return { attachments, failedNames };
 }
 
 // Native T3UIKit treats non-positive maxImageEdge as 0 on iOS and falls back to 2048 on Android;
@@ -819,7 +853,11 @@ async function importPastedImages(
   const files = input.fileURLs.slice(0, remaining);
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
-    result = await importAttachmentFilesBounded(files, pickerOptions(remaining));
+    result = await importAttachmentFilesBounded(
+      files,
+      pickerOptions(remaining),
+      () => readTarget() !== null,
+    );
   } catch {
     if (readTarget()) fail(mNow(msg("Try again.")));
     return;
@@ -1133,6 +1171,7 @@ async function importSharedAttachments(
     result = await importAttachmentFilesBounded(
       input.fileURLs.slice(0, remaining),
       pickerOptions(remaining, fileLimit),
+      () => readTarget() !== null,
     );
   } catch {
     if (!readTarget()) return { addedCount: 0, warnings: [] };
