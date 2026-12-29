@@ -24,17 +24,37 @@ const DOM_EXCEPTION_NAMES = new Set([
   "SecurityError",
 ]);
 
+const BASE64_CHUNK_SIZE = 0x8000;
+const OMIT = Symbol("omit");
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  "byteLength",
+)?.get;
+
 const fromBase64Url = (value: string) => {
   const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
   const binary = atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="));
   return Uint8Array.from(binary, (character) => character.charCodeAt(0)).buffer;
 };
 
-const toBase64Url = (buffer: ArrayBuffer) =>
-  btoa(String.fromCharCode(...new Uint8Array(buffer)))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
+const toBase64Url = (bytes: Uint8Array) => {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_SIZE));
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+};
+
+const isArrayBuffer = (value: unknown): value is ArrayBuffer => {
+  if (value instanceof ArrayBuffer) return true;
+  if (typeof value !== "object" || value === null || !arrayBufferByteLength) return false;
+  try {
+    arrayBufferByteLength.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const ceremonyError = (name: string) =>
   name === "TypeError"
@@ -44,21 +64,46 @@ const ceremonyError = (name: string) =>
         DOM_EXCEPTION_NAMES.has(name) ? name : "NotAllowedError",
       );
 
-// Chromium drops unknown members; discard uncloneable values instead of failing the ceremony.
-const toCloneable = (value: unknown): unknown => {
-  if (value instanceof ArrayBuffer) return value.slice(0);
+const sanitizeValue = (
+  value: unknown,
+  encodeBuffers: boolean,
+  ancestors = new WeakSet<object>(),
+): unknown => {
+  if (typeof value === "function" || typeof value === "symbol" || value === undefined) return OMIT;
+  if (encodeBuffers && typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (isArrayBuffer(value)) {
+    const bytes = new Uint8Array(value);
+    return encodeBuffers ? toBase64Url(bytes) : bytes.slice().buffer;
+  }
   if (ArrayBuffer.isView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return encodeBuffers ? toBase64Url(bytes) : bytes.slice();
   }
-  if (Array.isArray(value)) return value.map(toCloneable);
-  if (typeof value === "object" && value !== null) {
+  if (typeof value !== "object" || value === null) return value;
+  if (ancestors.has(value)) return OMIT;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.flatMap((item) => {
+        const next = sanitizeValue(item, encodeBuffers, ancestors);
+        return next === OMIT ? [] : [next];
+      });
+    }
     return Object.fromEntries(
-      Object.entries(value).flatMap(([key, member]) =>
-        typeof member === "function" || member === undefined ? [] : [[key, toCloneable(member)]],
-      ),
+      Object.entries(value).flatMap(([key, member]) => {
+        const next = sanitizeValue(member, encodeBuffers, ancestors);
+        return next === OMIT ? [] : [[key, next]];
+      }),
     );
+  } finally {
+    ancestors.delete(value);
   }
-  return value;
+};
+
+// Chromium drops unknown members; discard uncloneable values and cycles instead of failing the ceremony.
+const toCloneable = (value: unknown) => {
+  const cloned = sanitizeValue(value, false);
+  return cloned === OMIT ? undefined : cloned;
 };
 
 // Shadow native getters: they reject objects Chromium did not create, even with the correct prototype.
@@ -88,12 +133,10 @@ const prfOutputs = (prf: {
   };
 };
 
-const extensionResultsJson = (results: AuthenticationExtensionsClientOutputs) =>
-  JSON.parse(
-    JSON.stringify(results, (_key, value: unknown) =>
-      value instanceof ArrayBuffer ? toBase64Url(value) : value,
-    ),
-  ) as unknown;
+const extensionResultsJson = (results: AuthenticationExtensionsClientOutputs) => {
+  const serialized = sanitizeValue(results, true);
+  return serialized === OMIT ? {} : serialized;
+};
 
 const makeCredential = (input: {
   readonly id: string;
@@ -197,7 +240,10 @@ const credentialFromGetResult = (data: Extract<GetCredentialResult, { success: t
 const abortReason = (signal: AbortSignal) =>
   signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
 
-/** Keep conditional requests native so autofill and upgrades cannot open a modal sheet unprompted. */
+const isNonModalMediation = (mediation: CredentialMediationRequirement | undefined) =>
+  mediation === "conditional" || mediation === "silent";
+
+/** Keep conditional and silent requests native so non-modal flows cannot open a modal sheet unprompted. */
 export function installPasskeyBridge(invoke: InvokePasskeyCeremony) {
   if (typeof CredentialsContainer === "undefined" || typeof PublicKeyCredential === "undefined") {
     return;
@@ -240,7 +286,7 @@ export function installPasskeyBridge(invoke: InvokePasskeyCeremony) {
     container,
     "create",
     function create(this: CredentialsContainer, options?: CreationOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey && !isNonModalMediation(options.mediation)
         ? run(PASSKEY_CREATE_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeCreate, this, [options]);
     },
@@ -249,7 +295,7 @@ export function installPasskeyBridge(invoke: InvokePasskeyCeremony) {
     container,
     "get",
     function get(this: CredentialsContainer, options?: CredentialRequestOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey && !isNonModalMediation(options.mediation)
         ? run(PASSKEY_GET_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeGet, this, [options]);
     },

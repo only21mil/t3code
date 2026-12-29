@@ -1,7 +1,9 @@
+import * as NodeVM from "node:vm";
+
 import { assert, describe, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
 
-import { PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
+import { PASSKEY_CREATE_CHANNEL, PASSKEY_GET_CHANNEL } from "./GuestProtocol.ts";
 import { installPasskeyBridge } from "./PasskeyBridge.ts";
 
 const base64Url = (bytes: ReadonlyArray<number>) => Buffer.from(bytes).toString("base64url");
@@ -21,14 +23,14 @@ const illegalInvocation = (): never => {
 };
 
 const install = (respond: (channel: string) => unknown) => {
-  const nativeCreate = vi.fn(async () => "native-create");
-  const nativeGet = vi.fn(async () => "native-get");
+  const nativeCreate = vi.fn(async (_options?: unknown) => "native-create");
+  const nativeGet = vi.fn(async (_options?: unknown) => "native-get");
   class FakeCredentialsContainer {
-    create() {
-      return nativeCreate();
+    create(options?: unknown) {
+      return nativeCreate(options);
     }
-    get() {
-      return nativeGet();
+    get(options?: unknown) {
+      return nativeGet(options);
     }
   }
   class FakePublicKeyCredential {
@@ -134,5 +136,105 @@ describe("installPasskeyBridge", () => {
     const error = await pending;
     assert.instanceOf(error, DOMException);
     assert.strictEqual((error as DOMException).name, "AbortError");
+  });
+
+  it("handles large extension blobs, cross-realm buffers, and cyclic options", async () => {
+    const largeBytes = Uint8Array.from({ length: 150_000 }, (_, index) => index & 0xff);
+    const largeBlobBase64Url = Buffer.from(largeBytes).toString("base64url");
+    const { invoke, credentials } = install(() => ({
+      success: true,
+      data: {
+        ...assertionData,
+        extensions: {
+          largeBlob: { blob: largeBlobBase64Url },
+        },
+      },
+    }));
+
+    const crossRealmChallenge = NodeVM.runInNewContext(
+      "new Uint8Array([10, 20, 30, 40]).buffer",
+    ) as ArrayBuffer;
+    const crossRealmView = NodeVM.runInNewContext(
+      "new Uint8Array([1, 2, 3, 4]).subarray(1, 3)",
+    ) as Uint8Array;
+    const sharedDescriptor = { type: "public-key" as const, id: crossRealmView };
+    const cyclicArray: Array<unknown> = ["ok"];
+    cyclicArray.push(cyclicArray);
+    const spoofedBuffer = { [Symbol.toStringTag]: "ArrayBuffer", label: "plain" };
+    const publicKey: Record<string, unknown> = {
+      challenge: crossRealmChallenge,
+      allowCredentials: [sharedDescriptor, sharedDescriptor],
+      extra: cyclicArray,
+      spoofed: spoofedBuffer,
+    };
+    publicKey.self = publicKey;
+
+    const credential = (await credentials.get({
+      publicKey: publicKey as unknown as PublicKeyCredentialRequestOptions,
+    })) as PublicKeyCredential;
+
+    const sentPublicKey = invoke.mock.calls[0]?.[1] as Record<string, unknown>;
+    assert.instanceOf(sentPublicKey.challenge, ArrayBuffer);
+    assert.deepStrictEqual(bytesOf(sentPublicKey.challenge as ArrayBuffer), [10, 20, 30, 40]);
+    assert.deepStrictEqual(sentPublicKey.allowCredentials, [
+      { type: "public-key", id: new Uint8Array([2, 3]) },
+      { type: "public-key", id: new Uint8Array([2, 3]) },
+    ]);
+    assert.deepStrictEqual(sentPublicKey.extra, ["ok"]);
+    assert.deepStrictEqual(sentPublicKey.spoofed, { label: "plain" });
+    assert.isFalse("self" in sentPublicKey);
+
+    const largeJson = credential.toJSON() as {
+      readonly clientExtensionResults: { readonly largeBlob: { readonly blob: string } };
+    };
+    assert.strictEqual(largeJson.clientExtensionResults.largeBlob.blob, largeBlobBase64Url);
+
+    const extensionResults = credential.getClientExtensionResults() as Record<string, unknown>;
+    extensionResults.largeBlob = {
+      blob: NodeVM.runInNewContext("new Uint8Array([9, 8, 7]).buffer"),
+    };
+    extensionResults.prf = {
+      results: {
+        first: NodeVM.runInNewContext("new DataView(new Uint8Array([5, 6, 7, 8]).buffer, 1, 2)"),
+      },
+    };
+    extensionResults.self = extensionResults;
+
+    const crossRealmJson = credential.toJSON() as { readonly clientExtensionResults: unknown };
+    assert.deepStrictEqual(crossRealmJson.clientExtensionResults, {
+      largeBlob: { blob: base64Url([9, 8, 7]) },
+      prf: { results: { first: base64Url([6, 7]) } },
+    });
+  });
+
+  it("delegates conditional and silent mediation to native credentials without invoking the bridge", async () => {
+    const { invoke, nativeCreate, nativeGet, credentials } = install(() => ({
+      success: true,
+      data: assertionData,
+    }));
+    const publicKey = { challenge: new Uint8Array([1]) };
+
+    for (const mediation of ["conditional", "silent"] as const) {
+      const getOptions = { publicKey, mediation };
+      const createOptions = {
+        publicKey: publicKey as unknown as PublicKeyCredentialCreationOptions,
+        mediation,
+      };
+      assert.strictEqual<unknown>(await credentials.get(getOptions), "native-get");
+      assert.strictEqual<unknown>(await credentials.create(createOptions), "native-create");
+      assert.strictEqual(nativeGet.mock.calls.at(-1)?.[0], getOptions);
+      assert.strictEqual(nativeCreate.mock.calls.at(-1)?.[0], createOptions);
+    }
+    assert.strictEqual(invoke.mock.calls.length, 0);
+
+    await credentials.get({ publicKey, mediation: "optional" });
+    await credentials.create({
+      publicKey: publicKey as unknown as PublicKeyCredentialCreationOptions,
+      mediation: "required",
+    } as CredentialCreationOptions);
+    assert.deepStrictEqual(
+      invoke.mock.calls.map(([channel]) => channel),
+      [PASSKEY_GET_CHANNEL, PASSKEY_CREATE_CHANNEL],
+    );
   });
 });
