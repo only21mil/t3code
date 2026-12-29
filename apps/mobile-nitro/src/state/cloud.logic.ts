@@ -19,9 +19,10 @@ export interface NitroCloudAccountDeps {
   readonly unregisterPushDevice: (
     readClerkToken: () => Promise<string | null>,
     accountId: string,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   readonly warmPushUnregistrationToken?: (
     readClerkToken: () => Promise<string | null>,
+    accountId: string,
   ) => Promise<void>;
   readonly removeRelayEnvironments: () => Promise<void>;
   readonly resetRelayTokenCache: () => Promise<void>;
@@ -39,6 +40,12 @@ export function createNitroCloudAccountLifecycle(deps: NitroCloudAccountDeps) {
     dismissed: boolean;
   } | null = null;
   const pendingSignOutWaiters: Array<PromiseWithResolvers<void>> = [];
+  const pendingWarms = new Map<string, Promise<void>>();
+
+  const awaitPendingWarm = async (accountId: string): Promise<void> => {
+    const warm = pendingWarms.get(accountId);
+    if (warm) await warm;
+  };
 
   const finishInitialLoad = () => {
     const settle = settleInitialLoad;
@@ -80,8 +87,13 @@ export function createNitroCloudAccountLifecycle(deps: NitroCloudAccountDeps) {
   const readTokenFor = (accountId: string): (() => Promise<string | null>) => {
     return async () => {
       if (deps.getUser()?.id !== accountId) return null;
+      const epoch = activationEpoch;
       const token = await deps.getToken();
-      return deps.getUser()?.id === accountId ? token : null;
+      const after = deps.getUser();
+      if (after?.id === accountId) return token;
+      // If Clerk signed out while getToken() was in flight and no other account activated,
+      // the fetched token still belongs to accountId.
+      return after === undefined && epoch === activationEpoch ? token : null;
     };
   };
 
@@ -101,8 +113,9 @@ export function createNitroCloudAccountLifecycle(deps: NitroCloudAccountDeps) {
       try {
         await deps.removeRelayEnvironments();
         if (wasActive && accountId !== null && unregisteredAccountId !== accountId) {
-          await deps.unregisterPushDevice(readTokenFor(accountId), accountId);
-          unregisteredAccountId = accountId;
+          await awaitPendingWarm(accountId);
+          const unregistered = await deps.unregisterPushDevice(readTokenFor(accountId), accountId);
+          if (unregistered !== false) unregisteredAccountId = accountId;
         }
         await deps.resetRelayTokenCache();
         unregisteredAccountId = null;
@@ -193,8 +206,14 @@ export function createNitroCloudAccountLifecycle(deps: NitroCloudAccountDeps) {
     await start();
     sync();
     const before = deps.readActiveAccountId();
-    if (before !== null) {
-      void deps.warmPushUnregistrationToken?.(readTokenFor(before)).catch(() => undefined);
+    if (before !== null && deps.warmPushUnregistrationToken) {
+      const warm = deps
+        .warmPushUnregistrationToken(readTokenFor(before), before)
+        .catch(() => undefined);
+      pendingWarms.set(before, warm);
+      void warm.finally(() => {
+        if (pendingWarms.get(before) === warm) pendingWarms.delete(before);
+      });
     }
     const onboarding = onAccountSignedIn
       ? { beforeAccountId: before, onAccountSignedIn, dismissed: false }
@@ -234,8 +253,11 @@ export function createNitroCloudAccountLifecycle(deps: NitroCloudAccountDeps) {
       // Before the session ends, so the relay stops pushing to this device.
       const epoch = activationEpoch;
       try {
-        await deps.unregisterPushDevice(readTokenFor(userId), userId);
-        if (epoch === activationEpoch) unregisteredAccountId = userId;
+        await awaitPendingWarm(userId);
+        const unregistered = await deps.unregisterPushDevice(readTokenFor(userId), userId);
+        if (unregistered !== false && epoch === activationEpoch) {
+          unregisteredAccountId = userId;
+        }
       } catch {
         // Retry during cleanUp using the cached DPoP token once Clerk ends the session.
       }

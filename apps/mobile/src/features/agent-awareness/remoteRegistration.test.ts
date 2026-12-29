@@ -42,6 +42,7 @@ import {
   registerLiveActivityPushToken,
   setAgentAwarenessRelayTokenProvider,
   unregisterAgentAwarenessDeviceForCurrentUser,
+  warmAgentAwarenessUnregistrationToken,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -916,6 +917,103 @@ describe("makeRelayDeviceRegistrationRequest", () => {
             "DPoP cached-user-a-dpop-token",
             "DPoP cached-user-a-dpop-token",
           ]);
+        }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+          Effect.provide(layerRelayTest),
+        );
+      },
+    );
+
+    it.effect(
+      "awaits a pending warm after sign-out and retries when the warm token exchange fails transiently",
+      () => {
+        Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+        let failTokenExchange = true;
+        const deleteAuthHeaders: Array<string | null> = [];
+        const fetchMock = vi.fn((request: RequestInfo | URL, init?: RequestInit) => {
+          const url = request instanceof Request ? request.url : String(request);
+          const method = request instanceof Request ? request.method : (init?.method ?? "GET");
+          if (url.endsWith("/v1/client/dpop-token")) {
+            if (failTokenExchange) {
+              return Promise.resolve(new Response("relay unavailable", { status: 503 }));
+            }
+            return Promise.resolve(
+              Response.json({
+                access_token: "warmed-user-a-dpop-token",
+                issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                token_type: "DPoP",
+                expires_in: 300,
+                scope: "mobile:registration",
+              }),
+            );
+          }
+          if (method === "DELETE" && url.endsWith("/v1/mobile/devices/device-1")) {
+            const headers =
+              request instanceof Request ? request.headers : new Headers(init?.headers);
+            deleteAuthHeaders.push(headers.get("authorization"));
+            return Promise.resolve(Response.json({ ok: true }));
+          }
+          return Promise.resolve(Response.json({ ok: true }));
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const encode = (value: unknown) =>
+          btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+        const jwtForA = `${encode({ alg: "RS256" })}.${encode({ sub: "user-a" })}.sig`;
+
+        const tokenGate = Promise.withResolvers<string | null>();
+        setAgentAwarenessRelayTokenProvider(() => tokenGate.promise, "user-a");
+        // Discard initial sign-in registration jobs so only the AccountView warm is pending.
+        backgroundRuntime.pending.length = 0;
+
+        warmAgentAwarenessUnregistrationToken();
+        // Sign out before the warm's Clerk token lookup or DPoP exchange completes.
+        setAgentAwarenessRelayTokenProvider(null);
+
+        return Effect.gen(function* () {
+          const firstUnregister = yield* Effect.forkChild(
+            unregisterAgentAwarenessDeviceForCurrentUser(async () => null, "user-a"),
+          );
+
+          // Resolve the warm's Clerk token lookup and drain the queued warm job (hits 503).
+          tokenGate.resolve(jwtForA);
+          yield* runBackgroundOperations();
+
+          const firstExit = yield* Fiber.await(firstUnregister);
+          expect(Exit.isFailure(firstExit)).toBe(true);
+          expect(deleteAuthHeaders).toEqual([]);
+
+          // Relay recovers; retry with null Clerk reader succeeds using the captured token.
+          failTokenExchange = false;
+          const secondExit = yield* Effect.exit(
+            unregisterAgentAwarenessDeviceForCurrentUser(async () => null, "user-a"),
+          );
+          expect(Exit.isSuccess(secondExit)).toBe(true);
+          expect(deleteAuthHeaders).toEqual(["DPoP warmed-user-a-dpop-token"]);
+        }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+          Effect.provide(layerRelayTest),
+        );
+      },
+    );
+
+    it.effect(
+      "propagates a live token read error when no cached DPoP token can unregister the device",
+      () => {
+        Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() => Promise.resolve(Response.json({ ok: true }))),
+        );
+
+        return Effect.gen(function* () {
+          const exit = yield* Effect.exit(
+            unregisterAgentAwarenessDeviceForCurrentUser(
+              () => Promise.reject(new Error("clerk network timeout")),
+              "user-a",
+            ),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
         }).pipe(
           Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
           Effect.provide(layerRelayTest),

@@ -157,6 +157,7 @@ let pendingDeviceRegistration: {
   readonly input: DeviceRegistrationInput;
   readonly context: string;
 } | null = null;
+const pendingUnregistrationTokenWarms = new Map<string, Promise<void>>();
 
 interface DeviceRegistrationInput {
   readonly observedPushToken?: string;
@@ -442,6 +443,19 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     !needsAndroidReplay
   ) {
     setRegistrationStatus("registered", Boolean(payload.pushToken));
+    const client = yield* ManagedRelay.ManagedRelayClient;
+    yield* client
+      .ensureAccessToken({
+        clerkToken: token,
+        scopes: [RelayMobileRegistrationScope],
+      })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logRegistrationError("device registration token refresh failed", error);
+          }),
+        ),
+      );
     return;
   }
 
@@ -488,6 +502,19 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
     readonly accountId?: string;
   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!readRelayConfig()) return;
+    const warmPromises = input.accountId
+      ? [
+          pendingUnregistrationTokenWarms.get(input.accountId),
+          pendingUnregistrationTokenWarms.get(""),
+        ].filter((promise): promise is Promise<void> => promise !== undefined)
+      : [...pendingUnregistrationTokenWarms.values()];
+    if (warmPromises.length > 0) {
+      yield* Effect.forEach(warmPromises, (promise) => Effect.promise(() => promise), {
+        concurrency: "unbounded",
+        discard: true,
+      });
+    }
+    let tokenReadError: AgentAwarenessOperationError | null = null;
     const token = yield* Effect.tryPromise({
       try: input.tokenProvider,
       catch: (cause) =>
@@ -500,6 +527,7 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
         input.accountId
           ? Effect.sync(() => {
               logRegistrationError("device unregistration relay token read failed", error);
+              tokenReadError = error;
               return null;
             })
           : Effect.fail(error),
@@ -510,11 +538,14 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
     }
 
     const client = yield* ManagedRelay.ManagedRelayClient;
-    yield* client.unregisterDevice({
+    const response = yield* client.unregisterDevice({
       clerkToken: token,
       ...(input.accountId ? { accountId: input.accountId } : {}),
       deviceId: input.deviceId,
     });
+    if (!response.ok && tokenReadError !== null) {
+      return yield* Effect.fail(tokenReadError);
+    }
   },
 );
 
@@ -646,13 +677,29 @@ function logRegistrationError(context: string, error: unknown): void {
 function runRegistrationInBackground<E>(
   operation: Effect.Effect<unknown, E, AgentAwarenessRegistrationServices>,
   context: string,
-): void {
-  void (async () => {
+): Promise<void> {
+  return (async () => {
     const result = await settleAsyncResult(() => runtime.runPromiseExit(operation));
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       logRegistrationError(context, squashAtomCommandFailure(result));
     }
   })();
+}
+
+function startTokenRead(
+  provider: () => Promise<string | null>,
+): Promise<
+  | { readonly ok: true; readonly token: string | null }
+  | { readonly ok: false; readonly cause: unknown }
+> {
+  try {
+    return provider().then(
+      (token) => ({ ok: true as const, token }),
+      (cause: unknown) => ({ ok: false as const, cause }),
+    );
+  } catch (cause) {
+    return Promise.resolve({ ok: false as const, cause });
+  }
 }
 
 function mergeDeviceRegistrationInput(
@@ -927,6 +974,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   deviceRegistrationSendLock = Semaphore.makeUnsafe(1);
   activeDeviceRegistration = null;
   pendingDeviceRegistration = null;
+  pendingUnregistrationTokenWarms.clear();
   registrationStatus = "unknown";
   registeredWithPushToken = false;
   androidDeviceReplayedAt = null;
@@ -940,27 +988,45 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
 
 /** Ensures a cached mobile:registration DPoP token exists before Clerk can end the session. */
 export function warmAgentAwarenessUnregistrationToken(): void {
-  if (!relayTokenProvider || !readRelayConfig()) {
+  const provider = relayTokenProvider;
+  if (!provider || !readRelayConfig()) {
     return;
   }
-  runRegistrationInBackground(
+  const warmKey = relayTokenProviderIdentity ?? "";
+  if (pendingUnregistrationTokenWarms.has(warmKey)) {
+    return;
+  }
+  // Start reading Clerk's token synchronously so sign-out cannot race ahead of the lookup.
+  const tokenResultPromise = startTokenRead(provider);
+  const promise = runRegistrationInBackground(
     Effect.gen(function* () {
-      const token = yield* relayToken("read-device-registration-relay-token");
-      if (!token) return;
+      const tokenResult = yield* Effect.promise(() => tokenResultPromise);
+      if (!tokenResult.ok) {
+        return yield* new AgentAwarenessOperationError({
+          operation: "read-device-registration-relay-token",
+          cause: tokenResult.cause,
+        });
+      }
+      if (!tokenResult.token) return;
       const client = yield* ManagedRelay.ManagedRelayClient;
       yield* client.ensureAccessToken({
-        clerkToken: token,
+        clerkToken: tokenResult.token,
         scopes: [RelayMobileRegistrationScope],
       });
     }),
     "device unregistration token warm failed",
-  );
+  ).finally(() => {
+    if (pendingUnregistrationTokenWarms.get(warmKey) === promise) {
+      pendingUnregistrationTokenWarms.delete(warmKey);
+    }
+  });
+  pendingUnregistrationTokenWarms.set(warmKey, promise);
 }
 
 export const unregisterAgentAwarenessDeviceForCurrentUser: (
   tokenProvider: () => Promise<string | null>,
   accountId?: string,
-) => Effect.Effect<void, ManagedRelay.ManagedRelayClientError, AgentAwarenessRegistrationServices> =
+) => Effect.Effect<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> =
   Effect.fn("remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser")(
     function* (tokenProvider: () => Promise<string | null>, accountId?: string) {
       const storage = yield* MobileStorage.MobileStorage;
@@ -984,8 +1050,12 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     },
     Effect.catch((error) => {
       logRegistrationError("device unregistration failed", error);
-      // Retryable relay failures leave the cached DPoP token valid, so propagate them for retry.
-      return ManagedRelay.isRetryableRelayError(error) ? Effect.fail(error) : Effect.void;
+      // Retryable relay failures and live-session token read errors can succeed on retry.
+      const retryable =
+        ManagedRelay.isRetryableRelayError(error) ||
+        (error._tag === "AgentAwarenessOperationError" &&
+          error.operation === "read-device-unregistration-relay-token");
+      return retryable ? Effect.fail(error) : Effect.void;
     }),
   );
 

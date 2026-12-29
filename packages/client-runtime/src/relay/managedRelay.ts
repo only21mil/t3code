@@ -40,6 +40,7 @@ import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -371,6 +372,7 @@ export class ManagedRelayDpopSigner extends Context.Service<
 >()("@t3tools/client-runtime/relay/managedRelay/ManagedRelayDpopSigner") {}
 
 const MANAGED_RELAY_REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_FALLBACK_CLERK_TOKEN_TTL_MS = 60_000;
 
 export interface ManagedRelayAccessTokenCacheEntry {
   readonly accountId: string;
@@ -590,13 +592,24 @@ function tokenMatches(
   );
 }
 
-const relayAccountId = Effect.fn("clientRuntime.managedRelay.relayAccountId")(function* (
+const relayClerkTokenInfo = Effect.fn("clientRuntime.managedRelay.relayClerkTokenInfo")(function* (
   clerkToken: string,
 ) {
   const claims = yield* decodeRelayJwt(clerkToken).pipe(Effect.option);
-  const sub = Option.isSome(claims) ? claims.value.sub : undefined;
-  return typeof sub === "string" && sub.length > 0 ? Option.some(sub) : Option.none<string>();
+  if (Option.isNone(claims)) {
+    return Option.none<{ readonly accountId: string; readonly expMillis: number | null }>();
+  }
+  const sub = claims.value.sub;
+  if (typeof sub !== "string" || sub.length === 0) {
+    return Option.none<{ readonly accountId: string; readonly expMillis: number | null }>();
+  }
+  const exp = claims.value.exp;
+  const expMillis = typeof exp === "number" && Number.isFinite(exp) ? exp * 1_000 : null;
+  return Option.some({ accountId: sub, expMillis });
 });
+
+const relayAccountId = (clerkToken: string) =>
+  relayClerkTokenInfo(clerkToken).pipe(Effect.map(Option.map((info) => info.accountId)));
 
 function bearerHeaders(clerkToken: string) {
   return { authorization: `Bearer ${clerkToken}` };
@@ -662,7 +675,62 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
   });
   // Keep lookups off the unlocked cache path while a reset is waiting on or clearing the store.
   let resetsInFlight = 0;
+  // Tracks in-flight mobile:registration token acquisitions from before SynchronizedRef entry.
+  const inFlightMobileRegistrationTokens = new Set<Deferred.Deferred<void>>();
+  // Retains the departing account's still-unexpired Clerk token in memory when a pre-sign-out
+  // token exchange fails transiently, so unregisterDevice can retry before resetTokenCache clears it.
+  const fallbackClerkTokens = new Map<
+    string,
+    { readonly clerkToken: string; readonly expiresAtMillis: number }
+  >();
   const urlBuilder = HttpApiClient.urlBuilder(RelayApi, { baseUrl: relayUrl });
+
+  const trackMobileRegistrationToken = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Deferred.make<void>().pipe(
+        Effect.tap((deferred) =>
+          Effect.sync(() => {
+            inFlightMobileRegistrationTokens.add(deferred);
+          }),
+        ),
+      ),
+      () => effect,
+      (deferred) =>
+        Effect.sync(() => {
+          inFlightMobileRegistrationTokens.delete(deferred);
+        }).pipe(Effect.andThen(Deferred.succeed(deferred, undefined))),
+    );
+
+  const rememberMobileRegistrationClerkToken = Effect.fn(
+    "clientRuntime.managedRelay.rememberMobileRegistrationClerkToken",
+  )(function* (clerkToken: string) {
+    if (resetsInFlight > 0) return;
+    const info = yield* relayClerkTokenInfo(clerkToken);
+    if (Option.isNone(info)) return;
+    const nowMillis = yield* Clock.currentTimeMillis;
+    const expiresAtMillis = info.value.expMillis ?? nowMillis + DEFAULT_FALLBACK_CLERK_TOKEN_TTL_MS;
+    if (expiresAtMillis <= nowMillis + 5_000) return;
+    const existing = fallbackClerkTokens.get(info.value.accountId);
+    if (!existing || expiresAtMillis >= existing.expiresAtMillis) {
+      fallbackClerkTokens.set(info.value.accountId, { clerkToken, expiresAtMillis });
+    }
+  });
+
+  const readFallbackClerkToken = Effect.fn("clientRuntime.managedRelay.readFallbackClerkToken")(
+    function* (accountId: string) {
+      if (resetsInFlight > 0) return null;
+      const entry = fallbackClerkTokens.get(accountId);
+      if (!entry) return null;
+      const nowMillis = yield* Clock.currentTimeMillis;
+      if (entry.expiresAtMillis <= nowMillis + 5_000) {
+        fallbackClerkTokens.delete(accountId);
+        return null;
+      }
+      return entry.clerkToken;
+    },
+  );
 
   type DpopProofTarget = Pick<ManagedRelayDpopProofInput, "method" | "url">;
   const dpopProofTargets = {
@@ -861,13 +929,23 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
       "http.request.method": input.target.method,
       "url.full": input.target.url,
     });
-    const thumbprint = yield* signer.thumbprint;
-    const token = yield* obtainAccessToken({
-      startGeneration: input.startGeneration,
-      clerkToken: input.clerkToken,
-      scopes: input.scopes,
-      thumbprint,
+    const isMobileRegistration = input.scopes.includes(RelayMobileRegistrationScope);
+    const acquire = Effect.gen(function* () {
+      if (isMobileRegistration) {
+        yield* rememberMobileRegistrationClerkToken(input.clerkToken);
+      }
+      const thumbprint = yield* signer.thumbprint;
+      const token = yield* obtainAccessToken({
+        startGeneration: input.startGeneration,
+        clerkToken: input.clerkToken,
+        scopes: input.scopes,
+        thumbprint,
+      });
+      return { thumbprint, token };
     });
+    const { thumbprint, token } = yield* isMobileRegistration
+      ? trackMobileRegistrationToken(acquire)
+      : acquire;
     const proof = yield* signer
       .createProof({
         ...input.target,
@@ -1197,14 +1275,21 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     ),
     ensureAccessToken: Effect.fnUntraced(
       function* (input) {
-        const { generation } = yield* SynchronizedRef.get(cachedTokens);
-        const thumbprint = yield* signer.thumbprint;
-        yield* obtainAccessToken({
-          startGeneration: generation,
-          clerkToken: input.clerkToken,
-          scopes: input.scopes,
-          thumbprint,
+        const isMobileRegistration = input.scopes.includes(RelayMobileRegistrationScope);
+        const acquire = Effect.gen(function* () {
+          if (isMobileRegistration) {
+            yield* rememberMobileRegistrationClerkToken(input.clerkToken);
+          }
+          const { generation } = yield* SynchronizedRef.get(cachedTokens);
+          const thumbprint = yield* signer.thumbprint;
+          yield* obtainAccessToken({
+            startGeneration: generation,
+            clerkToken: input.clerkToken,
+            scopes: input.scopes,
+            thumbprint,
+          });
         });
+        yield* isMobileRegistration ? trackMobileRegistrationToken(acquire) : acquire;
       },
       Effect.withSpan("clientRuntime.managedRelay.ensureAccessToken"),
       withRelayClientTracing,
@@ -1222,6 +1307,18 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
               Effect.mapError(relayRequestError("unregister relay mobile device")),
               timeoutRelayRequest("Relay mobile device unregistration"),
             );
+        const runWithFallbackClerkToken = (accountId: string, fallbackClerkToken: string) =>
+          mobileRegistrationRequest({ clerkToken: fallbackClerkToken, target }, send).pipe(
+            Effect.tapError((error) =>
+              !isRetryableRelayError(error)
+                ? Effect.sync(() => {
+                    if (fallbackClerkTokens.get(accountId)?.clerkToken === fallbackClerkToken) {
+                      fallbackClerkTokens.delete(accountId);
+                    }
+                  })
+                : Effect.void,
+            ),
+          );
 
         let clerkToken = input.clerkToken ?? null;
         if (clerkToken && input.accountId) {
@@ -1262,6 +1359,13 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         let cached = findCached(snapshot.tokens, yield* Clock.currentTimeMillis);
         if (!cached) {
           // Wait for any in-flight registerDevice / ensureAccessToken exchange to finish.
+          const pending = [...inFlightMobileRegistrationTokens];
+          if (pending.length > 0) {
+            yield* Effect.forEach(pending, (deferred) => Deferred.await(deferred), {
+              concurrency: "unbounded",
+              discard: true,
+            });
+          }
           snapshot = yield* SynchronizedRef.modify(
             cachedTokens,
             (state) => [state, state] as const,
@@ -1269,6 +1373,10 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
           cached = findCached(snapshot.tokens, yield* Clock.currentTimeMillis);
         }
         if (!cached) {
+          const fallbackClerkToken = yield* readFallbackClerkToken(accountId);
+          if (fallbackClerkToken) {
+            return yield* runWithFallbackClerkToken(accountId, fallbackClerkToken);
+          }
           return { ok: false } satisfies RelayOkResponse;
         }
         const proof = yield* signer
@@ -1281,7 +1389,12 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         return yield* send({ accessToken: cached.accessToken, proof, thumbprint }).pipe(
           Effect.catchIf(isRejectedDpopAccessToken, (error) =>
             invalidateAccessToken(cached.accessToken, snapshot.generation).pipe(
-              Effect.andThen(Effect.fail(error)),
+              Effect.andThen(readFallbackClerkToken(accountId)),
+              Effect.flatMap((fallbackClerkToken) =>
+                fallbackClerkToken
+                  ? runWithFallbackClerkToken(accountId, fallbackClerkToken)
+                  : Effect.fail(error),
+              ),
             ),
           ),
         );
@@ -1335,10 +1448,16 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     resetTokenCache: Effect.acquireUseRelease(
       Effect.sync(() => {
         resetsInFlight += 1;
+        fallbackClerkTokens.clear();
       }),
       () =>
         SynchronizedRef.updateEffect(cachedTokens, (state) =>
           (options.accessTokenStore ? options.accessTokenStore.clear : Effect.void).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                fallbackClerkTokens.clear();
+              }),
+            ),
             Effect.as({ generation: state.generation + 1, tokens: [] }),
           ),
         ),

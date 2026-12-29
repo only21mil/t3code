@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRelay from "./managedRelay.ts";
@@ -388,6 +389,86 @@ describe("ManagedRelayClient", () => {
         });
         expect(otherResult).toEqual({ ok: false });
         expect(deleteAuthorizations).toHaveLength(2);
+      }).pipe(Effect.provide(layerManagedRelayTest(fetchFn)));
+    },
+  );
+
+  it.effect(
+    "awaits an in-flight ensureAccessToken and falls back to the unexpired Clerk token after a transient exchange failure",
+    () => {
+      let exchangeAttempts = 0;
+      let failExchange = true;
+      const exchangeStarted = Promise.withResolvers<void>();
+      const exchangeGate = Promise.withResolvers<void>();
+      const deleteAuthorizations: Array<string | null> = [];
+      const fetchFn = (async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/v1/client/dpop-token")) {
+          exchangeAttempts += 1;
+          if (exchangeAttempts === 1) {
+            exchangeStarted.resolve();
+            await exchangeGate.promise;
+          }
+          if (failExchange) {
+            return new Response("relay unavailable", { status: 503 });
+          }
+          return Response.json({
+            access_token: "recovered-account-a-token",
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 1_800,
+            scope: RelayMobileRegistrationScope,
+          });
+        }
+        deleteAuthorizations.push(new Headers(init?.headers).get("authorization"));
+        return Response.json({ ok: true });
+      }) satisfies typeof globalThis.fetch;
+
+      return Effect.gen(function* () {
+        const relayClient = yield* ManagedRelay.ManagedRelayClient;
+
+        // Warm starts before sign-out, but its token exchange is still in flight and fails with 503.
+        const warmFiber = yield* Effect.forkChild(
+          relayClient.ensureAccessToken({
+            clerkToken: clerkToken("account-a", "session-a"),
+            scopes: [RelayMobileRegistrationScope],
+          }),
+        );
+        yield* Effect.promise(() => exchangeStarted.promise);
+
+        // Post-sign-out unregister waits for the in-flight warm, then retries via the unexpired
+        // Clerk token and surfaces the retryable 503 while the relay is still down.
+        const unregisterFiber = yield* Effect.forkChild(
+          relayClient.unregisterDevice({
+            clerkToken: null,
+            accountId: "account-a",
+            deviceId: "device-1",
+          }),
+        );
+        exchangeGate.resolve();
+        expect(Exit.isFailure(yield* Fiber.await(warmFiber))).toBe(true);
+        const firstUnregisterExit = yield* Fiber.await(unregisterFiber);
+        expect(Exit.isFailure(firstUnregisterExit)).toBe(true);
+        expect(deleteAuthorizations).toEqual([]);
+
+        // Once the relay recovers, retrying unregisterDevice with clerkToken: null succeeds.
+        failExchange = false;
+        const recovered = yield* relayClient.unregisterDevice({
+          clerkToken: null,
+          accountId: "account-a",
+          deviceId: "device-1",
+        });
+        expect(recovered).toEqual({ ok: true });
+        expect(deleteAuthorizations).toEqual(["DPoP recovered-account-a-token"]);
+
+        // Clearing the token cache also drops the fallback Clerk token.
+        yield* relayClient.resetTokenCache;
+        const afterReset = yield* relayClient.unregisterDevice({
+          clerkToken: null,
+          accountId: "account-a",
+          deviceId: "device-1",
+        });
+        expect(afterReset).toEqual({ ok: false });
       }).pipe(Effect.provide(layerManagedRelayTest(fetchFn)));
     },
   );

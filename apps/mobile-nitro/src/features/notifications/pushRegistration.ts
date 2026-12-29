@@ -124,6 +124,7 @@ let liveActivityRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let widgetSnapshotReads = 0;
 let liveActivityTokenListenerInstalled = false;
 const registeredActivityPushTokens = new Map<string, number>();
+const pendingUnregistrationWarms = new Map<string, Promise<void>>();
 
 function setState(next: PushRegistrationState): void {
   const current = appAtomRegistry.get(pushRegistrationAtom);
@@ -576,26 +577,66 @@ export function setPushRegistrationSession(next: PushRegistrationSession | null)
 /** Ensures a cached mobile:registration DPoP token exists before Clerk can end the session. */
 export async function warmPushUnregistrationToken(
   readClerkToken: () => Promise<string | null>,
-): Promise<void> {
-  const deviceId = loadDeviceId();
-  if (!deviceId) return;
-  const clerkToken = await readClerkToken().catch(() => null);
-  if (!clerkToken) return;
-  await runAtomCommand(appAtomRegistry, ensureMobileRegistrationToken, clerkToken, {
-    reportFailure: false,
-    reportDefect: false,
-  });
-}
-
-/** Removes this device from the account on sign-out or switch; throws on retryable relay errors. */
-export async function unregisterPushDevice(
-  readClerkToken: () => Promise<string | null>,
   accountId?: string,
 ): Promise<void> {
   const deviceId = loadDeviceId();
   if (!deviceId) return;
-  const clerkToken = await readClerkToken().catch(() => null);
-  if (!clerkToken && !accountId) return;
+  const warmKey = accountId ?? "";
+  const existing = pendingUnregistrationWarms.get(warmKey);
+  if (existing) return existing;
+  // Start reading Clerk's token synchronously so sign-out cannot race ahead of the lookup.
+  let readPromise: Promise<string | null>;
+  try {
+    readPromise = readClerkToken().catch(() => null);
+  } catch {
+    readPromise = Promise.resolve(null);
+  }
+  const promise = (async () => {
+    const clerkToken = await readPromise;
+    if (!clerkToken) return;
+    await runAtomCommand(appAtomRegistry, ensureMobileRegistrationToken, clerkToken, {
+      reportFailure: false,
+      reportDefect: false,
+    });
+  })().finally(() => {
+    if (pendingUnregistrationWarms.get(warmKey) === promise) {
+      pendingUnregistrationWarms.delete(warmKey);
+    }
+  });
+  pendingUnregistrationWarms.set(warmKey, promise);
+  return promise;
+}
+
+/**
+ * Removes this device from the account on sign-out or switch.
+ * Returns true when unregistration completed (or no device id exists), false when no credential
+ * remained to send DELETE, and throws on retryable failures.
+ */
+export async function unregisterPushDevice(
+  readClerkToken: () => Promise<string | null>,
+  accountId?: string,
+): Promise<boolean> {
+  const deviceId = loadDeviceId();
+  if (!deviceId) return true;
+  const warmPromises = accountId
+    ? [pendingUnregistrationWarms.get(accountId), pendingUnregistrationWarms.get("")].filter(
+        (promise): promise is Promise<void> => promise !== undefined,
+      )
+    : [...pendingUnregistrationWarms.values()];
+  if (warmPromises.length > 0) {
+    await Promise.all(warmPromises);
+  }
+  let tokenReadError: unknown = null;
+  let clerkToken: string | null = null;
+  try {
+    clerkToken = await readClerkToken();
+  } catch (error) {
+    tokenReadError = error;
+  }
+  if (!clerkToken && !accountId) {
+    if (tokenReadError !== null) throw tokenReadError;
+    return false;
+  }
   const result = await runAtomCommand(
     appAtomRegistry,
     unregisterDevice,
@@ -609,7 +650,12 @@ export async function unregisterPushDevice(
   if (result._tag !== "Success") {
     const failure = squashAtomCommandFailure(result);
     if (ManagedRelay.isRetryableRelayError(failure)) throw failure;
+    return false;
   }
+  if (!result.value.ok && tokenReadError !== null) {
+    throw tokenReadError;
+  }
+  return result.value.ok;
 }
 
 export type NotificationPermission = "granted" | "denied" | "undetermined";

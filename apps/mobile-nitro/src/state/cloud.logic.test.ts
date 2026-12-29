@@ -19,13 +19,15 @@ function makeHarness() {
     user = undefined;
   });
   const unregisterPushDevice = vi.fn(
-    async (readToken: () => Promise<string | null>, accountId: string) => {
+    async (readToken: () => Promise<string | null>, accountId: string): Promise<boolean | void> => {
       log.push(`unregisterPush:${accountId}:${(await readToken()) ?? "none"}`);
     },
   );
-  const warmPushUnregistrationToken = vi.fn(async (readToken: () => Promise<string | null>) => {
-    await readToken();
-  });
+  const warmPushUnregistrationToken = vi.fn(
+    async (readToken: () => Promise<string | null>, _accountId: string) => {
+      await readToken();
+    },
+  );
   const removeRelayEnvironments = vi.fn(async () => {
     log.push("removeRelayEnvironments");
   });
@@ -228,5 +230,71 @@ describe("createNitroCloudAccountLifecycle", () => {
 
     expect(h.signOut).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(h.getActiveAccountId()).toBe("account-b"));
+  });
+
+  it("awaits a pending warmPushUnregistrationToken before unregistering and resetting on native sign-out", async () => {
+    const h = makeHarness();
+    const warmStarted = Promise.withResolvers<void>();
+    const warmGate = Promise.withResolvers<void>();
+    let warmedToken: string | null = null;
+    h.warmPushUnregistrationToken.mockImplementationOnce(async (readToken) => {
+      h.log.push("warm:start");
+      warmStarted.resolve();
+      const tokenPromise = readToken();
+      await warmGate.promise;
+      warmedToken = await tokenPromise;
+      h.log.push(`warm:end:${warmedToken ?? "none"}`);
+    });
+
+    h.setUser({ id: "account-a", primaryEmail: "a@example.com" });
+    await h.lifecycle.start();
+    await h.present();
+    await warmStarted.promise;
+
+    // Sign out from native profile while the warm is still pending.
+    h.setUser(undefined);
+    h.getSheet()?.onSignedOut();
+    await vi.waitFor(() => expect(h.removeRelayEnvironments).toHaveBeenCalledTimes(1));
+    expect(h.unregisterPushDevice).not.toHaveBeenCalled();
+    expect(h.resetRelayTokenCache).not.toHaveBeenCalled();
+
+    warmGate.resolve();
+    await vi.waitFor(() => expect(h.lifecycle.getState()).toEqual({ _tag: "SignedOut" }));
+    expect(h.log).toEqual([
+      "activate:account-a",
+      "warm:start",
+      "deactivate",
+      "removeRelayEnvironments",
+      "warm:end:token:account-a",
+      "unregisterPush:account-a:none",
+      "resetRelayTokenCache",
+    ]);
+  });
+
+  it("does not skip cleanUp unregistration when pre-sign-out unregister returns false", async () => {
+    const h = makeHarness();
+    h.unregisterPushDevice
+      .mockImplementationOnce(async () => {
+        h.log.push("unregisterPush:pre:false");
+        return false;
+      })
+      .mockImplementationOnce(async () => {
+        h.log.push("unregisterPush:cleanup:true");
+        return true;
+      });
+
+    h.setUser({ id: "account-a", primaryEmail: "a@example.com" });
+    await h.lifecycle.start();
+
+    await h.lifecycle.signOut();
+    expect(h.log).toEqual([
+      "activate:account-a",
+      "unregisterPush:pre:false",
+      "clerkSignOut:account-a",
+      "deactivate",
+      "removeRelayEnvironments",
+      "unregisterPush:cleanup:true",
+      "resetRelayTokenCache",
+    ]);
   });
 });
