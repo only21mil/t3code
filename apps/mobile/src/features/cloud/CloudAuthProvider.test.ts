@@ -1,4 +1,6 @@
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Exit from "effect/Exit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -7,9 +9,25 @@ import {
   cloudAccountService,
   deactivateCloudRelayAccount,
 } from "./cloudAccountService";
-import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
+import {
+  setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
+} from "../agent-awareness/remoteRegistration";
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
+
+const { runAtomCommandMock, runPromiseExitMock } = vi.hoisted(() => ({
+  runAtomCommandMock: vi.fn(),
+  runPromiseExitMock: vi.fn(),
+}));
+
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>();
+  return {
+    ...actual,
+    runAtomCommand: (...args: unknown[]) => runAtomCommandMock(...args),
+  };
+});
 
 vi.mock("@clerk/expo", () => ({
   ClerkProvider: vi.fn(),
@@ -22,7 +40,7 @@ vi.mock("@clerk/expo/token-cache", () => ({
 
 vi.mock("../../lib/runtime", () => ({
   runtime: {
-    runPromiseExit: vi.fn(),
+    runPromiseExit: (...args: unknown[]) => runPromiseExitMock(...args),
   },
 }));
 
@@ -107,5 +125,88 @@ describe("cloudAccountService", () => {
     expect(vi.mocked(restoreCloudComposerDrafts)).toHaveBeenCalledWith("account-1");
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
+  });
+
+  it("never passes the next account's token when unregistering the previous account on switch", async () => {
+    runAtomCommandMock.mockResolvedValue(AsyncResult.success(undefined));
+    runPromiseExitMock.mockResolvedValue(Exit.void);
+
+    const listeners = new Set<ClerkListener>();
+    const clerkState = {
+      user: { id: "account-a" } as { readonly id: string } | null,
+      session: {
+        user: { id: "account-a" },
+        getToken: vi.fn(async () => "token-a"),
+      } as {
+        readonly user: { readonly id: string };
+        readonly getToken: () => Promise<string | null>;
+      } | null,
+      client: {
+        signedInSessions: [] as Array<{
+          readonly user: { readonly id: string };
+          readonly getToken: () => Promise<string | null>;
+        }>,
+      },
+      addListener: (listener: ClerkListener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const emit = (userId: string | null) => {
+      for (const listener of listeners) {
+        listener({ user: userId === null ? null : { id: userId } });
+      }
+    };
+
+    using _detach = {
+      [Symbol.dispose]: cloudAccountService.attach(
+        clerkState as unknown as Parameters<typeof cloudAccountService.attach>[0],
+      ),
+    };
+
+    emit("account-a");
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-a"),
+    );
+
+    // Switch to account-b while account-a still has a session in signedInSessions.
+    const sessionA = {
+      user: { id: "account-a" },
+      getToken: vi.fn(async () => "token-a-retained"),
+    };
+    const sessionB = {
+      user: { id: "account-b" },
+      getToken: vi.fn(async () => "token-b"),
+    };
+    clerkState.user = { id: "account-b" };
+    clerkState.session = sessionB;
+    clerkState.client.signedInSessions = [sessionA, sessionB];
+    emit("account-b");
+
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-b"),
+    );
+    const firstReader = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[0]?.[0];
+    expect(firstReader).toBeTypeOf("function");
+    expect(await firstReader?.()).toBe("token-a-retained");
+    expect(sessionB.getToken).not.toHaveBeenCalled();
+
+    // Switch to account-c when account-b's session is already gone from Clerk.
+    const sessionC = {
+      user: { id: "account-c" },
+      getToken: vi.fn(async () => "token-c"),
+    };
+    clerkState.user = { id: "account-c" };
+    clerkState.session = sessionC;
+    clerkState.client.signedInSessions = [sessionC];
+    emit("account-c");
+
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-c"),
+    );
+    const secondReader = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mock.calls[1]?.[0];
+    expect(secondReader).toBeTypeOf("function");
+    expect(await secondReader?.()).toBeNull();
+    expect(sessionC.getToken).not.toHaveBeenCalled();
   });
 });

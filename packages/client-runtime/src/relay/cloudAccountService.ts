@@ -172,21 +172,34 @@ export function createCloudAccountService<S extends CloudAccountSource>(
       try {
         const cleanUp = pendingCleanUp;
         if (cleanUp !== null) {
-          await handlers.cleanUp({ source, ...cleanUp });
-          if (pendingCleanUp === cleanUp) pendingCleanUp = null;
+          if (isSignOut || (cleanUp.accountId !== null && cleanUp.accountId !== step.accountId)) {
+            await handlers.cleanUp({ source, ...cleanUp });
+            if (pendingCleanUp === cleanUp) pendingCleanUp = null;
+          } else if (cleanUp.accountId === null) {
+            // An ownerless launch cleanup retries on sign-out, but its failure never blocks sign-in.
+            const result = await settlePromise(() => handlers.cleanUp({ source, ...cleanUp }));
+            reportAtomCommandResult(result, { label: "cloud account cleanup" });
+            if (pendingCleanUp === cleanUp && (result._tag === "Success" || isCurrent())) {
+              pendingCleanUp = null;
+            }
+          }
         }
         if (!isCurrent()) return;
         if (!isSignOut) await handlers.prepare?.({ source, accountId: step.accountId, isCurrent });
       } catch (error) {
         if (isCurrent()) {
-          const accountId = pendingCleanUp?.accountId ?? null;
+          const blockedCleanUp =
+            pendingCleanUp !== null && (isSignOut || pendingCleanUp.accountId !== step.accountId)
+              ? pendingCleanUp
+              : null;
+          const accountId = blockedCleanUp?.accountId ?? null;
           state = {
             _tag: "Failed",
             accountId: isSignOut ? null : step.accountId,
             step: isSignOut
               ? { ...step, previousAccountId: accountId }
               : { ...step, switchFromAccountId: accountId },
-            wasActive: pendingCleanUp?.wasActive ?? false,
+            wasActive: blockedCleanUp?.wasActive ?? false,
           };
         }
         throw error;
@@ -196,6 +209,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
         state = { _tag: "SignedOut" };
         return;
       }
+      if (pendingCleanUp?.accountId === step.accountId) pendingCleanUp = null;
       state = { _tag: "Active", accountId: step.accountId };
       handlers.activate({
         source,

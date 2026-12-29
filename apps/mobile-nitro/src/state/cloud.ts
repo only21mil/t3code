@@ -34,9 +34,15 @@ import { CLERK_PUBLISHABLE_KEY, CLERK_RELAY_JWT_TEMPLATE } from "../cloud/config
 import { connectionAtomRuntime, relayAtomRuntime } from "../connection/runtime.ts";
 import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { markStartupPhase } from "../platform/startupTrace.ts";
+import { createNitroCloudAccountLifecycle } from "./cloud.logic.ts";
 import { environmentCatalog } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { forgetRelayAccount, rememberRelayAccount } from "./relaySessionRestore.ts";
+import {
+  cancelRelaySessionHandoff,
+  forgetRelayAccount,
+  readRememberedRelayAccount,
+  rememberRelayAccount,
+} from "./relaySessionRestore.ts";
 
 export interface CloudAccount {
   readonly userId: string;
@@ -115,18 +121,13 @@ export function useManagedRelayHostRequests() {
 let clerk: T3Clerk | undefined;
 const nativeClerk = () => (clerk ??= new T3Clerk());
 
-let started: Promise<void> | undefined;
 let retryOnActiveInstalled = false;
 
-function ensureRetryOnActive(): void {
-  if (retryOnActiveInstalled) return;
-  retryOnActiveInstalled = true;
-  onAppStateChange((state) => {
-    if (state === "active" && !appAtomRegistry.get(cloudAccountLoadedAtom)) {
-      void startCloudAccount().catch(() => undefined);
-    }
-  });
-}
+const resetRelayTokenCache = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:cloud:reset-relay-token-cache",
+  execute: (_input: void) =>
+    ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+});
 
 const readRelayClerkToken = async () => {
   markStartupPhase("Clerk relay token started");
@@ -137,55 +138,76 @@ const readRelayClerkToken = async () => {
   }
 };
 
-function activate(): void {
-  const user = nativeClerk().getUser();
-  if (user === undefined) {
-    deactivate();
-    return;
-  }
-  // The same account keeps the session restored at launch, so its connects stay authorized.
-  setManagedRelaySession(appAtomRegistry, {
-    accountId: user.id,
-    readClerkToken: readRelayClerkToken,
+const cloudAccountLifecycle = createNitroCloudAccountLifecycle({
+  configure: () => {
+    markStartupPhase("Clerk restore started");
+    return nativeClerk()
+      .configure(CLERK_PUBLISHABLE_KEY)
+      .finally(() => markStartupPhase("Clerk restore finished"));
+  },
+  getUser: () => nativeClerk().getUser(),
+  getToken: readRelayClerkToken,
+  signOut: () => nativeClerk().signOut(),
+  readRememberedAccount: readRememberedRelayAccount,
+  readActiveAccountId: () => appAtomRegistry.get(cloudAccountAtom)?.userId ?? null,
+  onDeactivate: () => {
+    forgetRelayAccount();
+    setPushRegistrationSession(null);
+    setManagedRelaySession(appAtomRegistry, null);
+    appAtomRegistry.set(cloudAccountAtom, null);
+  },
+  onCancelLaunchHandoff: () => {
+    cancelRelaySessionHandoff();
+    setManagedRelaySession(appAtomRegistry, null);
+  },
+  onActivate: (user, readClerkToken) => {
+    // The same account keeps the session restored at launch, so its connects stay authorized.
+    setManagedRelaySession(appAtomRegistry, {
+      accountId: user.id,
+      readClerkToken,
+    });
+    rememberRelayAccount(user.id, readClerkToken);
+    const managedSession = appAtomRegistry.get(managedRelaySessionAtom);
+    setPushRegistrationSession(
+      managedSession && {
+        accountId: managedSession.accountId,
+        readClerkToken: () => Effect.runPromise(managedSession.readClerkToken()),
+      },
+    );
+    appAtomRegistry.set(cloudAccountAtom, { userId: user.id, email: user.primaryEmail ?? null });
+  },
+  onLoaded: () => {
+    appAtomRegistry.set(cloudAccountLoadedAtom, true);
+  },
+  unregisterPushDevice,
+  cleanUpRelayState: async () => {
+    for (const command of [environmentCatalog.removeRelayEnvironments, resetRelayTokenCache]) {
+      const result = await runAtomCommand(appAtomRegistry, command, undefined, {
+        reportFailure: false,
+        reportDefect: false,
+      });
+      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+    }
+  },
+});
+
+function ensureRetryOnActive(): void {
+  if (retryOnActiveInstalled) return;
+  retryOnActiveInstalled = true;
+  onAppStateChange((state) => {
+    if (state !== "active") return;
+    if (!appAtomRegistry.get(cloudAccountLoadedAtom)) {
+      void startCloudAccount().catch(() => undefined);
+    } else {
+      cloudAccountLifecycle.sync();
+    }
   });
-  rememberRelayAccount(user.id, readRelayClerkToken);
-  const managedSession = appAtomRegistry.get(managedRelaySessionAtom);
-  setPushRegistrationSession(
-    managedSession && {
-      accountId: managedSession.accountId,
-      readClerkToken: () => Effect.runPromise(managedSession.readClerkToken()),
-    },
-  );
-  appAtomRegistry.set(cloudAccountAtom, { userId: user.id, email: user.primaryEmail ?? null });
-}
-
-function deactivate(): void {
-  forgetRelayAccount();
-  setPushRegistrationSession(null);
-  setManagedRelaySession(appAtomRegistry, null);
-  appAtomRegistry.set(cloudAccountAtom, null);
-}
-
-function restoreClerkSession(): Promise<void> {
-  markStartupPhase("Clerk restore started");
-  return nativeClerk()
-    .configure(CLERK_PUBLISHABLE_KEY)
-    .finally(() => markStartupPhase("Clerk restore finished"));
 }
 
 /** Configures Clerk and restores a stored session. Call once at app start; later calls share it. */
 export function startCloudAccount(): Promise<void> {
   ensureRetryOnActive();
-  started ??= restoreClerkSession()
-    .then(() => {
-      activate();
-      appAtomRegistry.set(cloudAccountLoadedAtom, true);
-    })
-    .catch((error: unknown) => {
-      started = undefined;
-      throw error;
-    });
-  return started;
+  return cloudAccountLifecycle.start();
 }
 
 /**
@@ -198,36 +220,19 @@ export async function presentCloudAccount(
   onAccountSignedIn?: (accountId: string) => void,
   onDismiss?: () => void,
 ): Promise<void> {
-  await startCloudAccount();
-  const before = appAtomRegistry.get(cloudAccountAtom)?.userId ?? null;
-  nativeClerk().presentAccount(
-    connectPage,
-    activate,
-    () => void signOutOfConnect().catch(() => undefined),
-    () => {
-      onDismiss?.();
-      const after = appAtomRegistry.get(cloudAccountAtom)?.userId ?? null;
-      if (after !== null && after !== before) onAccountSignedIn?.(after);
+  ensureRetryOnActive();
+  await cloudAccountLifecycle.presentAccount(
+    ({ onSignedIn, onSignedOut, onDismiss: onSheetDismiss }) => {
+      nativeClerk().presentAccount(connectPage, onSignedIn, onSignedOut, onSheetDismiss);
     },
+    onAccountSignedIn,
+    onDismiss,
   );
 }
 
-const resetRelayTokenCache = createRuntimeCommand(connectionAtomRuntime, {
-  label: "nitro:cloud:reset-relay-token-cache",
-  execute: (_input: void) =>
-    ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
-});
-
 /** Drops relay environments and relay tokens locally, then ends the Clerk session. */
 export async function signOutOfConnect(): Promise<void> {
-  // Before the session ends, so the relay stops pushing to this device.
-  await unregisterPushDevice(readRelayClerkToken).catch(() => undefined);
-  deactivate();
-  for (const command of [environmentCatalog.removeRelayEnvironments, resetRelayTokenCache]) {
-    const result = await runAtomCommand(appAtomRegistry, command, undefined);
-    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-  }
-  await nativeClerk().signOut();
+  await cloudAccountLifecycle.signOut();
 }
 
 /** Adds a discovered relay environment to this device's catalog. */

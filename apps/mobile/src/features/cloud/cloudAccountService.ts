@@ -45,9 +45,24 @@ export function activateCloudRelayAccount(
   });
 }
 
-function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
-  return async () =>
-    clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
+function clerkTokenReader(
+  clerk: ClerkInstance,
+  accountId: string | null,
+): () => Promise<string | null> {
+  return async () => {
+    if (accountId === null) return null;
+    const options = resolveRelayClerkTokenOptions();
+    if (clerk.session && (clerk.session.user?.id ?? clerk.user?.id) === accountId) {
+      return await clerk.session.getToken(options);
+    }
+    // After an account switch, Clerk's active session is already the next account,
+    // while the previous account's session may remain in signedInSessions.
+    // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
+    const session = clerk.client?.signedInSessions?.find(
+      (candidate) => candidate.user?.id === accountId,
+    );
+    return session ? await session.getToken(options) : null;
+  };
 }
 
 const cleanUpCloudAccount = async (
@@ -60,25 +75,20 @@ const cleanUpCloudAccount = async (
     reportDefect: false,
   });
   if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
-  const results = await Promise.all([
-    settleAsyncResult(() =>
+  if (wasActive && accountId !== null) {
+    const unregisterResult = await settleAsyncResult(() =>
       runtime.runPromiseExit(
-        ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+        unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk, accountId)),
       ),
-    ),
-    ...(wasActive
-      ? [
-          settleAsyncResult(() =>
-            runtime.runPromiseExit(
-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
-            ),
-          ),
-        ]
-      : []),
-  ]);
-  for (const result of results) {
-    reportAtomCommandResult(result, { label: "cloud account cleanup" });
+    );
+    reportAtomCommandResult(unregisterResult, { label: "cloud account cleanup" });
   }
+  const resetResult = await settleAsyncResult(() =>
+    runtime.runPromiseExit(
+      ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+    ),
+  );
+  reportAtomCommandResult(resetResult, { label: "cloud account cleanup" });
 };
 
 export const cloudAccountService = createCloudAccountService<ClerkInstance>({
@@ -101,7 +111,7 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     await restoreCloudComposerDrafts(accountId);
   },
   activate: ({ source, accountId, isAccountTransition }) => {
-    activateCloudRelayAccount(accountId, clerkTokenReader(source));
+    activateCloudRelayAccount(accountId, clerkTokenReader(source, accountId));
     // Issued after cleanup so the sheet never lists the previous account's environments.
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },

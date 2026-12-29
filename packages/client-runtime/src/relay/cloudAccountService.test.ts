@@ -530,4 +530,71 @@ describe("createCloudAccountService", () => {
     expect(source2.isSubscribed()).toBe(false);
     expect(service.getState()).toEqual({ _tag: "Unobserved" });
   });
+
+  it("does not block the returning account or a sign-in after a failed ownerless launch cleanup", async () => {
+    for (const sequence of [
+      [{ id: "a" }, null, { id: "a" }],
+      [null, { id: "a" }],
+    ] as const) {
+      const log: string[] = [];
+      let activatedA = Promise.withResolvers<void>();
+      const cleanUpFailed = Promise.withResolvers<void>();
+      let failedSignOut = false;
+      const service = createCloudAccountService<CloudAccountSource>({
+        deactivate: () => log.push("deactivate"),
+        detach: () => log.push("detach"),
+        onSignOutTransition: () => log.push("signOutTransition"),
+        cleanUp: async ({ accountId, wasActive }) => {
+          log.push(`cleanUp:${accountId}:${wasActive}`);
+          if (!failedSignOut) {
+            failedSignOut = true;
+            queueMicrotask(cleanUpFailed.resolve);
+          }
+          throw new Error("outbox unreadable");
+        },
+        prepare: async ({ accountId }) => {
+          log.push(`prepare:${accountId}`);
+        },
+        activate: ({ accountId, isAccountTransition }) => {
+          log.push(`activate:${accountId}:${isAccountTransition}`);
+          if (accountId === "a") activatedA.resolve();
+        },
+      });
+      const { source, emit } = makeSource();
+      service.attach(source);
+
+      for (const user of sequence) {
+        if (user === null) {
+          emit(null);
+          await cleanUpFailed.promise;
+          expect(service.getState()).toMatchObject({ _tag: "Failed", accountId: null });
+          activatedA = Promise.withResolvers<void>();
+        } else {
+          emit(user);
+          await activatedA.promise;
+        }
+      }
+
+      expect(service.getState()).toEqual({ _tag: "Active", accountId: "a" });
+      if (sequence.length === 3) {
+        expect(log).toEqual([
+          "prepare:a",
+          "activate:a:false",
+          "signOutTransition",
+          "deactivate",
+          "cleanUp:a:true",
+          "prepare:a",
+          "activate:a:true",
+        ]);
+      } else {
+        expect(log).toEqual([
+          "deactivate",
+          "cleanUp:null:false",
+          "cleanUp:null:false",
+          "prepare:a",
+          "activate:a:true",
+        ]);
+      }
+    }
+  });
 });

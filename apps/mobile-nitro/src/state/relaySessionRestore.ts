@@ -69,6 +69,21 @@ export function rememberRelayAccount(accountId: string, read: ClerkTokenReader):
   }
 }
 
+/** Cancels a launch-time session handoff without erasing the remembered account record. */
+export function cancelRelaySessionHandoff(): void {
+  clerkLoaded = true;
+  cancelHandoff();
+}
+
+/** Reads the last signed-in account recorded for launch restore, if any. */
+export function readRememberedRelayAccount(): string | null {
+  try {
+    return t3Platform().getSecureItem(RELAY_ACCOUNT_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** The account left: nothing restores it at the next launch, and waiting reads get no token. */
 export function forgetRelayAccount(): void {
   clerkLoaded = true;
