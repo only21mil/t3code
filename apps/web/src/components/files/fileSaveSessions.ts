@@ -63,8 +63,10 @@ export interface FileSaveSessionDeps {
 
 interface FileSaveSession {
   readonly coordinator: FileSaveCoordinator;
-  /** Lease count per listener; surfaces may share one listener. */
+  /** Lease count per active listener; surfaces may share one listener. */
   readonly listeners: Map<FilePendingListener, number>;
+  /** Last released surface's listener, kept until its release flush settles or another surface acquires. */
+  releaseListener: FilePendingListener | null;
   readonly unsubscribeWritable: () => void;
   leases: number;
   /** The last release flushed, and the session stays open until that settles. */
@@ -93,10 +95,14 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     const coordinator: FileSaveCoordinator = new FileSaveCoordinator({
       debounceMs: deps.debounceMs,
       canPersist: () => deps.canPersist(target),
-      // The last surface's listeners outlive it: a flush that settles after
-      // the session is released still has to clear the pending marker.
+      // While no surface holds a lease, keep notifying the last released listener
+      // so a release flush can still clear the pending marker.
       onPendingChange: (pending) => {
-        for (const listener of listeners.keys()) listener(target.relativePath, pending);
+        if (listeners.size > 0) {
+          for (const listener of listeners.keys()) listener(target.relativePath, pending);
+        } else {
+          session.releaseListener?.(target.relativePath, pending);
+        }
       },
       persist: (contents) => deps.persist(target, contents),
       // A successful write means the file saves again, so an earlier failure is outdated.
@@ -120,6 +126,8 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
         if (!session.flushingOnRelease) return;
         session.flushingOnRelease = false;
         if (session.leases === 0) {
+          session.releaseListener = null;
+          session.listeners.clear();
           if (sessions.get(key) === session) sessions.delete(key);
           session.unsubscribeWritable();
         } else if (coordinator.unconfirmedContents !== null) {
@@ -132,6 +140,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     const session: FileSaveSession = {
       coordinator,
       listeners,
+      releaseListener: null,
       unsubscribeWritable,
       leases: 0,
       flushingOnRelease: false,
@@ -145,6 +154,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     const session = existing ?? create(key, target);
     sessions.set(key, session);
     session.leases += 1;
+    session.releaseListener = null;
     session.listeners.set(onPendingChange, (session.listeners.get(onPendingChange) ?? 0) + 1);
     if (!existing) recover(target, session.coordinator);
     else if (session.coordinator.unconfirmedContents !== null) {
@@ -156,12 +166,11 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       if (released) return;
       released = true;
       session.leases -= 1;
-      if (session.leases > 0) {
-        const count = (session.listeners.get(onPendingChange) ?? 1) - 1;
-        if (count > 0) session.listeners.set(onPendingChange, count);
-        else session.listeners.delete(onPendingChange);
-        return;
-      }
+      const count = (session.listeners.get(onPendingChange) ?? 1) - 1;
+      if (count > 0) session.listeners.set(onPendingChange, count);
+      else session.listeners.delete(onPendingChange);
+      if (session.leases > 0) return;
+      session.releaseListener = onPendingChange;
       session.flushingOnRelease = true;
       session.coordinator.flush();
     };
@@ -215,6 +224,8 @@ function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): stri
   return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
 }
 
+const activeWrites = new Map<string, { discarded: boolean }>();
+
 const fileSaveSessions = createFileSaveSessions({
   debounceMs: 500,
   canPersist: ({ environmentId, cwd, relativePath }) => {
@@ -235,11 +246,15 @@ const fileSaveSessions = createFileSaveSessions({
       writable = next;
     });
   },
-  persist: async ({ environmentId, cwd, relativePath }, contents) => {
+  persist: async (target, contents) => {
+    const { environmentId, cwd, relativePath } = target;
     const unsaved = getUnsavedProjectFile(environmentId, cwd, relativePath);
     // Without a draft there is nothing to save, and nothing that says what a save may replace.
     if (unsaved === null) return AsyncResult.success(undefined);
     const { replaces } = unsaved;
+    const key = fileSaveKey(target);
+    const write = { discarded: false };
+    activeWrites.set(key, write);
     const result = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
       environmentId,
       input: {
@@ -248,8 +263,10 @@ const fileSaveSessions = createFileSaveSessions({
         contents,
         ...(replaces === null ? {} : { ifRevisions: replaces }),
       },
+    }).finally(() => {
+      if (activeWrites.get(key) === write) activeWrites.delete(key);
     });
-    if (result._tag === "Success") return result;
+    if (write.discarded || result._tag === "Success") return result;
     if (replaces === null) {
       // The person's decision covers one save, so the question is open again.
       updateUnsavedProjectFile(environmentId, cwd, relativePath, { replaces: [] });
@@ -324,6 +341,8 @@ export function saveOverChangedFile(
 
 /** The person takes the text on disk, and their own is dropped. */
 export function dropFileDraft(target: FileSaveTarget): void {
+  const active = activeWrites.get(fileSaveKey(target));
+  if (active) active.discarded = true;
   fileSaveSessions.discard(target);
   clearProjectFileQueryData(target.environmentId, target.cwd, target.relativePath);
 }

@@ -25,6 +25,9 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   private flushing = false;
   /** Set when the editor flushes or closes during a write, so a failed write of the newest draft is retried once. */
   private retryFailedWrite = false;
+  /** Incremented by discard() so an in-flight write for an abandoned draft is ignored on settlement. */
+  private writeGeneration = 0;
+  private sentGeneration = 0;
 
   constructor(private readonly options: FileSaveCoordinatorOptions<A, E>) {}
 
@@ -47,7 +50,11 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   /** Whether the running write sends text that the newest draft has already replaced. */
   get isWritingOlderDraft(): boolean {
     const newest = this.unconfirmedContents;
-    return this.saving && newest !== null && newest !== this.sentContents;
+    return (
+      this.saving &&
+      newest !== null &&
+      (this.sentGeneration !== this.writeGeneration || newest !== this.sentContents)
+    );
   }
 
   /** Writes the newest draft now instead of after the debounce, then any draft queued behind it. */
@@ -58,11 +65,16 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     void this.persistLatest();
   }
 
-  /** Forgets the draft, so no later flush writes it. */
+  /** Forgets the draft, so no later flush writes it and any in-flight write is ignored when it settles. */
   discard(): void {
+    const hadPendingPass = this.timer !== null || this.flushing;
     this.clearTimer();
+    this.writeGeneration += 1;
+    this.flushing = false;
+    this.retryFailedWrite = false;
     this.confirmedRevision = this.latestRevision;
     this.options.onPendingChange(false);
+    if (!this.saving && hadPendingPass) this.settle();
   }
 
   dispose(): void {
@@ -97,7 +109,19 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     const contents = this.latestContents;
     this.sentContents = contents;
     const sentRevision = this.latestRevision;
+    const sentGeneration = this.writeGeneration;
+    this.sentGeneration = sentGeneration;
     const result = await this.options.persist(contents);
+    if (sentGeneration !== this.writeGeneration) {
+      this.saving = false;
+      if (this.latestRevision === this.confirmedRevision) {
+        this.settle();
+        return;
+      }
+      this.scheduleNextWrite();
+      return;
+    }
+
     const succeeded = result._tag === "Success";
     // An undo back to the text that was just saved leaves nothing to send.
     const revision =
@@ -121,6 +145,10 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
       return;
     }
 
+    this.scheduleNextWrite();
+  }
+
+  private scheduleNextWrite(): void {
     const remainingDebounce = Math.max(
       0,
       this.options.debounceMs - (Date.now() - this.lastChangeAt),

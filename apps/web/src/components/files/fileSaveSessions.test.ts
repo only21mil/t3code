@@ -152,4 +152,96 @@ describe("file save sessions", () => {
     expect(h.writes()).toEqual([[target, "pending edit"]]);
     expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
   });
+
+  it("drops a released surface's retained listener when another surface reacquires or after release flush settles", async () => {
+    using h = setup();
+    let finishFirstWrite = () => {};
+    h.persist.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishFirstWrite = () => resolve(AsyncResult.success(undefined));
+        }),
+    );
+
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    const releaseA = h.sessions.acquire(target, listenerA);
+    h.sessions.change(target, "from A");
+    await vi.advanceTimersByTimeAsync(500);
+    releaseA();
+    listenerA.mockClear();
+
+    // Surface B reacquires before Surface A's release flush settles.
+    const releaseB = h.sessions.acquire(target, listenerB);
+    finishFirstWrite();
+    await vi.runAllTimersAsync();
+
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenLastCalledWith("file.txt", false);
+
+    // Further edits on Surface B must never reach released Surface A.
+    h.sessions.change(target, "from B");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenLastCalledWith("file.txt", false);
+
+    // Reacquiring with the same listener during a release flush must not leak its lease count.
+    let finishSecondWrite = () => {};
+    h.persist.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSecondWrite = () => resolve(AsyncResult.success(undefined));
+        }),
+    );
+    h.sessions.change(target, "flush B");
+    await vi.advanceTimersByTimeAsync(500);
+    releaseB();
+
+    const releaseB2 = h.sessions.acquire(target, listenerB);
+    const listenerC = vi.fn();
+    const releaseC = h.sessions.acquire(target, listenerC);
+    finishSecondWrite();
+    await vi.runAllTimersAsync();
+
+    releaseB2();
+    listenerB.mockClear();
+    h.sessions.change(target, "from C");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listenerB).not.toHaveBeenCalled();
+    expect(listenerC).toHaveBeenLastCalledWith("file.txt", false);
+
+    // After the final release flush settles, the session is closed and unsubscribed.
+    releaseC();
+    await vi.runAllTimersAsync();
+    expect(h.state.onWritable).toHaveLength(0);
+  });
+
+  it("ignores a stale in-flight write after discard and cleans up a released session once it settles", async () => {
+    using h = setup();
+    let finishWrite!: (result: Awaited<ReturnType<FileSaveSessionDeps["persist"]>>) => void;
+    h.persist.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishWrite = resolve;
+        }),
+    );
+
+    const listener = vi.fn();
+    const release = h.sessions.acquire(target, listener);
+    h.sessions.change(target, "draft");
+    await vi.advanceTimersByTimeAsync(500);
+    release();
+    h.sessions.discard(target);
+    expect(listener).toHaveBeenLastCalledWith("file.txt", false);
+    listener.mockClear();
+
+    finishWrite(AsyncResult.failure(Cause.fail("stale failure")));
+    await vi.runAllTimersAsync();
+
+    expect(h.reportFailure).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.persist).toHaveBeenCalledOnce();
+    expect(listener).not.toHaveBeenCalled();
+    expect(h.state.onWritable).toHaveLength(0);
+  });
 });

@@ -46,6 +46,7 @@ vi.mock(import("~/state/projects"), async (original) => {
 });
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { toastManager } from "~/components/ui/toast";
 import {
   changeFileSaveSession,
   dropFileDraft,
@@ -250,5 +251,93 @@ describe("file save sessions in React", () => {
     edit("arrived, more", "arrived");
     await vi.runAllTimersAsync();
     expect(disk.text).toBe("arrived, more");
+  });
+
+  it("ignores a stale in-flight write failure after dropFileDraft without toasting or poisoning a new draft", async () => {
+    const staleWrite = Promise.withResolvers<unknown>();
+    const staleErrorWrite = Promise.withResolvers<unknown>();
+    runAtomCommand
+      .mockReset()
+      .mockReturnValueOnce(staleWrite.promise)
+      .mockResolvedValueOnce(AsyncResult.success(undefined))
+      .mockReturnValueOnce(staleErrorWrite.promise);
+    using addToast = vi.spyOn(toastManager, "add");
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    using _cleanup = { [Symbol.dispose]: () => dropFileDraft(target) };
+
+    edit("abandoned draft", "read");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAtomCommand).toHaveBeenCalledOnce();
+
+    dropFileDraft(target);
+    edit("fresh draft", "disk");
+
+    staleWrite.resolve(
+      AsyncResult.failure(
+        Cause.fail(
+          new ProjectWriteFileError({
+            cwd: target.cwd,
+            relativePath: target.relativePath,
+            failure: "changed_on_disk",
+          }),
+        ),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(draft()?.data.contents).toBe("fresh draft");
+    expect(draft()?.changedOnDisk).toBe(false);
+    expect(addToast).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAtomCommand).toHaveBeenCalledTimes(2);
+    expect(draft()).toBeNull();
+    expect(addToast).not.toHaveBeenCalled();
+
+    // A non-conflict write error settling after discard must not pop a stale error toast either.
+    edit("second abandoned draft", "fresh draft");
+    await vi.advanceTimersByTimeAsync(500);
+    dropFileDraft(target);
+    staleErrorWrite.resolve(AsyncResult.failure(Cause.fail(new Error("permission denied"))));
+    await vi.runAllTimersAsync();
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it("stops notifying a released surface listener after another surface mounts for the same file", async () => {
+    const firstWrite = Promise.withResolvers<unknown>();
+    runAtomCommand
+      .mockReset()
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockResolvedValue(AsyncResult.success(undefined));
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    function SurfaceA() {
+      useFileSaveSession({ ...target }, listenerA);
+      return <div>surface A</div>;
+    }
+    function SurfaceB() {
+      useFileSaveSession({ ...target }, listenerB);
+      return <div>surface B</div>;
+    }
+
+    await using screen = await render(<SurfaceA />, { router: false });
+    using _timers = fakeTimers();
+    using _cleanup = { [Symbol.dispose]: () => dropFileDraft(target) };
+    edit("from A", "read");
+    await vi.advanceTimersByTimeAsync(500);
+
+    await screen.rerender(<SurfaceB />);
+    listenerA.mockClear();
+
+    firstWrite.resolve(AsyncResult.success(undefined));
+    await vi.runAllTimersAsync();
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenLastCalledWith("README.md", false);
+
+    edit("from B", "from A");
+    await vi.runAllTimersAsync();
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenLastCalledWith("README.md", false);
   });
 });
