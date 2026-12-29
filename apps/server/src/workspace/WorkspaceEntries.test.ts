@@ -577,6 +577,42 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             "최종/보고서.md",
             "최종/보고서_nfd.md",
           ]);
+
+          const braceCwd = yield* makeTempDir({
+            prefix: "t3code-workspace-korean-brace-excl-",
+          });
+          yield* writeTextFile(braceCwd, "misc/!bar{초}.txt");
+          yield* writeTextFile(braceCwd, "misc/!bar[초].txt");
+          yield* writeTextFile(braceCwd, "keep.txt");
+          yield* writeTextFile(braceCwd, "초".normalize("NFD"));
+          const braceKept = yield* workspaceEntries.search({
+            cwd: braceCwd,
+            query: "!{초}",
+            limit: 10,
+            kind: "file",
+          });
+          expect(braceKept.entries.map((entry) => entry.path).toSorted()).toEqual([
+            "keep.txt",
+            "misc/!bar[초].txt",
+            "misc/!bar{초}.txt",
+          ]);
+
+          const posCwd = yield* makeTempDir({
+            prefix: "t3code-workspace-korean-pos-ranking-",
+          });
+          const posExact = `docs/${nfdReport}.md`;
+          yield* writeTextFile(posCwd, posExact);
+          yield* writeTextFile(posCwd, "보_고_서.md");
+          yield* writeTextFile(posCwd, "d_o_c_s/보_고_서.md");
+          for (const query of ["보고서.md:12", "docs/보고서.md:12:3"]) {
+            const posRes = yield* workspaceEntries.search({
+              cwd: posCwd,
+              query,
+              limit: 5,
+              kind: "file",
+            });
+            expect(posRes.entries.map((entry) => entry.path)[0], query).toBe(posExact);
+          }
         }).pipe(
           Effect.provide(
             Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(

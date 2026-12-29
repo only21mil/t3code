@@ -489,28 +489,44 @@ export const make = Effect.gen(function* () {
           )
           .filter((page) => page.length > 0);
         if (pages.length <= 1) return { entries: pages[0] ?? [], truncated };
-        const ranked = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()]
-          .map((entry) => {
-            const comparable = comparablePath(entry.path);
-            return {
-              entry,
+        const candidates = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()];
+        const rawScored = candidates.map((entry) => {
+          const comparable = comparablePath(entry.path);
+          return {
+            entry,
+            comparable,
+            depth: pathDepth(comparable),
+            score: scorePathMatch(
               comparable,
-              depth: pathDepth(comparable),
-              score: scorePathMatch(
-                comparable,
-                composedQuery,
-                entry.kind === "directory",
-                fileSearch,
-                directoryOnly,
-              ),
-            };
-          })
-          .toSorted(
-            (left, right) =>
-              (left.score === right.score ? 0 : left.score - right.score) ||
-              left.depth - right.depth ||
-              left.comparable.length - right.comparable.length,
-          );
+              composedQuery,
+              entry.kind === "directory",
+              fileSearch,
+              directoryOnly,
+            ),
+          };
+        });
+        const { path: unpositionedQuery } = splitFilePathPosition(composedQuery);
+        const scored =
+          unpositionedQuery &&
+          unpositionedQuery !== composedQuery &&
+          rawScored.every((item) => !Number.isFinite(item.score))
+            ? rawScored.map((item) => ({
+                ...item,
+                score: scorePathMatch(
+                  item.comparable,
+                  unpositionedQuery,
+                  item.entry.kind === "directory",
+                  fileSearch,
+                  directoryOnly,
+                ),
+              }))
+            : rawScored;
+        const ranked = scored.toSorted(
+          (left, right) =>
+            (left.score === right.score ? 0 : left.score - right.score) ||
+            left.depth - right.depth ||
+            left.comparable.length - right.comparable.length,
+        );
         return {
           entries: ranked.slice(0, input.limit).map(({ entry }) => entry),
           truncated: truncated || ranked.length > input.limit,

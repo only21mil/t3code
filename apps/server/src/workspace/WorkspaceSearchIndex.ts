@@ -1117,13 +1117,13 @@ export function createExclusionFilter(query: string): (path: string) => boolean 
 function exclusionMatcher(word: string): (path: string) => boolean {
   const extension = EXTENSION_GLOB.exec(word)?.[1]?.toLowerCase();
   if (extension) return (path) => path.toLowerCase().endsWith(`.${extension}`);
-  if (GLOB_WORD.test(word)) return globMatcher(word);
   const needle = word.toLowerCase();
-  // fff reads a word with a leading or trailing slash as whole folder names.
-  if (needle.startsWith("/") || needle.endsWith("/")) {
+  // fff reads a non-`*`-leading word with a leading or trailing slash as whole folder names.
+  if (!needle.startsWith("*") && (needle.startsWith("/") || needle.endsWith("/"))) {
     const folders = `/${needle.replace(/^\/+|\/+$/g, "")}/`;
     return (path) => `/${path.toLowerCase()}`.includes(folders);
   }
+  if (/[*?{]/.test(word)) return globMatcher(word);
   return (path) => path.toLowerCase().includes(needle);
 }
 
