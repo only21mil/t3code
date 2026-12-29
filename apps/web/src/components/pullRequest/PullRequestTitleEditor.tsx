@@ -42,7 +42,8 @@ export function PullRequestTitleEditor({
   } | null>(null);
   const titleDraft = titleScope?.pullRequestKey === pullRequestKey ? titleScope.text : null;
   const gt = useGT();
-  const [titleSaving, setTitleSaving] = useState(false);
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const titleSaving = savingKeys.has(pullRequestKey);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const closeTitleEditor = () => {
     flushSync(() => setTitleScope(null));
@@ -51,18 +52,32 @@ export function PullRequestTitleEditor({
 
   const saveTitle = async (next: string) => {
     const title = next.trim();
+    const savedKey = pullRequestKey;
     if (!canWriteSourceControl || titleSaving) return;
     if (title.length === 0 || title === detail.title) {
       closeTitleEditor();
       return;
     }
-    setTitleSaving(true);
+    setSavingKeys((current) => {
+      const nextKeys = new Set(current);
+      nextKeys.add(savedKey);
+      return nextKeys;
+    });
     // The new title shows while the host takes it, so the editor closes at once.
     closeTitleEditor();
     const result = await update({ environmentId, input: { ...reference, title } });
-    setTitleSaving(false);
+    setSavingKeys((current) => {
+      if (!current.has(savedKey)) return current;
+      const nextKeys = new Set(current);
+      nextKeys.delete(savedKey);
+      return nextKeys;
+    });
     if (result._tag === "Failure") {
-      setTitleScope({ pullRequestKey, text: title });
+      setTitleScope((current) =>
+        current !== null && current.pullRequestKey !== savedKey
+          ? current
+          : { pullRequestKey: savedKey, text: title },
+      );
       toastManager.add({
         type: "error",
         title: m(msg("The title could not be saved")),
