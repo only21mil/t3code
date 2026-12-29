@@ -3060,6 +3060,47 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.effect("removes an archived thread worktree under settled retention once due", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: 8,
+          worktreeOnMerge: false,
+          worktreeUnchanged: false,
+        });
+        const thread = shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          createdAt: at(-10 * DAY_MS),
+          updatedAt: at(-2 * DAY_MS),
+          archivedAt: at(-2 * DAY_MS),
+        });
+        fixture.setThreads([thread]);
+
+        const kept = yield* fixture.service.runNow;
+        expect(kept.entries[0]).toMatchObject({
+          threadId: thread.id,
+          outcome: "kept",
+          reason: "Settled for 2 of 8 days",
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+        fixture.setThreads([
+          { ...thread, updatedAt: at(-10 * DAY_MS), archivedAt: at(-10 * DAY_MS) },
+        ]);
+        const removed = yield* fixture.service.runNow;
+        expect(removed.entries[0]).toMatchObject({
+          threadId: thread.id,
+          outcome: "removed",
+          reason: "Settled for 10 days",
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+  );
   it.effect(
     "keeps a worktree another thread reaches through a destination retargeted into it",
     () =>
