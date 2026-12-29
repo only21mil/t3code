@@ -65,10 +65,13 @@ const readShells = Effect.fnUntraced(function* () {
 });
 
 /** Null for a thread the server cannot load, such as one deleted since it was listed. */
-const readThread = (threadId: OrchestrationV2ThreadShell["id"]) =>
+const readThread = (
+  threadId: OrchestrationV2ThreadShell["id"],
+  fields: ReadonlyArray<"runs" | "subagents" | "messages"> = ["runs", "subagents"],
+) =>
   request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
     threadId,
-    fields: ["runs", "subagents"],
+    fields,
   }).pipe(
     Effect.retry({ times: 1 }),
     Effect.catchTags({ OrchestrationV2GetThreadProjectionError: () => Effect.succeed(null) }),
@@ -158,6 +161,7 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
     // A server that does not know `fields` sends the thread itself, which is far too much to read.
     if (projection.turnItems.length > 0 || projection.visibleTurnItems.length > 0) return false;
     const runs = new Map(projection.runs.map((run) => [run.id, run]));
+    const before = prompts.length;
     for (const run of projection.runs) {
       addTurn(id, run.startedAt, run.completedAt);
       const at = DateTime.toEpochMillis(run.requestedAt);
@@ -170,6 +174,24 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
         f: familyOf(driver, run.modelSelection.model),
         ...(m === undefined ? {} : { m }),
       });
+    }
+    if (
+      (prompts.length === before || projection.thread.historyOrigin === "v1_import") &&
+      !id.startsWith("import:") &&
+      !id.startsWith("thread:import:")
+    ) {
+      const history = yield* readThread(id, ["messages"]);
+      if (history === null) isComplete = false;
+      else {
+        const { instanceId, model } = projection.thread.modelSelection;
+        const f = familyOf(driverOf(instanceId), model);
+        for (const msg of history.messages) {
+          if (msg.runId !== null || msg.role !== "user" || msg.createdBy !== "user") continue;
+          if (msg.scheduledTaskId !== undefined || msg.id.startsWith("async-answer:")) continue;
+          const at = DateTime.toEpochMillis(msg.createdAt);
+          if (within(at, FROM)) prompts.push({ t: thread(id), at, f });
+        }
+      }
     }
     for (const task of projection.subagents) {
       const at = millis(task.completedAt);
