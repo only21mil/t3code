@@ -124,7 +124,10 @@ import {
   searchCatalogModels,
   providerSectionIsCollapsed,
 } from "./thread-settings-sheet-state";
-import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
+import {
+  buildProviderUpdateNotices,
+  defaultModelPickerRail,
+} from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 
 /** Keep measured size changes stable; let catalog mutations return underflowing filtered lists to the top. */
@@ -391,23 +394,29 @@ function ThreadSettingsSessionProvider(
   const needsHiddenSelection =
     props.selectedModel && !props.providerGroups.some((group) => group.models.some(isApplied));
   const { offersProvider } = props;
-  const providerGroups =
+  const effectiveConfig =
     needsHiddenSelection && config
-      ? groupByProvider(
-          buildModelOptions(
-            serverConfigForCwd(
-              offersProvider
-                ? { ...config, providers: config.providers.filter(offersProvider) }
-                : config,
-              props.cwd,
-            ),
-            props.selectedModel,
-            props.lockedProviderInstanceId,
-            props.projectId,
-            true,
-          ).filter((model) => !model.isHidden || isApplied(model)),
+      ? serverConfigForCwd(
+          offersProvider
+            ? { ...config, providers: config.providers.filter(offersProvider) }
+            : config,
+          props.cwd,
         )
-      : props.providerGroups;
+      : null;
+  const providerGroups = effectiveConfig
+    ? groupByProvider(
+        buildModelOptions(
+          effectiveConfig,
+          props.selectedModel,
+          props.lockedProviderInstanceId,
+          props.projectId,
+          true,
+        ).filter((model) => !model.isHidden || isApplied(model)),
+        effectiveConfig,
+        props.projectId,
+        props.lockedProviderInstanceId,
+      )
+    : props.providerGroups;
   const legacyFavorites = AsyncResult.isSuccess(preferences)
     ? (preferences.value.modelFavorites ?? EMPTY_MODEL_FAVORITES)
     : EMPTY_MODEL_FAVORITES;
@@ -451,12 +460,12 @@ function ThreadSettingsSessionProvider(
     railChoice === FAVORITES_SECTION_KEY ||
     (railChoice !== undefined && providerGroups.some((group) => group.providerKey === railChoice))
       ? railChoice
-      : favoriteCatalogModels(providerGroups, favoriteKeys).length > 0
-        ? FAVORITES_SECTION_KEY
-        : (providerGroups.find((group) => group.providerKey === props.selectedModel?.instanceId)
-            ?.providerKey ??
-          providerGroups[0]?.providerKey ??
-          FAVORITES_SECTION_KEY);
+      : defaultModelPickerRail(
+          providerGroups,
+          favoriteKeys,
+          props.selectedModel?.instanceId ?? null,
+          (group, favs) => favoriteCatalogModels([group], favs).length > 0,
+        );
   const toggleFavorite = async (option: ModelOption) => {
     const environmentId = props.environmentId;
     if (!favoritesLoaded || !environmentId) return;
@@ -858,9 +867,9 @@ function buildThreadSettingsCatalogItems(
     if (!searching) items.push({ kind: "header", key: FAVORITES_SECTION_KEY });
     items.push(...modelItems(models, true));
   }
-  for (const group of groups) {
-    if (!searching && group.providerKey !== session.rail) continue;
-    if (!searching) {
+  if (!searching && session.rail !== FAVORITES_SECTION_KEY) {
+    const group = groups.find((candidate) => candidate.providerKey === session.rail);
+    if (group) {
       items.push({ kind: "header", key: `header:${group.providerKey}`, group });
       const key = `legacy:${group.providerKey}`;
       const expanded = session.providerExpansionOverrides.has(key);
@@ -877,15 +886,16 @@ function buildThreadSettingsCatalogItems(
         items.push({ kind: "legacy", key, expanded });
       }
     }
-    if (group.updateRequired) {
-      const text = formatProviderUpdateRequiredNotice(
-        group.updateRequired,
-        session.searchQuery,
-        resolve,
-        locale,
-      );
-      if (text) items.push({ kind: "notice", key: `notice:${group.providerKey}`, text });
-    }
+  }
+  for (const { instanceId, text } of buildProviderUpdateNotices(
+    groups,
+    session.rail,
+    session.searchQuery,
+    session.favoriteKeys,
+    resolve,
+    locale,
+  )) {
+    items.push({ kind: "notice", key: `notice:${instanceId}`, text });
   }
   if (!items.some((item) => item.kind !== "header" && item.kind !== "noModel"))
     return [...items, { kind: "empty", key: "empty" }];
@@ -1027,12 +1037,12 @@ function ModelRail() {
     {
       key: FAVORITES_SECTION_KEY,
       label: gt({ context: "section heading for favorite models" })`Favorites`,
-      model: undefined,
+      group: undefined,
     },
     ...session.providerGroups.map((group) => ({
       key: group.providerKey,
       label: group.providerLabel,
-      model: group.models[0],
+      group,
     })),
   ];
   return (
@@ -1045,8 +1055,11 @@ function ModelRail() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {choices.map(({ key, label, model }) => {
+        {choices.map(({ key, label, group }) => {
           const selected = session.rail === key;
+          const driver = group?.providerDriver ?? group?.models[0]?.providerDriver;
+          const iconUrl = group?.providerIconUrl ?? group?.models[0]?.providerIconUrl;
+          const badge = group?.providerBadge ?? group?.models[0]?.providerBadge;
           return (
             <Pressable
               key={key}
@@ -1059,25 +1072,21 @@ function ModelRail() {
               )}
               onPress={() => session.selectRail(key)}
             >
-              {model ? (
+              {group && driver ? (
                 <View style={{ opacity: selected ? 1 : 0.72 }}>
-                  {model.providerBadge?.showBadge ? (
+                  {badge?.showBadge ? (
                     <ProviderInstanceIcon
-                      provider={model.providerDriver}
-                      iconUrl={model.providerIconUrl}
-                      displayName={model.providerLabel}
-                      accentColor={model.providerBadge?.accentColor}
-                      badgeText={model.providerBadge.initials}
+                      provider={driver}
+                      iconUrl={iconUrl}
+                      displayName={group.providerLabel}
+                      accentColor={badge.accentColor}
+                      badgeText={badge.initials}
                       showBadge
                       surfaceClassName={selected ? "border-grouped-card" : "border-screen"}
                       size={24}
                     />
                   ) : (
-                    <ProviderIcon
-                      provider={model.providerDriver}
-                      iconUrl={model.providerIconUrl}
-                      size={24}
-                    />
+                    <ProviderIcon provider={driver} iconUrl={iconUrl} size={24} />
                   )}
                 </View>
               ) : (
@@ -1192,18 +1201,15 @@ function ThreadSettingsMainContent(props: {
   const renderCatalogItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
     const item = itemProps.item;
     if (item.kind === "header") {
-      const model = item.group?.models[0];
+      const driver = item.group?.providerDriver ?? item.group?.models[0]?.providerDriver;
+      const iconUrl = item.group?.providerIconUrl ?? item.group?.models[0]?.providerIconUrl;
       return (
         <View
           accessibilityRole="header"
           className="flex-row items-center gap-[6px] px-[14px] pt-[5px] pb-[6px]"
         >
-          {model ? (
-            <ProviderIcon
-              provider={model.providerDriver}
-              iconUrl={model.providerIconUrl}
-              size={15}
-            />
+          {driver ? (
+            <ProviderIcon provider={driver} iconUrl={iconUrl} size={15} />
           ) : (
             <SymbolView
               name="star.fill"
@@ -1417,7 +1423,12 @@ export function ExistingThreadSettingsRouteScreen({
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}
       {...(lockedProviderInstanceId ? { lockedProviderInstanceId } : {})}
-      providerGroups={groupByProvider(modelOptions)}
+      providerGroups={groupByProvider(
+        modelOptions,
+        serverConfig,
+        selectedThread.projectId,
+        lockedProviderInstanceId,
+      )}
       selectedModel={modelSelection}
       prompt={prompt}
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}

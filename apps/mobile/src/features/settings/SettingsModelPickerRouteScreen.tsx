@@ -54,12 +54,11 @@ export function SettingsModelPickerRouteScreen({
   const selection = picked?.selection ?? saved;
 
   const offersProvider = (provider: ServerProvider) => providerFitsModelSetting(setting, provider);
-  const models = buildModelOptions(
-    config && { ...config, providers: config.providers.filter(offersProvider) },
-    selection,
-    undefined,
-    target.projectId,
-  );
+  const offeredConfig = config && {
+    ...config,
+    providers: config.providers.filter(offersProvider),
+  };
+  const models = buildModelOptions(offeredConfig, selection, undefined, target.projectId);
   const pick = (next: ModelSelection) => {
     const lacking = targetsWithoutModel(
       targets,
@@ -81,7 +80,7 @@ export function SettingsModelPickerRouteScreen({
       environmentId={target.environment.environmentId}
       projectId={target.projectId}
       cwd={null}
-      providerGroups={groupByProvider(models)}
+      providerGroups={groupByProvider(models, offeredConfig, target.projectId)}
       offersProvider={offersProvider}
       selectedModel={selection}
       prompt=""

@@ -8,6 +8,10 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
+import {
+  buildProviderUpdateNotices,
+  defaultModelPickerRail,
+} from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { textGenerationConfig } from "@t3tools/client-runtime/settings-models";
 import { pinnedQueuedEditModel } from "@t3tools/client-runtime/queued-run-edit";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -88,8 +92,6 @@ import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import {
   buildModelOptions,
-  buildProviderUpdateNotices,
-  defaultModelPickerRail,
   findModelOption,
   groupByProvider,
   type ModelOption,

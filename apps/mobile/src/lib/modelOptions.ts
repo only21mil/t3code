@@ -17,6 +17,11 @@ import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { withStoredModelOptions } from "@t3tools/client-runtime/model-option-memory";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import {
+  isModelPickerProviderUsable,
+  mergeUpdateRequiredProviderGroups,
+  type UpdateRequiredProvider,
+} from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
@@ -47,20 +52,18 @@ export type ModelOption = {
   readonly isHidden?: boolean;
   readonly capabilities: ModelCapabilities | null;
   readonly selection: ModelSelection;
-  readonly providerUpdateRequired?: ProviderUpdateRequired;
+  readonly providerUpdateRequired?: UpdateRequiredProvider;
   readonly providerSubProviders?: T3ServerConfig["providers"][number]["subProviders"];
 };
-
-type ProviderUpdateRequired = Pick<
-  T3ServerConfig["providers"][number],
-  "driver" | "updateRequiredModels" | "versionAdvisory"
->;
 
 export type ProviderGroup = {
   readonly providerKey: string;
   readonly providerLabel: string;
+  readonly providerDriver?: string;
+  readonly providerIconUrl?: string | undefined;
+  readonly providerBadge?: ProviderInstanceBadge;
   readonly models: ReadonlyArray<ModelOption>;
-  readonly updateRequired?: ProviderUpdateRequired;
+  readonly updateRequired?: UpdateRequiredProvider;
   readonly subProviders?: ModelOption["providerSubProviders"];
 };
 
@@ -380,6 +383,22 @@ export function buildModelOptions(
   return options;
 }
 
+function createLockedProviderFilter(
+  config: T3ServerConfig | null | undefined,
+  providerInstanceId: ModelSelection["instanceId"] | undefined,
+) {
+  const lockedProvider = config?.providers.find(
+    (provider) => provider.instanceId === providerInstanceId,
+  );
+  return (provider: T3ServerConfig["providers"][number]) => {
+    if (providerInstanceId === undefined || provider.instanceId === providerInstanceId) return true;
+    if (!lockedProvider || provider.driver !== lockedProvider.driver) return false;
+    const groupKey = lockedProvider.continuation?.groupKey;
+    if (groupKey) return provider.continuation?.groupKey === groupKey;
+    return provider.driver !== "antigravity";
+  };
+}
+
 function computeModelOptions(
   config: T3ServerConfig | null | undefined,
   fallbackModelSelection: ModelSelection | null,
@@ -388,26 +407,13 @@ function computeModelOptions(
   includeHidden: boolean,
 ): ReadonlyArray<ModelOption> {
   const options = new Map<string, ModelOption>();
-  const lockedProvider = config?.providers.find(
-    (provider) => provider.instanceId === providerInstanceId,
-  );
-  const matchesLockedProvider = (provider: T3ServerConfig["providers"][number]) => {
-    if (providerInstanceId === undefined || provider.instanceId === providerInstanceId) return true;
-    if (!lockedProvider || provider.driver !== lockedProvider.driver) return false;
-    const groupKey = lockedProvider.continuation?.groupKey;
-    if (groupKey) return provider.continuation?.groupKey === groupKey;
-    return provider.driver !== "antigravity";
-  };
+  const matchesLockedProvider = createLockedProviderFilter(config, providerInstanceId);
   const providerBadgeFor = createProviderInstanceBadgeResolver(config);
 
   for (const provider of config?.providers ?? []) {
     if (
       !matchesLockedProvider(provider) ||
-      isDriverDisallowed(config, provider.driver) ||
-      !isProviderEnabledForProject(config, provider, projectId) ||
-      !provider.installed ||
-      provider.auth.status === "unauthenticated" ||
-      (provider.driver === "antigravity" && provider.availability === "unavailable")
+      !isModelPickerProviderUsable(config, provider, projectId)
     ) {
       continue;
     }
@@ -528,13 +534,21 @@ function computeModelOptions(
   return [...options.values()];
 }
 
-export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyArray<ProviderGroup> {
+export function groupByProvider(
+  options: ReadonlyArray<ModelOption>,
+  config?: T3ServerConfig | null,
+  projectId: ProjectId | null = null,
+  providerInstanceId?: ModelSelection["instanceId"],
+): ReadonlyArray<ProviderGroup> {
   const groups = new Map<
     string,
     {
       providerLabel: string;
+      providerDriver: string;
+      providerIconUrl: string | undefined;
+      providerBadge: ProviderInstanceBadge | undefined;
       models: ModelOption[];
-      updateRequired: ProviderUpdateRequired | undefined;
+      updateRequired: UpdateRequiredProvider | undefined;
       subProviders: ModelOption["providerSubProviders"];
     }
   >();
@@ -547,6 +561,9 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     } else {
       groups.set(option.providerKey, {
         providerLabel: option.providerLabel,
+        providerDriver: option.providerDriver,
+        providerIconUrl: option.providerIconUrl,
+        providerBadge: option.providerBadge,
         models: [option],
         updateRequired: option.providerUpdateRequired,
         subProviders: option.providerSubProviders,
@@ -554,11 +571,36 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     }
   }
 
-  return [...groups.entries()].map(([providerKey, group]) => ({
+  const baseGroups: ProviderGroup[] = [...groups.entries()].map(([providerKey, group]) => ({
     providerKey,
     providerLabel: group.providerLabel,
+    providerDriver: group.providerDriver,
+    ...(group.providerIconUrl ? { providerIconUrl: group.providerIconUrl } : {}),
+    ...(group.providerBadge ? { providerBadge: group.providerBadge } : {}),
     models: group.models,
     ...(group.updateRequired ? { updateRequired: group.updateRequired } : {}),
     ...(group.subProviders ? { subProviders: group.subProviders } : {}),
   }));
+  if (!config) return baseGroups;
+  const providerBadgeFor = createProviderInstanceBadgeResolver(config);
+  const matchesLockedProvider = createLockedProviderFilter(config, providerInstanceId);
+  return mergeUpdateRequiredProviderGroups(
+    baseGroups,
+    config,
+    projectId,
+    (provider, updateRequired) => {
+      const providerBadge = providerBadgeFor(provider.instanceId);
+      return {
+        providerKey: provider.instanceId,
+        providerLabel: resolveProviderInstanceDisplayName(provider),
+        providerDriver: provider.driver,
+        ...(provider.iconUrl ? { providerIconUrl: provider.iconUrl } : {}),
+        ...(providerBadge ? { providerBadge } : {}),
+        models: [],
+        updateRequired,
+        ...(provider.subProviders?.length ? { subProviders: provider.subProviders } : {}),
+      };
+    },
+    matchesLockedProvider,
+  );
 }

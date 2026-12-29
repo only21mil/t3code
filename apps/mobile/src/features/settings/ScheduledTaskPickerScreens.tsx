@@ -50,7 +50,10 @@ export function ScheduledTaskModelPickerRouteScreen() {
     () => buildModelOptions(config, selectedModel, undefined, projectId),
     [config, selectedModel, projectId],
   );
-  const providerGroups = useMemo(() => groupByProvider(models), [models]);
+  const providerGroups = useMemo(
+    () => groupByProvider(models, config, projectId),
+    [models, config, projectId],
+  );
 
   if (!editor) return <MissingTaskDraft />;
 

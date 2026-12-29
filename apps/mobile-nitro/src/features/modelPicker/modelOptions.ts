@@ -1,5 +1,9 @@
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
-import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
+import {
+  isModelPickerProviderUsable,
+  mergeUpdateRequiredProviderGroups,
+  type UpdateRequiredProvider,
+} from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import {
   createProviderInstanceBadgeResolver,
   type ProviderInstanceBadge,
@@ -14,7 +18,6 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
-import type { M } from "gt-i18n";
 
 export type ModelOption = {
   readonly key: string;
@@ -41,7 +44,7 @@ export type ProviderGroup = {
   readonly providerBadge: ProviderInstanceBadge | undefined;
   readonly driver: string;
   readonly models: ReadonlyArray<ModelOption>;
-  readonly updateRequired?: Provider;
+  readonly updateRequired?: UpdateRequiredProvider;
 };
 
 type Provider = ServerConfig["providers"][number];
@@ -121,23 +124,6 @@ function hiddenSelection(config: ServerConfig, current: ModelSelection | null) {
     : null;
 }
 
-function isProviderUsable(
-  config: ServerConfig | null,
-  provider: Provider,
-  projectId: ProjectId | null,
-) {
-  return (
-    (!isProviderDriverKind(provider.driver) ||
-      isManagedDriverAllowed(config?.managedPolicy, provider.driver)) &&
-    (config?.settings
-      ? resolveReportedProviderEnabled(config.settings, projectId, provider)
-      : provider.enabled) &&
-    provider.installed &&
-    provider.auth.status !== "unauthenticated" &&
-    !(provider.driver === "antigravity" && provider.availability === "unavailable")
-  );
-}
-
 function computeModelOptions(
   config: ServerConfig | null,
   current: ModelSelection | null,
@@ -146,7 +132,7 @@ function computeModelOptions(
   const options = new Map<string, ModelOption>();
   const providerBadgeFor = createProviderInstanceBadgeResolver(config);
   for (const provider of config?.providers ?? []) {
-    if (!isProviderUsable(config, provider, projectId)) continue;
+    if (!isModelPickerProviderUsable(config, provider, projectId)) continue;
     const providerLabel = resolveProviderInstanceDisplayName({
       instanceId: provider.instanceId,
       driver: provider.driver,
@@ -213,17 +199,14 @@ export function groupByProvider(
         models: [option],
       });
   }
-  if (!config) return [...groups.values()];
+  const baseGroups = [...groups.values()];
+  if (!config) return baseGroups;
   const providerBadgeFor = createProviderInstanceBadgeResolver(config);
-  return config.providers.flatMap((provider) => {
-    const existing = groups.get(provider.instanceId);
-    const updateRequired =
-      provider.updateRequiredModels?.length && isProviderUsable(config, provider, projectId)
-        ? provider
-        : undefined;
-    if (existing) return updateRequired ? { ...existing, updateRequired } : existing;
-    if (!updateRequired) return [];
-    return {
+  return mergeUpdateRequiredProviderGroups(
+    baseGroups,
+    config,
+    projectId,
+    (provider, updateRequired) => ({
       providerKey: provider.instanceId,
       providerLabel: resolveProviderInstanceDisplayName(provider),
       providerIconUrl: provider.iconUrl ?? null,
@@ -231,56 +214,8 @@ export function groupByProvider(
       driver: provider.driver,
       models: [],
       updateRequired,
-    };
-  });
-}
-
-const gatedFavorites = (provider: Provider, favorites: ReadonlySet<string>) =>
-  (provider.updateRequiredModels ?? []).filter((m) =>
-    favorites.has(`${provider.instanceId}:${m.slug}`),
+    }),
   );
-
-export function defaultModelPickerRail(
-  groups: ReadonlyArray<ProviderGroup>,
-  favorites: ReadonlySet<string>,
-  selectedProvider: string | null,
-) {
-  if (
-    favorites.size > 0 &&
-    groups.some(
-      (g) =>
-        g.models.some((m) => favorites.has(m.key)) ||
-        (g.updateRequired !== undefined && gatedFavorites(g.updateRequired, favorites).length > 0),
-    )
-  ) {
-    return "favorites";
-  }
-  return (
-    groups.find((g) => g.providerKey === selectedProvider)?.providerKey ??
-    groups.find((g) => g.models.length > 0)?.providerKey ??
-    groups[0]?.providerKey ??
-    "favorites"
-  );
-}
-
-export function buildProviderUpdateNotices(
-  groups: ReadonlyArray<ProviderGroup>,
-  rail: string,
-  query: string,
-  favorites: ReadonlySet<string>,
-  resolve?: M,
-  locale?: string,
-) {
-  const searching = query.trim().length > 0;
-  return groups.flatMap(({ providerKey, updateRequired }) => {
-    if (!updateRequired || (!searching && rail !== "favorites" && providerKey !== rail)) return [];
-    const target =
-      !searching && rail === "favorites"
-        ? { ...updateRequired, updateRequiredModels: gatedFavorites(updateRequired, favorites) }
-        : updateRequired;
-    const text = formatProviderUpdateRequiredNotice(target, query, resolve, locale);
-    return text ? { instanceId: providerKey, text } : [];
-  });
 }
 
 /** The model's option descriptors (effort, fast mode, ultracode…) with the selection's values. */

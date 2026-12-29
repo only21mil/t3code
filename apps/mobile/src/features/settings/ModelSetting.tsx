@@ -145,7 +145,11 @@ export function SettingsModelRouteScreen({
       projectId={projectId}
       cwd={null}
       textGeneration={textGeneration}
-      providerGroups={groupByProvider(buildModelOptions(config, selection, undefined, projectId))}
+      providerGroups={groupByProvider(
+        buildModelOptions(config, selection, undefined, projectId),
+        config,
+        projectId,
+      )}
       selectedModel={selection}
       prompt=""
       onPromptChange={() => {}}

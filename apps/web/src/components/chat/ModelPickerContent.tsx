@@ -10,8 +10,8 @@ import type { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
-  formatProviderUpdateRequiredNotice,
-  providerUpdateChannelLags,
+  buildProviderUpdateNotices,
+  gatedFavoriteUpdateRequiredModels,
 } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
 import { useNavigate } from "@tanstack/react-router";
@@ -249,9 +249,9 @@ function ModelPickerProviderNotices({
             </div>
           ))}
         </div>
-      ) : (
+      ) : updateRequiredNotices.length === 0 ? (
         <ComboboxEmpty className="empty:h-0">{emptyLabel}</ComboboxEmpty>
-      )}
+      ) : null}
       {updateRequiredNotices.map(({ instanceId, notice, canUpdateInSettings }) => (
         <p
           key={instanceId}
@@ -446,6 +446,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       activeEntry,
       modelOptionsByInstance.get(props.activeInstanceId) ?? [],
     );
+  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
@@ -471,7 +472,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           )
         );
       });
-      return hasPickableFavorite ? "favorites" : props.activeInstanceId;
+      const hasGatedFavorite = instanceEntries.some(
+        (entry) =>
+          isProviderInstancePickerReady(entry) &&
+          gatedFavoriteUpdateRequiredModels(entry.instanceId, entry.snapshot, favoritesSet).length >
+            0,
+      );
+      return hasPickableFavorite || hasGatedFavorite ? "favorites" : props.activeInstanceId;
     },
   );
   const { scanning: workspaceModelsScanning } = useProviderWorkspaceSnapshotRefresh({
@@ -479,7 +486,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -841,23 +847,25 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         )
       : [];
 
-  const updateRequiredNotices = instanceEntries.flatMap((entry) => {
-    const shown = isSearching
-      ? matchesLockedProvider(entry)
-      : entry.instanceId === selectedEntry?.instanceId;
-    const notice = shown
-      ? formatProviderUpdateRequiredNotice(entry.snapshot, searchQuery, messages, locale)
-      : null;
-    return notice
-      ? [
-          {
-            instanceId: entry.instanceId,
-            notice,
-            canUpdateInSettings: !providerUpdateChannelLags(entry.snapshot, searchQuery),
-          },
-        ]
-      : [];
+  const updateNoticeGroups = instanceEntries.flatMap((entry) => {
+    const eligible =
+      selectedInstanceId !== "favorites" && !isSearching
+        ? entry.instanceId === selectedEntry?.instanceId
+        : matchesLockedProvider(entry) && isProviderInstancePickerReady(entry);
+    return eligible ? [{ providerKey: entry.instanceId, updateRequired: entry.snapshot }] : [];
   });
+  const updateRequiredNotices = buildProviderUpdateNotices(
+    updateNoticeGroups,
+    selectedInstanceId,
+    searchQuery,
+    favoritesSet,
+    messages,
+    locale,
+  ).map(({ instanceId, text, channelLags }) => ({
+    instanceId,
+    notice: text,
+    canUpdateInSettings: !channelLags,
+  }));
 
   const modelJumpModelKeys: string[] = [];
   for (const model of visibleModels) {

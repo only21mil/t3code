@@ -89,7 +89,13 @@ describe("mobile model options", () => {
       })),
     );
     expect(groupByProvider(options)).toEqual([
-      { providerKey: "opencode_work", providerLabel: "OpenCode Work", models: options },
+      {
+        providerKey: "opencode_work",
+        providerLabel: "OpenCode Work",
+        providerDriver: "opencode",
+        providerBadge: { displayName: "OpenCode Work", showBadge: false, initials: "OW" },
+        models: options,
+      },
     ]);
   });
 
@@ -154,6 +160,78 @@ describe("mobile model options", () => {
         (option) => option.providerKey,
       ),
     ).toEqual(["codex", "codex_work"]);
+  });
+
+  it("keeps usable update-only providers in groups while respecting locks and disablement", () => {
+    const projectId = ProjectId.make("project-a");
+    const config = {
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [],
+          updateRequiredModels: [{ slug: "gpt-6", name: "GPT-6", minVersion: "1.2.0" }],
+        },
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "claude-sonnet-5", name: "Sonnet", capabilities: null }],
+        },
+        {
+          instanceId: "cursor",
+          driver: "cursor",
+          displayName: "Cursor",
+          enabled: true,
+          installed: false,
+          auth: { status: "authenticated" },
+          models: [],
+          updateRequiredModels: [{ slug: "cursor-next", name: "Cursor Next", minVersion: "2.0.0" }],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          codex: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { codex: { enabled: false } } },
+        },
+      },
+    } as unknown as ServerConfig;
+
+    const groups = groupByProvider(buildModelOptions(config, null, undefined, null), config, null);
+    expect(
+      groups.map((group) => [group.providerKey, group.providerDriver, group.models.length]),
+    ).toEqual([
+      ["codex", "codex", 0],
+      ["claudeAgent", "claudeAgent", 1],
+    ]);
+    expect(groups[0]?.updateRequired?.updateRequiredModels).toEqual([
+      { slug: "gpt-6", name: "GPT-6", minVersion: "1.2.0" },
+    ]);
+
+    // Project disablement and locked existing threads omit unrelated update-only providers.
+    expect(
+      groupByProvider(buildModelOptions(config, null, undefined, projectId), config, projectId).map(
+        (group) => group.providerKey,
+      ),
+    ).toEqual(["claudeAgent"]);
+    expect(
+      groupByProvider(
+        buildModelOptions(config, null, ProviderInstanceId.make("claudeAgent"), null),
+        config,
+        null,
+        ProviderInstanceId.make("claudeAgent"),
+      ).map((group) => group.providerKey),
+    ).toEqual(["claudeAgent"]);
   });
 
   it.each(["disabled", "unavailable", "missing"] as const)(

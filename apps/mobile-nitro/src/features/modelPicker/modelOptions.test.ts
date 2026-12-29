@@ -1,13 +1,12 @@
+import {
+  buildProviderUpdateNotices,
+  defaultModelPickerRail,
+} from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildModelOptions,
-  buildProviderUpdateNotices,
-  defaultModelPickerRail,
-  groupByProvider,
-} from "./modelOptions.ts";
+import { buildModelOptions, groupByProvider } from "./modelOptions.ts";
 
 const makeConfig = (hiddenModels: ReadonlyArray<string>) =>
   ({
@@ -158,6 +157,7 @@ describe("buildModelOptions", () => {
       {
         instanceId: "codex",
         text: "Update the Codex CLI to v1.2.0 or newer to use GPT-6.",
+        channelLags: false,
       },
     ]);
 
@@ -174,6 +174,7 @@ describe("buildModelOptions", () => {
         {
           instanceId: "codex",
           text: "Update the Codex CLI to v1.2.0 or newer to use GPT-6 and GPT-6 Mini.",
+          channelLags: false,
         },
       ],
     );
@@ -187,6 +188,7 @@ describe("buildModelOptions", () => {
           updateRequiredModels: [
             { slug: "claude-opus-5", name: "Claude Opus 5", minVersion: "2.1.0" },
           ],
+          versionAdvisory: { latestVersion: "2.0.5" },
         },
       ],
     } as unknown as ServerConfig;
@@ -198,7 +200,8 @@ describe("buildModelOptions", () => {
     expect(buildProviderUpdateNotices(mixedGroups, "codex", "Opus 5", new Set())).toEqual([
       {
         instanceId: "claudeAgent",
-        text: "Update Claude Code to v2.1.0 or newer to use Claude Opus 5.",
+        text: "Using Claude Opus 5 requires Claude Code v2.1.0 or newer, but the newest this install can update to is v2.0.5. Install Claude Code another way or wait for a newer release.",
+        channelLags: true,
       },
     ]);
   });
