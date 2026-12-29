@@ -34,24 +34,24 @@
   --diffs-bg-addition-override: light-dark(
     color-mix(
       in srgb,
-      var(--code-background) calc(50% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(90% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-addition)
     ),
     color-mix(
       in srgb,
-      var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(88% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-addition)
     )
   );
   --diffs-bg-addition-number-override: light-dark(
     color-mix(
       in srgb,
-      var(--code-background) calc(35% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(80% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-addition)
     ),
     color-mix(
       in srgb,
-      var(--code-background) calc(60% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-addition)
     )
   );
@@ -72,24 +72,24 @@
   --diffs-bg-deletion-override: light-dark(
     color-mix(
       in srgb,
-      var(--code-background) calc(50% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(90% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-deletion)
     ),
     color-mix(
       in srgb,
-      var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(88% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-deletion)
     )
   );
   --diffs-bg-deletion-number-override: light-dark(
     color-mix(
       in srgb,
-      var(--code-background) calc(35% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(80% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-deletion)
     ),
     color-mix(
       in srgb,
-      var(--code-background) calc(60% - var(--appearance-contrast-boost, 0%) / 4),
+      var(--code-background) calc(70% - var(--appearance-contrast-boost, 0%) / 10),
       var(--diff-deletion)
     )
   );
@@ -107,6 +107,18 @@
 
   background-color: var(--diffs-bg) !important;
   color: var(--code-foreground) !important;
+  :is([data-line], [data-no-newline], [data-gutter-buffer], [data-column-number]) {
+    &:is([data-line-type="change-addition"], [data-line-type="change-deletion"]) {
+      --mix-light: 0%;
+      --mix-dark: 0%;
+    }
+    &[data-line-type="change-addition"]:not([data-selected-line]) {
+      --diffs-hover-mix-target: var(--diff-addition);
+    }
+    &[data-line-type="change-deletion"]:not([data-selected-line]) {
+      --diffs-hover-mix-target: var(--diff-deletion);
+    }
+  }
 }
 
 /* The library's change-icon colors are tuned for dark canvases; light mode takes the app's darker tokens. */
