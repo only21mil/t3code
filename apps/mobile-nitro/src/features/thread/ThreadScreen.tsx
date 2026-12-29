@@ -1314,6 +1314,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             key={shell.latestRun?.runId}
             thread={shell}
             environmentId={environmentId}
+            canOperate={canOperate}
           />
         ) : null}
         <ChildThreadApprovals threadRef={threadRef} />

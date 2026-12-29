@@ -32,6 +32,7 @@ type RecoveryProps = {
   stoppedAt: string;
   settled: boolean;
   requestPending: boolean;
+  canOperate?: boolean;
   snoozedUntil: string | null;
   recovery: OrchestrationV2LimitRecovery | null;
   timestampFormat: TimestampFormat;
@@ -98,7 +99,8 @@ function usageLimitRecoveryBannerItem(
   const displayPassed = props.displayPassed ?? (displayAtMs !== null && displayAtMs <= Date.now());
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
-  const recoveryActions = canSchedule ? (
+  const showActions = canSchedule && props.canOperate !== false;
+  const recoveryActions = showActions ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
   const resumesUpcoming = resumes && !displayPassed;
@@ -157,7 +159,8 @@ function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions(props: RecoveryProps) {
+  const { runId, resetAt, canOperate = true, recovery, snoozedUntil, onChange } = props;
   const m = useMessages();
   const gt = useGT();
   const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
@@ -171,7 +174,7 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
   const snoozed =
     limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil }) && !resetPassed;
   async function toggle(action: "resume" | "snooze") {
-    if (resetAt === null) return;
+    if (!canOperate || resetAt === null) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
       toastManager.add({
         type: "error",

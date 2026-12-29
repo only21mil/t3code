@@ -40,6 +40,7 @@ const formatResetDate = (iso: string) =>
 export function UsageLimitRecoveryCard(props: {
   readonly thread: EnvironmentThreadShell;
   readonly environmentId: EnvironmentId;
+  readonly canOperate?: boolean;
 }) {
   if (props.thread.runtime?.status !== "failed" || !props.thread.latestRun?.runId) return null;
   return <UsageLimitRecoveryCardContent {...props} />;
@@ -48,10 +49,12 @@ export function UsageLimitRecoveryCard(props: {
 function UsageLimitRecoveryCardContent(props: {
   readonly thread: EnvironmentThreadShell;
   readonly environmentId: EnvironmentId;
+  readonly canOperate?: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const { thread, environmentId } = props;
+  const canOperate = props.canOperate !== false;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -110,7 +113,7 @@ function UsageLimitRecoveryCardContent(props: {
     !resetPassed;
 
   async function toggle(action: "resume" | "snooze") {
-    if (!resetAt || !runId || !canSchedule) return;
+    if (!canOperate || !resetAt || !runId || !canSchedule) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
       setError(mNow(msg("The reset time has passed. Retry the thread manually.")));
       return;
@@ -214,7 +217,7 @@ function UsageLimitRecoveryCardContent(props: {
             {resetText}
           </Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || (canSchedule && canOperate) ? (
           // The margins cancel the 44 pt touch height so the links sit 8 pt under the text.
           <View
             layout={{
@@ -228,7 +231,7 @@ function UsageLimitRecoveryCardContent(props: {
             {chatGptLimit ? (
               <RecoveryAction label={action.label} disabled={actionPending} onPress={action.run} />
             ) : null}
-            {canSchedule ? (
+            {canSchedule && canOperate ? (
               <>
                 <RecoveryAction
                   label={

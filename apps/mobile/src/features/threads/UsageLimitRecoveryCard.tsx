@@ -29,9 +29,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  canOperate = true,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  canOperate?: boolean;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -104,7 +106,7 @@ export function UsageLimitRecoveryCard({
       snoozedUntil: thread.snoozedUntil,
     }) && !resetPassed;
   async function toggle(action: "resume" | "snooze") {
-    if (!resetAt || !runId || !canSchedule) return;
+    if (!canOperate || !resetAt || !runId || !canSchedule) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
       setError(gt`The reset time has passed. Retry the thread manually.`);
       return;
@@ -199,7 +201,7 @@ export function UsageLimitRecoveryCard({
         {workspaceLimit && isRetry && resumes && resetText !== null ? (
           <Text className="text-sm text-foreground-muted">{resetText}</Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || (canSchedule && canOperate) ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -210,7 +212,7 @@ export function UsageLimitRecoveryCard({
                 onPress={action.run}
               />
             ) : null}
-            {canSchedule ? (
+            {canSchedule && canOperate ? (
               <>
                 <RecoveryAction
                   label={
