@@ -32,22 +32,30 @@ const diffAtoms = await vi.hoisted(async () => {
     truncated: false,
     nextCursor: null,
   };
-  const pagedDiffAtom = Atom.family((shortPages: boolean) => {
-    const pages: Record<string, PullRequestDiffResult> = {
-      first: {
-        patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
-          filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
-        ).join(""),
-        truncated: true,
-        nextCursor: "page-2",
-      },
-      "page-2": {
-        patch: (shortPages ? filePatch("late.ts") : "") + filePatch("late.test.ts"),
-        truncated: false,
-        nextCursor: null,
-      },
-    };
-    return Atom.family((cursor: string) => Atom.make(AsyncResult.success(pages[cursor]!)));
+  const pagedDiffAtom = Atom.family((scope: string) => {
+    const shortPages = scope.endsWith(":true");
+    return Atom.family((cursor: string) =>
+      Atom.make(() => {
+        const addition = mocks.pagedAddition;
+        const pages: Record<string, PullRequestDiffResult> = {
+          first: {
+            patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
+              filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`, addition),
+            ).join(""),
+            truncated: true,
+            nextCursor: "page-2",
+          },
+          "page-2": {
+            patch:
+              (shortPages ? filePatch("late.ts", addition) : "") +
+              filePatch("late.test.ts", addition),
+            truncated: false,
+            nextCursor: null,
+          },
+        };
+        return AsyncResult.success(pages[cursor]!);
+      }).pipe(Atom.setIdleTTL(60_000)),
+    );
   });
   return {
     // An environment query whose refetch returns equal content hands back the previous value
@@ -103,6 +111,7 @@ const {
 const mocks = vi.hoisted(() => ({
   paged: false,
   shortPages: false,
+  pagedAddition: "after()",
   holdNextPage: false,
   withTestFile: false,
   onlyTestFiles: false,
@@ -171,9 +180,16 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
     ...actual,
     pullRequestEnvironment: {
       ...actual.pullRequestEnvironment,
-      diff: (({ input }: { input: { cursor?: string; commit?: string } }) => {
+      diff: (({
+        environmentId,
+        input,
+      }: {
+        environmentId: string;
+        input: { cursor?: string; commit?: string };
+      }) => {
         mocks.diffCommits.push(input.commit);
-        if (mocks.paged) return pagedDiffAtom(mocks.shortPages)(input.cursor ?? "first");
+        if (mocks.paged)
+          return pagedDiffAtom(`${environmentId}:${mocks.shortPages}`)(input.cursor ?? "first");
         if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
         if (mocks.whitespaceOnly) return whitespaceOnlyDiffAtom;
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
@@ -242,6 +258,7 @@ function setup({ paged }: { paged: boolean }) {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   mocks.paged = paged;
   mocks.shortPages = false;
+  mocks.pagedAddition = "after()";
   mocks.holdNextPage = false;
   mocks.withTestFile = false;
   mocks.onlyTestFiles = false;
@@ -763,4 +780,31 @@ it("places the plus right after the file count while more diff pages remain", as
 
   await expect.element(screen.getByText("2+ files", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("0+ / 2+", { exact: true })).toBeVisible();
+});
+
+it("refreshes cached continuation pages after a multi-page diff reloads", async () => {
+  const { tab } = setup({ paged: true });
+  mocks.shortPages = true;
+  mocks.pagedAddition = "commitOne()";
+  const container = document.createElement("div");
+  container.className = "flex h-[1000px] w-[900px]";
+  await using screen = await render(tab(0), { container });
+  await expect.element(screen.getByText("late.ts", { exact: true })).toBeVisible();
+  // Expand early-0.ts (page 1) and late.ts (page 2) so both pages render their added lines.
+  const expand = screen.getByRole("button", { name: "Expand diff", exact: true });
+  await expand.nth(0).click();
+  await expand.nth(0).click();
+  await expect.element(screen.getByText("commitOne()", { exact: true }).nth(1)).toBeVisible();
+
+  mocks.pagedAddition = "commitTwo()";
+  await screen.rerender(tab(1));
+  await expect.element(screen.getByText("commitTwo()", { exact: true }).first()).toBeVisible();
+  // Scroll to the end of page 1 so the sentinel loads page 2 after the reload.
+  const surface = document.querySelector<HTMLElement>(".diff-render-surface")!;
+  surface.scrollTop = surface.scrollHeight;
+  surface.dispatchEvent(new Event("scroll"));
+
+  await expect.element(screen.getByText("late.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("commitTwo()", { exact: true }).nth(1)).toBeVisible();
+  await expect.element(screen.getByText("commitOne()", { exact: true })).not.toBeInTheDocument();
 });

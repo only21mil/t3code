@@ -1,4 +1,8 @@
 import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
+import {
+  retainPullRequestDiffPage,
+  type PullRequestDiffPage,
+} from "@t3tools/client-runtime/pull-request-diff-pages";
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { withheldDiffFile } from "@t3tools/client-runtime/withheld-diff-file";
@@ -12,10 +16,7 @@ import {
   type ReviewRenderableFile,
 } from "../review/reviewModel";
 
-export interface PullRequestDiffPage {
-  readonly cursor: string | null;
-  readonly result: PullRequestDiffResult;
-}
+export { retainPullRequestDiffPage, type PullRequestDiffPage };
 
 interface CachedPullRequestDiffPages {
   readonly pages: readonly PullRequestDiffPage[];
@@ -65,28 +66,6 @@ export function getCachedPullRequestDiffPages(
   );
   snapshots.set(key, { pages, cache, parsed });
   return parsed;
-}
-
-/** A changed page invalidates later cursors, which belong to the previous patch. */
-export function retainPullRequestDiffPage(
-  pages: readonly PullRequestDiffPage[],
-  cursor: string | null,
-  result: PullRequestDiffResult,
-): readonly PullRequestDiffPage[] {
-  const index = pages.findIndex((page) => page.cursor === cursor);
-  if (index === -1) return [...pages, { cursor, result }];
-  const previous = pages[index]?.result;
-  if (
-    previous === result ||
-    (previous?.patch === result.patch &&
-      previous.truncated === result.truncated &&
-      previous.nextCursor === result.nextCursor &&
-      previous.withheldFilesReadable === result.withheldFilesReadable &&
-      JSON.stringify(previous.omittedFileStats ?? []) ===
-        JSON.stringify(result.omittedFileStats ?? []))
-  )
-    return pages;
-  return [...pages.slice(0, index), { cursor, result }];
 }
 
 export function combinePullRequestDiffPages(

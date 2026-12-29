@@ -8,6 +8,14 @@ import {
   type PullRequestDiffFolds,
 } from "@t3tools/client-runtime/pull-request-diff-fold";
 import {
+  NO_PULL_REQUEST_DIFF_PAGES,
+  advancePullRequestDiffPagination,
+  initialPullRequestDiffPaginationState,
+  reconcilePullRequestDiffPagination,
+  reloadPullRequestDiffPagination,
+  type PullRequestDiffPage,
+} from "@t3tools/client-runtime/pull-request-diff-pages";
+import {
   parsePullRequestAnchor,
   pullRequestDiffPathMatches,
   pullRequestLinkCommit,
@@ -227,6 +235,25 @@ interface DiffSlice {
 }
 
 const NO_SLICES: ReadonlyArray<DiffSlice> = [];
+
+const slicesByPages = new WeakMap<ReadonlyArray<PullRequestDiffPage>, ReadonlyArray<DiffSlice>>();
+
+function toDiffSlices(pages: ReadonlyArray<PullRequestDiffPage>): ReadonlyArray<DiffSlice> {
+  if (pages.length === 0) return NO_SLICES;
+  let slices = slicesByPages.get(pages);
+  if (slices === undefined) {
+    slices = pages.map((page) => ({
+      source: page.result,
+      cursor: page.cursor,
+      patch: page.result.patch,
+      truncated: page.result.truncated,
+      nextCursor: page.result.nextCursor,
+      omittedFileStats: page.result.omittedFileStats ?? [],
+    }));
+    slicesByPages.set(pages, slices);
+  }
+  return slices;
+}
 
 // Query results outlive the panel's slices, so their parses survive closing and reopening
 // without retaining anything beyond the query cache's lifetime.
@@ -560,12 +587,10 @@ function PullRequestCodeTab({
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
   const [threadPending, setThreadPending] = useState(false);
   const [orphansOpen, setOrphansOpen] = useState(false);
-  // Scope slices before reset to prevent using a previous pull request's data or cursor.
-  const [sliceState, setSliceState] = useState<{
-    readonly key: string;
-    readonly cursor: string | null;
-    readonly slices: ReadonlyArray<DiffSlice>;
-  }>({ key: "", cursor: null, slices: NO_SLICES });
+  // Scope pagination before reset to prevent using a previous pull request's data or cursor.
+  const [paginationState, setPaginationState] = useState(() =>
+    initialPullRequestDiffPaginationState(""),
+  );
 
   const referenceKey = pullRequestReviewKey(reference);
   // A commit opened from the timeline or left selected across a force-push may no longer be
@@ -603,79 +628,35 @@ function PullRequestCodeTab({
     setFoldsState(foldsByScopeKey.get(scopeKey) ?? EMPTY_PULL_REQUEST_DIFF_FOLDS);
     setVisibleCommitCount(COMMIT_PAGE_SIZE);
     setOrphansOpen(false);
-    setSliceState({ key: scopeKey, cursor: null, slices: NO_SLICES });
+    setPaginationState(initialPullRequestDiffPaginationState(scopeKey));
   }
 
-  const loadedSlices = sliceState.key === scopeKey ? sliceState.slices : NO_SLICES;
-  const cursor = sliceState.key === scopeKey ? sliceState.cursor : null;
-  const diffQuery = useEnvironmentQuery(
+  const diffPageAtom = (pageCursor: string | null) =>
     pullRequestEnvironment.diff({
       environmentId,
       input: {
         ...reference,
-        ...(cursor === null ? {} : { cursor }),
+        ...(pageCursor === null ? {} : { cursor: pageCursor }),
         ...(commit === null ? {} : { commit }),
       },
-    }),
-    messages,
-  );
-  const [appliedPage, setAppliedPage] = useState<{
-    readonly data: typeof diffQuery.data;
-    readonly cursor: string | null;
-    readonly scopeKey: string;
-  } | null>(null);
-  const data = diffQuery.data;
-  if (
-    data !== null &&
-    (appliedPage?.data !== data ||
-      appliedPage.cursor !== cursor ||
-      appliedPage.scopeKey !== scopeKey)
-  ) {
-    setAppliedPage({ data, cursor, scopeKey });
-    setSliceState((previous) => {
-      const slices = previous.key === scopeKey ? previous.slices : NO_SLICES;
-      const next = {
-        source: data,
-        cursor,
-        patch: data.patch,
-        truncated: data.truncated,
-        nextCursor: data.nextCursor,
-        omittedFileStats: data.omittedFileStats ?? [],
-      };
-      const index = slices.findIndex((slice) => slice.cursor === cursor);
-      if (index === -1) {
-        return { key: scopeKey, cursor, slices: [...slices, next] };
-      }
-      const existing = slices[index];
-      if (
-        existing !== undefined &&
-        existing.patch === next.patch &&
-        existing.truncated === next.truncated &&
-        existing.nextCursor === next.nextCursor &&
-        existing.source.withheldFilesReadable === next.source.withheldFilesReadable &&
-        existing.omittedFileStats.length === next.omittedFileStats.length &&
-        existing.omittedFileStats.every((file, index) => {
-          const refreshed = next.omittedFileStats[index];
-          return (
-            refreshed !== undefined &&
-            refreshed.path === file.path &&
-            refreshed.additions === file.additions &&
-            refreshed.deletions === file.deletions
-          );
-        })
-      ) {
-        return previous;
-      }
-      // Drop later slices when replacing a changed page; their cursors target the old diff.
-      return { key: scopeKey, cursor, slices: [...slices.slice(0, index), next] };
     });
+  const firstDiffPageAtom = diffPageAtom(null);
+  const firstDiffPage = useAtomValue(firstDiffPageAtom);
+  const requestedCursor = paginationState.key === scopeKey ? paginationState.cursor : null;
+  const currentDiffPageAtom = diffPageAtom(requestedCursor);
+  const currentDiffPage = useAtomValue(currentDiffPageAtom);
+  const diffQuery = useEnvironmentQuery(currentDiffPageAtom, messages);
+  const reconciled = reconcilePullRequestDiffPagination(paginationState, {
+    key: scopeKey,
+    firstPage: firstDiffPage,
+    currentPage: currentDiffPage,
+  });
+  if (reconciled.changed) {
+    setPaginationState(reconciled.state);
   }
-  const refreshFirstDiffPage = useAtomRefresh(
-    pullRequestEnvironment.diff({
-      environmentId,
-      input: { ...reference, ...(commit === null ? {} : { commit }) },
-    }),
-  );
+  const loadedSlices = toDiffSlices(reconciled.state.pages);
+  const cursor = reconciled.state.cursor;
+  const refreshFirstDiffPage = useAtomRefresh(firstDiffPageAtom);
   const pendingComments = usePendingReviewComments(reference);
   const addComment = usePullRequestReviewStore((store) => store.addComment);
   const removeComment = usePullRequestReviewStore((store) => store.removeComment);
@@ -720,30 +701,38 @@ function PullRequestCodeTab({
   const refreshWithheldFiles = useEffectEvent(() => {
     for (const path of withheldPaths) atomRegistry.refresh(withheldFileDiff(path));
   });
+  const refreshDiffPages = useEffectEvent((keepMounted: boolean) => {
+    const beforeRefresh = atomRegistry.get(firstDiffPageAtom);
+    if (keepMounted) {
+      // Keeping slices mounted preserves scroll; mark continuations stale and refresh the active page too.
+      const activeCursor = paginationState.key === scopeKey ? paginationState.cursor : null;
+      setPaginationState((previous) => {
+        const kept = previous.key === scopeKey ? previous.pages : NO_PULL_REQUEST_DIFF_PAGES;
+        return reloadPullRequestDiffPagination(scopeKey, beforeRefresh, kept, activeCursor);
+      });
+      refreshFirstDiffPage();
+      if (activeCursor !== null) atomRegistry.refresh(diffPageAtom(activeCursor));
+    } else {
+      setPaginationState(reloadPullRequestDiffPagination(scopeKey, beforeRefresh));
+      refreshFirstDiffPage();
+    }
+    refreshWithheldFiles();
+    refreshFilesViewed();
+  });
   const appliedRefreshToken = useRef(refreshToken);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new refresh token clears loaded slices and refetches the first diff page and viewed files
   useEffect(() => {
     if (appliedRefreshToken.current === refreshToken) return;
     appliedRefreshToken.current = refreshToken;
-    setSliceState({ key: scopeKey, cursor: null, slices: NO_SLICES });
-    // An equal refetch keeps the answer's identity, so the emptied slices refill only if the
-    // applied page is forgotten too.
-    setAppliedPage(null);
-    refreshFirstDiffPage();
-    refreshWithheldFiles();
-    refreshFilesViewed();
-  }, [refreshToken, scopeKey, refreshFirstDiffPage, refreshFilesViewed]);
+    refreshDiffPages(false);
+  }, [refreshToken]);
   const appliedBackgroundRefreshToken = useRef(backgroundRefreshToken);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a background refresh token refetches the first diff page and viewed files while keeping slices
   useEffect(() => {
     if (appliedBackgroundRefreshToken.current === backgroundRefreshToken) return;
     appliedBackgroundRefreshToken.current = backgroundRefreshToken;
-    // Keeping slices mounted preserves scroll; the page merge invalidates changed pages.
-    setSliceState((previous) => ({ ...previous, cursor: null }));
-    refreshFirstDiffPage();
-    refreshWithheldFiles();
-    refreshFilesViewed();
-  }, [backgroundRefreshToken, refreshFirstDiffPage, refreshFilesViewed]);
+    refreshDiffPages(true);
+  }, [backgroundRefreshToken]);
 
   const codeViewReveal = useCodeViewFileReveal();
   const answeredRevealNonce = useRef<number | null>(null);
@@ -1120,10 +1109,15 @@ function PullRequestCodeTab({
     nextCursor !== null &&
     nextCursor !== cursor &&
     !diffQuery.isPending &&
-    diffQuery.error === null;
+    diffQuery.error === null &&
+    !reconciled.reloadStarting;
   const loadNextSlice = () => {
-    if (nextCursor === null) return;
-    setSliceState((previous) => ({ ...previous, cursor: nextCursor }));
+    if (!canLoadNextSlice) return;
+    // Cursors are page numbers, so a page cached before a reload or reconnect may hold an older head.
+    if (reconciled.state.staleContinuations) {
+      atomRegistry.refresh(diffPageAtom(nextCursor));
+    }
+    setPaginationState(advancePullRequestDiffPagination(reconciled.state, nextCursor));
   };
   const codeViewScroll = useCodeViewScrollRestore(
     scopeKey,

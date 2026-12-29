@@ -144,7 +144,11 @@ export const pullRequests = createPullRequestEnvironmentAtoms(connectionAtomRunt
         });
       }
       const previous = AsyncResult.value(registry.get(pullRequests.detail(target)));
-      if (Option.isSome(previous) && previous.value.headSha !== value.headSha) {
+      if (
+        Option.isSome(previous) &&
+        previous.value.headSha !== value.headSha &&
+        Boolean(value.capabilities.viewedFiles)
+      ) {
         registry.refresh(pullRequests.filesViewed(target));
       }
     }),

@@ -121,7 +121,11 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
         });
       }
       const previous = AsyncResult.value(registry.get(composerPullRequests.detail(target)));
-      if (Option.isSome(previous) && previous.value.headSha !== value.headSha)
+      if (
+        Option.isSome(previous) &&
+        previous.value.headSha !== value.headSha &&
+        Boolean(value.capabilities.viewedFiles)
+      )
         registry.refresh(composerPullRequests.filesViewed(target));
     }),
   filesViewed: (target, _value, registry) =>

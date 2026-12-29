@@ -88,6 +88,9 @@ function setup() {
     reconnect() {
       act(() => registry.set(session, registry.get(session) + 1));
     },
+    refreshFirstPage() {
+      act(() => registry.refresh(queries(null)));
+    },
     remount() {
       act(() =>
         root.render(
@@ -280,4 +283,35 @@ it("keeps diff pages from mixing revisions when the connection returns", async (
 
   expect(screen.current.patch).toContain("+after-reconnect");
   expect(screen.current.patch).not.toContain("+before-reconnect");
+});
+
+it("refreshes cached continuations when page one changes before loading page two", async () => {
+  using screen = setup();
+  await screen.succeed(0, patch("first.ts", "second", "visit-1"));
+  act(() => screen.current.loadMore());
+  await screen.succeed(1, patch("second.ts", null, "visit-1"));
+
+  // Remount starts on page one with cached atoms from visit-1 still alive.
+  screen.remount();
+  expect(screen.current.patch).toContain("+visit-1");
+  expect(screen.current.patch).not.toContain("second.ts");
+
+  // External refresh updates page one while cursor is still null and page two stays cached.
+  screen.refreshFirstPage();
+  await screen.succeed(2, patch("first.ts", "second", "visit-2"));
+  expect(screen.current.patch).toContain("+visit-2");
+
+  // Loading page two must refresh its cached atom rather than splicing visit-1's page two.
+  act(() => screen.current.loadMore());
+  expect(screen.requests.map((request) => request.cursor)).toEqual([
+    null,
+    "second",
+    null,
+    "second",
+  ]);
+  expect(screen.current.patch).not.toContain("+visit-1");
+  await screen.succeed(3, patch("second.ts", null, "visit-2"));
+  expect(screen.current.patch).toContain("second.ts");
+  expect(screen.current.patch).toContain("+visit-2");
+  expect(screen.current.patch).not.toContain("+visit-1");
 });

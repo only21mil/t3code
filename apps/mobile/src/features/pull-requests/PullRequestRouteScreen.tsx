@@ -1704,7 +1704,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 { reportFailure: false },
               ).finally(() => {
                 result.refresh();
-                registry.refresh(composerPullRequests.filesViewed(target));
+                if (viewed.supported) registry.refresh(composerPullRequests.filesViewed(target));
                 // Set with the diff refresh, not before it: until then the old rows are on screen
                 // and must stay stale so a line comment cannot anchor to them under the new head.
                 const head = AsyncResult.getOrElse(
