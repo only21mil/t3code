@@ -734,16 +734,8 @@ function IssueDetailsInspectorPane(props: {
   );
 }
 
-const inFlightCommentPosts = new Map<string, Promise<string | null>>();
-const commentPostKey = (environmentId: EnvironmentId, issueUrl: string) =>
-  `${JSON.stringify(environmentId)}:${issueUrl}`;
-
 clearWhenEnvironmentRemoved((environmentId) => {
   clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
-  const prefix = commentPostKey(environmentId, "");
-  for (const key of inFlightCommentPosts.keys()) {
-    if (key.startsWith(prefix)) inFlightCommentPosts.delete(key);
-  }
 });
 
 /** Reads the saved comment here, so typing does not redraw the issue's rows. */
@@ -756,18 +748,18 @@ function IssueCommentComposer(props: {
 }) {
   const draftAtom = issueCommentDraftAtom(props.environmentId, props.issueUrl);
   const draft = useAtomValue(draftAtom);
-  const postKey = commentPostKey(props.environmentId, props.issueUrl);
   return (
     <CommentComposer
-      key={postKey}
+      key={`${JSON.stringify(props.environmentId)}:${props.issueUrl}`}
       placeholder={props.placeholder}
       bottomInset={props.bottomInset}
       savedDraft={draft.body}
+      posting={draft.posting}
       onDraftChange={(body) => editIssueCommentDraft(appAtomRegistry, draftAtom, { body })}
       onSend={(body) => {
         const pending = beginIssueCommentPost(appAtomRegistry, draftAtom, body);
-        if (pending === null) return inFlightCommentPosts.get(postKey) ?? Promise.resolve(null);
-        const run = Promise.resolve(pending.body)
+        if (pending === null) return Promise.resolve(null);
+        return Promise.resolve(pending.body)
           .then(props.onSend)
           .catch((error: unknown) =>
             error instanceof Error && error.message ? error.message : String(error),
@@ -775,12 +767,7 @@ function IssueCommentComposer(props: {
           .then((failure) => {
             finishIssueCommentPost(appAtomRegistry, draftAtom, pending, failure === null);
             return failure;
-          })
-          .finally(() => {
-            if (inFlightCommentPosts.get(postKey) === run) inFlightCommentPosts.delete(postKey);
           });
-        inFlightCommentPosts.set(postKey, run);
-        return run;
       }}
     />
   );

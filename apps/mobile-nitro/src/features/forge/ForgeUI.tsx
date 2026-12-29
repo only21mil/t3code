@@ -120,6 +120,7 @@ export function TextButton(props: {
 
 const COMPOSER_MIN_HEIGHT = 52;
 const SEND_SIZE = 40;
+const rejectTextEdit = (edit: { readonly text: string }) => edit.text;
 
 /**
  * A glass comment box pinned to the screen's bottom; inside a `KeyboardInset` it rides the
@@ -133,6 +134,8 @@ export function CommentComposer(props: {
   readonly savedDraft?: string;
   /** Why the caller could not read or save it. */
   readonly draftError?: string | null;
+  /** True while the caller is posting this draft, including after leaving and returning. */
+  readonly posting?: boolean;
   readonly onDraftChange?: (text: string) => void;
   readonly onSend: (body: string) => Promise<string | null>;
 }) {
@@ -146,9 +149,11 @@ export function CommentComposer(props: {
   // `setText` waits for a composing word to end; the input then reports its old text once more.
   const replacing = useRef(false);
   const [sending, setSending] = useState(false);
+  const inFlight = useRef(false);
+  const busy = sending || props.posting === true;
   const [sendError, setError] = useState<string | null>(null);
   const error = sendError ?? props.draftError ?? null;
-  const canSend = draft.trim() !== "" && !sending;
+  const canSend = draft.trim() !== "" && !busy;
 
   const replaceText = (text: string) => {
     draftRef.current = text;
@@ -168,21 +173,35 @@ export function CommentComposer(props: {
   }, [props.savedDraft]);
 
   const send = () => {
-    if (!canSend) return;
+    if (!canSend || inFlight.current) return;
     const body = draft;
+    inFlight.current = true;
+    input.current?.blur();
     setSending(true);
     setError(null);
-    void props.onSend(body).then((failure) => {
-      setSending(false);
-      if (failure !== null) {
-        setError(failure);
-        return;
-      }
-      // Already empty when the caller cleared its saved draft first.
-      if (draftRef.current !== body && draftRef.current !== "") return;
-      replaceText("");
-      input.current?.blur();
-    });
+    void props
+      .onSend(body)
+      .then(
+        (failure) => {
+          if (failure !== null) {
+            setError(failure);
+            return;
+          }
+          // Callers that own `savedDraft` clear it on success (and keep it if already posting).
+          if (props.savedDraft === undefined) {
+            if (draftRef.current !== body && draftRef.current !== "") return;
+            replaceText("");
+          }
+          input.current?.blur();
+        },
+        (error: unknown) => {
+          setError(error instanceof Error && error.message ? error.message : String(error));
+        },
+      )
+      .finally(() => {
+        inFlight.current = false;
+        setSending(false);
+      });
   };
 
   return (
@@ -232,11 +251,14 @@ export function CommentComposer(props: {
           multiline
           defaultValue={draft}
           placeholder={props.placeholder}
+          isUserInteractionEnabled={!busy}
+          {...(busy ? { onBeforeTextChange: rejectTextEdit } : {})}
           onTextChanged={(change) => {
             if (replacing.current) {
               replacing.current = change.markedTextRange !== undefined;
               return;
             }
+            if (busy) return;
             draftRef.current = change.text;
             setDraft(change.text);
             props.onDraftChange?.(change.text);
@@ -249,9 +271,11 @@ export function CommentComposer(props: {
             paddingTop: 10,
             paddingBottom: 9,
           }}
+          style={{ opacity: busy ? 0.5 : 1 }}
         />
         <Pressable
           onPress={send}
+          disabled={!canSend}
           accessibilityTitle={m(msg("Post comment"))}
           layout={{
             width: SEND_SIZE,
@@ -265,7 +289,7 @@ export function CommentComposer(props: {
           }}
         >
           <Icon
-            name={sending ? "ellipsis" : "arrow.up"}
+            name={busy ? "ellipsis" : "arrow.up"}
             size={17}
             color={canSend ? theme.primaryForeground : theme.tertiary}
           />
