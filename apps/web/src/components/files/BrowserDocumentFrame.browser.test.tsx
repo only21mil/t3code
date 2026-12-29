@@ -49,6 +49,19 @@ const sizeChanged = (height: number) => ({
   params: { height },
 });
 
+async function pressEscape(modifiers = 0, autoRepeat = false) {
+  for (const type of ["rawKeyDown", "keyUp"] as const) {
+    await cdp().send("Input.dispatchKeyEvent", {
+      type,
+      modifiers,
+      autoRepeat: type === "rawKeyDown" ? autoRepeat : false,
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    });
+  }
+}
+
 describe("HtmlRenderDocument", () => {
   it("offers the same selection toolbar for preview text as for replies", async () => {
     const html =
@@ -155,7 +168,21 @@ describe("HtmlRenderDocument", () => {
     await using screen = await render(
       <HtmlRenderDocument src={src} title="Chart" onCite={() => true} />,
     );
-    await page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue").dblClick();
+    const windowKeys = vi.fn();
+    window.addEventListener(
+      "keydown",
+      (event) =>
+        windowKeys({
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          repeat: event.repeat,
+          defaultPrevented: event.defaultPrevented,
+        }),
+      { signal: listener.signal },
+    );
+    const revenue = page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue");
+    await revenue.dblClick();
     const cite = screen.getByRole("button", { name: "Cite selection in composer" });
     await expect.element(cite).toBeVisible();
     for (const keyEvent of [
@@ -175,16 +202,7 @@ describe("HtmlRenderDocument", () => {
         expected: { key: "Escape", shiftKey: false, ctrlKey: false, repeat: true },
       },
     ]) {
-      for (const type of ["rawKeyDown", "keyUp"] as const) {
-        await cdp().send("Input.dispatchKeyEvent", {
-          type,
-          modifiers: keyEvent.modifiers,
-          autoRepeat: type === "rawKeyDown" ? keyEvent.autoRepeat : false,
-          key: "Escape",
-          code: "Escape",
-          windowsVirtualKeyCode: 27,
-        });
-      }
+      await pressEscape(keyEvent.modifiers, keyEvent.autoRepeat);
       await vi.waitFor(() => expect(pressed).toHaveBeenCalledWith(keyEvent.expected));
       await expect.element(cite).toBeVisible();
     }
@@ -198,6 +216,40 @@ describe("HtmlRenderDocument", () => {
       }),
     );
     await expect.element(cite).not.toBeInTheDocument();
+
+    // Once focus moves to the selection toolbar, modified or repeated Escape must leave it open
+    // and let modified Escape reach app shortcuts; only plain non-repeating Escape dismisses it.
+    await revenue.click();
+    await revenue.dblClick();
+    await expect.element(cite).toBeVisible();
+    await userEvent.tab();
+    await expect.element(cite).toHaveFocus();
+    await pressEscape(10);
+    await vi.waitFor(() =>
+      expect(windowKeys).toHaveBeenCalledWith({
+        key: "Escape",
+        ctrlKey: true,
+        shiftKey: true,
+        repeat: false,
+        defaultPrevented: false,
+      }),
+    );
+    await expect.element(cite).toBeVisible();
+    await pressEscape(0, true);
+    await vi.waitFor(() =>
+      expect(windowKeys).toHaveBeenCalledWith({
+        key: "Escape",
+        ctrlKey: false,
+        shiftKey: false,
+        repeat: true,
+        defaultPrevented: false,
+      }),
+    );
+    await expect.element(cite).toBeVisible();
+    windowKeys.mockClear();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(cite).not.toBeInTheDocument();
+    expect(windowKeys).not.toHaveBeenCalled();
   });
 
   it("closes the selection toolbar when the preview scrolls while the toolbar has focus", async () => {
@@ -297,28 +349,12 @@ describe("HtmlRenderDocument", () => {
     expect(onClose).not.toHaveBeenCalled();
 
     // Unbound modified Escape must not close the dialog.
-    for (const type of ["rawKeyDown", "keyUp"] as const) {
-      await cdp().send("Input.dispatchKeyEvent", {
-        type,
-        modifiers: 8,
-        key: "Escape",
-        code: "Escape",
-        windowsVirtualKeyCode: 27,
-      });
-    }
+    await pressEscape(8);
     await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("Shift Escape seen"));
     expect(onClose).not.toHaveBeenCalled();
 
     // Bound modified Escape must fall through to shortcut dispatch without closing the dialog.
-    for (const type of ["rawKeyDown", "keyUp"] as const) {
-      await cdp().send("Input.dispatchKeyEvent", {
-        type,
-        modifiers: 10,
-        key: "Escape",
-        code: "Escape",
-        windowsVirtualKeyCode: 27,
-      });
-    }
+    await pressEscape(10);
     await vi.waitFor(() =>
       expect(forwarded).toHaveBeenCalledWith({ key: "Escape", ctrlKey: true, shiftKey: true }),
     );
