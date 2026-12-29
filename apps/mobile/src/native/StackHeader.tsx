@@ -224,7 +224,7 @@ export function NativeStackScreenOptions(props: {
     if (!setOptions || !normalizedOptions) {
       return;
     }
-    const signature = optionsSignature([stableOptions, props.optionsVersion]);
+    const signature = `${identitySignature(setOptions)}:${optionsSignature([stableOptions, props.optionsVersion])}`;
     if (lastAppliedOptionsSignatureRef.current === signature) {
       return;
     }

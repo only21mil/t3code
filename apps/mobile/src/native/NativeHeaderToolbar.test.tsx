@@ -1,3 +1,4 @@
+import { NavigationContext } from "@react-navigation/native";
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,6 +15,22 @@ const harness = vi.hoisted(() => ({
   appliedOptions: {} as HeaderOptions,
   renderedItems: [] as NativeStackHeaderItem[],
   setOptionsCalls: 0,
+  applyOptions(options: HeaderOptions) {
+    harness.setOptionsCalls += 1;
+    const previous: Record<string, unknown> = harness.appliedOptions;
+    const next: Record<string, unknown> = { ...previous, ...options };
+    harness.appliedOptions = next;
+    if (
+      Object.keys(next).length === Object.keys(previous).length &&
+      Object.keys(next).every((key) => next[key] === previous[key])
+    )
+      return;
+    harness.renderedItems =
+      options.unstable_headerLeftItems?.() ??
+      options.unstable_headerRightItems?.() ??
+      options.unstable_headerToolbarItems?.() ??
+      [];
+  },
 }));
 
 // Native headers retain the actions materialized when navigation applies options. Like React
@@ -22,22 +39,7 @@ vi.mock("@react-navigation/native", async () => {
   // vi.mock factories run before the file's imports.
   const { createContext, use } = await vi.importActual<typeof import("react")>("react");
   const navigation = {
-    setOptions(options: HeaderOptions) {
-      harness.setOptionsCalls += 1;
-      const previous: Record<string, unknown> = harness.appliedOptions;
-      const next: Record<string, unknown> = { ...previous, ...options };
-      harness.appliedOptions = next;
-      if (
-        Object.keys(next).length === Object.keys(previous).length &&
-        Object.keys(next).every((key) => next[key] === previous[key])
-      )
-        return;
-      harness.renderedItems =
-        options.unstable_headerLeftItems?.() ??
-        options.unstable_headerRightItems?.() ??
-        options.unstable_headerToolbarItems?.() ??
-        [];
-    },
+    setOptions: harness.applyOptions,
   };
   const navigationContext = createContext<typeof navigation | undefined>(navigation);
   return {
@@ -55,6 +57,7 @@ vi.mock("@react-navigation/native", async () => {
 });
 
 import { NativeHeaderToolbar } from "./NativeHeaderToolbar";
+import { NativeWorkspaceTabActivityContext } from "./v5-workspace-context";
 
 let root: Root | null = null;
 
@@ -166,3 +169,45 @@ it("isolates toolbar handlers and ignores retained actions after their toolbar u
   second.onPress?.();
   expect(onPress).not.toHaveBeenCalled();
 });
+
+it.each(["writer", "tabActivity"] as const)(
+  "keeps native header buttons when the %s changes identity",
+  (changed) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    root = createRoot(document.createElement("div"));
+    const onPress = vi.fn();
+    let navigation = { setOptions: harness.applyOptions };
+    let tabActivity = { active: true, isActive: () => true };
+    const render = () =>
+      act(() =>
+        root!.render(
+          <NavigationContext value={navigation as never}>
+            <NativeWorkspaceTabActivityContext value={tabActivity}>
+              <NativeHeaderToolbar placement="right">
+                <NativeHeaderToolbar.Button label="New task" onPress={onPress} />
+              </NativeHeaderToolbar>
+            </NativeWorkspaceTabActivityContext>
+          </NavigationContext>,
+        ),
+      );
+
+    render();
+    expect(harness.renderedItems).toMatchObject([{ type: "button", label: "New task" }]);
+
+    if (changed === "writer") {
+      navigation = { setOptions: harness.applyOptions };
+    } else {
+      tabActivity = { active: true, isActive: () => true };
+    }
+    render();
+
+    const button = harness.renderedItems[0];
+    expect(button).toMatchObject({ type: "button", label: "New task" });
+    if (button?.type !== "button") throw new Error("Expected the native button to remain rendered");
+    button.onPress?.();
+    expect(onPress).toHaveBeenCalledTimes(1);
+
+    act(() => root!.render(null));
+    expect(harness.renderedItems).toEqual([]);
+  },
+);
