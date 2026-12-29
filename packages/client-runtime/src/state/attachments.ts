@@ -418,36 +418,97 @@ export interface AttachmentIdentity {
   readonly dataUrl?: string | undefined;
   readonly fileUri?: string | undefined;
 }
+
+const COMPOSER_ATTACHMENT_DIGEST_PREFIX = "sha256:";
+
+export function formatComposerAttachmentDigest(hex: string | undefined): string | undefined {
+  const normalized = hex?.trim().toLowerCase();
+  return normalized ? `${COMPOSER_ATTACHMENT_DIGEST_PREFIX}${normalized}` : undefined;
+}
+
+// Unprefixed digests from older saved drafts hashed base64 text instead of raw file bytes.
+function isCurrentComposerAttachmentDigest(digest: string | undefined): digest is string {
+  return (
+    digest !== undefined &&
+    digest.startsWith(COMPOSER_ATTACHMENT_DIGEST_PREFIX) &&
+    digest.length > COMPOSER_ATTACHMENT_DIGEST_PREFIX.length
+  );
+}
+
 const sameMeta = (a: AttachmentIdentity, b: AttachmentIdentity) =>
   a.sizeBytes === b.sizeBytes && a.mimeType === b.mimeType && a.name === b.name;
+
+const sameAttachmentSnapshot = (
+  a: ReadonlyArray<AttachmentIdentity>,
+  b: ReadonlyArray<AttachmentIdentity>,
+) =>
+  a.length === b.length &&
+  a.every(
+    (item, index) =>
+      item === b[index] ||
+      (sameMeta(item, b[index]!) &&
+        item.contentDigest === b[index]!.contentDigest &&
+        item.dataUrl === b[index]!.dataUrl &&
+        item.fileUri === b[index]!.fileUri),
+  );
+
 export function isSameComposerAttachment(a: AttachmentIdentity, b: AttachmentIdentity): boolean {
   if (!sameMeta(a, b)) return false;
-  if (a.contentDigest && b.contentDigest) return a.contentDigest === b.contentDigest;
+  if (
+    isCurrentComposerAttachmentDigest(a.contentDigest) &&
+    isCurrentComposerAttachmentDigest(b.contentDigest)
+  ) {
+    return a.contentDigest === b.contentDigest;
+  }
   return a.dataUrl === b.dataUrl && Boolean(a.dataUrl || (a.fileUri && a.fileUri === b.fileUri));
 }
+
 export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
-  existing: ReadonlyArray<T>,
+  readExisting: () => ReadonlyArray<T>,
   incoming: ReadonlyArray<T>,
   readDigest: (item: T) => Promise<string | undefined>,
   onDuplicate?: (item: T) => unknown,
+  signal?: AbortSignal,
 ): Promise<Array<T>> {
-  const seen = [...existing];
+  if (incoming.length === 0 || signal?.aborted) return [...incoming];
+  const digests = new Map<T, string | undefined>();
   const stamp = async (item: T): Promise<T> => {
-    const contentDigest = item.contentDigest || (await readDigest(item).catch(() => undefined));
-    return contentDigest && !item.contentDigest ? { ...item, contentDigest } : item;
-  };
-  for (let next of incoming) {
-    let duplicate = false;
-    for (let i = 0; i < seen.length && !duplicate; i += 1) {
-      if (!sameMeta(seen[i]!, next)) continue;
-      if (!isSameComposerAttachment(seen[i]!, next)) {
-        seen[i] = await stamp(seen[i]!);
-        next = await stamp(next);
-      }
-      duplicate = isSameComposerAttachment(seen[i]!, next);
+    if (isCurrentComposerAttachmentDigest(item.contentDigest)) return item;
+    if (!digests.has(item)) {
+      digests.set(item, await readDigest(item).catch(() => undefined));
     }
-    if (duplicate) onDuplicate?.(next);
-    else seen.push(next);
+    const contentDigest = digests.get(item);
+    return isCurrentComposerAttachmentDigest(contentDigest) ? { ...item, contentDigest } : item;
+  };
+  let existing = readExisting();
+  while (true) {
+    const seen = [...existing];
+    const duplicates: T[] = [];
+    for (let next of incoming) {
+      let duplicate = false;
+      for (let i = 0; i < seen.length && !duplicate; i += 1) {
+        if (!sameMeta(seen[i]!, next)) continue;
+        if (!isSameComposerAttachment(seen[i]!, next)) {
+          if (!isCurrentComposerAttachmentDigest(seen[i]!.contentDigest)) {
+            seen[i] = await stamp(seen[i]!);
+            if (signal?.aborted) return [...incoming];
+          }
+          if (!isCurrentComposerAttachmentDigest(next.contentDigest)) {
+            next = await stamp(next);
+            if (signal?.aborted) return [...incoming];
+          }
+        }
+        duplicate = isSameComposerAttachment(seen[i]!, next);
+      }
+      if (duplicate) duplicates.push(next);
+      else seen.push(next);
+    }
+    if (signal?.aborted) return [...incoming];
+    const live = readExisting();
+    if (sameAttachmentSnapshot(existing, live)) {
+      for (const duplicate of duplicates) onDuplicate?.(duplicate);
+      return seen.slice(existing.length);
+    }
+    existing = live;
   }
-  return seen.slice(existing.length);
 }

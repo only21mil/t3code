@@ -13,8 +13,11 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   addedOrderIndex,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
+  formatComposerAttachmentDigest,
   insertInAddedOrder,
+  isSameComposerAttachment,
   previewFileMimeType,
   runAttachmentUploadCycle,
 } from "./attachments.ts";
@@ -178,5 +181,112 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("dedupeComposerAttachments", () => {
+  const makeFile = (
+    id: string,
+    overrides?: {
+      readonly contentDigest?: string | undefined;
+      readonly fileUri?: string | undefined;
+    },
+  ) => ({
+    id,
+    name: "report.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 128,
+    fileUri: overrides?.fileUri ?? `file:///attachments/${id}.pdf`,
+    ...(overrides?.contentDigest === undefined ? {} : { contentDigest: overrides.contentDigest }),
+  });
+
+  it("keeps distinct files with matching metadata, drops content duplicates, and fails open on unreadable digests", async () => {
+    const digests = new Map<string, string | undefined>([
+      ["file:///attachments/held.pdf", formatComposerAttachmentDigest("aaa")],
+      ["file:///attachments/distinct.pdf", formatComposerAttachmentDigest("bbb")],
+      ["file:///attachments/duplicate.pdf", formatComposerAttachmentDigest("aaa")],
+      ["file:///attachments/unreadable.pdf", undefined],
+    ]);
+    const existing = [makeFile("held")];
+    const dropped: string[] = [];
+
+    const kept = await dedupeComposerAttachments(
+      () => existing,
+      [makeFile("distinct"), makeFile("duplicate"), makeFile("unreadable")],
+      async (item) => digests.get(item.fileUri),
+      (item) => dropped.push(item.id),
+    );
+
+    expect(kept.map((item) => item.id)).toEqual(["distinct", "unreadable"]);
+    expect(dropped).toEqual(["duplicate"]);
+  });
+
+  it("recomputes legacy unprefixed digests before comparing with current raw-byte digests", async () => {
+    const legacy = makeFile("legacy", { contentDigest: "legacy-base64-sha256" });
+    const incoming = makeFile("pasted-again", {
+      contentDigest: formatComposerAttachmentDigest("deadbeef"),
+    });
+    expect(isSameComposerAttachment(legacy, incoming)).toBe(false);
+
+    const dropped: string[] = [];
+    const kept = await dedupeComposerAttachments(
+      () => [legacy],
+      [incoming],
+      async (item) =>
+        item.fileUri === legacy.fileUri ? formatComposerAttachmentDigest("deadbeef") : undefined,
+      (item) => dropped.push(item.id),
+    );
+
+    expect(kept).toEqual([]);
+    expect(dropped).toEqual(["pasted-again"]);
+  });
+
+  it("rechecks against the live draft if the matching attachment is removed during hashing", async () => {
+    const digestGate = Promise.withResolvers<void>();
+    let live = [makeFile("held")];
+    const dropped: string[] = [];
+
+    const pending = dedupeComposerAttachments(
+      () => live,
+      [makeFile("incoming")],
+      async (item) => {
+        if (item.id === "held") await digestGate.promise;
+        return formatComposerAttachmentDigest("same-bytes");
+      },
+      (item) => dropped.push(item.id),
+    );
+
+    // User removes the matching draft attachment while hashing is in flight.
+    live = [];
+    digestGate.resolve();
+
+    const kept = await pending;
+    expect(kept.map((item) => item.id)).toEqual(["incoming"]);
+    expect(dropped).toEqual([]);
+  });
+
+  it("skips duplicate cleanup and returns all incoming attachments when aborted during hashing", async () => {
+    const digestGate = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const dropped: string[] = [];
+    const incoming = [makeFile("incoming")];
+
+    const pending = dedupeComposerAttachments(
+      () => [makeFile("held")],
+      incoming,
+      async () => {
+        await digestGate.promise;
+        return formatComposerAttachmentDigest("same-bytes");
+      },
+      (item) => dropped.push(item.id),
+      controller.signal,
+    );
+
+    controller.abort();
+    digestGate.resolve();
+
+    const kept = await pending;
+    expect(kept.map((item) => item.id)).toEqual(["incoming"]);
+    expect(dropped).toEqual([]);
   });
 });

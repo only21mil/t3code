@@ -1,6 +1,7 @@
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
+  formatComposerAttachmentDigest,
 } from "@t3tools/client-runtime/state/attachments";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -245,6 +246,11 @@ export async function persistComposerAttachmentFile(
     });
   }
   return destination.uri;
+}
+
+export async function readComposerAttachmentDigest(fileUri: string): Promise<string | undefined> {
+  const { File } = await import("expo-file-system");
+  return formatComposerAttachmentDigest(await new File(fileUri).digest("SHA-256"));
 }
 
 async function ownedComposerImageAttachment(input: {
@@ -879,7 +885,7 @@ export async function convertPastedImagesToAttachments(input: {
         name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
       );
-      const contentDigest = await new File(fileUri).digest("SHA-256").catch(() => undefined);
+      const contentDigest = await readComposerAttachmentDigest(fileUri).catch(() => undefined);
       const attachment = await ownedComposerImageAttachment({ fileUri, name, mimeType });
       attachments.push(contentDigest ? { ...attachment, contentDigest } : attachment);
     } catch (cause) {

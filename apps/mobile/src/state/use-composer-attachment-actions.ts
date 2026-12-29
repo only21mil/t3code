@@ -20,6 +20,7 @@ import {
   isPastedFileUri,
   pickComposerFiles,
   pickComposerMedia,
+  readComposerAttachmentDigest,
   type ComposerMediaSource,
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -44,8 +45,7 @@ async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<st
   if (!item.fileUri) return undefined;
   const cached = cache.get(item.fileUri);
   if (cached) return cached;
-  const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
+  const digest = await readComposerAttachmentDigest(item.fileUri);
   if (digest) cache.set(item.fileUri, digest);
   return digest;
 }
@@ -76,16 +76,17 @@ export function useComposerAttachmentActions(props: {
     insertion: ComposerDraftInsertion,
   ) => {
     if (!operation.signal.aborted) {
-      const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
       attachments = await dedupeComposerAttachments(
-        existing,
+        () => {
+          const currentKey = operation.draftKey();
+          return currentKey === key
+            ? getComposerDraftAfterSelection(currentKey, insertion).attachments
+            : getComposerDraftSnapshot(currentKey).attachments;
+        },
         attachments,
         (item) => readAttachmentDigest(item, fileDigests.current),
         (item) => scheduleUnusedComposerAttachmentCleanup([item]),
+        operation.signal,
       );
     }
     if (operation.signal.aborted) {

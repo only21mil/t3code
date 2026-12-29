@@ -919,7 +919,7 @@ describe("mobile composer drafts", () => {
     composerAttachmentCleanupMocks.remove.mockImplementationOnce(async () => {
       cleanup.resolve();
     });
-    const makeVideo = (id: string, contentDigest = "digest-clip") => ({
+    const makeVideo = (id: string, contentDigest = "sha256:clip") => ({
       id,
       type: "file" as const,
       name: "clip.mov",
@@ -977,7 +977,7 @@ describe("mobile composer drafts", () => {
       ...(contentDigest === undefined ? {} : { contentDigest }),
     });
     const storedKey = "new-task:environment-1:project-stored-pastes";
-    appendComposerDraftAttachments(storedKey, [makeStoredPaste("red", "digest-red")]);
+    appendComposerDraftAttachments(storedKey, [makeStoredPaste("red", "sha256:red")]);
     const repeatCleanup = Promise.withResolvers<void>();
     onTestFinished(() => {
       composerAttachmentCleanupMocks.remove.mockImplementation(async () => undefined);
@@ -987,13 +987,14 @@ describe("mobile composer drafts", () => {
       return undefined;
     });
     appendComposerDraftAttachments(storedKey, [
-      makeStoredPaste("green", "digest-green"),
-      makeStoredPaste("red-2", "digest-red"),
+      makeStoredPaste("green", "sha256:green"),
+      makeStoredPaste("red-2", "sha256:red"),
       makeStoredPaste("legacy"),
+      makeStoredPaste("legacy-unprefixed", "legacy-base64-hex"),
     ]);
     expect(
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
-    ).toEqual(["red", "green", "legacy"]);
+    ).toEqual(["red", "green", "legacy", "legacy-unprefixed"]);
     await repeatCleanup.promise;
   });
 
