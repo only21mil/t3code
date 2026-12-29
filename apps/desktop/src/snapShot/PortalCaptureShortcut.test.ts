@@ -30,6 +30,9 @@ class FakeBus extends NodeEvents.EventEmitter {
   boundId = "";
   foreignHandle = false;
   owner = ":1.2";
+  registeredOwners = new Set<string>();
+  onStartService: (() => number | Promise<number>) | undefined;
+  onRegister: ((message: Message) => void | Promise<void>) | undefined;
 
   send(message: Message) {
     this.sends.push(message);
@@ -83,14 +86,34 @@ class FakeBus extends NodeEvents.EventEmitter {
         destination: ":1.23",
         body,
       });
+    if (message.member === "StartServiceByName") {
+      if (this.onStartService) return reply([await this.onStartService()]);
+      if (this.owner) return reply([2]);
+      throw new DBusError(
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "The name org.freedesktop.portal.Desktop was not provided by any .service files",
+      );
+    }
     if (message.member === "Register") {
+      if (this.onRegister) await this.onRegister(message);
       if (this.registryError) throw this.registryError;
-      if (!this.owner) {
+      if (
+        !this.owner ||
+        (message.destination !== "org.freedesktop.portal.Desktop" &&
+          message.destination !== this.owner)
+      ) {
         throw new DBusError(
           "org.freedesktop.DBus.Error.ServiceUnknown",
           "The name org.freedesktop.portal.Desktop was not provided by any .service files",
         );
       }
+      if (this.registeredOwners.has(this.owner)) {
+        throw new DBusError(
+          "org.freedesktop.portal.Error.Failed",
+          "Connection already associated with an application ID",
+        );
+      }
+      this.registeredOwners.add(this.owner);
       return reply();
     }
     if (message.member === "GetNameOwner") {
@@ -223,7 +246,9 @@ it("binds only the requested shortcut with a stable ID across sessions", async (
   ]);
   bus.activate();
   expect(capture).toHaveBeenCalledOnce();
-  expect(bus.calls[0]?.member).toBe("Register");
+  const portalCalls = bus.calls.filter((call) => call.destination !== "org.freedesktop.DBus");
+  expect(portalCalls[0]?.member).toBe("Register");
+  expect(portalCalls[0]?.destination).toBe(bus.owner);
 });
 
 it("replaces a binding without restarting the application and stops the old callback", async () => {
@@ -305,7 +330,9 @@ it("waits cleanly across an ownerless portal restart gap and removes the stale s
   const oldSession = bus.session;
   bus.owner = "";
   ownerChanged(":1.2", "");
-  await Promise.resolve();
+  await vi.waitFor(() =>
+    expect(bus.calls.filter((call) => call.member === "StartServiceByName")).toHaveLength(1),
+  );
   expect(bus.disconnect).not.toHaveBeenCalled();
   expect(client.hasSession).toBe(false);
   expect(client.state).toMatchObject({
@@ -332,6 +359,122 @@ it("waits cleanly across an ownerless portal restart gap and removes the stale s
     "type='signal',sender=':1.2',path_namespace='/org/freedesktop/portal/desktop'",
     "type='signal',sender=':1.3',path_namespace='/org/freedesktop/portal/desktop'",
   ]);
+  bus.activate();
+  expect(capture).toHaveBeenCalledOnce();
+});
+
+it("D-Bus-activates a stopped portal on ownerless exit and bounds wait when activation fails", async () => {
+  vi.useFakeTimers();
+  const bus = new FakeBus();
+  const { client, capture } = start(bus);
+  await client.ready;
+  const ownerChanged = (from: string, to: string) =>
+    bus.signal(
+      "org.freedesktop.DBus",
+      "NameOwnerChanged",
+      "/org/freedesktop/DBus",
+      ["org.freedesktop.portal.Desktop", from, to],
+      "org.freedesktop.DBus",
+    );
+
+  // Crashed Type=dbus portal is brought back by StartServiceByName.
+  bus.onStartService = () => {
+    bus.owner = ":1.3";
+    ownerChanged("", ":1.3");
+    return 1;
+  };
+  bus.owner = "";
+  ownerChanged(":1.2", "");
+  await vi.waitFor(() => expect(client.state.shortcutRegistered).toBe(true));
+  expect(bus.calls.filter((call) => call.member === "StartServiceByName")).toHaveLength(1);
+  bus.activate();
+  expect(capture).toHaveBeenCalledOnce();
+
+  // If the portal cannot be activated, bounded wait ends in a retryable state without disconnecting.
+  bus.onStartService = undefined;
+  bus.owner = "";
+  ownerChanged(":1.3", "");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(bus.disconnect).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(client.state).toMatchObject({
+    shortcutRegistered: false,
+    shortcutPending: false,
+    shortcutCanRetry: true,
+  });
+
+  // Still recovers automatically if the portal starts later.
+  bus.owner = ":1.4";
+  ownerChanged("", ":1.4");
+  await vi.waitFor(() => expect(client.state.shortcutRegistered).toBe(true));
+  bus.activate();
+  expect(capture).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the bus open and recovers when the portal is absent at initial startup", async () => {
+  vi.useFakeTimers();
+  const bus = new FakeBus();
+  bus.owner = "";
+  const { client, capture } = start(bus);
+  await client.ready;
+  expect(bus.disconnect).not.toHaveBeenCalled();
+  expect(client.state.shortcutPending).toBe(true);
+  expect(bus.calls.filter((call) => call.member === "StartServiceByName")).toHaveLength(1);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(client.state).toMatchObject({
+    shortcutRegistered: false,
+    shortcutPending: false,
+    shortcutCanRetry: true,
+  });
+  expect(bus.disconnect).not.toHaveBeenCalled();
+
+  bus.owner = ":1.2";
+  bus.signal(
+    "org.freedesktop.DBus",
+    "NameOwnerChanged",
+    "/org/freedesktop/DBus",
+    ["org.freedesktop.portal.Desktop", "", ":1.2"],
+    "org.freedesktop.DBus",
+  );
+  await vi.waitFor(() => expect(client.state.shortcutRegistered).toBe(true));
+  bus.activate();
+  expect(capture).toHaveBeenCalledOnce();
+});
+
+it("targets the unique portal owner for Register so rapid owner handoff never sends duplicate Register", async () => {
+  const bus = new FakeBus();
+  const { client, capture } = start(bus);
+  await client.ready;
+  const ownerChanged = (from: string, to: string) =>
+    bus.signal(
+      "org.freedesktop.DBus",
+      "NameOwnerChanged",
+      "/org/freedesktop/DBus",
+      ["org.freedesktop.portal.Desktop", from, to],
+      "org.freedesktop.DBus",
+    );
+
+  // Replace :1.3 with :1.4 right as Register for :1.3 is dispatched.
+  let swapped = false;
+  bus.onRegister = (message) => {
+    if (!swapped && message.destination === ":1.3") {
+      swapped = true;
+      bus.owner = ":1.4";
+      ownerChanged(":1.3", ":1.4");
+    }
+  };
+  bus.owner = ":1.3";
+  ownerChanged(":1.2", ":1.3");
+  await vi.waitFor(() =>
+    expect(bus.calls.filter((call) => call.member === "CreateSession")).toHaveLength(2),
+  );
+  await vi.waitFor(() => expect(client.state.shortcutRegistered).toBe(true));
+  expect(swapped).toBe(true);
+  expect(bus.disconnect).not.toHaveBeenCalled();
+  expect(
+    bus.calls.filter((call) => call.member === "Register").map((call) => call.destination),
+  ).toEqual([":1.2", ":1.3", ":1.4"]);
   bus.activate();
   expect(capture).toHaveBeenCalledOnce();
 });
