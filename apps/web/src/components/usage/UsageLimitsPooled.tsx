@@ -513,9 +513,9 @@ function SegmentTriggers({
         </span>
         <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs @2xl/pool:flex">
           {showAccountName ? (
-            <span className="flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background px-1.5 py-0.5 text-foreground">
+            <span className="grid grid-cols-[minmax(0,auto)_auto] items-center gap-1.5 rounded-sm bg-background px-1.5 py-0.5 text-foreground">
               <AccountName account={account} className="min-w-0 truncate font-medium" />
-              <span className="shrink-0 font-semibold tabular-nums">{displayed}%</span>
+              <span className="font-semibold tabular-nums">{displayed}%</span>
             </span>
           ) : null}
           {resetsIn || credits ? (
@@ -525,7 +525,7 @@ function SegmentTriggers({
                 // The marker uses physical left even in RTL. Keep the badge in the opposite half.
                 !showAccountName && pacePercent !== null
                   ? ["max-w-[calc(50%-0.5rem)]", pacePercent > 50 ? "mr-auto" : "ml-auto"]
-                  : "ms-auto shrink-0",
+                  : "ms-auto",
               )}
             >
               {refillIn ?? ""}

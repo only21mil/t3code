@@ -72,7 +72,7 @@ function AccountChip({ email }: { readonly email: string }) {
   const hue = accountHue(email);
   return (
     <View
-      className="size-5 items-center justify-center rounded-full"
+      className="size-5 shrink-0 items-center justify-center rounded-full"
       style={{ backgroundColor: `hsl(${hue}, 45%, 82%)` }}
     >
       <Text className="text-[9px] font-t3-bold" style={{ color: `hsl(${hue}, 45%, 28%)` }}>
@@ -231,11 +231,11 @@ function PoolWindowRow({
   const gt = useGT();
   const m = useMessages();
   const [barWidth, setBarWidth] = useState(0);
-  // Each segment needs room for its account, percent and reset to label itself.
-  const segmentWidth = barWidth / Math.max(pool.columns.length, 1);
+  // Each segment needs room for its account, percent and reset pills to label itself.
+  const columnCount = Math.max(pool.columns.length, 1);
+  const segmentWidth = Math.max(0, barWidth - 4 * (columnCount - 1)) / columnCount;
   const inlineLabels = wide && segmentWidth >= 96;
-  const inlineReset = wide && segmentWidth >= 150;
-  const inlineName = wide && segmentWidth >= 220;
+  const inlineName = wide && segmentWidth >= 240;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   const openAccount = (account: LimitAccount) =>
     navigation.navigate("SettingsUsageAccount", {
@@ -342,6 +342,9 @@ function PoolWindowRow({
         const timeLeft = paceRemainingPercent(window, now);
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const resetsIn = resetLabels(window, now, m)?.compact;
+        const showName = !account.email || (Boolean(account.displayName) && inlineName);
+        const showReset =
+          wide && segmentWidth >= (resetsIn && credits ? 224 : 184) && Boolean(resetsIn || credits);
         return (
           <Pressable
             key={account.key}
@@ -377,22 +380,28 @@ function PoolWindowRow({
                 pointerEvents="none"
                 className="absolute inset-0 flex-row items-center justify-between gap-2 overflow-hidden rounded-md px-2"
               >
-                <View className="min-w-0 shrink flex-row items-center gap-1.5 rounded bg-grouped-card px-1.5 py-0.5">
+                <View
+                  className={
+                    showName
+                      ? "min-w-0 shrink flex-row items-center gap-1.5 overflow-hidden rounded bg-grouped-card px-1.5 py-0.5"
+                      : "shrink-0 flex-row items-center gap-1.5 rounded bg-grouped-card px-1.5 py-0.5"
+                  }
+                >
                   {account.email ? <AccountChip email={account.email} /> : null}
-                  {account.email && !(account.displayName && inlineName) ? null : (
+                  {showName ? (
                     <Text
                       numberOfLines={1}
                       className="min-w-0 shrink text-xs font-t3-medium text-foreground"
                     >
                       {accountName(account, m)}
                     </Text>
-                  )}
-                  <Text className="text-sm font-t3-bold tabular-nums text-foreground">
+                  ) : null}
+                  <Text className="shrink-0 text-sm font-t3-bold tabular-nums text-foreground">
                     {usageLimitDisplayPercent(remainingPercent(window), showUsed)}%
                   </Text>
                 </View>
-                {inlineReset && (resetsIn || credits) ? (
-                  <View className="shrink-0 flex-row items-center gap-1 rounded bg-grouped-card px-1.5 py-0.5">
+                {showReset ? (
+                  <View className="min-w-0 max-w-[50%] shrink flex-row items-center gap-1 overflow-hidden rounded bg-grouped-card px-1.5 py-0.5">
                     {resetsIn ? (
                       <>
                         <SymbolView
@@ -400,7 +409,10 @@ function PoolWindowRow({
                           size={11}
                           tintColorClassName="accent-foreground-muted"
                         />
-                        <Text className="text-xs tabular-nums text-foreground-muted">
+                        <Text
+                          numberOfLines={1}
+                          className="min-w-0 shrink text-xs tabular-nums text-foreground-muted"
+                        >
                           {resetsIn}
                         </Text>
                       </>
@@ -408,7 +420,7 @@ function PoolWindowRow({
                     {credits ? (
                       <>
                         <SymbolView name="ticket" size={12} tintColorClassName="accent-icon" />
-                        <Text className="text-xs font-t3-medium tabular-nums text-foreground">
+                        <Text className="shrink-0 text-xs font-t3-medium tabular-nums text-foreground">
                           {credits}
                         </Text>
                       </>
