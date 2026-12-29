@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { refreshAtomQuery } from "@t3tools/client-runtime/pull-request-diff-head";
+import {
+  refreshAtomQuery,
+  reloadPullRequestDiffQueries,
+} from "@t3tools/client-runtime/pull-request-diff-head";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
@@ -27,9 +30,7 @@ import type { ReviewParsedDiff } from "../review/reviewModel.ts";
 
 export type PullRequestParams = DetailRoutes["PullRequest"];
 
-export function pullRequestTarget(
-  params: Pick<PullRequestParams, "environmentId" | "projectId" | "repository" | "number" | "host">,
-) {
+export function pullRequestTarget(params: PullRequestParams) {
   return {
     environmentId: params.environmentId,
     input: {
@@ -39,6 +40,39 @@ export function pullRequestTarget(
       ...(params.host ? { host: params.host } : {}),
     },
   };
+}
+
+export function usePullRequestTarget(params: PullRequestParams) {
+  const { environmentId, projectId, repository, number, host } = params;
+  return useMemo(
+    () => ({
+      environmentId,
+      input: { projectId, repository, number, ...(host ? { host } : {}) },
+    }),
+    [environmentId, host, number, projectId, repository],
+  );
+}
+
+export function reloadPullRequestDiff(
+  target: ReturnType<typeof pullRequestTarget>,
+  refreshDiff: () => Promise<boolean>,
+) {
+  return reloadPullRequestDiffQueries({
+    registry: appAtomRegistry,
+    invalidate: () =>
+      runAtomCommand(
+        appAtomRegistry,
+        pullRequests.invalidate,
+        { environmentId: target.environmentId, input: { reference: target.input } },
+        { reportFailure: false },
+      ),
+    detailAtom: pullRequests.detail(target),
+    detailReadVersionAtom: pullRequests.detailLiveReadVersion(target),
+    refreshDiff,
+    refreshExtra: () => {
+      appAtomRegistry.refresh(pullRequests.activity(target));
+    },
+  });
 }
 
 const NO_PAGES: ReadonlyArray<PullRequestDiffPage> = [];
@@ -51,17 +85,7 @@ const NO_LOADS = new Map();
 export function usePullRequestDiff(params: PullRequestParams) {
   const m = useMessages();
   const locale = useLocale();
-  const target = useMemo(
-    () =>
-      pullRequestTarget({
-        environmentId: params.environmentId,
-        projectId: params.projectId,
-        repository: params.repository,
-        number: params.number,
-        ...(params.host ? { host: params.host } : {}),
-      }),
-    [params.environmentId, params.host, params.number, params.projectId, params.repository],
-  );
+  const target = usePullRequestTarget(params);
   const key = JSON.stringify(target);
   const firstPageAtom = pullRequests.diff(target);
   const firstPage = useAtomValue(firstPageAtom);
@@ -69,23 +93,17 @@ export function usePullRequestDiff(params: PullRequestParams) {
     readonly key: string;
     readonly cursor: string | null;
     readonly pages: ReadonlyArray<PullRequestDiffPage>;
-    /** The first page as it stood when a reload was asked for; unset until one is. */
     readonly reloadedFrom?: AsyncResult.AsyncResult<unknown, unknown>;
-    /** Pages past the first may be cached from an older head and must be read again. */
     readonly staleContinuations?: boolean;
   }>({ key, cursor: null, pages: NO_PAGES });
   const stored = state.key === key ? state.pages : NO_PAGES;
   const cursor = state.key === key ? state.cursor : null;
   const reloadedFrom = state.key === key ? state.reloadedFrom : undefined;
-  const pageAtomFor = useCallback(
-    (pageCursor: string | null) =>
-      pullRequests.diff({
-        ...target,
-        input: { ...target.input, ...(pageCursor ? { cursor: pageCursor } : {}) },
-      }),
-    [target],
-  );
-  const result = useAtomValue(pageAtomFor(cursor));
+  const pageAtom = pullRequests.diff({
+    ...target,
+    input: { ...target.input, ...(cursor ? { cursor } : {}) },
+  });
+  const result = useAtomValue(pageAtom);
   // Past page one only a settled read counts; a refetch still holds the page an older head gave.
   const page =
     cursor === null
@@ -93,8 +111,6 @@ export function usePullRequestDiff(params: PullRequestParams) {
       : result._tag === "Success" && !result.waiting
         ? result.value
         : null;
-  // Pages read again (after a reconnect, say) may come from a newer head than the pages beside
-  // them, so any changed page restarts from page one instead of joining the others.
   const restarted =
     cursor !== null &&
     ((firstPage._tag === "Success" &&
@@ -109,13 +125,7 @@ export function usePullRequestDiff(params: PullRequestParams) {
     return page ? retainPullRequestDiffPage(stored, cursor, page) : stored;
   }, [cursor, page, restarted, stored]);
   if (state.key !== key || state.pages !== pages)
-    setState({
-      key,
-      cursor: restarted ? null : cursor,
-      pages,
-      reloadedFrom,
-      staleContinuations,
-    });
+    setState({ key, cursor: restarted ? null : cursor, pages, reloadedFrom, staleContinuations });
   const ignoreWhitespace = useAtomValue(preferencesAtom, (p) => p.diffIgnoreWhitespace);
   const parsed = useMemo(() => {
     const diff = getCachedPullRequestDiffPages(pages, key, m, locale, ignoreWhitespace);
@@ -129,19 +139,22 @@ export function usePullRequestDiff(params: PullRequestParams) {
     if (nextCursor === null || nextCursor === cursor || pending || error !== null || reloadStarting)
       return;
     // Cursors are page numbers, so a page cached before the reload may hold an older head's lines.
-    if (staleContinuations) appAtomRegistry.refresh(pageAtomFor(nextCursor));
+    if (staleContinuations)
+      appAtomRegistry.refresh(
+        pullRequests.diff({ ...target, input: { ...target.input, cursor: nextCursor } }),
+      );
     setState({ key, cursor: nextCursor, pages, reloadedFrom, staleContinuations });
   }, [
     cursor,
     error,
     key,
     nextCursor,
-    pageAtomFor,
     pages,
     pending,
     reloadStarting,
     reloadedFrom,
     staleContinuations,
+    target,
   ]);
   /** Resolves with whether page one loaded live from the server again. */
   const refresh = useCallback(async () => {
@@ -188,17 +201,7 @@ interface ViewedState {
 
 /** The host's viewed marks, with this screen's presses shown until the next read has them. */
 export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullRequestDetail | null) {
-  const target = useMemo(
-    () =>
-      pullRequestTarget({
-        environmentId: params.environmentId,
-        projectId: params.projectId,
-        repository: params.repository,
-        number: params.number,
-        ...(params.host ? { host: params.host } : {}),
-      }),
-    [params.environmentId, params.host, params.number, params.projectId, params.repository],
-  );
+  const target = usePullRequestTarget(params);
   const supported = Boolean(pr?.capabilities.viewedFiles);
   const allowed = useAtomValue(pullRequests.setFilesViewed.permissionAtom(target.environmentId));
   const result = useAtomValue(pullRequests.filesViewed(target));

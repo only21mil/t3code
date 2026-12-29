@@ -8,14 +8,12 @@ import {
   applyPullRequestDiffReload,
   createPullRequestDiffHead,
   isPullRequestDiffStale,
-  reloadPullRequestDiffQueries,
   syncPullRequestDiffHead,
 } from "@t3tools/client-runtime/pull-request-diff-head";
 import {
   pullRequestReviewKey,
   reviewDraftReplacement,
 } from "@t3tools/client-runtime/pull-request-review-drafts";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -45,9 +43,10 @@ import { ListMessage } from "../forge/ForgeUI.tsx";
 import { getCachedNativeReviewDiffData } from "../review/nativeReviewDiffAdapter.ts";
 import { type ReviewDiffHandle, ReviewDiffView } from "../review/ReviewDiffView.tsx";
 import {
-  pullRequestTarget,
+  reloadPullRequestDiff,
   usePullRequestDiff,
   usePullRequestFilesViewed,
+  usePullRequestTarget,
   withoutTestFiles,
 } from "./pullRequestDiff.ts";
 import { PullRequestFilesScreen } from "./PullRequestFilesScreen.tsx";
@@ -62,17 +61,7 @@ export function PullRequestDiffScreen() {
   const locale = useLocale();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const params = useRoute().params as DetailRoutes["PullRequestDiff"];
-  const pullRequest = useMemo(
-    () =>
-      pullRequestTarget({
-        environmentId: params.environmentId,
-        projectId: params.projectId,
-        repository: params.repository,
-        number: params.number,
-        ...(params.host ? { host: params.host } : {}),
-      }),
-    [params.environmentId, params.host, params.number, params.projectId, params.repository],
-  );
+  const pullRequest = usePullRequestTarget(params);
   const detailResult = useAtomValue(pullRequests.detail(pullRequest));
   const detail = AsyncResult.getOrElse(detailResult, () => null);
   const detailPending = detailResult.waiting || detailResult._tag === "Initial";
@@ -103,12 +92,11 @@ export function PullRequestDiffScreen() {
     createPullRequestDiffHead(scopeKey, detail?.headSha),
   );
   const [reloadingScope, setReloadingScope] = useState<string | null>(null);
-  const reloadSeqRef = useRef(0);
-  const reloadScopeRef = useRef(scopeKey);
+  const reloadRef = useRef({ seq: 0, scope: scopeKey });
   useEffect(() => {
-    reloadScopeRef.current = scopeKey;
+    reloadRef.current.scope = scopeKey;
     return () => {
-      reloadSeqRef.current += 1;
+      reloadRef.current.seq += 1;
     };
   }, [scopeKey]);
   const syncedDiffHead = syncPullRequestDiffHead(diffHead, scopeKey, detail?.headSha);
@@ -119,11 +107,10 @@ export function PullRequestDiffScreen() {
     }
     setDiffHead(syncedDiffHead);
   }
-  if (reloadingScope !== null && reloadingScope !== scopeKey) {
-    setReloadingScope(null);
-  }
+  if (reloadingScope !== null && reloadingScope !== scopeKey) setReloadingScope(null);
   const reloading = reloadingScope === scopeKey;
   const staleDiff = isPullRequestDiffStale(syncedDiffHead, detail?.headSha);
+  const reviewedHeadSha = syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined);
   const parsed = withoutTestFiles(diff.parsed, hideTests);
   const baseData = useMemo(
     () => getCachedNativeReviewDiffData({ parsedDiff: parsed, locale, resolve: m }),
@@ -136,23 +123,23 @@ export function PullRequestDiffScreen() {
         baseData,
         staleDiff || syncedDiffHead.unsynced ? [] : (reviewThreads ?? []),
         reviewDraft.draft.comments,
-        syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined),
+        reviewedHeadSha,
         m,
       ),
     [
       baseData,
       staleDiff,
+      syncedDiffHead.unsynced,
       reviewThreads,
       reviewDraft.draft.comments,
-      syncedDiffHead.sha,
-      syncedDiffHead.unsynced,
+      reviewedHeadSha,
       m,
     ],
   );
   const handle = useRef<ReviewDiffHandle | null>(null);
   const { draftId: replacingDraftId, resetOnReload } = reviewDraftReplacement(
     reviewDraft.draft,
-    reviewDraft.ready && !syncedDiffHead.unsynced ? syncedDiffHead.sha : null,
+    reviewDraft.ready ? (reviewedHeadSha ?? null) : null,
     params.replacingDraftId,
   );
   const canCommentOnDiff =
@@ -166,27 +153,10 @@ export function PullRequestDiffScreen() {
 
   const reload = async () => {
     if (resetOnReload) navigation.setParams(resetOnReload);
-    const reloadId = ++reloadSeqRef.current;
+    const reloadId = ++reloadRef.current.seq;
     setReloadingScope(scopeKey);
-    // Invalidate first so detail, diff, viewed files, and activity all bypass cached host answers,
-    // and only advance diffHead once both diff and detail have settled for this reload.
-    const outcome = await reloadPullRequestDiffQueries({
-      registry: appAtomRegistry,
-      invalidate: () =>
-        runAtomCommand(
-          appAtomRegistry,
-          pullRequests.invalidate,
-          { environmentId: pullRequest.environmentId, input: { reference: pullRequest.input } },
-          { reportFailure: false },
-        ),
-      detailAtom: pullRequests.detail(pullRequest),
-      detailReadVersionAtom: pullRequests.detailLiveReadVersion(pullRequest),
-      refreshDiff: diff.refresh,
-      refreshExtra: () => {
-        appAtomRegistry.refresh(pullRequests.activity(pullRequest));
-      },
-    }).catch(() => null);
-    if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
+    const outcome = await reloadPullRequestDiff(pullRequest, diff.refresh).catch(() => null);
+    if (reloadRef.current.seq !== reloadId || reloadRef.current.scope !== scopeKey) return;
     if (outcome !== null) {
       setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
     }

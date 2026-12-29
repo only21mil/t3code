@@ -1322,13 +1322,12 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
     createPullRequestDiffHead(scopeKey, detail.data?.headSha),
   );
   const [reloadingScope, setReloadingScope] = useState<string | null>(null);
-  const reloadSeqRef = useRef(0);
-  const reloadScopeRef = useRef(scopeKey);
+  const reloadRef = useRef({ seq: 0, scope: scopeKey });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates in-flight reload completions when the pull request scope changes or unmounts
   useEffect(() => {
-    reloadScopeRef.current = scopeKey;
+    reloadRef.current.scope = scopeKey;
     return () => {
-      reloadSeqRef.current += 1;
+      reloadRef.current.seq += 1;
     };
   }, [scopeKey]);
   const syncedDiffHead = syncPullRequestDiffHead(diffHead, scopeKey, detail.data?.headSha);
@@ -1336,8 +1335,8 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   if (reloadingScope !== null && reloadingScope !== scopeKey) setReloadingScope(null);
   const reloading = reloadingScope === scopeKey;
   const staleDiff = !commit && isPullRequestDiffStale(syncedDiffHead, detail.data?.headSha);
-  const unsyncedDiff = !commit && syncedDiffHead.unsynced;
-  const needsReloadBanner = staleDiff || unsyncedDiff;
+  const needsReloadBanner = staleDiff || (!commit && syncedDiffHead.unsynced);
+  const reviewedHeadSha = syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined);
   const canCommentOnDiff =
     permissions.canInlineComment &&
     !commit &&
@@ -1361,18 +1360,18 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         { ...baseData, files: highlightFiles },
         staleDiff || syncedDiffHead.unsynced || commit ? [] : (activity.data?.reviewThreads ?? []),
         commit ? [] : reviewDraft.draft.comments,
-        syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined),
+        reviewedHeadSha,
         messages,
       ),
     [
       baseData,
       highlightFiles,
       staleDiff,
+      syncedDiffHead.unsynced,
       commit,
       activity.data?.reviewThreads,
       reviewDraft.draft.comments,
-      syncedDiffHead.sha,
-      syncedDiffHead.unsynced,
+      reviewedHeadSha,
       messages,
     ],
   );
@@ -1384,12 +1383,12 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const selectedFile = data.files.find((file) => file.id === selectedRow?.fileId);
   const { draftId: replacingDraftId, resetOnReload } = reviewDraftReplacement(
     reviewDraft.draft,
-    reviewDraft.ready && !syncedDiffHead.unsynced ? syncedDiffHead.sha : null,
+    reviewDraft.ready ? (reviewedHeadSha ?? null) : null,
     route.params.replacingDraftId,
   );
   const commentOnLine = (rowId = selectedRowId) => {
-    const row = data.rows.find((entry) => entry.id === rowId);
-    const file = data.files.find((entry) => entry.id === row?.fileId);
+    const row = data.rows.find((row) => row.id === rowId);
+    const file = data.files.find((file) => file.id === row?.fileId);
     if (!row || !file || !syncedDiffHead.sha || !canCommentOnDiff) return;
     const position = reviewPosition(row);
     if (!position) return;
@@ -1598,9 +1597,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 navigation.navigate("PullRequestReview", {
                   ...route.params,
                   mode: "review",
-                  reviewedHeadSha: syncedDiffHead.unsynced
-                    ? undefined
-                    : (syncedDiffHead.sha ?? undefined),
+                  reviewedHeadSha,
                 }),
             },
           ]
@@ -1669,10 +1666,8 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const reloadDiff = async () => {
     if (resetOnReload) navigation.setParams(resetOnReload);
     const target = requestTarget(route.params);
-    const reloadId = ++reloadSeqRef.current;
+    const reloadId = ++reloadRef.current.seq;
     setReloadingScope(scopeKey);
-    // Invalidate first so detail, diff, viewed files, and activity all bypass cached host answers,
-    // and only advance diffHead once both diff and detail have settled for this reload.
     const outcome = await reloadPullRequestDiffQueries({
       registry,
       invalidate: () =>
@@ -1690,7 +1685,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         registry.refresh(composerPullRequests.filesViewed(target));
       },
     }).catch(() => null);
-    if (reloadSeqRef.current !== reloadId || reloadScopeRef.current !== scopeKey) return;
+    if (reloadRef.current.seq !== reloadId || reloadRef.current.scope !== scopeKey) return;
     if (outcome !== null) {
       setDiffHead((current) => applyPullRequestDiffReload(current, scopeKey, outcome));
       if (outcome.diffSucceeded) {
@@ -1755,12 +1750,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
               <T>Could not confirm the latest branch head. Reload before adding line comments.</T>
             )}
           </Text>
-          <Button
-            label={gt`Reload changes`}
-            onPress={() => {
-              void reloadDiff();
-            }}
-          />
+          <Button label={gt`Reload changes`} onPress={() => void reloadDiff()} />
         </View>
       ) : null}
       <ScreenContent>
@@ -1934,7 +1924,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       <PullRequestActionToolbar
         pr={detail.data}
         params={route.params}
-        reviewedHeadSha={syncedDiffHead.unsynced ? undefined : (syncedDiffHead.sha ?? undefined)}
+        reviewedHeadSha={reviewedHeadSha}
         filePath={visibleFile?.path}
         menu={diffMenu}
         onOpenFiles={() => navigation.navigate("PullRequestFiles", route.params)}

@@ -1,6 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { reloadPullRequestDiffQueries } from "@t3tools/client-runtime/pull-request-diff-head";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, plural, part } from "gt-i18n";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
@@ -18,7 +16,6 @@ import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { usePullRefresh } from "../../lib/usePullRefresh.ts";
 import { pullRequests } from "../../state/forge.ts";
-import { appAtomRegistry } from "../../state/registry.ts";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -27,9 +24,10 @@ import { useTheme } from "../../ui/theme.ts";
 import { ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import type { ReviewRenderableFile } from "../review/reviewModel.ts";
 import {
-  pullRequestTarget,
+  reloadPullRequestDiff,
   usePullRequestDiff,
   usePullRequestFilesViewed,
+  usePullRequestTarget,
   withoutTestFiles,
 } from "./pullRequestDiff.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -202,39 +200,13 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   const routeParams = useRoute().params as DetailRoutes["PullRequestFiles"];
   const inspector = props?.inspector;
   const params = inspector?.params ?? routeParams;
-  const target = useMemo(
-    () =>
-      pullRequestTarget({
-        environmentId: params.environmentId,
-        projectId: params.projectId,
-        repository: params.repository,
-        number: params.number,
-        ...(params.host ? { host: params.host } : {}),
-      }),
-    [params.environmentId, params.host, params.number, params.projectId, params.repository],
-  );
+  const target = usePullRequestTarget(params);
   const detail = AsyncResult.getOrElse(useAtomValue(pullRequests.detail(target)), () => null);
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
-  const refreshStandalone = async () => {
-    await reloadPullRequestDiffQueries({
-      registry: appAtomRegistry,
-      invalidate: () =>
-        runAtomCommand(
-          appAtomRegistry,
-          pullRequests.invalidate,
-          { environmentId: target.environmentId, input: { reference: target.input } },
-          { reportFailure: false },
-        ),
-      detailAtom: pullRequests.detail(target),
-      detailReadVersionAtom: pullRequests.detailLiveReadVersion(target),
-      refreshDiff: ownDiff.refresh,
-      refreshExtra: () => {
-        appAtomRegistry.refresh(pullRequests.activity(target));
-      },
-    });
-  };
-  const pull = usePullRefresh(inspector?.diff ? inspector.diff.refresh : refreshStandalone);
+  const pull = usePullRefresh(
+    inspector?.diff ? inspector.diff.refresh : () => reloadPullRequestDiff(target, ownDiff.refresh),
+  );
   const viewed = usePullRequestFilesViewed(params, detail);
   const [ownHideTests, setOwnHideTests] = useState(false);
   const hideTests = inspector?.hideTests ?? ownHideTests;

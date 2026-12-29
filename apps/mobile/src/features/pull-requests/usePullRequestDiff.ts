@@ -260,18 +260,12 @@ export function usePullRequestDiff(
     refreshWithheldFiles();
   };
   const refreshAndWait = async (): Promise<boolean> => {
-    setState({
-      key,
-      cursor: null,
-      pages: NO_PAGES,
-      reloadedFrom: firstPage,
-      staleContinuations: true,
-    });
-    refreshWithheldFiles();
-    const { live } = await refreshAtomQuery(registry, firstPageAtom, {
-      readVersionAtom: composerPullRequests.diffLiveReadVersion(target),
-    });
-    return live;
+    reload(() => {});
+    return (
+      await refreshAtomQuery(registry, firstPageAtom, {
+        readVersionAtom: composerPullRequests.diffLiveReadVersion(target),
+      })
+    ).live;
   };
   return {
     ...query,

@@ -245,6 +245,11 @@ function matchesReference(reference: PullRequestRef, filter: PullRequestRef): bo
   );
 }
 
+const pushUniqueHost = (refs: Array<PullRequestRef>, reference: PullRequestRef) => {
+  const host = reference.host?.toLowerCase();
+  if (!refs.some((existing) => existing.host?.toLowerCase() === host)) refs.push(reference);
+};
+
 const setTargetStale = (
   entries: ReadonlyArray<RoutedRead>,
   origin: EnvironmentId,
@@ -253,13 +258,28 @@ const setTargetStale = (
 ) => {
   if (target === origin) return;
   for (const entry of entries) {
-    if (stale) {
-      if (entry.targets.has(target)) entry.staleTargets.add(target);
-    } else {
-      entry.staleTargets.delete(target);
-    }
+    if (!stale) entry.staleTargets.delete(target);
+    else if (entry.targets.has(target)) entry.staleTargets.add(target);
   }
 };
+
+const tryInvalidate = (
+  registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
+  target: EnvironmentId,
+  inputs: ReadonlyArray<PullRequestInvalidateInput>,
+  timeout: "1 second" | "2 seconds",
+) =>
+  Effect.forEach(
+    inputs,
+    (input) =>
+      registry.run(target, request(WS_METHODS.pullRequestsInvalidate, input)).pipe(
+        Effect.as(true),
+        Effect.timeoutOption(timeout),
+        Effect.map(Option.getOrElse(() => false)),
+        Effect.orElseSucceed(() => false),
+      ),
+    { concurrency: 3 },
+  ).pipe(Effect.map((outcomes) => outcomes.every(Boolean)));
 
 const invalidateTarget = Effect.fn("PullRequestRouting.invalidateTarget")(function* (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
@@ -268,23 +288,11 @@ const invalidateTarget = Effect.fn("PullRequestRouting.invalidateTarget")(functi
   inputs: ReadonlyArray<PullRequestInvalidateInput>,
   entries: ReadonlyArray<RoutedRead> = [],
 ) {
-  if (target !== origin && !(yield* routingAllowed(registry, origin, target, false))) {
-    setTargetStale(entries, origin, target, true);
-    return;
-  }
-  const outcomes = yield* Effect.forEach(
-    inputs,
-    (input) =>
-      registry.run(target, request(WS_METHODS.pullRequestsInvalidate, input)).pipe(
-        Effect.as(true),
-        // A stalled reader must not delay the write's answer.
-        Effect.timeoutOption("1 second"),
-        Effect.map(Option.getOrElse(() => false)),
-        Effect.orElseSucceed(() => false),
-      ),
-    { concurrency: 3 },
-  );
-  setTargetStale(entries, origin, target, !outcomes.every(Boolean));
+  // A stalled reader must not delay the write's answer; mark missed targets stale for next read.
+  const ok =
+    (target === origin || (yield* routingAllowed(registry, origin, target, false))) &&
+    (yield* tryInvalidate(registry, target, inputs, "1 second"));
+  setTargetStale(entries, origin, target, !ok);
 });
 
 const invalidateTargetStrict = Effect.fn("PullRequestRouting.invalidateTargetStrict")(function* <E>(
@@ -298,17 +306,17 @@ const invalidateTargetStrict = Effect.fn("PullRequestRouting.invalidateTargetStr
   ) => Effect.Effect<unknown, E, EnvironmentSupervisor.EnvironmentSupervisor>,
 ) {
   if (inputs.length === 0) return;
-  if (target !== origin) {
-    if (
-      !(yield* routingAllowed(registry, origin, target, false)) ||
-      Option.isNone(yield* connectedSession(registry, target))
-    ) {
-      // Offline or disallowed alternates cannot serve the immediate read; require invalidation
-      // before they serve any future routed read.
-      setTargetStale(entries, origin, target, true);
-      return;
-    }
+  if (
+    target !== origin &&
+    (!(yield* routingAllowed(registry, origin, target, false)) ||
+      Option.isNone(yield* connectedSession(registry, target)))
+  ) {
+    // Offline/disallowed alternates cannot serve now; require invalidation before future reads.
+    setTargetStale(entries, origin, target, true);
+    return;
   }
+  const unavailable = (text: string) =>
+    new EnvironmentRpcUnavailableError({ environmentId: target, ...translatableMessage(text) });
   yield* Effect.forEach(
     inputs,
     (input) =>
@@ -316,20 +324,10 @@ const invalidateTargetStrict = Effect.fn("PullRequestRouting.invalidateTargetStr
         Effect.timeoutOrElse({
           duration: "5 seconds",
           orElse: () =>
-            Effect.fail(
-              new EnvironmentRpcUnavailableError({
-                environmentId: target,
-                ...translatableMessage(msg("The environment did not respond to the PR request.")),
-              }),
-            ),
+            Effect.fail(unavailable(msg("The environment did not respond to the PR request."))),
         }),
         Effect.mapError((error) =>
-          isUnregistered(error)
-            ? new EnvironmentRpcUnavailableError({
-                environmentId: target,
-                ...translatableMessage(msg("The environment was removed.")),
-              })
-            : error,
+          isUnregistered(error) ? unavailable(msg("The environment was removed.")) : error,
         ),
       ),
     { concurrency: 3, discard: true },
@@ -406,26 +404,21 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
       const origin = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
       const used = routedReads.get(registry);
+      const originId = origin.target.environmentId;
       const matchingEntries: Array<RoutedRead> = [];
       const targets = new Map<EnvironmentId, Array<PullRequestRef>>();
       const addTarget = (target: EnvironmentId, reference: PullRequestRef) => {
         const refs = targets.get(target) ?? [];
-        if (
-          !refs.some((existing) => existing.host?.toLowerCase() === reference.host?.toLowerCase())
-        ) {
-          refs.push(reference);
-        }
+        pushUniqueHost(refs, reference);
         targets.set(target, refs);
       };
       for (const entry of used?.values() ?? []) {
-        if (entry.origin !== origin.target.environmentId) continue;
-        const ref = input.reference;
-        if (ref !== undefined && !matchesReference(entry.reference, ref)) continue;
+        if (entry.origin !== originId) continue;
+        if (input.reference !== undefined && !matchesReference(entry.reference, input.reference))
+          continue;
         matchingEntries.push(entry);
         for (const target of entry.targets) addTarget(target, entry.reference);
-        if (input.reference !== undefined) {
-          addTarget(origin.target.environmentId, entry.reference);
-        }
+        if (input.reference !== undefined) addTarget(originId, entry.reference);
       }
       const runInvalidate = (invalidateInput: PullRequestInvalidateInput) =>
         request(tag, invalidateInput as EnvironmentRpcInput<T>);
@@ -434,20 +427,20 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
         ([target, refs]) => {
           const inputs =
             input.reference === undefined
-              ? target === origin.target.environmentId
+              ? target === originId
                 ? []
                 : [input]
               : refs
                   .filter(
                     (reference) =>
-                      target !== origin.target.environmentId ||
+                      target !== originId ||
                       reference.host?.toLowerCase() !== input.reference?.host?.toLowerCase() ||
                       reference.expectedAccountId !== input.reference?.expectedAccountId,
                   )
                   .map((reference) => ({ ...input, reference }));
           return invalidateTargetStrict(
             registry,
-            origin.target.environmentId,
+            originId,
             target,
             inputs,
             matchingEntries,
@@ -663,28 +656,10 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
             );
             if (staleEntries.length > 0) {
               const staleRefs: Array<PullRequestRef> = [];
-              for (const entry of staleEntries) {
-                if (
-                  !staleRefs.some(
-                    (existing) =>
-                      existing.host?.toLowerCase() === entry.reference.host?.toLowerCase(),
-                  )
-                ) {
-                  staleRefs.push(entry.reference);
-                }
-              }
-              const cleared = yield* Effect.forEach(
-                staleRefs,
-                (reference) =>
-                  registry.run(id, request(WS_METHODS.pullRequestsInvalidate, { reference })).pipe(
-                    Effect.as(true),
-                    Effect.timeoutOption("2 seconds"),
-                    Effect.map(Option.getOrElse(() => false)),
-                    Effect.orElseSucceed(() => false),
-                  ),
-                { concurrency: 3 },
-              ).pipe(Effect.map((outcomes) => outcomes.every(Boolean)));
-              if (!cleared) return yield* visit(index + 1);
+              for (const entry of staleEntries) pushUniqueHost(staleRefs, entry.reference);
+              const inputs = staleRefs.map((reference) => ({ reference }));
+              if (!(yield* tryInvalidate(registry, id, inputs, "2 seconds")))
+                return yield* visit(index + 1);
               for (const entry of staleEntries) entry.staleTargets.delete(id);
             }
           }
