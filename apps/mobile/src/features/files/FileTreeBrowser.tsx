@@ -154,10 +154,9 @@ export function FileTreeBrowser(props: {
       ? pendingSelection.path
       : controlledSelectedPath;
   const searchKey = props.searchQuery.trim().slice(0, 256);
-  const searchOverrides = search?.key === searchKey ? search.overrides : undefined;
-  if (search && !searchOverrides) setSearch(null);
+  if (search && search.key !== searchKey) setSearch(null);
   const tree = cachedFileTree(props.entries);
-  const view = flatten(tree, props.searchResultPaths, searchOverrides, searchKey);
+  const view = flatten(tree, props.searchResultPaths, search, searchKey);
   const visibleNodes = view?.visible ?? flattenFileTree({ nodes: tree, expanded: expandedPaths });
   const visibleExpanded = view?.expandedPaths ?? expandedPaths;
 

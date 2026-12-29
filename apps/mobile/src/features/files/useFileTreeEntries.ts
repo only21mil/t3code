@@ -312,29 +312,31 @@ export function useFileTreeEntries(input: {
   const snapshot = (() => {
     const merged = new Map(missingRoot ? [] : directories.discoveries);
     const reachableDirectories = new Set<string>();
-    const visitDirectory = (path: string) => {
-      if (reachableDirectories.has(path)) return;
-      reachableDirectories.add(path);
-      visit(directories.entries.get(path) ?? []);
-    };
-    const visitAncestors = (path: string) => {
-      for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
-        visitDirectory(path.slice(0, slash));
-      }
-    };
     const visit = (items: ReadonlyArray<ProjectEntry>) => {
       for (const entry of items) {
         merged.set(entry.path, entry);
-        if (entry.kind === "directory") visitDirectory(entry.path);
+        if (entry.kind === "directory" && !reachableDirectories.has(entry.path)) {
+          reachableDirectories.add(entry.path);
+          visit(directories.entries.get(entry.path) ?? []);
+        }
       }
     };
-    const searchEntries = searching && !missingRoot ? (searchData?.entries ?? []) : [];
-    const discoveries = missingRoot ? [] : [...directories.discoveries.values()];
-    visit(searchEntries);
-    visit(discoveries);
-    // Search can return only leaves; their inferred parents still own loaded children.
-    for (const entry of searchEntries) visitAncestors(entry.path);
-    for (const entry of discoveries) visitAncestors(entry.path);
+    if (!missingRoot) {
+      const searchEntries = searching ? (searchData?.entries ?? []) : [];
+      const entries = [...searchEntries, ...directories.discoveries.values()];
+      visit(entries);
+      // Search can return only leaves; their inferred parents still own loaded children.
+      for (const entry of entries) {
+        const parts = entry.path.split("/");
+        for (let index = 1; index < parts.length; index++) {
+          const path = parts.slice(0, index).join("/");
+          if (!reachableDirectories.has(path)) {
+            reachableDirectories.add(path);
+            visit(directories.entries.get(path) ?? []);
+          }
+        }
+      }
+    }
     visit((rootData?.entries ?? []).filter((entry) => !entry.path.includes("/")));
     return {
       entries: [...merged.values()],
