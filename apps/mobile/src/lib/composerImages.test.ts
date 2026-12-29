@@ -6,6 +6,7 @@ const files = new Map<
   string,
   { base64: string; deleted: boolean; text?: string; mimeType?: string }
 >();
+let documentUri = "file:///documents";
 
 const manipulator = vi.hoisted(() => {
   const state = { sourceSize: { width: 0, height: 0 }, renderedBase64: "cmVuZGVyZWQ=" };
@@ -114,14 +115,21 @@ vi.mock("expo-file-system", () => ({
   Directory: class {
     readonly uri: string;
 
-    constructor(parent: string, name: string) {
-      this.uri = `${parent}/${name}`;
+    constructor(parent: string | { readonly uri: string }, name: string) {
+      const parentUri = typeof parent === "string" ? parent : parent.uri;
+      this.uri = `${parentUri}/${name}`;
     }
 
     create(): void {}
   },
   FileMode: { ReadOnly: "r", WriteOnly: "w" },
-  Paths: { document: "file:///documents" },
+  Paths: {
+    document: {
+      get uri() {
+        return documentUri;
+      },
+    },
+  },
 }));
 
 vi.mock("expo", () => ({
@@ -139,13 +147,14 @@ vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
 
-import { convertPastedImagesToAttachments } from "./composerImages";
+import { convertPastedImagesToAttachments, readComposerAttachmentDigest } from "./composerImages";
 
 const STORED = "file:///documents/t3-composer-attachments/attachment-id";
 
 describe("native pasted image cleanup", () => {
   beforeEach(() => {
     files.clear();
+    documentUri = "file:///documents";
     manipulator.state.renderedBase64 = "cmVuZGVyZWQ=";
   });
 
@@ -164,7 +173,7 @@ describe("native pasted image cleanup", () => {
         mimeType: "image/jpeg",
         fileUri: `${STORED}-pasted-image.jpeg`,
         previewUri: `${STORED}-pasted-image.jpeg`,
-        contentDigest: NodeCrypto.createHash("sha256").update("hello").digest("hex"),
+        contentDigest: `sha256-bytes:${NodeCrypto.createHash("sha256").update("hello").digest("hex")}`,
       }),
     ]);
     expect(attachments[0]).not.toHaveProperty("dataUrl");
@@ -262,6 +271,19 @@ describe("native pasted image cleanup", () => {
       resize: ReturnType<typeof vi.fn>;
     };
     expect(context.resize).not.toHaveBeenCalled();
+  });
+
+  it("resolves relocated iOS Documents container URIs before computing attachment digests", async () => {
+    const oldUri =
+      "file:///private/var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/t3-composer-attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-pasted-image.png";
+    documentUri =
+      "file:///private/var/mobile/Containers/Data/Application/22222222-2222-4222-8222-222222222222/Documents";
+    const relocatedUri = `${documentUri}/t3-composer-attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-pasted-image.png`;
+    files.set(relocatedUri, { base64: "aGVsbG8=", deleted: false, mimeType: "image/png" });
+
+    await expect(readComposerAttachmentDigest(oldUri)).resolves.toBe(
+      `sha256-bytes:${NodeCrypto.createHash("sha256").update("hello").digest("hex")}`,
+    );
   });
 });
 

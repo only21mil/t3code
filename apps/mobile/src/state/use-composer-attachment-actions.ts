@@ -20,6 +20,7 @@ import {
   isPastedFileUri,
   pickComposerFiles,
   pickComposerMedia,
+  readComposerAttachmentDigest,
   type ComposerMediaSource,
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -39,16 +40,6 @@ import { loadResizeImageAttachments } from "./preferences";
 import type { AttachPreviewFile } from "../lib/mediaActionsSource";
 
 type ComposerDraftOperationHandle = ReturnType<typeof startComposerDraftOperation>;
-
-async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<string, string>) {
-  if (!item.fileUri) return undefined;
-  const cached = cache.get(item.fileUri);
-  if (cached) return cached;
-  const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
-  if (digest) cache.set(item.fileUri, digest);
-  return digest;
-}
 
 export function useComposerAttachmentActions(props: {
   readonly draftKey: string | null;
@@ -75,26 +66,33 @@ export function useComposerAttachmentActions(props: {
     attachments: ReadonlyArray<DraftComposerAttachment>,
     insertion: ComposerDraftInsertion,
   ) => {
+    const duplicates: DraftComposerAttachment[] = [];
     if (!operation.signal.aborted) {
-      const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
       attachments = await dedupeComposerAttachments(
-        existing,
+        () => {
+          const currentKey = operation.draftKey();
+          return currentKey === key
+            ? getComposerDraftAfterSelection(currentKey, insertion).attachments
+            : getComposerDraftSnapshot(currentKey).attachments;
+        },
         attachments,
-        (item) => readAttachmentDigest(item, fileDigests.current),
-        (item) => scheduleUnusedComposerAttachmentCleanup([item]),
+        (item) =>
+          operation.signal.aborted
+            ? Promise.resolve(undefined)
+            : readComposerAttachmentDigest(item.fileUri, fileDigests.current),
+        (item) => duplicates.push(item),
       );
     }
     if (operation.signal.aborted) {
       await Promise.all(
-        attachments.flatMap((item) =>
+        [...attachments, ...duplicates].flatMap((item) =>
           item.fileUri ? [removePersistedComposerAttachmentFile(item.fileUri)] : [],
         ),
       );
       return 0;
+    }
+    if (duplicates.length > 0) {
+      scheduleUnusedComposerAttachmentCleanup(duplicates);
     }
     const target = operation.draftKey();
     const moved = target !== key;

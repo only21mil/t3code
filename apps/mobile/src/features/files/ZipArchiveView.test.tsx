@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -77,26 +78,79 @@ vi.mock("@legendapp/list/react-native", () => ({
 }));
 vi.mock("expo-file-system", () => ({
   Directory: class {
+    readonly uri: string;
+    constructor(parent?: string | { readonly uri: string }, name?: string) {
+      const parentUri = typeof parent === "string" ? parent : (parent?.uri ?? "file:///documents");
+      this.uri = name ? `${parentUri}/${name}` : parentUri;
+    }
     create() {}
+    list() {
+      return [];
+    }
+    delete() {}
   },
-  Paths: { document: { uri: "file:///documents" } },
+  Paths: {
+    document: { uri: "file:///documents" },
+    cache: { uri: "file:///cache" },
+  },
   File: class {
-    constructor(private readonly uri: string) {}
+    readonly uri: string;
+    readonly name: string;
+    readonly parentDirectory: { readonly uri: string };
+    constructor(parent: string | { readonly uri: string }, name?: string) {
+      const parentUri = typeof parent === "string" ? parent : parent.uri;
+      this.uri = name ? `${parentUri}/${name}` : parentUri;
+      this.name = name ?? this.uri.split("/").at(-1) ?? "file";
+      this.parentDirectory = { uri: this.uri.slice(0, -(this.name.length + 1)) };
+    }
     get exists() {
-      return false;
+      return files.has(this.uri);
     }
     get size() {
       return files.get(this.uri)?.byteLength ?? null;
+    }
+    create() {
+      files.set(this.uri, new Uint8Array());
+    }
+    write(value: string | Uint8Array) {
+      files.set(
+        this.uri,
+        typeof value === "string" ? new TextEncoder().encode(value) : Uint8Array.from(value),
+      );
+    }
+    async copy(destination: { readonly uri: string }) {
+      const bytes = files.get(this.uri);
+      if (!bytes) throw new Error(`Missing file: ${this.uri}`);
+      files.set(destination.uri, Uint8Array.from(bytes));
+    }
+    moveSync(destination: { readonly uri: string }) {
+      const bytes = files.get(this.uri);
+      if (!bytes) throw new Error(`Missing staged file: ${this.uri}`);
+      files.set(destination.uri, bytes);
+      files.delete(this.uri);
+    }
+    delete() {
+      files.delete(this.uri);
     }
     async arrayBuffer() {
       const bytes = files.get(this.uri);
       if (!bytes) throw new Error(`Missing ZIP fixture: ${this.uri}`);
       return Uint8Array.from(bytes).buffer;
     }
+    async digest(algorithm: string) {
+      const bytes = files.get(this.uri);
+      if (!bytes) throw new Error(`Missing file for digest: ${this.uri}`);
+      return NodeCrypto.createHash(algorithm.toLowerCase().replace("-", ""))
+        .update(bytes)
+        .digest("hex");
+    }
   },
 }));
 vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
-vi.mock("expo-crypto", () => ({ randomUUID: vi.fn() }));
+let uuidCounter = 0;
+vi.mock("expo-crypto", () => ({
+  randomUUID: vi.fn(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, "0")}`),
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ canGoBack: () => false }),
   usePreventRemove: (enabled: boolean, remove: () => void) => {
@@ -269,4 +323,37 @@ it("opens an oversized ZIP chat attachment after the user confirms", async () =>
     (button) => button.textContent === "Add to chat",
   );
   expect(add?.disabled).toBe(false);
+});
+
+it("deduplicates adding the same ZIP entry to a draft twice", async () => {
+  const screen = setup();
+  const draftKey = "environment-1:zip-dedupe";
+  await screen.render({
+    ...screen.props,
+    draftKey,
+    maxAttachmentBytes: 1024,
+  });
+  await screen.settle(() =>
+    expect(screen.container.querySelector('[aria-label="first.txt"]')).not.toBeNull(),
+  );
+  await act(async () =>
+    screen.container.querySelector<HTMLButtonElement>('[aria-label="first.txt"]')!.click(),
+  );
+  await screen.settle(() =>
+    expect(screen.container.querySelector("pre")?.textContent).toBe("First archive contents"),
+  );
+  const addButton = () =>
+    Array.from(screen.container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Add to chat",
+    );
+
+  await act(async () => addButton()!.click());
+  await screen.settle(() =>
+    expect(appAtomRegistry.get(composerDraftsAtom)[draftKey]?.attachments).toHaveLength(1),
+  );
+
+  await act(async () => addButton()!.click());
+  await screen.settle(() =>
+    expect(appAtomRegistry.get(composerDraftsAtom)[draftKey]?.attachments).toHaveLength(1),
+  );
 });

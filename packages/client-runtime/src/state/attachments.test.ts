@@ -13,6 +13,7 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   addedOrderIndex,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
   insertInAddedOrder,
   previewFileMimeType,
@@ -178,5 +179,103 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("dedupeComposerAttachments", () => {
+  const file = (id: string, overrides?: { readonly contentDigest?: string }) => ({
+    id,
+    name: "report.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 12,
+    fileUri: `file:///documents/t3-composer-attachments/${id}-report.pdf`,
+    ...overrides,
+  });
+
+  it("keeps distinct files with matching metadata, drops identical ones, and fails open without a digest", async () => {
+    const a = file("a");
+    const bSame = file("b");
+    const cDiff = file("c");
+    const dUnreadable = file("d");
+    const digests: Record<string, string | undefined> = {
+      [a.fileUri]: "sha256-bytes:aaa",
+      [bSame.fileUri]: "sha256-bytes:aaa",
+      [cDiff.fileUri]: "sha256-bytes:ccc",
+      [dUnreadable.fileUri]: undefined,
+    };
+    const dropped: string[] = [];
+
+    const kept = await dedupeComposerAttachments(
+      [a],
+      [bSame, cDiff, dUnreadable],
+      async (item) => digests[item.fileUri],
+      (item) => dropped.push(item.id),
+    );
+
+    expect(kept.map((item) => item.id)).toEqual(["c", "d"]);
+    expect(kept[0]?.contentDigest).toBe("sha256-bytes:ccc");
+    expect(dropped).toEqual(["b"]);
+  });
+
+  it("rechecks against the live draft when the matching attachment is removed during hashing", async () => {
+    const a = file("a");
+    const b = file("b");
+    let live = [a];
+    const hashStarted = Promise.withResolvers<void>();
+    const releaseHash = Promise.withResolvers<void>();
+    const dropped: string[] = [];
+
+    const pending = dedupeComposerAttachments(
+      () => live,
+      [b],
+      async (item) => {
+        if (item.id === "a") {
+          hashStarted.resolve();
+          await releaseHash.promise;
+        }
+        return "sha256-bytes:same";
+      },
+      (item) => dropped.push(item.id),
+    );
+
+    await hashStarted.promise;
+    live = [];
+    releaseHash.resolve();
+
+    const kept = await pending;
+    expect(kept.map((item) => item.id)).toEqual(["b"]);
+    expect(dropped).toEqual([]);
+  });
+
+  it("deduplicates against a colliding attachment added to the live draft during hashing", async () => {
+    const a = file("a");
+    const b = file("b");
+    const c = file("c");
+    let live = [a];
+    const hashStarted = Promise.withResolvers<void>();
+    const releaseHash = Promise.withResolvers<void>();
+    const dropped: string[] = [];
+
+    const pending = dedupeComposerAttachments(
+      () => live,
+      [b],
+      async (item) => {
+        if (item.id === "a") {
+          hashStarted.resolve();
+          await releaseHash.promise;
+          return "sha256-bytes:aaa";
+        }
+        return "sha256-bytes:bbb";
+      },
+      (item) => dropped.push(item.id),
+    );
+
+    await hashStarted.promise;
+    live = [a, c];
+    releaseHash.resolve();
+
+    const kept = await pending;
+    expect(kept).toEqual([]);
+    expect(dropped).toEqual(["b"]);
   });
 });

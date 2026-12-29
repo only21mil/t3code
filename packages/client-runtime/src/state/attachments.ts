@@ -426,28 +426,72 @@ export function isSameComposerAttachment(a: AttachmentIdentity, b: AttachmentIde
   return a.dataUrl === b.dataUrl && Boolean(a.dataUrl || (a.fileUri && a.fileUri === b.fileUri));
 }
 export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
-  existing: ReadonlyArray<T>,
+  existing: ReadonlyArray<T> | (() => ReadonlyArray<T>),
   incoming: ReadonlyArray<T>,
   readDigest: (item: T) => Promise<string | undefined>,
   onDuplicate?: (item: T) => unknown,
 ): Promise<Array<T>> {
-  const seen = [...existing];
-  const stamp = async (item: T): Promise<T> => {
-    const contentDigest = item.contentDigest || (await readDigest(item).catch(() => undefined));
-    return contentDigest && !item.contentDigest ? { ...item, contentDigest } : item;
-  };
-  for (let next of incoming) {
-    let duplicate = false;
-    for (let i = 0; i < seen.length && !duplicate; i += 1) {
-      if (!sameMeta(seen[i]!, next)) continue;
-      if (!isSameComposerAttachment(seen[i]!, next)) {
-        seen[i] = await stamp(seen[i]!);
-        next = await stamp(next);
-      }
-      duplicate = isSameComposerAttachment(seen[i]!, next);
+  const readExisting = typeof existing === "function" ? existing : () => existing;
+  const attempted = new Map<T, string | undefined>();
+  const attemptedByUri = new Map<string, string | undefined>();
+  const attemptedByDataUrl = new Map<string, string | undefined>();
+
+  const cachedDigest = (
+    item: T,
+  ): { readonly known: boolean; readonly digest: string | undefined } => {
+    if (item.contentDigest) return { known: true, digest: item.contentDigest };
+    if (item.fileUri && attemptedByUri.has(item.fileUri)) {
+      return { known: true, digest: attemptedByUri.get(item.fileUri) };
     }
-    if (duplicate) onDuplicate?.(next);
-    else seen.push(next);
+    if (item.dataUrl && attemptedByDataUrl.has(item.dataUrl)) {
+      return { known: true, digest: attemptedByDataUrl.get(item.dataUrl) };
+    }
+    if (attempted.has(item)) return { known: true, digest: attempted.get(item) };
+    return { known: false, digest: undefined };
+  };
+
+  const withCachedDigest = (item: T): T => {
+    const { digest } = cachedDigest(item);
+    return digest && !item.contentDigest ? { ...item, contentDigest: digest } : item;
+  };
+
+  const loadDigest = async (item: T): Promise<void> => {
+    if (cachedDigest(item).known) return;
+    const digest = await readDigest(item).catch(() => undefined);
+    attempted.set(item, digest);
+    if (item.fileUri) attemptedByUri.set(item.fileUri, digest);
+    if (item.dataUrl) attemptedByDataUrl.set(item.dataUrl, digest);
+  };
+
+  while (true) {
+    const current = readExisting();
+    const toHash: T[] = [];
+    const seen: T[] = current.map(withCachedDigest);
+    const kept: T[] = [];
+    const duplicates: T[] = [];
+
+    for (const rawNext of incoming) {
+      const next = withCachedDigest(rawNext);
+      if (seen.some((candidate) => isSameComposerAttachment(candidate, next))) {
+        duplicates.push(next);
+        continue;
+      }
+      for (const candidate of seen) {
+        if (!sameMeta(candidate, next)) continue;
+        if (!cachedDigest(candidate).known) toHash.push(candidate);
+        if (!cachedDigest(next).known) toHash.push(next);
+      }
+      seen.push(next);
+      kept.push(next);
+    }
+
+    if (toHash.length === 0) {
+      for (const duplicate of duplicates) onDuplicate?.(duplicate);
+      return kept;
+    }
+
+    for (const item of toHash) {
+      await loadDigest(item);
+    }
   }
-  return seen.slice(existing.length);
 }

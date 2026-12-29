@@ -40,7 +40,10 @@ export {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 
-import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
+import {
+  DraftComposerAttachmentSchema,
+  stripLegacyComposerAttachmentDigest,
+} from "../lib/composer-image-schema";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { DraftComposerAttachment } from "../lib/composerImages";
@@ -189,7 +192,10 @@ export function encodeQueuedThreadMessage(message: QueuedThreadMessage): unknown
 
 export function decodeQueuedThreadMessage(value: unknown): QueuedThreadMessage {
   const { schemaVersion: _, ...message } = decodeStoredQueuedThreadMessage(value);
-  return message;
+  return {
+    ...message,
+    attachments: message.attachments.map(stripLegacyComposerAttachmentDigest),
+  };
 }
 
 export function groupQueuedThreadMessages(

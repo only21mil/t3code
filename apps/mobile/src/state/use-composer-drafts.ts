@@ -76,7 +76,11 @@ import {
 import { imageMimeType } from "@t3tools/shared/image";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
-import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
+import {
+  DraftComposerAttachmentSchema,
+  isCurrentComposerAttachmentDigest,
+  stripLegacyComposerAttachmentDigest,
+} from "../lib/composer-image-schema";
 import {
   composerAttachmentFileReferenceKey,
   isComposerAttachmentFileRetained,
@@ -943,7 +947,70 @@ function decodeSignedOutDrafts(
   };
 }
 
-export function decodePersistedComposerState(value: unknown): {
+function stripLegacyDraftDigests(draft: ComposerDraft): ComposerDraft {
+  if (
+    draft.attachments.every(
+      (attachment) =>
+        attachment.contentDigest === undefined ||
+        isCurrentComposerAttachmentDigest(attachment.contentDigest),
+    )
+  ) {
+    return draft;
+  }
+  return {
+    ...draft,
+    attachments: draft.attachments.map(stripLegacyComposerAttachmentDigest),
+  };
+}
+
+function stripLegacyDraftsMap(
+  drafts: Record<string, ComposerDraft>,
+): Record<string, ComposerDraft> {
+  return Object.fromEntries(
+    Object.entries(drafts).map(([key, draft]) => [key, stripLegacyDraftDigests(draft)]),
+  );
+}
+
+async function migrateLegacyAttachmentDigest(
+  attachment: DraftComposerAttachment,
+): Promise<DraftComposerAttachment> {
+  if (
+    attachment.contentDigest === undefined ||
+    isCurrentComposerAttachmentDigest(attachment.contentDigest)
+  ) {
+    return attachment;
+  }
+  const { readComposerAttachmentDigest } = await import("../lib/composerImages");
+  const contentDigest = readComposerAttachmentDigest
+    ? await readComposerAttachmentDigest(attachment.fileUri)
+    : undefined;
+  return contentDigest
+    ? { ...attachment, contentDigest }
+    : stripLegacyComposerAttachmentDigest(attachment);
+}
+
+async function migrateLegacyDraftsMap(
+  drafts: Record<string, ComposerDraft>,
+): Promise<Record<string, ComposerDraft>> {
+  const entries = await Promise.all(
+    Object.entries(drafts).map(async ([key, draft]) => {
+      if (
+        draft.attachments.every(
+          (attachment) =>
+            attachment.contentDigest === undefined ||
+            isCurrentComposerAttachmentDigest(attachment.contentDigest),
+        )
+      ) {
+        return [key, draft] as const;
+      }
+      const attachments = await Promise.all(draft.attachments.map(migrateLegacyAttachmentDigest));
+      return [key, { ...draft, attachments }] as const;
+    }),
+  );
+  return Object.fromEntries(entries);
+}
+
+function decodePersistedComposerStateRaw(value: unknown): {
   readonly drafts: Record<string, ComposerDraft>;
   readonly unreadableDrafts: ReadonlyArray<UnreadableSavedDraft>;
   readonly stickyModelSelection: ModelSelection | null;
@@ -994,6 +1061,29 @@ export function decodePersistedComposerState(value: unknown): {
   };
 }
 
+export function decodePersistedComposerState(value: unknown): {
+  readonly drafts: Record<string, ComposerDraft>;
+  readonly unreadableDrafts: ReadonlyArray<UnreadableSavedDraft>;
+  readonly stickyModelSelection: ModelSelection | null;
+  readonly modelOptionMemory: ModelOptionMemory;
+  readonly cloudDrafts: ComposerCloudDraftState;
+} {
+  const decoded = decodePersistedComposerStateRaw(value);
+  return {
+    ...decoded,
+    drafts: stripLegacyDraftsMap(decoded.drafts),
+    cloudDrafts: {
+      ...decoded.cloudDrafts,
+      signedOut: Object.fromEntries(
+        Object.entries(decoded.cloudDrafts.signedOut).map(([id, saved]) => [
+          id,
+          { ...saved, drafts: stripLegacyDraftsMap(saved.drafts) },
+        ]),
+      ),
+    },
+  };
+}
+
 async function getComposerDraftsFile() {
   const { Directory, File, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.document, COMPOSER_DRAFTS_DIRECTORY);
@@ -1019,7 +1109,24 @@ async function loadPersistedComposerState(): Promise<
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerState(JSON.parse(raw) as unknown);
+    const decoded = decodePersistedComposerStateRaw(JSON.parse(raw) as unknown);
+    const [drafts, signedOutEntries] = await Promise.all([
+      migrateLegacyDraftsMap(decoded.drafts),
+      Promise.all(
+        Object.entries(decoded.cloudDrafts.signedOut).map(
+          async ([id, saved]) =>
+            [id, { ...saved, drafts: await migrateLegacyDraftsMap(saved.drafts) }] as const,
+        ),
+      ),
+    ]);
+    return {
+      ...decoded,
+      drafts,
+      cloudDrafts: {
+        ...decoded.cloudDrafts,
+        signedOut: Object.fromEntries(signedOutEntries),
+      },
+    };
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,

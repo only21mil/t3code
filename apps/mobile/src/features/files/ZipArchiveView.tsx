@@ -14,6 +14,7 @@ import {
 import {
   type AttachmentAddition,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
   formatAttachmentSize,
 } from "@t3tools/client-runtime/state/attachments";
@@ -82,10 +83,16 @@ import {
 import { attachmentDocumentPresentation } from "../../lib/attachmentDocumentPresentation";
 import {
   createComposerFileAttachment,
+  readComposerAttachmentDigest,
   removePersistedComposerAttachmentFile,
+  type DraftComposerAttachment,
 } from "../../lib/composerImages";
 import { useNewSession } from "../../state/assets";
-import { appendComposerDraftAttachments } from "../../state/use-composer-drafts";
+import {
+  appendComposerDraftAttachments,
+  getComposerDraftSnapshot,
+  scheduleUnusedComposerAttachmentCleanup,
+} from "../../state/use-composer-drafts";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
 import { FilePreviewLoading } from "./FilePreviewFeedback";
 import { zipDownloadTimeLeft } from "./zipFile";
@@ -768,9 +775,28 @@ async function addZipEntry(
       await removePersistedComposerAttachmentFile(attachment.fileUri);
       signal.throwIfAborted();
     }
+    const duplicates: DraftComposerAttachment[] = [];
+    const attachments = await dedupeComposerAttachments(
+      () => getComposerDraftSnapshot(input.draftKey).attachments,
+      [attachment],
+      (item) =>
+        signal.aborted ? Promise.resolve(undefined) : readComposerAttachmentDigest(item.fileUri),
+      (item) => duplicates.push(item),
+    );
+    if (signal.aborted) {
+      await Promise.all(
+        [...attachments, ...duplicates].flatMap((item) =>
+          item.fileUri ? [removePersistedComposerAttachmentFile(item.fileUri)] : [],
+        ),
+      );
+      signal.throwIfAborted();
+    }
+    if (duplicates.length > 0) {
+      scheduleUnusedComposerAttachmentCleanup(duplicates);
+    }
     // Rejected attachments are cleaned up by the draft store.
     if (
-      appendComposerDraftAttachments(input.draftKey, [attachment], {
+      appendComposerDraftAttachments(input.draftKey, attachments, {
         appendReference: true,
         addition,
       })

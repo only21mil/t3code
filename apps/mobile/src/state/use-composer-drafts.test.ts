@@ -43,11 +43,25 @@ const composerDraftFileMocks = vi.hoisted(() => {
   let readBarrier = Promise.resolve();
   let nextWriteBarrier: Promise<void> | null = null;
   let onWrite: (() => void) | null = null;
+  let documentUri = "file:///documents";
+  const fileDigests = new Map<string, string>();
   const writes: string[] = [];
   const readImage = vi.fn(async () => "YWJj");
 
   return {
     readImage,
+    getDocumentUri() {
+      return documentUri;
+    },
+    setDocumentUri(uri: string) {
+      documentUri = uri;
+    },
+    setFileDigest(uri: string, hex: string) {
+      fileDigests.set(uri, hex);
+    },
+    clearFileDigests() {
+      fileDigests.clear();
+    },
     blockRead() {
       readBarrier = new Promise<void>((resolve) => {
         releaseRead = resolve;
@@ -92,7 +106,17 @@ const composerDraftFileMocks = vi.hoisted(() => {
       exists = true;
       size = 3;
       parentDirectory = null;
-      uri = "file:///documents/attachment.png";
+      uri: string;
+
+      constructor(parent?: string | { readonly uri?: string }, name?: string) {
+        if (typeof parent === "string") {
+          this.uri = name ? `${parent}/${name}` : parent;
+        } else if (parent?.uri) {
+          this.uri = name ? `${parent.uri}/${name}` : parent.uri;
+        } else {
+          this.uri = "file:///documents/attachment.png";
+        }
+      }
 
       create() {}
 
@@ -108,6 +132,12 @@ const composerDraftFileMocks = vi.hoisted(() => {
 
       async base64() {
         return readImage();
+      }
+
+      async digest() {
+        const value = fileDigests.get(this.uri);
+        if (value === undefined) throw new Error(`missing digest for ${this.uri}`);
+        return value;
       }
 
       write(value: string) {
@@ -149,7 +179,13 @@ vi.mock("expo-file-system", () => ({
   Directory: composerDraftFileMocks.Directory,
   File: composerDraftFileMocks.File,
   FileMode: {},
-  Paths: { document: { uri: "file:///documents" } },
+  Paths: {
+    document: {
+      get uri() {
+        return composerDraftFileMocks.getDocumentUri();
+      },
+    },
+  },
 }));
 
 vi.mock("../lib/composerImages", async (importOriginal) => ({
@@ -187,6 +223,7 @@ import { startComposerDraftOperation } from "./composerDraftOperations";
 import {
   appendUnsentQuestionAttachments,
   moveQuestionAttachmentsToThread,
+  startQuestionImagePreparation,
 } from "./question-attachment-preparation";
 import { threadOutboxManager } from "./thread-outbox";
 import {
@@ -995,6 +1032,136 @@ describe("mobile composer drafts", () => {
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
     ).toEqual(["red", "green", "legacy"]);
     await repeatCleanup.promise;
+  });
+
+  it("migrates legacy base64 digests across relocated iOS container URIs and deduplicates on paste", async () => {
+    const oldUri =
+      "file:///private/var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/t3-composer-attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-pasted-image.png";
+    const currentDocumentUri =
+      "file:///private/var/mobile/Containers/Data/Application/22222222-2222-4222-8222-222222222222/Documents";
+    const relocatedUri = `${currentDocumentUri}/t3-composer-attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-pasted-image.png`;
+    const missingUri = `${currentDocumentUri}/t3-composer-attachments/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb-missing.png`;
+    const draftKey = "environment-1:legacy-digest-migration";
+    composerDraftFileMocks.setDocumentUri(currentDocumentUri);
+    composerDraftFileMocks.setFileDigest(relocatedUri, "raw-bytes-hex");
+    onTestFinished(() => {
+      composerDraftFileMocks.setDocumentUri("file:///documents");
+      composerDraftFileMocks.clearFileDigests();
+      resetComposerDraftsLoadState();
+    });
+
+    const saved = {
+      schemaVersion: 1,
+      drafts: {
+        [draftKey]: {
+          text: "",
+          attachments: [
+            {
+              id: "legacy-relocated",
+              type: "image" as const,
+              name: "pasted-image.png",
+              mimeType: "image/png",
+              sizeBytes: 5,
+              fileUri: oldUri,
+              previewUri: oldUri,
+              contentDigest: "legacy-base64-hex",
+            },
+            {
+              id: "legacy-missing",
+              type: "image" as const,
+              name: "missing.png",
+              mimeType: "image/png",
+              sizeBytes: 5,
+              fileUri: missingUri,
+              previewUri: missingUri,
+              contentDigest: "legacy-unreadable-hex",
+            },
+          ],
+        },
+      },
+    };
+    expect(
+      decodePersistedComposerState(saved).drafts[draftKey]?.attachments.map(
+        (attachment) => attachment.contentDigest,
+      ),
+    ).toEqual([undefined, undefined]);
+
+    composerDraftFileMocks.setDocument(saved);
+    resetComposerDraftsLoadState();
+    appAtomRegistry.set(composerDraftsAtom, {});
+    await waitForComposerDraftsLoaded();
+
+    const restored = getComposerDraftSnapshot(draftKey).attachments;
+    expect(restored[0]?.contentDigest).toBe("sha256-bytes:raw-bytes-hex");
+    expect(restored[1]?.contentDigest).toBeUndefined();
+
+    // Pasting the same image after upgrade deduplicates against the migrated digest.
+    appendComposerDraftAttachments(draftKey, [
+      {
+        id: "new-paste",
+        type: "image",
+        name: "pasted-image.png",
+        mimeType: "image/png",
+        sizeBytes: 5,
+        fileUri: `${currentDocumentUri}/t3-composer-attachments/cccccccc-cccc-4ccc-8ccc-cccccccccccc-pasted-image.png`,
+        previewUri: `${currentDocumentUri}/t3-composer-attachments/cccccccc-cccc-4ccc-8ccc-cccccccccccc-pasted-image.png`,
+        contentDigest: "sha256-bytes:raw-bytes-hex",
+      },
+    ]);
+    expect(getComposerDraftSnapshot(draftKey).attachments.map((a) => a.id)).toEqual([
+      "legacy-relocated",
+      "legacy-missing",
+    ]);
+  });
+
+  it("deduplicates repeated question PDF attachments by content digest while keeping distinct copies", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => {
+      outboxLoad.mockRestore();
+      composerDraftFileMocks.clearFileDigests();
+    });
+    const key = "question:environment-1:thread-1:req-1:q-1";
+    const makePdf = (id: string) => ({
+      id,
+      type: "file" as const,
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 120,
+      fileUri: `file:///documents/t3-composer-attachments/${id}-spec.pdf`,
+    });
+    const first = makePdf("pdf-1");
+    const duplicate = makePdf("pdf-2");
+    const distinct = makePdf("pdf-3");
+    composerDraftFileMocks.setFileDigest(first.fileUri, "same-pdf-hex");
+    composerDraftFileMocks.setFileDigest(duplicate.fileUri, "same-pdf-hex");
+    composerDraftFileMocks.setFileDigest(distinct.fileUri, "other-pdf-hex");
+
+    const scope = {
+      isActive: () => true,
+      append: (
+        attachments: ReadonlyArray<DraftComposerAttachment>,
+        addition: Parameters<typeof appendComposerDraftAttachments>[2] extends infer O
+          ? O extends { readonly addition?: infer A }
+            ? A
+            : never
+          : never,
+      ) => appendComposerDraftAttachments(key, attachments, { addition }),
+    };
+
+    const run = async (attachment: DraftComposerAttachment) => {
+      const preparation = startQuestionImagePreparation(key);
+      try {
+        return await preparation.complete({ attachments: [attachment], error: null }, scope);
+      } finally {
+        preparation.finish();
+      }
+    };
+
+    await run(first);
+    await run(duplicate);
+    await run(distinct);
+
+    expect(getComposerDraftSnapshot(key).attachments.map((a) => a.id)).toEqual(["pdf-1", "pdf-3"]);
   });
 
   it("keeps shared attachment files until every draft releases them", async () => {

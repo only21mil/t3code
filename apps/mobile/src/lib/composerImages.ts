@@ -36,7 +36,34 @@ import {
 } from "./composerImageFit";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
+import {
+  COMPOSER_ATTACHMENT_DIGEST_PREFIX,
+  isCurrentComposerAttachmentDigest,
+} from "./composer-image-schema";
 import { writeFileAtomically } from "./atomic-file";
+
+export { isCurrentComposerAttachmentDigest };
+
+export async function readComposerAttachmentDigest(
+  fileUri: string | undefined,
+  cache?: Map<string, string>,
+): Promise<string | undefined> {
+  if (!fileUri) return undefined;
+  try {
+    const { File, Paths } = await import("expo-file-system");
+    const resolvedUri =
+      resolveOwnedComposerAttachmentFileUri(fileUri, Paths.document.uri) ?? fileUri;
+    const cached = cache?.get(resolvedUri);
+    if (cached) return cached;
+    const digest = await new File(resolvedUri).digest("SHA-256");
+    if (!digest) return undefined;
+    const formatted = `${COMPOSER_ATTACHMENT_DIGEST_PREFIX}${digest}`;
+    cache?.set(resolvedUri, formatted);
+    return formatted;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface DraftComposerImageAttachment extends Omit<UploadChatImageAttachment, "dataUrl"> {
   readonly id: string;
@@ -879,7 +906,7 @@ export async function convertPastedImagesToAttachments(input: {
         name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
       );
-      const contentDigest = await new File(fileUri).digest("SHA-256").catch(() => undefined);
+      const contentDigest = await readComposerAttachmentDigest(fileUri);
       const attachment = await ownedComposerImageAttachment({ fileUri, name, mimeType });
       attachments.push(contentDigest ? { ...attachment, contentDigest } : attachment);
     } catch (cause) {

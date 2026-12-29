@@ -1,12 +1,14 @@
 import {
   pickComposerFiles,
   pickComposerMedia,
+  readComposerAttachmentDigest,
   type ComposerMediaSource,
   type DraftComposerAttachment,
 } from "../lib/composerImages";
 import {
   type AttachmentAddition,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
 } from "@t3tools/client-runtime/state/attachments";
 import { startComposerDraftOperation } from "./composerDraftOperations";
@@ -16,6 +18,7 @@ import {
   clearComposerDraft,
   getComposerDraftSnapshot,
   releaseUnusedComposerAttachmentFiles,
+  scheduleUnusedComposerAttachmentCleanup,
 } from "./use-composer-drafts";
 
 const imagePreparations = new Map<string, Set<(threadKey: string | null) => void>>();
@@ -45,15 +48,37 @@ export function startQuestionImagePreparation(key: string, waitingForSelection =
       result: { attachments: ReadonlyArray<DraftComposerAttachment>; error: string | null },
       scope: QuestionAttachmentScope,
     ) => {
-      const target = currentDestination();
-      if (target === null || (target === key && !scope.isActive())) {
+      const isCancelled = () => {
+        const target = currentDestination();
+        return target === null || (target === key && !scope.isActive());
+      };
+      if (isCancelled()) {
         await releaseUnusedComposerAttachmentFiles(result.attachments);
         return { error: null, rejected: 0 };
       }
+      const duplicates: DraftComposerAttachment[] = [];
+      const attachments = await dedupeComposerAttachments(
+        () => {
+          const target = currentDestination();
+          return target === null ? [] : getComposerDraftSnapshot(target).attachments;
+        },
+        result.attachments,
+        (item) =>
+          isCancelled() ? Promise.resolve(undefined) : readComposerAttachmentDigest(item.fileUri),
+        (item) => duplicates.push(item),
+      );
+      const target = currentDestination();
+      if (target === null || (target === key && !scope.isActive())) {
+        await releaseUnusedComposerAttachmentFiles([...attachments, ...duplicates]);
+        return { error: null, rejected: 0 };
+      }
+      if (duplicates.length > 0) {
+        scheduleUnusedComposerAttachmentCleanup(duplicates);
+      }
       const rejected =
         target === key
-          ? scope.append(result.attachments, addition)
-          : appendUnsentQuestionAttachments(target, result.attachments, { addition });
+          ? scope.append(attachments, addition)
+          : appendUnsentQuestionAttachments(target, attachments, { addition });
       return { error: result.error, rejected };
     },
     finish: () => {
