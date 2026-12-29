@@ -148,6 +148,9 @@ export function DiffCommentAnnotation({
         }
         event.preventDefault();
         event.stopPropagation();
+        if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+          return;
+        }
         if (speech && speech.state.phase !== "idle") speech.cancel();
         else onCancel();
       }}
@@ -174,9 +177,16 @@ export function DiffCommentAnnotation({
               event.stopPropagation();
               return;
             }
-            if (isCommentSubmitShortcut(event, trimmedText, pending, speech?.blocksSubmission)) {
+            if (
+              isCommentSubmitShortcut(
+                event,
+                trimmedText,
+                pending || Boolean(speech?.preparing),
+                speech?.blocksSubmission,
+              )
+            ) {
               event.preventDefault();
-              submit(speech, onComment);
+              if (!event.repeat) submit(speech, onComment);
             }
           }}
         />

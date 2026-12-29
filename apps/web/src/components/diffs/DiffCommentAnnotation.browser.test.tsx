@@ -35,6 +35,20 @@ it.each(["textbox", "button"] as const)(
       await expect.element(page.getByRole("button", { name: "Cancel" })).toHaveFocus();
     }
 
+    await userEvent.keyboard("{Shift>}{Escape}{/Shift}");
+    await act(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onCloseSheet).not.toHaveBeenCalled();
+    await expect.element(draft).toBeInTheDocument();
+
     await userEvent.keyboard("{Escape}");
     expect(onCloseSheet).not.toHaveBeenCalled();
     await expect.element(draft).not.toBeInTheDocument();
