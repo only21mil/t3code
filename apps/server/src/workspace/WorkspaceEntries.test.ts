@@ -985,5 +985,32 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         ]);
       }),
     );
+
+    it.effect("lists and searches POSIX directories whose names end in whitespace", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-space-" });
+        const spacedDir = path.join(cwd, "client ");
+        yield* writeTextFile(cwd, "client/trimmed.txt", "sibling");
+        yield* writeTextFile(cwd, "client /real.txt", "trailing space");
+
+        const browsed = yield* workspaceEntries.browse({
+          partialPath: yield* appendSeparator(cwd),
+        });
+        expect(browsed.entries).toEqual([
+          { name: "client", fullPath: path.join(cwd, "client") },
+          { name: "client ", fullPath: spacedDir },
+        ]);
+
+        const searched = yield* workspaceEntries.search({
+          cwd: spacedDir,
+          query: "real",
+          limit: 10,
+        });
+        expect(searched.entries.map((entry) => entry.path)).toEqual(["real.txt"]);
+      }),
+    );
   });
 });

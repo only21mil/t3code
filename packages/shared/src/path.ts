@@ -53,8 +53,19 @@ function trimTrailingPathSeparators(value: string): string {
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
 }
 
+function trimAsciiEdgeWhitespace(value: string): string {
+  return value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+}
+
 export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
+  if (value.trim().length === 0) {
+    return "";
+  }
+  const asciiTrimmed = trimAsciiEdgeWhitespace(value);
+  if (isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)) {
+    return trimTrailingPathSeparators(asciiTrimmed);
+  }
+  return trimTrailingPathSeparators(value);
 }
 
 export function normalizeProjectPathForComparison(value: string): string {
@@ -75,9 +86,9 @@ export function isSameOrInsideProjectPath(root: string, target: string): boolean
 }
 
 export function normalizeFileMetadataPath(value: string): string {
-  const trimmed = value.trim();
-  return isWindowsDrivePath(trimmed) || isUncPath(trimmed)
-    ? normalizeProjectPathForComparison(trimmed)
+  const asciiTrimmed = trimAsciiEdgeWhitespace(value);
+  return isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)
+    ? normalizeProjectPathForComparison(asciiTrimmed)
     : trimTrailingPathSeparators(value);
 }
 

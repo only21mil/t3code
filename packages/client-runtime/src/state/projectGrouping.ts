@@ -51,8 +51,8 @@ function uniqueNonEmptyValues(values: ReadonlyArray<string | null | undefined>):
 function deriveRepositoryRelativeProjectPath(
   project: Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
 ): string | null {
-  const rootPath = project.repositoryIdentity?.rootPath?.trim();
-  if (!rootPath) {
+  const rootPath = project.repositoryIdentity?.rootPath;
+  if (!rootPath || rootPath.trim().length === 0) {
     return null;
   }
 

@@ -7,6 +7,7 @@ import {
   GitRefName,
   ForwardCompatibleArray,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -537,7 +538,7 @@ export const PullRequestRoutingResult = Schema.Struct({
   provider: SourceControlProviderKind,
   viewer: TrimmedNonEmptyString,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
 });
 export type PullRequestRoutingResult = typeof PullRequestRoutingResult.Type;
 
@@ -714,7 +715,7 @@ export const PullRequestDetail = Schema.Struct({
   viewerPermissions: PullRequestViewerPermissions,
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: NonBlankString,
   repository: TrimmedNonEmptyString,
   number: PositiveInt,
   title: TrimmedNonEmptyString,

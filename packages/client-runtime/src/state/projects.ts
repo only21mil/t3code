@@ -110,7 +110,13 @@ function resolveProjectPath(
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  const trimmedValue = collapsePosixRoot(value.trim(), platform);
+  if (value.trim().length === 0) {
+    return "";
+  }
+  const normalizedValue = isWindowsPlatform(platform)
+    ? value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "")
+    : value;
+  const trimmedValue = collapsePosixRoot(normalizedValue, platform);
   const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
   const base =
@@ -147,26 +153,6 @@ function resolveProjectPath(
   return `${base.root}${nextSegments.join(base.separator)}`;
 }
 
-/**
- * Project roots are stored trimmed. Trimming a POSIX path can name its sibling.
- * Windows file names cannot end in whitespace. Trim typed text first: a space after the
- * whole path is a typing slip, while in a picked path it belongs to the folder's name.
- */
-export function hasUnrepresentableProjectPathWhitespace(
-  value: string,
-  platform: string,
-  cwd?: string | null,
-): boolean {
-  if (isWindowsPlatform(platform)) return false;
-  // A separator or a dot segment can follow the whitespace in the final folder name.
-  const endsInWhitespace = (path: string) => /\s\/*$/.test(path);
-  // The server resolves `demo` like `./demo`; without a cwd any base shows the last name.
-  const resolved = /^~?\//.test(value)
-    ? resolveProjectPath(value, null, platform)
-    : resolveProjectPath(`./${value}`, cwd || "/", platform);
-  return endsInWhitespace(value) || endsInWhitespace(resolved);
-}
-
 export function findProjectByPath<T extends { workspaceRoot?: string; cwd?: string }>(
   projects: ReadonlyArray<T>,
   candidatePath: string,
@@ -199,12 +185,20 @@ export function inferProjectTitleFromPath(value: string): string {
     // A `//server/share` or `\\server\share` root has no segments of its own but is still named after its share.
     const rootName =
       absolutePath.separator === "/" || isUncPath(normalized)
-        ? splitPathSegments(absolutePath.root, absolutePath.separator).findLast(Boolean)
+        ? splitPathSegments(absolutePath.root, absolutePath.separator)
+            .findLast((segment) => segment.trim().length > 0)
+            ?.trim()
         : undefined;
-    return absolutePath.segments.findLast(Boolean) ?? rootName ?? normalized;
+    const segmentName = absolutePath.segments
+      .findLast((segment) => segment.trim().length > 0)
+      ?.trim();
+    return segmentName ?? rootName ?? (normalized.trim() || "project");
   }
   const segments = normalized.split(/[/\\]/);
-  return segments.findLast(Boolean) ?? normalized;
+  return (
+    segments.findLast((segment) => segment.trim().length > 0)?.trim() ??
+    (normalized.trim() || "project")
+  );
 }
 
 export function appendBrowsePathSegment(currentPath: string, segment: string): string {
@@ -226,11 +220,16 @@ export function getBrowseDirectoryPath(currentPath: string): string {
 }
 
 export function ensureBrowseDirectoryPath(currentPath: string): string {
-  const trimmed = currentPath.trim();
-  if (trimmed.length === 0 || hasTrailingPathSeparator(trimmed)) {
-    return trimmed;
+  if (currentPath.trim().length === 0) {
+    return "";
   }
-  return `${trimmed}${preferredPathSeparator(trimmed)}`;
+  const asciiTrimmed = currentPath.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+  const normalized =
+    isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed) ? asciiTrimmed : currentPath;
+  if (hasTrailingPathSeparator(normalized)) {
+    return normalized;
+  }
+  return `${normalized}${preferredPathSeparator(normalized)}`;
 }
 
 export function getBrowseParentPath(currentPath: string): string | null {

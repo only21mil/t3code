@@ -25,7 +25,6 @@ import {
   getAddProjectInitialQuery,
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
-  projectPathWhitespaceMessage,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
@@ -181,7 +180,6 @@ import {
   isExplicitRelativeProjectPath,
   isFilesystemBrowseQuery,
   isScratchProject,
-  hasUnrepresentableProjectPathWhitespace,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
@@ -2286,20 +2284,6 @@ function OpenCommandPaletteDialog(props: {
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
   ) => {
-    // The trimmed path would name the folder's sibling and open or create the wrong project.
-    if (
-      hasUnrepresentableProjectPathWhitespace(input.rawCwd, input.platform, input.currentProjectCwd)
-    ) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Failed to add project`,
-          description: messages(projectPathWhitespaceMessage),
-        }),
-      );
-      return;
-    }
-
     const key = `${input.environmentId}\0${resolveProjectPathForDispatch(
       input.rawCwd,
       input.currentProjectCwd,
@@ -2502,16 +2486,6 @@ function OpenCommandPaletteDialog(props: {
         browseEnvironmentPlatform,
       );
       if (path.length === 0) return;
-      if (
-        hasUnrepresentableProjectPathWhitespace(
-          rawCwd,
-          browseEnvironmentPlatform,
-          currentProjectCwdForBrowse,
-        )
-      ) {
-        setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
-        return;
-      }
       const close = closeProjectView ?? captureProjectViewClose();
       const isCurrent = captureProjectViewCurrent();
       workspaceFolderSubmitting.current = true;
@@ -2730,8 +2704,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    const destinationInput = destinationPathInput ?? query;
-    const rawDestination = destinationInput.trim();
+    const rawDestination = destinationPathInput ?? query.trim();
     if (
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthSourceControlWriteScope) ||
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthOrchestrationOperateScope)
@@ -2745,9 +2718,9 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
-    if (rawDestination.length === 0 || isRemoteProjectCloning) return;
+    if (rawDestination.trim().length === 0 || isRemoteProjectCloning) return;
 
-    if (isUnsupportedWindowsProjectPath(rawDestination, browseEnvironmentPlatform)) {
+    if (isUnsupportedWindowsProjectPath(rawDestination.trim(), browseEnvironmentPlatform)) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -2758,29 +2731,12 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (isExplicitRelativeProjectPath(rawDestination) && !currentProjectCwdForBrowse) {
+    if (isExplicitRelativeProjectPath(rawDestination.trim()) && !currentProjectCwdForBrowse) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
           title: gt`Clone failed`,
           description: gt`Relative paths require an active project.`,
-        }),
-      );
-      return;
-    }
-
-    if (
-      hasUnrepresentableProjectPathWhitespace(
-        destinationInput,
-        browseEnvironmentPlatform,
-        currentProjectCwdForBrowse,
-      )
-    ) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Clone failed`,
-          description: messages(projectPathWhitespaceMessage),
         }),
       );
       return;

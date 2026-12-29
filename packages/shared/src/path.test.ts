@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isSameOrInsideProjectPath,
   workspaceRelativeFilePath,
   newProjectFolderName,
+  normalizeFileMetadataPath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
   resolvePastedPath,
@@ -27,6 +29,22 @@ describe("path helpers", () => {
       normalizeProjectPathForComparison("C:\\"),
     );
     expect(normalizeProjectPathForDispatch("C:\\repo\\")).toBe("C:\\repo");
+  });
+
+  it("keeps POSIX trailing spaces and Windows non-breaking spaces distinct from siblings", () => {
+    expect(normalizeProjectPathForDispatch("/tmp/client ")).toBe("/tmp/client ");
+    expect(normalizeProjectPathForDispatch("/tmp/client /")).toBe("/tmp/client ");
+    expect(normalizeProjectPathForComparison("/tmp/client ")).toBe("/tmp/client ");
+    expect(normalizeProjectPathForComparison("/tmp/client ")).not.toBe(
+      normalizeProjectPathForComparison("/tmp/client"),
+    );
+    expect(isSameOrInsideProjectPath("/tmp/client ", "/tmp/client /src/a.ts")).toBe(true);
+    expect(isSameOrInsideProjectPath("/tmp/client ", "/tmp/client/src/a.ts")).toBe(false);
+    expect(normalizeProjectPathForComparison("C:\\repo\u00a0")).toBe("c:\\repo\u00a0");
+    expect(normalizeProjectPathForComparison("C:\\repo\u00a0")).not.toBe(
+      normalizeProjectPathForComparison("C:\\repo"),
+    );
+    expect(normalizeFileMetadataPath("C:\\repo\u00a0")).toBe("c:\\repo\u00a0");
   });
 
   it("names a new project's folder from any typed name", () => {

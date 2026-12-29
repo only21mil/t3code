@@ -1313,7 +1313,7 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   driver: ProviderDriverKind,
   providerInstanceId: ProviderInstanceId,
   status: Schema.Literals(["starting", "ready", "running", "waiting", "stopped", "error"]),
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
   model: Schema.NullOr(TrimmedNonEmptyString),
   capabilities: OrchestrationV2ProviderCapabilities,
   extensionStatuses: Schema.optional(
@@ -3991,7 +3991,7 @@ export const OrchestrationV2Command = Schema.Union([
     projectId: ProjectId,
     snapshotSequence: NonNegativeInt,
     expected: Schema.Struct({
-      workspaceRoot: TrimmedNonEmptyString,
+      workspaceRoot: NonBlankString,
       branch: Schema.NullOr(GitRefName),
       worktreePath: Schema.NullOr(TrimmedNonEmptyString),
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),

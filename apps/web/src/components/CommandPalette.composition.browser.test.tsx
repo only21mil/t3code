@@ -215,7 +215,7 @@ async function submitProjectAdd(source: string, input: string, draftId?: DraftId
 
 const environmentId = EnvironmentId.make("local");
 
-it("rejects a picked POSIX folder whose name ends in a space instead of adding its sibling", async () => {
+it("adds a picked POSIX folder whose name ends in a space instead of opening its sibling", async () => {
   setup();
   scopes.projects = [
     {
@@ -242,16 +242,17 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
   );
 
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
+    expect(scopes.addProject).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "error",
-        description:
-          "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+        environmentId,
+        input: expect.objectContaining({
+          title: "demo",
+          workspaceRoot: "/workspace/demo ",
+        }),
       }),
     ),
   );
-  expect(scopes.addProject).not.toHaveBeenCalled();
-  expect(scopes.openDraft).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
 });
 
 it.each([

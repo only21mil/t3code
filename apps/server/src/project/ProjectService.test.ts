@@ -1153,3 +1153,44 @@ it.effect(
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
+
+it.effect("preserves trailing whitespace in workspaceRoot across create, lookup, and update", () =>
+  Effect.gen(function* () {
+    const service = yield* ProjectService.ProjectService;
+    const siblingId = ProjectId.make("project:sibling");
+    const spacedId = ProjectId.make("project:spaced");
+    const movedRoot = "/work/client-moved ";
+
+    const sibling = yield* service.create({
+      commandId: CommandId.make("command:sibling:create"),
+      projectId: siblingId,
+      title: "client",
+      workspaceRoot: "/work/client",
+    });
+    const spaced = yield* service.create({
+      commandId: CommandId.make("command:spaced:create"),
+      projectId: spacedId,
+      title: "client",
+      workspaceRoot: "/work/client ",
+    });
+
+    assert.equal(sibling.workspaceRoot, "/work/client");
+    assert.equal(spaced.workspaceRoot, "/work/client ");
+    assert.equal(
+      Option.getOrThrow(yield* service.getByWorkspaceRoot("/work/client ")).id,
+      spacedId,
+    );
+    assert.equal(
+      Option.getOrThrow(yield* service.getByWorkspaceRoot("/work/client")).id,
+      siblingId,
+    );
+
+    const updated = yield* service.update({
+      commandId: CommandId.make("command:spaced:update"),
+      projectId: spacedId,
+      workspaceRoot: movedRoot,
+    });
+    assert.equal(updated.workspaceRoot, movedRoot);
+    assert.equal(Option.getOrThrow(yield* service.getById(spacedId)).workspaceRoot, movedRoot);
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -479,6 +479,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           );
           assert.isNull((yield* readNativeThreadState(baseDir, threadId)).thread.deletedAt);
           assert.equal(result._tag, "Failure");
+
+          // Adding and removing the trailing-whitespace sibling addresses only that directory.
+          yield* runCli(["project", "add", sibling, "--base-dir", baseDir]);
+          const afterAdd = yield* readProjects(baseDir);
+          assert.deepEqual(
+            afterAdd.projects.map((entry) => entry.workspaceRoot).toSorted(),
+            [workspaceRoot, sibling].toSorted(),
+          );
+          yield* runCli(["project", "remove", sibling, "--base-dir", baseDir]);
+          assert.deepEqual(
+            (yield* readProjects(baseDir)).projects.map((entry) => entry.workspaceRoot),
+            [workspaceRoot],
+          );
+          assert.isNull((yield* readNativeThreadState(baseDir, threadId)).thread.deletedAt);
         }),
     );
 

@@ -252,19 +252,6 @@ export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyEr
   }
 }
 
-export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<ProjectPathTrailingWhitespaceError>()(
-  "ProjectPathTrailingWhitespaceError",
-  { operation: Schema.Literal("addProject") },
-) {
-  override get message(): string {
-    return "Project paths cannot end in whitespace. Rename the folder before adding it.";
-  }
-
-  override get [CliError.userMessage]() {
-    return this.message;
-  }
-}
-
 export const ProjectCommandError = Schema.Union([
   ProjectCommandIdGenerationError,
   ProjectLiveServerDeclaredResponseError,
@@ -279,7 +266,6 @@ export const ProjectCommandError = Schema.Union([
   ProjectTrackedFolderEmptyError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
-  ProjectPathTrailingWhitespaceError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
 
@@ -403,12 +389,7 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
       ? normalizedWorkspaceRootResult.success
       : normalizedWorkspaceRootResult.failure.normalizedWorkspaceRoot;
 
-  // Stored roots are trimmed and the Windows comparison trims too, so a root ending in
-  // whitespace (also from resolving `.`) would match its sibling; only the real path can tell.
-  const exactWorkspaceMatch =
-    normalizedWorkspaceRoot === normalizedWorkspaceRoot.trimEnd()
-      ? findByWorkspaceRoot(activeProjects, normalizedWorkspaceRoot)
-      : undefined;
+  const exactWorkspaceMatch = findByWorkspaceRoot(activeProjects, normalizedWorkspaceRoot);
 
   // Stored roots keep the path the project was added with, which may pass through a
   // symlink (macOS /tmp), while a shell inside it reports the real folder for `.`.
@@ -555,10 +536,6 @@ const projectAddCommand = Command.make("add", {
         ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
       }) {
         const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(flags.workspaceRoot);
-        // Stored project roots are trimmed, so saving this path could register its sibling.
-        if (workspaceRoot !== workspaceRoot.trimEnd()) {
-          return yield* new ProjectPathTrailingWhitespaceError({ operation: "addProject" });
-        }
         const existingProject = findByWorkspaceRoot(
           snapshot.projects.filter((project) => project.deletedAt === null),
           workspaceRoot,

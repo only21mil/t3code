@@ -1664,7 +1664,7 @@ function projectDraftKey(projectRef: ScopedProjectRef): string {
 }
 
 function logicalProjectDraftKey(logicalProjectKey: string): string {
-  return logicalProjectKey.trim();
+  return logicalProjectKey.trim().length === 0 ? "" : logicalProjectKey;
 }
 
 const GROUP_DRAFT_KEY_SEPARATOR = "\ngroup:";
