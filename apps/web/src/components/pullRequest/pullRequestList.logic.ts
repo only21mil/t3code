@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestSnapshot } from "@t3tools/contracts/threadPullRequest";
 
+import { sortEnvironmentIds } from "@t3tools/client-runtime/environment";
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
 import {
   compareUpdateTimestamps,
@@ -638,7 +639,7 @@ export function pullRequestListAnsweredEmpty(view: {
 }
 
 export const pullRequestEnvironmentSetKey = (environmentIds: ReadonlyArray<string>): string =>
-  [...environmentIds].sort((left, right) => left.localeCompare(right)).join(",");
+  sortEnvironmentIds(environmentIds).join(",");
 
 export interface PullRequestPartitionsSnapshot {
   readonly authored: ReadonlyArray<EnvironmentPullRequestEntry>;

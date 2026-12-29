@@ -66,6 +66,7 @@ import {
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { canonicalEnvironmentIdsKey } from "../environment/order.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
@@ -1495,8 +1496,8 @@ export function createServerEnvironmentAtoms<R, E>(
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
   };
-  // Keyed by a JSON array of environment ids, like the compaction notice, to read them as one.
-  const workflowsLiveAcross = Atom.family((environmentIdsKey: string) => {
+  // Keyed canonically by environment ids so presentation reordering keeps the same aggregate atom.
+  const workflowsLiveAcrossFamily = Atom.family((environmentIdsKey: string) => {
     const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
       environmentId,
       atom: workflowsLive({ environmentId, input: {} }),
@@ -1505,6 +1506,8 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  const workflowsLiveAcross = (environmentIds: ReadonlyArray<EnvironmentId>) =>
+    workflowsLiveAcrossFamily(canonicalEnvironmentIdsKey(environmentIds));
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,

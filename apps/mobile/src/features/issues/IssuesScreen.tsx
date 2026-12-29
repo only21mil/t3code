@@ -1,5 +1,6 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { sortByEnvironmentId } from "@t3tools/client-runtime/environment";
 import {
   applyIssueContinuations,
   groupIssues,
@@ -173,9 +174,12 @@ export function IssuesScreen(
     project === null
       ? connected
       : connected.filter((environment) => environment.environmentId === project.environmentId);
-  const targets = scopedConnected
-    .map((environment) => ({ environmentId: environment.environmentId, input: listInput }))
-    .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
+  const targets = sortByEnvironmentId(
+    scopedConnected.map((environment) => ({
+      environmentId: environment.environmentId,
+      input: listInput,
+    })),
+  );
   const list = useIssueList(targets);
   const reconnecting =
     useAtomValue(appReturningAtom) && scopedCapable.length > 0 && scopedConnected.length === 0;
