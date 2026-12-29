@@ -1,3 +1,4 @@
+import { flatten, toggle, type SearchExpansion } from "@t3tools/client-runtime/file-tree-search";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { Button } from "../../components/ui/Button";
 import { LegendList } from "@legendapp/list/react-native";
@@ -136,6 +137,7 @@ export function FileTreeBrowser(props: {
     readonly path: string;
     readonly selectedPathAtPress: string | null;
   } | null>(null);
+  const [search, setSearch] = useState<SearchExpansion | null>(null);
   const headerInset = useContentTopInset();
   const bottomInset = useContentBottomInset();
   const {
@@ -151,12 +153,13 @@ export function FileTreeBrowser(props: {
     pendingSelection?.selectedPathAtPress === controlledSelectedPath
       ? pendingSelection.path
       : controlledSelectedPath;
+  const searchKey = props.searchQuery.trim().slice(0, 256);
+  const searchOverrides = search?.key === searchKey ? search.overrides : undefined;
+  if (search && !searchOverrides) setSearch(null);
   const tree = cachedFileTree(props.entries);
-  const visibleNodes = flattenFileTree({
-    nodes: tree,
-    expanded: expandedPaths,
-    searchResultPaths: props.searchResultPaths,
-  });
+  const view = flatten(tree, props.searchResultPaths, searchOverrides);
+  const visibleNodes = view?.visible ?? flattenFileTree({ nodes: tree, expanded: expandedPaths });
+  const visibleExpanded = view?.expandedPaths ?? expandedPaths;
 
   const { revealSelection } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the controlled selection's ancestor directories in the file tree state
@@ -187,9 +190,8 @@ export function FileTreeBrowser(props: {
   );
 
   const toggleDirectory = (path: string, expand: boolean) => {
-    // Results always show folders open, so a toggle would only show after the search.
-    if (props.searchResultPaths !== null) return;
     if (expand) onLoadDirectory(path, true);
+    if (props.searchResultPaths) return setSearch((c) => toggle(c, searchKey, path, expand));
     setExpandedPaths((current) => {
       const next = new Set(current);
       if (!expand) {
@@ -237,17 +239,13 @@ export function FileTreeBrowser(props: {
       ignored={item.node.ignored === true}
       depth={item.depth}
       selected={item.node.kind === "file" && item.node.path === selectedPath}
-      expanded={
-        props.searchResultPaths !== null
-          ? item.node.kind === "directory"
-          : expandedPaths.has(item.node.path)
-      }
+      expanded={visibleExpanded.has(item.node.path)}
       loading={loadingDirectories.has(item.node.path)}
       handlers={rowHandlers}
     />
   );
 
-  const extraData = { expandedPaths, loadingDirectories, selectedPath };
+  const extraData = { expandedPaths: visibleExpanded, loadingDirectories, selectedPath };
 
   // Keep the list as direct screen content so UIKit can apply header insets.
   return (

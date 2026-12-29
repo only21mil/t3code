@@ -311,9 +311,6 @@ export function useFileTreeEntries(input: {
   });
   const snapshot = (() => {
     const merged = new Map(missingRoot ? [] : directories.discoveries);
-    if (searching && !missingRoot) {
-      for (const entry of searchData?.entries ?? []) merged.set(entry.path, entry);
-    }
     const reachableDirectories = new Set<string>();
     const visit = (items: ReadonlyArray<ProjectEntry>) => {
       for (const entry of items) {
@@ -324,6 +321,7 @@ export function useFileTreeEntries(input: {
         }
       }
     };
+    if (searching && !missingRoot) visit(searchData?.entries ?? []);
     if (!missingRoot) {
       const discoveries = new Map(directories.discoveries);
       // Search can return only leaves; their inferred parents still own loaded children.

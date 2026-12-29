@@ -1,3 +1,4 @@
+import * as searchTree from "@t3tools/client-runtime/file-tree-search";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg } from "gt-i18n";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -234,6 +235,7 @@ function ThreadFilesBrowser(props: {
   const search = query.trim().slice(0, 256);
   const readable = access.canReadFiles ? cwd : null;
   const workspaceKey = `${props.environmentId}:${readable ?? ""}`;
+  const [searchExpansion, setSearchExpansion] = useState<searchTree.SearchExpansion | null>(null);
 
   const rootAtom =
     readable === null
@@ -281,7 +283,9 @@ function ThreadFilesBrowser(props: {
     };
   }
 
+  if (searchExpansion && searchExpansion.key !== search) setSearchExpansion(null);
   if (treeState.workspaceKey !== workspaceKey) {
+    setSearchExpansion(null);
     setTreeState({
       workspaceKey,
       rootTimestamp: rootListing?.timestamp,
@@ -357,6 +361,8 @@ function ThreadFilesBrowser(props: {
       pendingDirsRef.current.delete(directoryPath);
       if (res._tag === "Success") {
         loadedDirsRef.current.add(directoryPath);
+      } else if (!directoryEntries.has(directoryPath)) {
+        setSearchExpansion((current) => searchTree.clearOpen(current, directoryPath));
       }
       setTreeState((current) => {
         const loading = new Set(current.loadingDirectories);
@@ -418,9 +424,8 @@ function ThreadFilesBrowser(props: {
 
   const handlers: FileTreeHandlers = {
     onToggleDirectory: (path, expand) => {
-      // Results always show folders open, so a toggle would only show after the search.
-      if (search !== "") return;
       if (expand) loadDirectory(path);
+      if (search) return setSearchExpansion((c) => searchTree.toggle(c, search, path, expand));
       setTreeState((current) => {
         const next = new Set(current.expandedPaths);
         if (expand) next.add(path);
@@ -490,23 +495,15 @@ function ThreadFilesBrowser(props: {
     }
 
     const merged = new Map<string, ProjectEntry>();
-    if (search !== "") {
-      for (const entry of activeValue.entries) merged.set(entry.path, entry);
-    } else {
-      for (const entry of activeValue.entries) merged.set(entry.path, entry);
-      for (const entries of directoryEntries.values()) {
-        for (const entry of entries) merged.set(entry.path, entry);
-      }
-    }
+    for (const entries of directoryEntries.values())
+      for (const entry of entries) merged.set(entry.path, entry);
+    for (const entry of activeValue.entries) merged.set(entry.path, entry);
 
     const tree = buildFileTree([...merged.values()]);
     const searchResultPaths =
       search !== "" ? new Set(activeValue.entries.map((entry) => entry.path)) : null;
-    const visibleNodes = flattenFileTree({
-      nodes: tree,
-      expanded: expandedPaths,
-      searchResultPaths,
-    });
+    const view = searchTree.flatten(tree, searchResultPaths, searchExpansion?.overrides);
+    const visibleNodes = view?.visible ?? flattenFileTree({ nodes: tree, expanded: expandedPaths });
 
     const items: Array<ListItem<Rows>> = visibleNodes.map(({ node, depth }) => ({
       type: "entry",
@@ -514,7 +511,7 @@ function ThreadFilesBrowser(props: {
       data: {
         node,
         depth,
-        expanded: search !== "" ? node.kind === "directory" : expandedPaths.has(node.path),
+        expanded: (view?.expandedPaths ?? expandedPaths).has(node.path),
         loading: loadingDirectories.has(node.path),
         selected: node.kind === "file" && node.path === props.selectedPath,
       },
@@ -548,6 +545,7 @@ function ThreadFilesBrowser(props: {
     rootResult,
     searchResult,
     search,
+    searchExpansion,
     directoryEntries,
     expandedPaths,
     loadingDirectories,
@@ -560,6 +558,7 @@ function ThreadFilesBrowser(props: {
     if (rootAtom !== null) appAtomRegistry.refresh(rootAtom);
     if (searchAtom !== null) appAtomRegistry.refresh(searchAtom);
     for (const dir of expandedPaths) loadDirectory(dir, true);
+    for (const [dir, open] of searchExpansion?.overrides ?? []) if (open) loadDirectory(dir, true);
   };
 
   const title =
