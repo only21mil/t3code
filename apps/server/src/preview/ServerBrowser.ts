@@ -3497,7 +3497,9 @@ const make = Effect.gen(function* () {
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
-            : ServerBrowserPage.snapshot(rendering),
+            : snapshotInput?.metadataRequired === false
+              ? ServerBrowserPage.snapshotScreenshot(rendering)
+              : ServerBrowserPage.snapshot(rendering),
         );
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;

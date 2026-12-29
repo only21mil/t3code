@@ -975,6 +975,27 @@ export const snapshot = (input: SnapshotInput) =>
 export const snapshotMetadata = (input: SnapshotInput) =>
   runSnapshot(input, true) as Promise<PreviewAutomationSnapshotMetadata>;
 
+export const snapshotScreenshot = async (input: SnapshotInput) => {
+  const full = await captureViewport(input.cdp, { format: "png" });
+  const data = input.fullScreenshot
+    ? full
+    : await renderingOf(input).then(({ renderScale, viewport }) => {
+        const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
+        return scale < 1 ? shrinkPng(input.cdp, full, scale) : full;
+      });
+  return {
+    url: withoutDataPayload(input.page.url()),
+    title: "",
+    loading: false,
+    visibleText: "",
+    accessibilityTree: "",
+    consoleEntries: [],
+    networkEntries: [],
+    actionTimeline: [],
+    screenshot: { mimeType: "image/png" as const, data, ...pngSize(data) },
+  };
+};
+
 /** Ends the wait when a dialog opens; `work` itself stays blocked until the dialog is answered. */
 export const orDialog = async <A, B>(
   page: Page,

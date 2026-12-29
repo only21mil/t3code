@@ -565,10 +565,11 @@ export const PreviewAutomationSnapshot = Schema.Struct({
 });
 export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
 
-// pixelsRequired is false when the caller discards the screenshot; hosts that ignore it still return a PNG.
+// pixelsRequired / metadataRequired is false when the caller discards that half; hosts that ignore them still return a full snapshot.
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   fullScreenshot: Schema.optional(Schema.Boolean),
   pixelsRequired: Schema.optional(Schema.Boolean),
+  metadataRequired: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSnapshotInput = typeof PreviewAutomationSnapshotInput.Type;
 

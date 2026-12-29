@@ -647,6 +647,36 @@ describe("server browser snapshot screenshot", () => {
       colors: ["blue", "red", "red"],
     });
   });
+
+  it("captures a screenshot-only snapshot without building the aria tree or revoking refs", async () => {
+    const page = await context.newPage();
+    await page.goto(
+      "data:text/html,<button onclick=\"document.title='clicked'\">Keep ref</button>",
+    );
+    const input = {
+      page,
+      cdp: await context.newCDPSession(page),
+      renderScale: 2,
+      fullScreenshot: true,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+    };
+    const initial = await ServerBrowserPage.snapshotMetadata(input);
+    const ref = /button "Keep ref" \[ref=([^\]]+)\]/.exec(String(initial.accessibilityTree))?.[1];
+    expect(ref).toBeTruthy();
+
+    using ariaSpy = vi.spyOn(page, "ariaSnapshot");
+    const full = await ServerBrowserPage.snapshotScreenshot(input);
+    const capped = await ServerBrowserPage.snapshotScreenshot({ ...input, fullScreenshot: false });
+
+    expect(ariaSpy).not.toHaveBeenCalled();
+    expect(full.url).toBe("data:text/html,…");
+    expect([full.screenshot.width, full.screenshot.height]).toEqual([2560, 1600]);
+    expect([capped.screenshot.width, capped.screenshot.height]).toEqual([1280, 800]);
+    await ServerBrowserPage.click(page, { locator: `aria-ref=${ref}` });
+    expect(await page.title()).toBe("clicked");
+  });
 });
 
 describe("server browser drag", () => {

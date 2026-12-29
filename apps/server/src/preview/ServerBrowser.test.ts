@@ -4638,12 +4638,12 @@ it.effect("reports why a page failed to load while the tab shows the error page"
       };
       const status = () =>
         broker.invoke<PreviewAutomationStatus>({ scope, tabId, operation: "status", input: {} });
-      const snapshot = () =>
+      const snapshot = (input: Record<string, unknown> = {}) =>
         broker.invoke<PreviewAutomationSnapshot>({
           scope,
           tabId,
           operation: "snapshot",
-          input: {},
+          input,
         });
       expect(yield* status()).not.toHaveProperty("loadError");
       expect(yield* snapshot()).not.toHaveProperty("loadError");
@@ -4658,6 +4658,12 @@ it.effect("reports why a page failed to load while the tab shows the error page"
         url: certificateError.url,
         loadError: certificateError,
       });
+      page.ariaSnapshot.mockClear();
+      expect(yield* snapshot({ fullScreenshot: true, metadataRequired: false })).toMatchObject({
+        url: certificateError.url,
+        loadError: certificateError,
+      });
+      expect(page.ariaSnapshot).not.toHaveBeenCalled();
 
       const subframeRequest = {
         ...request,

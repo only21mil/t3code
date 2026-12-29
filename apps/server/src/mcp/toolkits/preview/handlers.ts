@@ -233,6 +233,7 @@ const handlers = {
         ...operationInput,
         ...(save === true ? { fullScreenshot: true } : {}),
         ...(includeImage === true || save === true ? {} : { pixelsRequired: false }),
+        ...(save === true && includeImage !== true ? { metadataRequired: false } : {}),
       },
     );
   }),
