@@ -2,7 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { decodeUndeclaredUtf8Html } from "@t3tools/client-runtime/file-preview";
 import {
+  FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
   IMAGE_ATTACHMENT_MAX_EDGE,
+  IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
   withImagePreparationTimeout,
 } from "@t3tools/client-runtime/image-attachment-size";
 import {
@@ -644,6 +646,7 @@ async function importAttachmentFilesBounded(
   fileURLs: ReadonlyArray<string>,
   options: ReturnType<typeof pickerOptions>,
   shouldContinue?: () => boolean,
+  timeoutMs = IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
 ): Promise<Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>> {
   picker ??= new T3UIKit();
   const singleOptions = { ...options, selectionLimit: 1 };
@@ -658,7 +661,7 @@ async function importAttachmentFilesBounded(
     try {
       const imported = await withImagePreparationTimeout(
         picker.importAttachmentFiles([url], singleOptions),
-        { onLateResolve: (late) => discardAttachmentFiles(late.attachments) },
+        { timeoutMs, onLateResolve: (late) => discardAttachmentFiles(late.attachments) },
       );
       for (const attachment of imported.attachments) {
         if (seenPaths.has(attachment.path)) continue;
@@ -1172,6 +1175,7 @@ async function importSharedAttachments(
       input.fileURLs.slice(0, remaining),
       pickerOptions(remaining, fileLimit),
       () => readTarget() !== null,
+      FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
     );
   } catch {
     if (!readTarget()) return { addedCount: 0, warnings: [] };

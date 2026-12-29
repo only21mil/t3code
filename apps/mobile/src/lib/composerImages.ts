@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 import {
   createImagePreparationBudget,
+  FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
   type ImagePreparationBudget,
   withImagePreparationTimeout,
 } from "@t3tools/client-runtime/image-attachment-size";
@@ -209,7 +210,8 @@ export async function persistComposerAttachmentFile(
     }
   };
   const timeoutOption = {
-    ...(budget !== undefined ? { timeoutMs: budget.remainingMs() } : {}),
+    timeoutMs: budget !== undefined ? budget.remainingMs() : FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
+    ...(budget?.signal ? { signal: budget.signal } : {}),
     onLateResolve: cleanupDestination,
   };
   if (maxBytes !== undefined && uri.startsWith("content:")) {

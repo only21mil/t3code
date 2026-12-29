@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useState, type ReactNode } from "react";
+import { memo, useEffectEvent, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 
@@ -31,6 +31,8 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = preview.file === file ? preview.src : readComposerImageThumbnail(file);
 
+  const readSignal = useEffectEvent(() => signal);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the local blob URL and decodes its replacement before swapping the visible image
   useLayoutEffect(() => {
     let disposed = false;
@@ -42,9 +44,10 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
       setPreview({ file, src: localUrl });
     }
     if (cached === undefined) {
+      const currentSignal = readSignal();
       void createComposerImageThumbnail(file, {
         resize: readResizeImageAttachments(),
-        ...(signal ? { signal } : {}),
+        ...(currentSignal ? { signal: currentSignal } : {}),
       }).then(async (thumbnail) => {
         if (disposed) return;
         if (!thumbnail) {
@@ -65,7 +68,7 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
       disposed = true;
       if (localUrl) URL.revokeObjectURL(localUrl);
     };
-  }, [file, signal]);
+  }, [file]);
 
   return src && failedSrc !== src ? (
     <span className="relative block size-full">

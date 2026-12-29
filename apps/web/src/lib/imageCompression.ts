@@ -211,6 +211,13 @@ export function readFileAsDataUrl(
   file: Blob,
   options?: ImagePreparationTimeoutOptions,
 ): Promise<string> {
+  if (options?.signal?.aborted) {
+    return Promise.reject(imagePreparationAbortError(options.signal));
+  }
+  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
+  if (timeoutMs <= 0) {
+    return Promise.reject(new ImageAttachmentTimeoutError());
+  }
   const reader = new FileReader();
   const abortReader = () => {
     try {
@@ -234,13 +241,8 @@ export function readFileAsDataUrl(
       reject(translatableError(msg("Failed to read image.")));
     });
   });
-  if (
-    !options?.signal?.aborted &&
-    (options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS) > 0
-  ) {
-    reader.readAsDataURL(file);
-  }
-  return withImagePreparationTimeout(read, options).catch((error) => {
+  reader.readAsDataURL(file);
+  return withImagePreparationTimeout(read, { ...options, timeoutMs }).catch((error) => {
     if (isTimeoutOrAbort(error, options?.signal)) abortReader();
     throw error;
   });

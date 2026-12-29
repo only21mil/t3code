@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS } from "@t3tools/client-runtime/image-attachment-size";
+import {
+  FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
+  IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
+} from "@t3tools/client-runtime/image-attachment-size";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { ImagePickerAsset } from "expo-image-picker";
 
@@ -730,25 +733,36 @@ describe("composer file attachments", () => {
     vi.useRealTimers();
   });
 
-  it("times out a stalled Android content URI copy, cleans up late copies, and keeps a healthy sibling", async () => {
+  it("allows a slow Android content URI PDF past the image timeout, times out a stalled copy at the file limit, and cleans up late copies", async () => {
     vi.useFakeTimers();
     const stalledCopy = Promise.withResolvers<boolean>();
+    const slowCopy = Promise.withResolvers<boolean>();
     const stalledUri = "content://com.google.android.apps.docs.storage/document/stalled";
-    const healthyUri = "content://media/external/file/healthy";
+    const slowUri = "content://com.google.android.apps.docs.storage/document/slow";
     mocks.size.mockImplementation((uri: string) => (uri.startsWith("content:") ? 0 : 42));
     mocks.copyContentWithinLimit
       .mockImplementationOnce(() => stalledCopy.promise)
-      .mockResolvedValueOnce(true);
+      .mockImplementationOnce(() => slowCopy.promise);
     mocks.pickFile.mockResolvedValue({
       canceled: false,
       assets: [
         { uri: stalledUri, name: "cloud.pdf", mimeType: "application/pdf", size: null },
-        { uri: healthyUri, name: "local.pdf", mimeType: "application/pdf", size: 42 },
+        { uri: slowUri, name: "slow.pdf", mimeType: "application/pdf", size: null },
       ],
     });
 
     const pending = pickComposerFiles({ existingCount: 0 });
-    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    const slowTransferMs = IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS + 10_000;
+    await vi.advanceTimersByTimeAsync(slowTransferMs);
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(mocks.copyContentWithinLimit).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS - slowTransferMs);
+    expect(mocks.delete).toHaveBeenCalledWith(`${STORED}-cloud.pdf`);
+    expect(mocks.copyContentWithinLimit).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(slowTransferMs);
+    slowCopy.resolve(true);
     const result = await pending;
 
     expect(result).toEqual({
@@ -756,15 +770,16 @@ describe("composer file attachments", () => {
         {
           id: "attachment-id",
           type: "file",
-          name: "local.pdf",
+          name: "slow.pdf",
           mimeType: "application/pdf",
           sizeBytes: 42,
-          fileUri: `${STORED}-local.pdf`,
+          fileUri: `${STORED}-slow.pdf`,
         },
       ],
       error: "Could not read 'cloud.pdf'.",
     });
     expect(mocks.delete).toHaveBeenCalledWith(`${STORED}-cloud.pdf`);
+    expect(mocks.delete).not.toHaveBeenCalledWith(`${STORED}-slow.pdf`);
 
     mocks.delete.mockClear();
     stalledCopy.resolve(true);

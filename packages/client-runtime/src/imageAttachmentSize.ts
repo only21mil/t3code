@@ -15,6 +15,12 @@ export const IMAGE_ATTACHMENT_MAX_EDGE = 2000;
  */
 export const IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS = 20_000;
 
+/**
+ * Bounds non-image file copies (such as 50 MB PDFs or videos from cloud providers on slower links)
+ * so healthy slow transfers finish while a stalled provider still fails instead of hanging.
+ */
+export const FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS = 120_000;
+
 export class ImageAttachmentTimeoutError extends Schema.TaggedError<ImageAttachmentTimeoutError>()(
   "ImageAttachmentTimeoutError",
   {},
