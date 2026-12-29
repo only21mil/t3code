@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ComposerAttachmentUploadState } from "./composerAttachmentUploadQueue";
 
 const files = new Map<
@@ -143,6 +143,10 @@ describe("native pasted image cleanup", () => {
     manipulator.state.renderedBase64 = "cmVuZGVyZWQ=";
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("preserves the reported image type of extensionless Android content URIs", async () => {
     const uri = "content://media/external/images/media/42";
     files.set(uri, { base64: "aGVsbG8=", deleted: false, mimeType: "image/jpeg" });
@@ -256,6 +260,51 @@ describe("native pasted image cleanup", () => {
       resize: ReturnType<typeof vi.fn>;
     };
     expect(context.resize).not.toHaveBeenCalled();
+  });
+
+  it("times out a stalled image render, unblocks the render queue, and attaches the next image", async () => {
+    vi.useFakeTimers();
+    const stalledUri = "content://media/external/images/media/46";
+    const healthyUri = "content://media/external/images/media/47";
+    files.set(stalledUri, { base64: "b3JpZ2luYWw=", deleted: false, mimeType: "image/heic" });
+    files.set(healthyUri, { base64: "b3JpZ2luYWw=", deleted: false, mimeType: "image/heic" });
+    manipulator.state.sourceSize = { width: 100, height: 100 };
+
+    const lateImageRelease = vi.fn<() => void>();
+    const stalledContextRelease = vi.fn<() => void>();
+    const stalledRender =
+      Promise.withResolvers<
+        Awaited<ReturnType<ReturnType<typeof manipulator.manipulate>["renderAsync"]>>
+      >();
+    manipulator.manipulate.mockImplementationOnce(() => ({
+      release: stalledContextRelease,
+      resize: vi.fn(),
+      renderAsync: vi.fn(() => stalledRender.promise),
+    }));
+
+    const pending = convertPastedImagesToAttachments({
+      uris: [stalledUri, healthyUri],
+      existingCount: 0,
+      timeoutMs: 500,
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await pending;
+
+    expect(result.error).toBe("Could not read a pasted image.");
+    expect(result.attachments).toHaveLength(1);
+    expect(files.get(`${STORED}-pasted-image.jpeg`)?.base64).toBe("cmVuZGVyZWQ=");
+
+    stalledRender.resolve({
+      width: 100,
+      height: 100,
+      release: lateImageRelease,
+      saveAsync: vi.fn(),
+    });
+    await Promise.resolve();
+    expect(lateImageRelease).toHaveBeenCalledOnce();
+    expect(stalledContextRelease).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

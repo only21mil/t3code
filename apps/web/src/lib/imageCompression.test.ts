@@ -4,10 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   compressImageForStash,
   compressImageToByteLimit,
+  createComposerImageThumbnail,
   MAX_COMPRESSIBLE_SOURCE_BYTES,
   MAX_STASH_IMAGE_DATA_URL_CHARS,
   prepareImageForAttachment,
+  readFileAsDataUrl,
+  resetImageWorkerForTests,
 } from "./imageCompression";
+import {
+  IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
+  ImageAttachmentTimeoutError,
+} from "@t3tools/client-runtime/image-attachment-size";
+import { readComposerImageBytes } from "../components/chat/composerAttachmentFiles";
 
 import type { SnapShotSource } from "@t3tools/contracts/chatAttachment";
 import { hydrateImagesFromPersisted } from "../composerDraftStore";
@@ -139,6 +147,8 @@ function stubCanvasPipeline(
 }
 
 afterEach(() => {
+  resetImageWorkerForTests();
+  vi.useRealTimers();
   mocks.heicTo.mockReset();
   vi.unstubAllGlobals();
   globalThis.createImageBitmap = originalCreateImageBitmap;
@@ -545,5 +555,170 @@ describe("readImageColorSpace", () => {
     ],
   ] as const)("resolves PNG %s as %s", async (_, expected, chunks) => {
     await expect(readImageColorSpace(pngFrom(...chunks))).resolves.toBe(expected);
+  });
+});
+
+describe("stalled image read timeouts", () => {
+  function makeStalledFile(name: string, type = "image/png"): File {
+    const file = new File([new Uint8Array(256).fill(1)], name, { type });
+    const never = new Promise<ArrayBuffer>(() => {});
+    file.arrayBuffer = () => never;
+    const originalSlice = file.slice.bind(file);
+    file.slice = (start?: number, end?: number, contentType?: string) => {
+      const sliced = originalSlice(start, end, contentType);
+      sliced.arrayBuffer = () => never;
+      return sliced;
+    };
+    return file;
+  }
+
+  it("times out a wedged worker, terminates it, recovers a healthy bystander, and serves the next image", async () => {
+    vi.useFakeTimers();
+    const workers: Array<{
+      terminated: boolean;
+      posted: Array<{ id: number; task: { kind: string; file?: Blob } }>;
+      reply: (data: { id: number; value: unknown }) => void;
+    }> = [];
+    const mainThreadDecode = vi.fn(async () => ({ width: 800, height: 600, close: vi.fn() }));
+    vi.stubGlobal("createImageBitmap", mainThreadDecode);
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext() {
+          return { drawImage: vi.fn() };
+        }
+      },
+    );
+    vi.stubGlobal(
+      "Worker",
+      class extends EventTarget {
+        terminated = false;
+        posted: Array<{ id: number; task: { kind: string; file?: Blob } }> = [];
+        constructor() {
+          super();
+          workers.push({
+            get terminated() {
+              return self.terminated;
+            },
+            set terminated(value: boolean) {
+              self.terminated = value;
+            },
+            posted: this.posted,
+            reply: (data) => this.dispatchEvent(new MessageEvent("message", { data })),
+          });
+          const self = this;
+        }
+        postMessage(message: { id: number; task: { kind: string; file?: Blob } }) {
+          this.posted.push(message);
+          // Respond automatically on any fresh worker spawned after the wedged first worker.
+          if (workers.length > 1) {
+            queueMicrotask(() => {
+              if (this.terminated) return;
+              if (message.task.kind === "fit") {
+                this.dispatchEvent(
+                  new MessageEvent("message", { data: { id: message.id, value: null } }),
+                );
+              } else if (message.task.kind === "decode") {
+                this.dispatchEvent(
+                  new MessageEvent("message", { data: { id: message.id, value: true } }),
+                );
+              } else if (message.task.kind === "thumbnail") {
+                this.dispatchEvent(
+                  new MessageEvent("message", {
+                    data: { id: message.id, value: "data:image/png;base64,ok" },
+                  }),
+                );
+              }
+            });
+          }
+        }
+        terminate() {
+          this.terminated = true;
+        }
+      },
+    );
+
+    const stalled = makeFile(512);
+    const healthy = makeFile(512);
+    const stalledPrep = prepareImageForAttachment(stalled, 10 * 1024 * 1024);
+    const stalledThumb = createComposerImageThumbnail(stalled);
+    // Healthy sibling queued while the first worker is wedged on the stalled file.
+    await vi.advanceTimersByTimeAsync(5_000);
+    const healthyPrep = prepareImageForAttachment(healthy, 10 * 1024 * 1024);
+
+    expect(workers).toHaveLength(1);
+    expect(workers[0]?.terminated).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS - 5_000);
+
+    await expect(stalledPrep).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await expect(stalledThumb).resolves.toBeNull();
+    // Stalled worker was terminated without falling back to the main thread.
+    expect(workers[0]?.terminated).toBe(true);
+    expect(mainThreadDecode).not.toHaveBeenCalled();
+    // Healthy bystander recovered on a fresh worker, and subsequent images succeed too.
+    await expect(healthyPrep).resolves.toEqual({ ok: true, file: healthy, recompressed: false });
+    expect(workers).toHaveLength(2);
+    expect(workers[1]?.terminated).toBe(false);
+
+    const nextImage = makeFile(512);
+    await expect(prepareImageForAttachment(nextImage, 10 * 1024 * 1024)).resolves.toEqual({
+      ok: true,
+      file: nextImage,
+      recompressed: false,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts a stalled FileReader and bounds main-thread reads without leaking timers or bitmaps", async () => {
+    vi.useFakeTimers();
+    const abort = vi.fn();
+    vi.stubGlobal(
+      "FileReader",
+      class extends EventTarget {
+        result: string | null = null;
+        error: unknown = null;
+        abort = abort;
+        readAsDataURL() {
+          // Never emits load/error.
+        }
+      },
+    );
+
+    const stalledRead = readFileAsDataUrl(makeFile(128));
+    const rejection = expect(stalledRead).rejects.toBeInstanceOf(ImageAttachmentTimeoutError);
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
+    await rejection;
+    expect(abort).toHaveBeenCalledOnce();
+
+    // Main-thread prepareImageForAttachment with a stalled createImageBitmap closes late bitmaps.
+    const lateBitmapClose = vi.fn();
+    const lateBitmap = Promise.withResolvers<{
+      width: number;
+      height: number;
+      close: () => void;
+    }>();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(() => lateBitmap.promise),
+    );
+    const stalledMain = prepareImageForAttachment(makeFile(128), 10 * 1024 * 1024, {
+      resize: false,
+      timeoutMs: 500,
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(stalledMain).resolves.toEqual({ ok: false, reason: "unreadable" });
+    lateBitmap.resolve({ width: 100, height: 100, close: lateBitmapClose });
+    await Promise.resolve();
+    expect(lateBitmapClose).toHaveBeenCalledOnce();
+
+    // Stalled HEIC metadata read and readComposerImageBytes both settle on timeout.
+    const stalledHeic = makeStalledFile("cloud.heic", "image/heic");
+    const heicPrep = prepareImageForAttachment(stalledHeic, 10 * 1024 * 1024, { timeoutMs: 500 });
+    const bytesRead = readComposerImageBytes(makeStalledFile("cloud.png"), { timeoutMs: 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(heicPrep).resolves.toEqual({ ok: false, reason: "unreadable" });
+    await expect(bytesRead).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

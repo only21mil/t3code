@@ -38,9 +38,20 @@ const usePreparingComposerImageStore = create<{
 }>(() => ({ byTargetKey: {} }));
 
 const movedImageThreads = new WeakMap<PreparingComposerImage, ComposerThreadTarget>();
+const preparingImageControllers = new WeakMap<PreparingComposerImage, AbortController>();
 
 export function movedPreparingImageThread(image: PreparingComposerImage) {
   return movedImageThreads.get(image);
+}
+
+/** Aborted when the preparing tile is removed or its draft is cancelled. */
+export function preparingComposerImageSignal(image: PreparingComposerImage): AbortSignal {
+  let controller = preparingImageControllers.get(image);
+  if (!controller) {
+    controller = new AbortController();
+    preparingImageControllers.set(image, controller);
+  }
+  return controller.signal;
 }
 
 /** Carries the live tiles to the thread, where they can still be removed or awaited. */
@@ -139,7 +150,12 @@ export function removePreparingComposerImages(
     current.filter((image) => imageIds.has(image.id)).map((image) => image.id),
   );
   if (removed.size === 0) return removed;
-  for (const image of current) if (removed.has(image.id)) movedImageThreads.delete(image);
+  for (const image of current) {
+    if (removed.has(image.id)) {
+      movedImageThreads.delete(image);
+      preparingImageControllers.get(image)?.abort();
+    }
+  }
   if (options?.cancelSubmission) invalidatePendingSubmit(targetKey);
   usePreparingComposerImageStore.setState((state) => {
     const remaining = (state.byTargetKey[targetKey] ?? NO_PREPARING_IMAGES).filter(
@@ -296,7 +312,12 @@ export function holdComposerSend(
 /** Drops every image still preparing for the target, so its compression result is discarded. */
 export function cancelPreparingComposerImages(targetKey: string): void {
   invalidatePendingSubmit(targetKey);
-  if (!usePreparingComposerImageStore.getState().byTargetKey[targetKey]) return;
+  const current = usePreparingComposerImageStore.getState().byTargetKey[targetKey];
+  if (!current) return;
+  for (const image of current) {
+    movedImageThreads.delete(image);
+    preparingImageControllers.get(image)?.abort();
+  }
   usePreparingComposerImageStore.setState((state) => {
     const byTargetKey = { ...state.byTargetKey };
     delete byTargetKey[targetKey];

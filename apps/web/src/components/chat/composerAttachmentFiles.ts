@@ -11,6 +11,10 @@ import {
   type PreparedConnection,
 } from "@t3tools/client-runtime/connection";
 import {
+  createImagePreparationBudget,
+  withImagePreparationTimeout,
+} from "@t3tools/client-runtime/image-attachment-size";
+import {
   directFileAttachmentUploadBytes,
   uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
@@ -115,14 +119,20 @@ export function rememberComposerImageBytes(file: File, bytes: Uint8Array): void 
   composerImageFingerprints.set(file, `${second >>> 0}:${first >>> 0}`);
 }
 
-export async function composerFilesHaveSameBytes(left: File, right: File): Promise<boolean> {
+export async function composerFilesHaveSameBytes(
+  left: File,
+  right: File,
+  options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+): Promise<boolean> {
   if (left === right) return true;
   if (left.size !== right.size) return false;
+  const budget = createImagePreparationBudget(options);
   // In chunks, so comparing a large repeat never blocks the page or holds both files in memory.
   const chunkBytes = 4 * 1024 * 1024;
   for (let start = 0; start < left.size; start += chunkBytes) {
-    const [leftBytes, rightBytes] = await Promise.all(
-      [left, right].map((file) => file.slice(start, start + chunkBytes).arrayBuffer()),
+    const [leftBytes, rightBytes] = await withImagePreparationTimeout(
+      Promise.all([left, right].map((file) => file.slice(start, start + chunkBytes).arrayBuffer())),
+      { timeoutMs: budget.remainingMs(), signal: budget.signal },
     ).then(
       (buffers) => buffers.map((buffer) => new Uint8Array(buffer)),
       () => [null, null],
@@ -135,9 +145,12 @@ export async function composerFilesHaveSameBytes(left: File, right: File): Promi
   return true;
 }
 
-export async function readComposerImageBytes(file: File): Promise<void> {
+export async function readComposerImageBytes(
+  file: File,
+  options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+): Promise<void> {
   // An unreadable file keeps matching only itself.
-  const bytes = await file.arrayBuffer().catch(() => null);
+  const bytes = await withImagePreparationTimeout(file.arrayBuffer(), options).catch(() => null);
   if (bytes) rememberComposerImageBytes(file, new Uint8Array(bytes));
 }
 

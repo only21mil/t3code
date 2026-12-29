@@ -1,7 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { decodeUndeclaredUtf8Html } from "@t3tools/client-runtime/file-preview";
-import { IMAGE_ATTACHMENT_MAX_EDGE } from "@t3tools/client-runtime/image-attachment-size";
+import {
+  IMAGE_ATTACHMENT_MAX_EDGE,
+  withImagePreparationTimeout,
+} from "@t3tools/client-runtime/image-attachment-size";
 import {
   ATTACHMENT_UPLOADS_PER_ENVIRONMENT,
   attachmentUploadError,
@@ -626,6 +629,16 @@ export async function uploadAttachmentsForSend(
 
 let picker: T3UIKit | undefined;
 
+async function importAttachmentFilesBounded(
+  fileURLs: ReadonlyArray<string>,
+  options: ReturnType<typeof pickerOptions>,
+) {
+  picker ??= new T3UIKit();
+  return withImagePreparationTimeout(picker.importAttachmentFiles([...fileURLs], options), {
+    onLateResolve: (late) => discardAttachmentFiles(late.attachments),
+  });
+}
+
 // Native T3UIKit treats non-positive maxImageEdge as 0 on iOS and falls back to 2048 on Android;
 // 1,000,000 preserves original dimensions on both without changing the native bridge.
 const UNBOUNDED_IMAGE_ATTACHMENT_MAX_EDGE = 1_000_000;
@@ -711,9 +724,8 @@ async function copyM4aRecording(
   name: string,
   limit: number,
 ): Promise<DraftAttachment> {
-  picker ??= new T3UIKit();
   const [file] = (
-    await picker.importAttachmentFiles([`file://${encodeURI(path)}`], pickerOptions(1))
+    await importAttachmentFilesBounded([`file://${encodeURI(path)}`], pickerOptions(1))
   ).attachments;
   if (!file) {
     throw new VoiceTranscriptionError({
@@ -807,8 +819,7 @@ async function importPastedImages(
   const files = input.fileURLs.slice(0, remaining);
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
-    picker ??= new T3UIKit();
-    result = await picker.importAttachmentFiles(files, pickerOptions(remaining));
+    result = await importAttachmentFilesBounded(files, pickerOptions(remaining));
   } catch {
     if (readTarget()) fail(mNow(msg("Try again.")));
     return;
@@ -1117,10 +1128,9 @@ async function importSharedAttachments(
   if (input.fileURLs.length > remaining) {
     warnings.push(mNow(ATTACHMENT_LIMIT_MESSAGE));
   }
-  picker ??= new T3UIKit();
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
-    result = await picker.importAttachmentFiles(
+    result = await importAttachmentFilesBounded(
       input.fileURLs.slice(0, remaining),
       pickerOptions(remaining, fileLimit),
     );

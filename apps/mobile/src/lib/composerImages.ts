@@ -2,6 +2,7 @@ import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
+import { withImagePreparationTimeout } from "@t3tools/client-runtime/image-attachment-size";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -217,7 +218,11 @@ export async function persistComposerAttachmentFile(
     });
   }
   try {
-    await source.copy(destination);
+    await withImagePreparationTimeout(Promise.resolve(source.copy(destination)), {
+      onLateResolve: () => {
+        if (destination.exists) destination.delete();
+      },
+    });
   } catch (error) {
     // Failed copies may leave untracked partial files; delete before surfacing failure.
     try {
@@ -797,6 +802,7 @@ export async function convertPastedImagesToAttachments(input: {
   readonly existingCount?: number;
   readonly previewNames?: ReadonlyArray<string>;
   readonly resizeImages?: boolean;
+  readonly timeoutMs?: number;
 }): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
@@ -809,6 +815,7 @@ export async function convertPastedImagesToAttachments(input: {
       : PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount;
   const attachments: DraftComposerImageAttachment[] = [];
   let error: string | null = null;
+  const timeoutOption = input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {};
 
   for (const [index, uri] of input.uris.entries()) {
     const temporaryUris = isOwnedPastedImageUri(uri) ? [uri] : [];
@@ -819,7 +826,10 @@ export async function convertPastedImagesToAttachments(input: {
       const file = new File(uri);
       const reportedMimeType = file.type;
       const originalName = input.previewNames?.[index];
-      const previewBase64 = originalName === undefined ? undefined : await file.base64();
+      const previewBase64 =
+        originalName === undefined
+          ? undefined
+          : await withImagePreparationTimeout(file.base64(), timeoutOption);
       const sourceMimeType =
         previewBase64 !== undefined
           ? (imageMimeTypeFromBytes(
@@ -834,8 +844,11 @@ export async function convertPastedImagesToAttachments(input: {
       const rendered =
         mimeType === sourceMimeType
           ? null
-          : await renderPhoto(uri, "jpeg", { resize: input.resizeImages });
-      const pastedBase64 = rendered?.base64 ?? previewBase64 ?? (await file.base64());
+          : await renderPhoto(uri, "jpeg", { resize: input.resizeImages, ...timeoutOption });
+      const pastedBase64 =
+        rendered?.base64 ??
+        previewBase64 ??
+        (await withImagePreparationTimeout(file.base64(), timeoutOption));
       const fitted =
         rendered ??
         (await fitComposerImage({
@@ -843,6 +856,7 @@ export async function convertPastedImagesToAttachments(input: {
           mimeType,
           base64: pastedBase64,
           resize: input.resizeImages,
+          ...timeoutOption,
         }));
       if (fitted !== null) {
         temporaryUris.push(fitted.uri);
@@ -853,7 +867,10 @@ export async function convertPastedImagesToAttachments(input: {
         rendered === null &&
         estimateBase64ByteSize(base64) > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
       ) {
-        const jpeg = await renderPhoto(uri, "jpeg", { resize: input.resizeImages });
+        const jpeg = await renderPhoto(uri, "jpeg", {
+          resize: input.resizeImages,
+          ...timeoutOption,
+        });
         temporaryUris.push(jpeg.uri);
         mimeType = "image/jpeg";
         base64 = jpeg.base64;

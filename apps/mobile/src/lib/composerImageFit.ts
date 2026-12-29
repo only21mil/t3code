@@ -1,8 +1,12 @@
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
+  createImagePreparationBudget,
   downscalableImageMimeType,
   fitImageAttachmentSize,
   IMAGE_ATTACHMENT_MAX_EDGE,
+  type ImagePreparationBudget,
+  isImageAttachmentTimeoutError,
+  withImagePreparationTimeout,
 } from "@t3tools/client-runtime/image-attachment-size";
 import {
   IMAGE_DIMENSIONS_HEADER_BYTES,
@@ -26,7 +30,10 @@ function decodeBase64HeaderBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-async function readLocalImageHeaderBytes(uri: string): Promise<Uint8Array | null> {
+async function readLocalImageHeaderBytes(
+  uri: string,
+  budget: ImagePreparationBudget,
+): Promise<Uint8Array | null> {
   if (!uri.startsWith("file:")) return null;
   try {
     const { File, FileMode } = await import("expo-file-system");
@@ -35,7 +42,10 @@ async function readLocalImageHeaderBytes(uri: string): Promise<Uint8Array | null
       const bytes = new Uint8Array(IMAGE_DIMENSIONS_HEADER_READ_BYTES);
       let total = 0;
       while (total < bytes.byteLength) {
-        const chunk = await reader.readBytes(bytes.byteLength - total);
+        const chunk = await withImagePreparationTimeout(
+          Promise.resolve(reader.readBytes(bytes.byteLength - total)),
+          { timeoutMs: budget.remainingMs(), signal: budget.signal },
+        );
         if (chunk.byteLength === 0) break;
         bytes.set(chunk, total);
         total += chunk.byteLength;
@@ -44,7 +54,8 @@ async function readLocalImageHeaderBytes(uri: string): Promise<Uint8Array | null
     } finally {
       reader.close();
     }
-  } catch {
+  } catch (error) {
+    if (isImageAttachmentTimeoutError(error)) throw error;
     return null;
   }
 }
@@ -64,11 +75,26 @@ function shrinkToByteLimit(
 }
 
 // The context retains the bitmap separately from the ImageRef returned by renderAsync.
-async function renderAndRelease(context: ImageManipulatorContext) {
+async function renderAndRelease(context: ImageManipulatorContext, budget: ImagePreparationBudget) {
+  const rendered = context.renderAsync();
   try {
-    return await context.renderAsync();
-  } finally {
+    const image = await withImagePreparationTimeout(rendered, {
+      timeoutMs: budget.remainingMs(),
+      signal: budget.signal,
+      onLateResolve: (lateImage) => {
+        lateImage.release();
+        context.release();
+      },
+    });
     context.release();
+    return image;
+  } catch (error) {
+    if (isImageAttachmentTimeoutError(error) || budget.signal?.aborted) {
+      void rendered.catch(() => context.release());
+    } else {
+      context.release();
+    }
+    throw error;
   }
 }
 
@@ -87,25 +113,36 @@ async function renderPhotoLoop(
   uri: string,
   format: "jpeg" | "png",
   includeBase64: boolean,
-  options?: { readonly resize?: boolean },
+  options?: { readonly resize?: boolean; readonly timeoutMs?: number },
 ): Promise<{ base64: string | undefined; sizeBytes: number; uri: string }> {
+  const budget = createImagePreparationBudget(options);
   const { ImageManipulator, SaveFormat } = await import("expo-image-manipulator");
   const bounds = options?.resize === false ? undefined : decodeBounds;
-  let image = await renderAndRelease(ImageManipulator.manipulate(uri, bounds));
+  let image = await renderAndRelease(ImageManipulator.manipulate(uri, bounds), budget);
   try {
     // Some native loaders fall back to a full decode when downsampling fails.
     let size = bounds ? fitImageAttachmentSize(image) : null;
     for (let shrinks = 0; ; shrinks += 1) {
       if (size !== null) {
-        const resized = await renderAndRelease(ImageManipulator.manipulate(image).resize(size));
+        const resized = await renderAndRelease(
+          ImageManipulator.manipulate(image).resize(size),
+          budget,
+        );
         image.release();
         image = resized;
       }
-      const saved = await image.saveAsync({
-        format: format === "png" ? SaveFormat.PNG : SaveFormat.JPEG,
-        compress: PHOTO_JPEG_QUALITY,
-        base64: includeBase64,
-      });
+      const saved = await withImagePreparationTimeout(
+        image.saveAsync({
+          format: format === "png" ? SaveFormat.PNG : SaveFormat.JPEG,
+          compress: PHOTO_JPEG_QUALITY,
+          base64: includeBase64,
+        }),
+        {
+          timeoutMs: budget.remainingMs(),
+          signal: budget.signal,
+          onLateResolve: (late) => void removePhotoRender(late.uri),
+        },
+      );
       let returned = false;
       try {
         let sizeBytes = estimateBase64ByteSize(saved.base64 ?? "");
@@ -134,7 +171,7 @@ async function renderPhotoLoop(
 export async function renderPhoto(
   uri: string,
   format: "jpeg" | "png" = "jpeg",
-  options?: { readonly resize?: boolean },
+  options?: { readonly resize?: boolean; readonly timeoutMs?: number },
 ): Promise<{ base64: string; uri: string }> {
   const rendered = await photoRenders.run(() => renderPhotoLoop(uri, format, true, options));
   return { base64: rendered.base64!, uri: rendered.uri };
@@ -143,7 +180,7 @@ export async function renderPhoto(
 export async function renderPhotoFile(
   uri: string,
   format: "jpeg" | "png" = "jpeg",
-  options?: { readonly resize?: boolean },
+  options?: { readonly resize?: boolean; readonly timeoutMs?: number },
 ): Promise<{ sizeBytes: number; uri: string }> {
   const rendered = await photoRenders.run(() => renderPhotoLoop(uri, format, false, options));
   return { sizeBytes: rendered.sizeBytes, uri: rendered.uri };
@@ -155,6 +192,7 @@ export async function fitComposerImage(image: {
   readonly mimeType: string;
   readonly base64: string;
   readonly resize?: boolean;
+  readonly timeoutMs?: number;
 }): Promise<{ base64: string; uri: string } | null> {
   const exceedsByteLimit =
     estimateBase64ByteSize(image.base64) > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
@@ -168,20 +206,30 @@ export async function fitComposerImage(image: {
     }
     return await renderPhoto(image.uri, mimeType === "image/png" ? "png" : "jpeg", {
       resize: image.resize,
+      ...(image.timeoutMs !== undefined ? { timeoutMs: image.timeoutMs } : {}),
     });
   } catch (error) {
+    if (exceedsByteLimit && isImageAttachmentTimeoutError(error)) throw error;
     console.warn("[composer-images] could not scale an oversized image", error);
     return null;
   }
 }
 
-async function readImageFileHeaderBytes(uri: string): Promise<Uint8Array | null> {
+async function readImageFileHeaderBytes(
+  uri: string,
+  budget: ImagePreparationBudget,
+): Promise<Uint8Array | null> {
   try {
-    const bytes = await readLocalImageHeaderBytes(uri);
+    const bytes = await readLocalImageHeaderBytes(uri, budget);
     if (bytes !== null) return bytes;
     const { File } = await import("expo-file-system");
-    return decodeBase64HeaderBytes(await new File(uri).base64());
-  } catch {
+    const base64 = await withImagePreparationTimeout(new File(uri).base64(), {
+      timeoutMs: budget.remainingMs(),
+      signal: budget.signal,
+    });
+    return decodeBase64HeaderBytes(base64);
+  } catch (error) {
+    if (isImageAttachmentTimeoutError(error)) throw error;
     return null;
   }
 }
@@ -194,15 +242,20 @@ export async function fitComposerImageFile(image: {
   readonly uri: string;
   readonly mimeType: string;
   readonly resize?: boolean;
+  readonly timeoutMs?: number;
 }): Promise<{ sizeBytes: number; uri: string } | null> {
-  const bytes = await readImageFileHeaderBytes(image.uri);
+  const budget = createImagePreparationBudget(image);
+  const bytes = await readImageFileHeaderBytes(image.uri, budget);
   if (bytes === null) return null;
   const dimensions = readImageDimensions(bytes);
   if (dimensions === null) {
     // Metadata can push a valid JPEG's dimensions past the header window, so decode before rejecting.
     const { ImageManipulator } = await import("expo-image-manipulator");
     await photoRenders.run(async () => {
-      (await renderAndRelease(ImageManipulator.manipulate(image.uri, decodeBounds))).release();
+      const decodeBudget = createImagePreparationBudget(image);
+      (
+        await renderAndRelease(ImageManipulator.manipulate(image.uri, decodeBounds), decodeBudget)
+      ).release();
     });
     return null;
   }
@@ -210,8 +263,13 @@ export async function fitComposerImageFile(image: {
   const mimeType = downscalableImageMimeType(image.mimeType);
   if (mimeType === null || fitImageAttachmentSize(dimensions) === null) return null;
   try {
-    return await renderPhotoFile(image.uri, mimeType === "image/png" ? "png" : "jpeg");
+    return await renderPhotoFile(
+      image.uri,
+      mimeType === "image/png" ? "png" : "jpeg",
+      image.timeoutMs !== undefined ? { timeoutMs: image.timeoutMs } : undefined,
+    );
   } catch (error) {
+    if (isImageAttachmentTimeoutError(error)) throw error;
     console.warn("[composer-images] could not scale an oversized image", error);
     return null;
   }

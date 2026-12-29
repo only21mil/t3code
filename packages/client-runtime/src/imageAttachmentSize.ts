@@ -1,9 +1,126 @@
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Promise-based image preparation deadlines run outside an Effect runtime across web, desktop, and mobile.
+import * as Schema from "effect/Schema";
+
 /**
  * Anthropic rejects an image over 2000px on a side once a request holds more than 20 images, and
  * Claude Code forwards images sent into a running turn unchanged, so one large paste breaks
  * every later request in that thread.
  */
 export const IMAGE_ATTACHMENT_MAX_EDGE = 2000;
+
+/**
+ * Bounds local and cloud-backed image reads/decodes so an evicted iCloud file whose bytes never
+ * arrive fails instead of leaving the composer stuck on "Preparing" and holding send forever.
+ * Real iCloud downloads of multi-megabyte images take ~6 s; 20 s leaves ample headroom.
+ */
+export const IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS = 20_000;
+
+export class ImageAttachmentTimeoutError extends Schema.TaggedError<ImageAttachmentTimeoutError>()(
+  "ImageAttachmentTimeoutError",
+  {},
+) {}
+
+export const isImageAttachmentTimeoutError = Schema.is(ImageAttachmentTimeoutError);
+
+export interface ImagePreparationBudget {
+  readonly signal?: AbortSignal | undefined;
+  remainingMs(): number;
+}
+
+export function createImagePreparationBudget(options?: {
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+}): ImagePreparationBudget {
+  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  return {
+    ...(options?.signal ? { signal: options.signal } : {}),
+    remainingMs: () => Math.max(0, deadline - Date.now()),
+  };
+}
+
+function abortErrorFor(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("Image preparation aborted.", "AbortError");
+}
+
+function settleLate<T>(promise: Promise<T>, onLateResolve?: (value: T) => void): void {
+  void promise.then(
+    (value) => {
+      try {
+        onLateResolve?.(value);
+      } catch {
+        // Ignore cleanup failures for work that settled after timeout or abort.
+      }
+    },
+    () => undefined,
+  );
+}
+
+export function withImagePreparationTimeout<T>(
+  promise: Promise<T>,
+  options?: {
+    readonly timeoutMs?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+    readonly onLateResolve?: ((value: T) => void) | undefined;
+  },
+): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
+  const signal = options?.signal;
+  const onLateResolve = options?.onLateResolve;
+
+  if (signal?.aborted) {
+    settleLate(promise, onLateResolve);
+    return Promise.reject(abortErrorFor(signal));
+  }
+  if (timeoutMs <= 0) {
+    settleLate(promise, onLateResolve);
+    return Promise.reject(new ImageAttachmentTimeoutError());
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled || !signal) return;
+      settled = true;
+      cleanup();
+      reject(abortErrorFor(signal));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ImageAttachmentTimeoutError());
+    }, timeoutMs);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        if (settled) {
+          try {
+            onLateResolve?.(value);
+          } catch {
+            // Ignore cleanup failures for work that settled after timeout or abort.
+          }
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
 
 export type DownscalableImageMimeType = "image/png" | "image/jpeg";
 

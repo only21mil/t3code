@@ -70,6 +70,7 @@ import {
   isPreparingComposerImage,
   joinPreparedImagesToDraft,
   movedPreparingImageThread,
+  preparingComposerImageSignal,
   removePreparingComposerImages,
 } from "./preparingComposerImages";
 
@@ -582,8 +583,10 @@ export function useComposerAttachmentIntake(input: {
         continue;
       // A rejection must still reach the cleanup below: a leaked
       // placeholder would block sending from this draft for good.
+      const signal = preparingComposerImageSignal(image);
       const result = await prepareImageForAttachment(file, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES, {
         resize: readResizeImageAttachments(),
+        signal,
       }).catch(() => ({ ok: false, reason: "unreadable" }) as const);
       if (!result.ok) {
         compressionErrors.set(
@@ -595,7 +598,7 @@ export function useComposerAttachmentIntake(input: {
         continue;
       }
       await inheritComposerImageThumbnail(file, result.file);
-      await readComposerImageBytes(result.file);
+      await readComposerImageBytes(result.file, { signal });
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }

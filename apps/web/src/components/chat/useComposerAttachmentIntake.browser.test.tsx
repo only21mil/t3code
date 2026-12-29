@@ -11,7 +11,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
 import { expect, it, vi } from "vite-plus/test";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import {
   type ComposerImageAttachment,
   DraftId,
@@ -20,21 +20,35 @@ import {
 } from "../../composerDraftStore";
 import { questionAttachmentDraftId } from "../../questionAttachments";
 import { readComposerImageBytes } from "./composerAttachmentFiles";
-import { MAX_COMPRESSIBLE_SOURCE_BYTES } from "../../lib/imageCompression";
+import {
+  MAX_COMPRESSIBLE_SOURCE_BYTES,
+  resetImageWorkerForTests,
+} from "../../lib/imageCompression";
 import {
   getPreparingComposerImages,
+  holdComposerSend,
   useSubmitAfterPreparingImages,
 } from "./preparingComposerImages";
+import { IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS } from "@t3tools/client-runtime/image-attachment-size";
 import {
   type LocalFilePathFallbackEntry,
   useComposerAttachmentIntake,
 } from "./useComposerAttachmentIntake";
 
-const compression = vi.hoisted(() => ({ prepare: vi.fn() }));
-vi.mock("../../lib/imageCompression", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../lib/imageCompression")>()),
-  prepareImageForAttachment: compression.prepare,
+const compression = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  actualPrepare: null as
+    | typeof import("../../lib/imageCompression").prepareImageForAttachment
+    | null,
 }));
+vi.mock("../../lib/imageCompression", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/imageCompression")>();
+  compression.actualPrepare = actual.prepareImageForAttachment;
+  return {
+    ...actual,
+    prepareImageForAttachment: compression.prepare,
+  };
+});
 vi.mock("../../hooks/showThreadUndoNotice", () => ({ showThreadUndoNotice: vi.fn() }));
 
 type IntakeInput = Parameters<typeof useComposerAttachmentIntake>[0];
@@ -767,10 +781,197 @@ it("adds a pasted file whose held match was removed while a path fallback ran", 
 
   const paste = intake.addComposerAttachments([notes("gold"), archive]);
   await fallbackStarted.promise;
-  act(() => store.removeFile(target, original.id));
+  await act(() => store.removeFile(target, original.id));
   fallback.resolve({ insertedCount: 1, failedEntries: [] });
   await act(() => paste);
 
   const files = store.getComposerDraft(target)?.files ?? [];
   expect(await Promise.all(files.map((file) => file.file?.text()))).toEqual(["gold"]);
+});
+
+it("clears a stalled image on timeout, unblocks held send, shows an error, and keeps a healthy sibling", async () => {
+  const target = DraftId.make("intake-stalled-image-timeout");
+  const threadId = ThreadId.make("thread-stalled");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const stalled = new File([new Uint8Array(128).fill(1)], "cloud.png", { type: "image/png" });
+  const healthy = new File([new Uint8Array(128).fill(2)], "local.png", { type: "image/png" });
+  const setThreadError = vi.fn();
+  const send = vi.fn();
+  let intake!: Intake;
+  let holdSend!: ReturnType<typeof useSubmitAfterPreparingImages>;
+  let workerTerminated = false;
+
+  compression.prepare
+    .mockReset()
+    .mockImplementation(async (file: File, maxBytes: number, options) => {
+      if (file === stalled) {
+        return compression.actualPrepare!(file, maxBytes, { ...options, resize: false });
+      }
+      return compress(file);
+    });
+
+  await using _screen = await render(
+    <>
+      <Harness
+        input={{
+          activeThreadId: threadId,
+          activePendingProgress: null,
+          activePendingIsResponding: false,
+          pendingUserInputs: [],
+          supportsQuestionAttachments: false,
+          isLiteralPendingAnswer: false,
+          projectSelectionRequired: false,
+          questionAttachmentTarget: null,
+          attachmentTargetKey: target,
+          attachmentDraftTarget: target,
+          fileStagingLimit: null,
+          indirectUploadRoute: null,
+          promptRef: { current: "" },
+          composerImagesRef: { current: [] },
+          composerFilesRef: { current: [] },
+          composerEditorRef: { current: null },
+          isRevertingCheckpointRef: { current: false },
+          setThreadError,
+          countReservedAttachments: () => getPreparingComposerImages(target).length,
+          addComposerImage: (image) => store.addImages(target, [image]),
+          addComposerImagesToDraft: (images) => store.addImages(target, images),
+          addComposerFilesToDraft: () => ({ addedIds: [], committedIds: [] }),
+          removeComposerImageFromDraft: () => {},
+          insertAttachmentReferences: () => false,
+        }}
+        ready={(value) => {
+          intake = value;
+        }}
+      />
+      <SendProbe
+        target={target}
+        ready={(value) => {
+          holdSend = value;
+        }}
+      />
+    </>,
+  );
+
+  resetImageWorkerForTests();
+  using _worker = stubGlobal(
+    "Worker",
+    class extends EventTarget {
+      postMessage() {
+        // Simulates a worker wedged waiting on an evicted iCloud file's bytes.
+      }
+      terminate() {
+        workerTerminated = true;
+      }
+    },
+  );
+  using _resetWorker = { [Symbol.dispose]: () => resetImageWorkerForTests() };
+  using _timers = fakeTimers();
+
+  const attaching = intake.addComposerAttachments([stalled, healthy]);
+  expect(getPreparingComposerImages(target)).toHaveLength(2);
+  const held = holdComposerSend(target);
+  expect(held).not.toBeNull();
+  expect(holdSend(send)).toBe(true);
+
+  // Still preparing and holding send just before the timeout boundary.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS - 1);
+  });
+  expect(workerTerminated).toBe(false);
+  expect(getPreparingComposerImages(target)).toHaveLength(2);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+    await attaching;
+  });
+
+  expect(workerTerminated).toBe(true);
+  expect(getPreparingComposerImages(target)).toEqual([]);
+  await expect(held).resolves.toEqual({ status: "cancelled" });
+  expect(send).not.toHaveBeenCalled();
+  expect(setThreadError).toHaveBeenLastCalledWith(
+    threadId,
+    "'cloud.png' could not be read as an image.",
+  );
+  expect(store.getComposerDraft(target)?.images.map((image) => image.name)).toEqual(["image.png"]);
+});
+
+it("aborts a stalled preparing image immediately when removed so its healthy sibling attaches", async () => {
+  const target = DraftId.make("intake-remove-stalled-image");
+  const threadId = ThreadId.make("thread-remove-stalled");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const stalled = new File([new Uint8Array(128).fill(1)], "cloud.png", { type: "image/png" });
+  const healthy = new File([new Uint8Array(128).fill(2)], "local.png", { type: "image/png" });
+  const setThreadError = vi.fn();
+  const observedSignals: Array<AbortSignal | undefined> = [];
+  let intake!: Intake;
+
+  compression.prepare
+    .mockReset()
+    .mockImplementation(async (file: File, _maxBytes: number, options) => {
+      observedSignals.push(options?.signal);
+      if (file === stalled) {
+        return new Promise((resolve) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => resolve({ ok: false as const, reason: "unreadable" as const }),
+            { once: true },
+          );
+        });
+      }
+      return compress(file);
+    });
+
+  await using _screen = await render(
+    <Harness
+      input={{
+        activeThreadId: threadId,
+        activePendingProgress: null,
+        activePendingIsResponding: false,
+        pendingUserInputs: [],
+        supportsQuestionAttachments: false,
+        isLiteralPendingAnswer: false,
+        projectSelectionRequired: false,
+        questionAttachmentTarget: null,
+        attachmentTargetKey: target,
+        attachmentDraftTarget: target,
+        fileStagingLimit: null,
+        indirectUploadRoute: null,
+        promptRef: { current: "" },
+        composerImagesRef: { current: [] },
+        composerFilesRef: { current: [] },
+        composerEditorRef: { current: null },
+        isRevertingCheckpointRef: { current: false },
+        setThreadError,
+        countReservedAttachments: () => getPreparingComposerImages(target).length,
+        addComposerImage: (image) => store.addImages(target, [image]),
+        addComposerImagesToDraft: (images) => store.addImages(target, images),
+        addComposerFilesToDraft: () => ({ addedIds: [], committedIds: [] }),
+        removeComposerImageFromDraft: () => {},
+        insertAttachmentReferences: () => false,
+      }}
+      ready={(value) => {
+        intake = value;
+      }}
+    />,
+  );
+
+  const attaching = intake.addComposerAttachments([stalled, healthy]);
+  const [stalledTile] = getPreparingComposerImages(target);
+  expect(stalledTile).toBeDefined();
+  const held = holdComposerSend(target);
+  expect(held).not.toBeNull();
+
+  await act(async () => {
+    intake.removeComposerImage(stalledTile!.id);
+    await attaching;
+  });
+
+  expect(observedSignals[0]?.aborted).toBe(true);
+  await expect(held).resolves.toEqual({ status: "cancelled" });
+  expect(getPreparingComposerImages(target)).toEqual([]);
+  expect(setThreadError).toHaveBeenLastCalledWith(threadId, null);
+  expect(store.getComposerDraft(target)?.images).toHaveLength(1);
 });
