@@ -14,9 +14,9 @@ import {
   parseMarkdownFileLink,
   visitMarkdownLines,
 } from "@t3tools/shared/markdownLinks";
-import { markdownWithTrimmedLinkedImages } from "@t3tools/shared/markdownLinkedImages";
 import {
   markdownWithNativeAutolinks as wrapNativeAutolinks,
+  markdownWithTrimmedLinkedImages,
   mayShareUnfinishedHtmlTag,
 } from "@t3tools/shared/markdownNativeAutolinks";
 import { markdownWithProseFileLinks } from "@t3tools/shared/markdownProseFileLinks";
@@ -815,11 +815,11 @@ export function markdownWithReadOnlyTasks(markdown: string): string {
  * The document split around block & trailing images outside code, the ones apps/mobile draws
  * with its own image renderer (left aligned, at most 480 pt, tappable). One part when none.
  */
-export const markdownParts = cached((source: string): ReadonlyArray<MarkdownPart> => {
-  if (!source.includes("![") && !/<img\b/i.test(source)) {
-    return [{ kind: "markdown", line: 0, text: source }];
+export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
+  if (!markdown.includes("![") && !/<img\b/i.test(markdown)) {
+    return [{ kind: "markdown", line: 0, text: markdown }];
   }
-  const markdown = markdownWithTrimmedLinkedImages(source);
+  markdown = markdownWithTrimmedLinkedImages(markdown);
   const rawLines = markdown.split(/\r?\n/);
   const scan = mediaScanSource(markdown);
   const scanLines = scan === markdown ? rawLines : scan.split(/\r?\n/);
@@ -1088,9 +1088,9 @@ export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean)
 function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: boolean) {
   const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
   const prepared = (block: string) => {
-    const trimmed = markdownWithTrimmedLinkedImages(block);
+    block = markdownWithTrimmedLinkedImages(block);
     const { markdown, closed } = multilineFileLinks(
-      nativeAutolinks ? wrapNativeAutolinks(trimmed) : trimmed,
+      nativeAutolinks ? wrapNativeAutolinks(block) : block,
       fileLink,
     );
     return { markdown: markdownWithProseFileLinks(markdown, windowsDrivePaths), closed };

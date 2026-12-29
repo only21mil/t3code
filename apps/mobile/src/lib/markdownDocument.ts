@@ -9,9 +9,9 @@ import {
   isInlineCodeFileLink,
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
-import { markdownWithTrimmedLinkedImages } from "@t3tools/shared/markdownLinkedImages";
 import {
   markdownWithNativeAutolinks,
+  markdownWithTrimmedLinkedImages,
   mayHoldNativeMath,
   nativeAutolinkEdit,
   needsOwnAutolinkParse,

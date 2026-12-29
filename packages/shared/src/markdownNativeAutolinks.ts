@@ -206,3 +206,24 @@ export function createNativeAutolinker(): (markdown: string) => string {
 
 /** Shared by every caller; streaming replies are the ones that reuse its settled output. */
 export const markdownWithNativeAutolinks = createNativeAutolinker();
+
+export function markdownWithTrimmedLinkedImages(text: string): string {
+  const hasOpen = text.includes("![") && /\[(?:[\s>]|\\(?=[\r\n])|&#?\w+;)+!\[/.test(text);
+  if (!hasOpen && !(text.includes("[![") && /(?:[\s>]|&#?\w+;)\]/.test(text))) return text;
+  const source = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const edits: NativeAutolinkEdit[] = [];
+  const keep = (c: RootContent) => c.type !== "break" && (c.type !== "text" || c.value.trim());
+  const visit = (node: Root | RootContent) => {
+    if (node.type === "link" || node.type === "linkReference") {
+      const [img, extra] = node.children.filter(keep);
+      if (extra || (img?.type !== "image" && img?.type !== "imageReference")) return;
+      const at = node.position?.start.offset ?? -1;
+      const [from = -1, to = -1] = [img.position?.start.offset, img.position?.end.offset];
+      const end = to >= 0 ? source.indexOf("]", to) : -1;
+      if (source[at] !== "[" || from <= at || end < 0 || (from === at + 1 && end === to)) return;
+      edits.push({ start: at + 1, end, content: source.slice(from, to) });
+    } else if ("children" in node) node.children.forEach(visit);
+  };
+  visit(autolinkParser.parse(source));
+  return edits.length ? (source === text ? "" : "\uFEFF") + withEdits(source, edits) : text;
+}
