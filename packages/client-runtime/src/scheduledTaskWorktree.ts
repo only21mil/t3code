@@ -1,5 +1,6 @@
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 import type { VcsRef } from "@t3tools/contracts/git";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { refSearchMatcher, sanitizeNewRefName } from "@t3tools/shared/git";
 
 /** An empty base is automatic: the project's default branch, else `main` or `master`. */
@@ -16,6 +17,15 @@ export function scheduledTaskWorktreeBaseRef(
     if (match) return match.name;
   }
   return "main";
+}
+
+// Trim stray edge whitespace typed or pasted into the checkout box while preserving an untouched saved path.
+export function scheduledTaskExistingWorktreePath(
+  draftPath: string,
+  savedStrategy?: ScheduledTask["workspaceStrategy"] | null,
+): string {
+  const savedPath = savedStrategy?.type === "existing_worktree" ? savedStrategy.worktreePath : null;
+  return savedPath !== null && draftPath === savedPath ? savedPath : draftPath.trim();
 }
 
 // Git refs cannot hold ASCII whitespace, so `feature login` searches as `feature-login`.

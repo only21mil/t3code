@@ -26,6 +26,7 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
   projectPathWhitespaceMessage,
+  resolveThreadWorkspacePath,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
@@ -2496,21 +2497,39 @@ function OpenCommandPaletteDialog(props: {
     if (!browseEnvironmentId) return;
     if (workspaceFolder !== null) {
       if (workspaceFolderSubmitting.current || !rawCwd.trim()) return;
-      const path = resolveProjectPathForDispatch(
-        rawCwd,
-        currentProjectCwdForBrowse,
-        browseEnvironmentPlatform,
-      );
-      if (path.length === 0) return;
-      if (
-        hasUnrepresentableProjectPathWhitespace(
+      let path: string;
+      if (workspaceFolder.mode === "directory") {
+        const resolved = resolveThreadWorkspacePath(
+          {
+            mode: "directory",
+            rawPath: rawCwd,
+            currentProjectCwd: currentProjectCwdForBrowse,
+            platform: browseEnvironmentPlatform,
+          },
+          messages,
+        );
+        if (!resolved.ok) {
+          setWorkspaceFolderError(resolved.error);
+          return;
+        }
+        path = resolved.path;
+      } else {
+        path = resolveProjectPathForDispatch(
           rawCwd,
-          browseEnvironmentPlatform,
           currentProjectCwdForBrowse,
-        )
-      ) {
-        setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
-        return;
+          browseEnvironmentPlatform,
+        );
+        if (path.length === 0) return;
+        if (
+          hasUnrepresentableProjectPathWhitespace(
+            rawCwd,
+            browseEnvironmentPlatform,
+            currentProjectCwdForBrowse,
+          )
+        ) {
+          setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
+          return;
+        }
       }
       const close = closeProjectView ?? captureProjectViewClose();
       const isCurrent = captureProjectViewCurrent();
@@ -2899,9 +2918,10 @@ function OpenCommandPaletteDialog(props: {
     );
   };
 
+  const fallbackBrowsePath = workspaceFolder?.mode === "directory" ? query : query.trim();
   const resolvedAddProjectPath = hasTrailingPathSeparator(query)
-    ? (browseResult?.parentPath ?? query.trim())
-    : (exactBrowseEntry?.fullPath ?? query.trim());
+    ? (browseResult?.parentPath ?? fallbackBrowsePath)
+    : (exactBrowseEntry?.fullPath ?? fallbackBrowsePath);
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 

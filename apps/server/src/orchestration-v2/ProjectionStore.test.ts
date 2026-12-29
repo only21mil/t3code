@@ -3604,6 +3604,7 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     yield* createThread({ name: "nested", worktreePath: `${worktreePath}/nested` });
     yield* createThread({ name: "sibling", worktreePath: `${worktreePath}-2` });
     yield* createThread({ name: "spaced", worktreePath: `${worktreePath} ` });
+    yield* createThread({ name: "spaced-slash", worktreePath: `${worktreePath} /` });
 
     // All timestamps tie. The first IDs belong to subagents.
     assert.equal(yield* store.findWelcomeThreadId(projectId), id("cased"));
@@ -3645,9 +3646,16 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     const onSpacedWorktree = yield* store
       .getShellSnapshot({ location: "active", worktreePath: `${worktreePath} ` })
       .pipe(Effect.withTracer(tracer));
-    assert.deepEqual(
+    assert.sameMembers(
       onSpacedWorktree.threads.map((thread) => thread.id),
-      [id("spaced")],
+      [id("spaced"), id("spaced-slash")],
+    );
+    const onSpacedWorktreeSlash = yield* store
+      .getShellSnapshot({ location: "active", worktreePath: `${worktreePath} /` })
+      .pipe(Effect.withTracer(tracer));
+    assert.sameMembers(
+      onSpacedWorktreeSlash.threads.map((thread) => thread.id),
+      [id("spaced"), id("spaced-slash")],
     );
     const onWindowsWorktree = yield* store
       .getShellSnapshot({ location: "active", worktreePath: "c:/Répo/wt/" })
@@ -3661,7 +3669,7 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     const threadQueries = statements.filter((statement) =>
       statement.includes("AS latest_run_stop_requested"),
     );
-    assert.lengthOf(threadQueries, 3);
+    assert.lengthOf(threadQueries, 4);
     for (const threadQuery of threadQueries) {
       const threadPlan = (yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${threadQuery}`,

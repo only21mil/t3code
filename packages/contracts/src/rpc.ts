@@ -1907,7 +1907,7 @@ export const ThreadWorkspaceDestination = Schema.Union([
   Schema.Struct({ type: Schema.Literal("project"), projectId: ProjectId }),
   Schema.Struct({ type: Schema.Literal("scratch") }),
   Schema.Struct({ type: Schema.Literal("directory"), path: NonBlankString }),
-  Schema.Struct({ type: Schema.Literal("project-directory"), path: NonBlankString }),
+  Schema.Struct({ type: Schema.Literal("project-directory"), path: TrimmedNonEmptyString }),
 ]);
 export type ThreadWorkspaceDestination = typeof ThreadWorkspaceDestination.Type;
 

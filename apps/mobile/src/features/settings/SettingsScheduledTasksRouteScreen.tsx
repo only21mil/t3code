@@ -49,7 +49,10 @@ import {
   scheduledTaskGateScriptExample,
   type ScheduledTaskTemplate,
 } from "@t3tools/client-runtime/scheduled-task-templates";
-import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
+import {
+  scheduledTaskExistingWorktreePath,
+  scheduledTaskWorktreeBaseRef,
+} from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
   nextLocalHour,
   scheduleTimeZoneLabel,
@@ -894,7 +897,13 @@ function TaskForm({
         draft.workspace === "root"
           ? { type: "root" }
           : draft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: draft.checkoutPath }
+            ? {
+                type: "existing_worktree",
+                worktreePath: scheduledTaskExistingWorktreePath(
+                  draft.checkoutPath,
+                  (liveTask ?? draft.task)?.workspaceStrategy,
+                ),
+              }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

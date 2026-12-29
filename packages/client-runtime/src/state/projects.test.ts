@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
+  resolveDirectoryPathForDispatch,
   resolveProjectPathForDispatch,
 } from "./projects.ts";
 
@@ -40,5 +41,21 @@ describe("hasUnrepresentableProjectPathWhitespace", () => {
 
   it("allows a normal folder with a trailing slash and whitespace in a parent folder", () => {
     expect(hasUnrepresentableProjectPathWhitespace("/workspace/demo /child/", "Linux")).toBe(false);
+  });
+});
+
+describe("resolveDirectoryPathForDispatch", () => {
+  it("preserves POSIX edge whitespace while collapsing dot segments and trailing slashes", () => {
+    expect(resolveDirectoryPathForDispatch("/tmp/spaced ", null, "Linux")).toBe("/tmp/spaced ");
+    expect(resolveDirectoryPathForDispatch("/tmp/spaced /", null, "Linux")).toBe("/tmp/spaced ");
+    expect(resolveDirectoryPathForDispatch("/tmp/spaced /sub/..", null, "Linux")).toBe(
+      "/tmp/spaced ",
+    );
+    expect(resolveDirectoryPathForDispatch("./spaced ", "/repo/base ", "Linux")).toBe(
+      "/repo/base /spaced ",
+    );
+    expect(resolveDirectoryPathForDispatch(" C:\\Users\\me\\wt\\ ", null, "Win32")).toBe(
+      "C:\\Users\\me\\wt",
+    );
   });
 });

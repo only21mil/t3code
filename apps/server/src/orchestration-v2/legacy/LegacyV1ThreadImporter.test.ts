@@ -444,7 +444,7 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       const shellProjection = yield* projections.getThreadProjection(threadId);
       assert.equal(shellProjection.thread.historyOrigin, "v1_import");
       assert.equal(shellProjection.thread.branch, "main");
-      assert.equal(shellProjection.thread.worktreePath, "/tmp/legacy-project");
+      assert.equal(shellProjection.thread.worktreePath, " /tmp/legacy-project ");
       assert.deepEqual(
         shellProjection.thread.pinnedAt,
         DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
@@ -752,6 +752,44 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         ORDER BY sequence
       `;
       assert.deepStrictEqual(eventsAfterRestart, eventsBeforeRetry);
+    }),
+  );
+
+  it.effect("preserves edge whitespace in legacy worktree paths during import", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const spacedThreadId = ThreadId.make("thread:spaced-worktree");
+      const blankThreadId = ThreadId.make("thread:blank-worktree");
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at
+        ) VALUES (
+          'project:spaced', 'Legacy project', '/tmp/repo', '[]',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode,
+          interaction_mode, worktree_path, created_at, updated_at
+        ) VALUES
+          (${spacedThreadId}, 'project:spaced', 'Spaced worktree',
+           '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+           '/tmp/repo/feature ', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+          (${blankThreadId}, 'project:spaced', 'Blank worktree',
+           '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+           '   ', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+      `;
+
+      yield* importer.reconcileShells;
+
+      assert.equal(
+        (yield* projections.getThreadProjection(spacedThreadId)).thread.worktreePath,
+        "/tmp/repo/feature ",
+      );
+      assert.isNull((yield* projections.getThreadProjection(blankThreadId)).thread.worktreePath);
     }),
   );
 });

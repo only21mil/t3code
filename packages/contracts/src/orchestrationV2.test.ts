@@ -159,6 +159,28 @@ describe("orchestration V2 contracts", () => {
     expect(roundTrip(OrchestrationV2ProviderSessionJson.fields.cwd, worktreePath)).toBe(
       worktreePath,
     );
+    expect(
+      encodeOrchestrationV2ProviderThreadJson(
+        decodeOrchestrationV2ProviderThreadJson({
+          id: "provider-thread-1",
+          driver: "cursor",
+          providerInstanceId: "cursor",
+          providerSessionId: null,
+          appThreadId: "thread-1",
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          nativeMetadata: { cursorStoreCwd: worktreePath },
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: DateTime.formatIso(now),
+          updatedAt: DateTime.formatIso(now),
+        }),
+      ),
+    ).toMatchObject({ nativeMetadata: { cursorStoreCwd: worktreePath } });
     expect(roundTrip(OrchestratorMcpThreadImportInput.fields.worktreePath, worktreePath)).toBe(
       worktreePath,
     );

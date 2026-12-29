@@ -19,7 +19,10 @@ import {
   scheduledTaskGateScriptExample,
   type ScheduledTaskTemplate,
 } from "@t3tools/client-runtime/scheduled-task-templates";
-import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
+import {
+  scheduledTaskExistingWorktreePath,
+  scheduledTaskWorktreeBaseRef,
+} from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
@@ -737,7 +740,13 @@ function ScheduledTaskEditor(props: {
         currentDraft.workspace === "root"
           ? { type: "root" }
           : currentDraft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath }
+            ? {
+                type: "existing_worktree",
+                worktreePath: scheduledTaskExistingWorktreePath(
+                  currentDraft.checkoutPath,
+                  task?.workspaceStrategy,
+                ),
+              }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

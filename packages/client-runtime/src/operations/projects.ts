@@ -39,6 +39,8 @@ import {
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
+  isWindowsPlatform,
+  resolveDirectoryPathForDispatch,
   resolveProjectPathForDispatch,
 } from "../state/projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
@@ -519,6 +521,41 @@ export function resolveAddProjectPath(
   }
   const path = resolveProjectPathForDispatch(rawPath, input.currentProjectCwd, input.platform);
   return path.length === 0
+    ? { ok: false, error: resolve(msg("Enter a project path.")) }
+    : { ok: true, path };
+}
+
+export function resolveThreadWorkspacePath(
+  input: {
+    readonly mode: "directory" | "project-directory";
+    readonly rawPath: string;
+    readonly currentProjectCwd?: string | null;
+    readonly platform: string;
+  },
+  resolve: M = mSource,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+  if (input.mode === "project-directory") {
+    return resolveAddProjectPath(input, resolve);
+  }
+  const trimmedPath = input.rawPath.trim();
+  if (trimmedPath.length === 0) {
+    return { ok: false, error: resolve(msg("Enter a project path.")) };
+  }
+  if (isUnsupportedWindowsProjectPath(trimmedPath, input.platform)) {
+    return {
+      ok: false,
+      error: resolve(msg("Windows-style paths are only supported on Windows environments.")),
+    };
+  }
+  const rawPath = isWindowsPlatform(input.platform) ? trimmedPath : input.rawPath;
+  if (isExplicitRelativeProjectPath(rawPath) && !input.currentProjectCwd) {
+    return {
+      ok: false,
+      error: resolve(msg("Relative paths require an active project in this environment.")),
+    };
+  }
+  const path = resolveDirectoryPathForDispatch(rawPath, input.currentProjectCwd, input.platform);
+  return path.trim().length === 0
     ? { ok: false, error: resolve(msg("Enter a project path.")) }
     : { ok: true, path };
 }

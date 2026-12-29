@@ -3,6 +3,7 @@ import {
   isUncPath,
   isWindowsAbsolutePath,
   isWindowsDrivePath,
+  normalizeFileMetadataPath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
 } from "@t3tools/shared/path";
@@ -102,33 +103,50 @@ export function resolveProjectPathForDispatch(
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  return normalizeProjectPathForDispatch(resolveProjectPath(value, cwd, platform));
+  return normalizeProjectPathForDispatch(resolveNormalizedPath(value, cwd, platform, false));
 }
 
-function resolveProjectPath(
+export function resolveDirectoryPathForDispatch(
   value: string,
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  const trimmedValue = collapsePosixRoot(value.trim(), platform);
-  const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
+  const resolved = resolveNormalizedPath(value, cwd, platform, true);
+  return isWindowsPlatform(platform)
+    ? normalizeProjectPathForDispatch(resolved)
+    : normalizeFileMetadataPath(resolved);
+}
+
+function resolveNormalizedPath(
+  value: string,
+  cwd: string | null | undefined,
+  platform: string,
+  preserveEdgeWhitespace: boolean,
+): string {
+  const preservePosixEdge = preserveEdgeWhitespace && !isWindowsPlatform(platform);
+  const normalizedValue = collapsePosixRoot(preservePosixEdge ? value : value.trim(), platform);
+  const relativeTo = isExplicitRelativePath(normalizedValue) ? cwd : null;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
   const base =
-    !relativeTo && trimmedValue.startsWith("~/")
+    !relativeTo && normalizedValue.startsWith("~/")
       ? {
           root: "~/",
           separator: "/" as const,
-          segments: splitPathSegments(trimmedValue.slice(2), "/"),
+          segments: splitPathSegments(normalizedValue.slice(2), "/"),
         }
-      : splitAbsolutePath(normalizeProjectPathForDispatch(relativeTo || trimmedValue));
+      : splitAbsolutePath(
+          preservePosixEdge
+            ? normalizeFileMetadataPath(relativeTo || normalizedValue)
+            : normalizeProjectPathForDispatch(relativeTo || normalizedValue),
+        );
   if (!base) {
-    return trimmedValue;
+    return normalizedValue;
   }
   const segments = relativeTo
-    ? [...base.segments, ...splitPathSegments(trimmedValue, base.separator)]
+    ? [...base.segments, ...splitPathSegments(normalizedValue, base.separator)]
     : base.segments;
   if (!relativeTo && !segments.some((segment) => segment === "." || segment === "..")) {
-    return trimmedValue;
+    return normalizedValue;
   }
 
   const nextSegments: string[] = [];
@@ -162,8 +180,8 @@ export function hasUnrepresentableProjectPathWhitespace(
   const endsInWhitespace = (path: string) => /\s\/*$/.test(path);
   // The server resolves `demo` like `./demo`; without a cwd any base shows the last name.
   const resolved = /^~?\//.test(value)
-    ? resolveProjectPath(value, null, platform)
-    : resolveProjectPath(`./${value}`, cwd || "/", platform);
+    ? resolveNormalizedPath(value, null, platform, false)
+    : resolveNormalizedPath(`./${value}`, cwd || "/", platform, false);
   return endsInWhitespace(value) || endsInWhitespace(resolved);
 }
 

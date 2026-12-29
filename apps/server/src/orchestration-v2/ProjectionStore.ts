@@ -130,7 +130,7 @@ import {
   htmlRenderFromToolItem,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
-import { normalizeFileMetadataPath } from "@t3tools/shared/path";
+import { isWindowsAbsolutePath, normalizeFileMetadataPath } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
@@ -13486,8 +13486,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly listedOnly?: boolean;
         readonly awarenessOnly?: boolean;
       } = {},
-    ) =>
-      sql<ShellThreadRow>`
+    ) => {
+      // SQLite runs trim() before rtrim(..., '/'), so `/wt ` indexes as `/wt` while `/wt /`
+      // indexes as `/wt `. Match both keys to preserve index usage for trailing-slash queries.
+      const worktreeIndexCandidate =
+        worktreePath === undefined || isWindowsAbsolutePath(worktreePath.trim())
+          ? undefined
+          : normalizeFileMetadataPath(worktreePath);
+      return sql<ShellThreadRow>`
             SELECT
               t.thread_id,
               t.payload_json,
@@ -13682,14 +13688,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : // Matches orchestration_v2_projection_threads_worktree_path_key_idx, so this never
                   // scans. SQLite lower() folds only ASCII: Windows paths differing only in the case
                   // of another letter are not found. readShellSnapshotRows keeps the exact comparison.
-                  sql` AND CASE WHEN json_valid(t.payload_json)
-                    THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
-                  END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
+                  worktreeIndexCandidate !== undefined && worktreeIndexCandidate.endsWith(" ")
+                  ? sql` AND CASE WHEN json_valid(t.payload_json)
+                      THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
+                    END IN (
+                      lower(rtrim(replace(trim(${worktreeIndexCandidate}), '\\', '/'), '/')),
+                      lower(rtrim(replace(trim(${`${worktreeIndexCandidate}/`}), '\\', '/'), '/'))
+                    )`
+                  : sql` AND CASE WHEN json_valid(t.payload_json)
+                      THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
+                    END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
               groupId === undefined ? sql`` : sql` AND ${indexedField("$.group.id")} = ${groupId}`
             }
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
+    };
 
     // A retained fork includes even a deleted source. UNION visits shared ancestors once
     // and stops cycles without loading the source's current work or later history.

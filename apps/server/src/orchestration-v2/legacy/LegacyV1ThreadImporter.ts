@@ -212,7 +212,8 @@ function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): Orchest
   const threadId = ThreadId.make(row.thread_id);
   const modelSelection = modelSelectionFor(row);
   const branch = row.branch?.trim() || null;
-  const worktreePath = row.worktree_path?.trim() || null;
+  const worktreePath =
+    row.worktree_path !== null && row.worktree_path.trim().length > 0 ? row.worktree_path : null;
   const pullRequests = Option.getOrElse(
     decodePullRequests(parseJson(row.pull_requests_json)),
     () => [],
