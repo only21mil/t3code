@@ -677,6 +677,82 @@ describe("server browser snapshot screenshot", () => {
     await ServerBrowserPage.click(page, { locator: `aria-ref=${ref}` });
     expect(await page.title()).toBe("clicked");
   });
+
+  it("retries save-only screenshots interrupted by navigation without returning a mismatched URL", async () => {
+    const oldPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==";
+    const newPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNgYGBgYAAAAAYAAXKCmeoAAAAASUVORK5CYII=";
+    const makeHarness = (mode: "hung" | "stale" | "always") => {
+      const events = new NodeEvents.EventEmitter();
+      let url = "http://example.test/old";
+      let loaderId = "loader-1";
+      let captures = 0;
+      const mainFrame = {};
+      const page = {
+        viewportSize: () => ({ width: 1280, height: 800 }),
+        mainFrame: () => mainFrame,
+        url: () => url,
+        on: (name: string, listener: (...args: unknown[]) => void) => events.on(name, listener),
+        off: (name: string, listener: (...args: unknown[]) => void) => events.off(name, listener),
+      } as unknown as Page;
+      const cdp = {
+        send: async (method: string) => {
+          if (method === "Page.getFrameTree") {
+            return { frameTree: { frame: { id: "main", loaderId, url } } };
+          }
+          if (method === "Page.captureScreenshot") {
+            captures += 1;
+            if (mode === "always" || captures === 1) {
+              url = `http://example.test/new-${captures}`;
+              loaderId = `loader-${captures + 1}`;
+              if (mode === "stale") {
+                return { data: oldPng };
+              }
+              queueMicrotask(() => events.emit("framenavigated", mainFrame));
+              return await new Promise<never>(() => {});
+            }
+            return { data: newPng };
+          }
+          throw new Error(`Unexpected command: ${method}`);
+        },
+      } as unknown as CDPSession;
+      return {
+        input: {
+          page,
+          cdp,
+          renderScale: 2,
+          fullScreenshot: true,
+          consoleEntries: [],
+          networkEntries: [],
+          actionTimeline: [],
+        },
+        events,
+      };
+    };
+
+    const hung = makeHarness("hung");
+    const retriedHung = await ServerBrowserPage.snapshotScreenshot(hung.input);
+    expect(retriedHung).toMatchObject({
+      url: "http://example.test/new-1",
+      screenshot: { data: newPng, width: 2, height: 2 },
+    });
+    expect(hung.events.listenerCount("framenavigated")).toBe(0);
+
+    const stale = makeHarness("stale");
+    const retriedStale = await ServerBrowserPage.snapshotScreenshot(stale.input);
+    expect(retriedStale).toMatchObject({
+      url: "http://example.test/new-1",
+      screenshot: { data: newPng, width: 2, height: 2 },
+    });
+
+    const always = makeHarness("always");
+    await expect(ServerBrowserPage.snapshotScreenshot(always.input)).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: "The page changed while capturing its snapshot. Take another snapshot.",
+    });
+    expect(always.events.listenerCount("framenavigated")).toBe(0);
+  });
 });
 
 describe("server browser drag", () => {
