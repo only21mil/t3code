@@ -31,6 +31,7 @@ import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -461,7 +462,10 @@ describe("syncHtmlFullscreen", () => {
         if (event === "leave-full-screen") leaveListeners.push(listener);
       },
     } as unknown as Electron.BrowserWindow;
-    const layer = Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(window) });
+    const layer = Layer.merge(
+      Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(window) }),
+      Layer.mock(DesktopWindow.DesktopWindow)({ threadPopout: () => Effect.succeedNone }),
+    );
     return { window, setFullScreen, finishExit, layer };
   };
   const fromMainRenderer = { sender: { id: 1 } };
@@ -469,10 +473,10 @@ describe("syncHtmlFullscreen", () => {
   it.effect("takes the screen for the app's own fullscreen element and gives it back", () => {
     const { window, layer } = fullscreenWindow(false);
     return Effect.gen(function* () {
-      yield* syncHtmlFullscreen.handler(true, fromMainRenderer);
+      yield* syncHtmlFullscreen.handler({ fullscreen: true }, fromMainRenderer);
       assert.isTrue(window.isFullScreen());
 
-      yield* syncHtmlFullscreen.handler(false, fromMainRenderer);
+      yield* syncHtmlFullscreen.handler({ fullscreen: false }, fromMainRenderer);
       assert.isFalse(window.isFullScreen());
     }).pipe(Effect.provide(layer));
   });
@@ -480,8 +484,8 @@ describe("syncHtmlFullscreen", () => {
   it.effect("keeps a window the user had already made fullscreen", () => {
     const { window, setFullScreen, layer } = fullscreenWindow(true);
     return Effect.gen(function* () {
-      yield* syncHtmlFullscreen.handler(true, fromMainRenderer);
-      yield* syncHtmlFullscreen.handler(false, fromMainRenderer);
+      yield* syncHtmlFullscreen.handler({ fullscreen: true }, fromMainRenderer);
+      yield* syncHtmlFullscreen.handler({ fullscreen: false }, fromMainRenderer);
 
       assert.isTrue(window.isFullScreen());
       assert.strictEqual(setFullScreen.mock.calls.length, 0);

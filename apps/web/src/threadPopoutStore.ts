@@ -213,6 +213,28 @@ function trackWindowButtons(child: Document, name: string): () => void {
 }
 
 /**
+ * Syncs HTML fullscreen for a pop-out's own elements (such as chat videos) with the desktop app;
+ * the preload only watches the main window's document.
+ */
+function trackHtmlFullscreen(child: Document, name: string): () => void {
+  if (typeof window.desktopBridge?.syncHtmlFullscreen !== "function") return () => {};
+  let active = false;
+  const sync = () => {
+    const element = child.fullscreenElement;
+    // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
+    active = element !== null && element.tagName !== "WEBVIEW";
+    void window.desktopBridge?.syncHtmlFullscreen?.(active, name);
+  };
+  child.addEventListener("fullscreenchange", sync);
+  return () => {
+    child.removeEventListener("fullscreenchange", sync);
+    if (!active) return;
+    active = false;
+    void window.desktopBridge?.syncHtmlFullscreen?.(false, name);
+  };
+}
+
+/**
  * A node made by another window's document is not an instance of this page's `Element`, which
  * breaks `instanceof` checks across the app and its libraries. React, and libraries that portal
  * into a node of their own, make nodes with the document they draw in. The pop-out's document
@@ -293,9 +315,11 @@ export async function openThreadPopout(
     trackPenPresses(child.document);
     const stopMirroringDocument = mirrorDocumentStyles(child.document);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
+    const stopTrackingHtmlFullscreen = trackHtmlFullscreen(child.document, name);
     const stopMirroringStyles = () => {
       stopMirroringDocument();
       stopTrackingWindowButtons();
+      stopTrackingHtmlFullscreen();
     };
     pending = { window: child, stopMirroringStyles };
     // A window closed while it gets ready never reports its styles as loaded.

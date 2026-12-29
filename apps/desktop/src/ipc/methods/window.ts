@@ -655,13 +655,20 @@ const htmlFullscreenState = (window: Electron.BrowserWindow) => {
   return state;
 };
 
-// The main window keeps HTML fullscreen inside itself so preview guests stay in their webview,
-// so the app's own fullscreen elements, such as chat videos, take the screen here.
+// The main window and thread pop-outs keep HTML fullscreen inside themselves so preview guests
+// stay in their webview, so the app's own fullscreen elements, such as chat videos, take the
+// screen here.
 export const syncHtmlFullscreen = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
-  payload: Schema.Boolean,
+  payload: Schema.Struct({
+    fullscreen: Schema.Boolean,
+    threadPopoutName: Schema.optional(Schema.String),
+  }),
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.window.syncHtmlFullscreen")(function* (fullscreen, event) {
+  handler: Effect.fn("desktop.ipc.window.syncHtmlFullscreen")(function* (
+    { fullscreen, threadPopoutName },
+    event,
+  ) {
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const main = yield* electronWindow.main;
     if (
@@ -672,7 +679,12 @@ export const syncHtmlFullscreen = DesktopIpc.makeIpcMethod({
     ) {
       return;
     }
-    const window = main.value;
+    const target =
+      threadPopoutName === undefined
+        ? main
+        : yield* (yield* DesktopWindow.DesktopWindow).threadPopout(threadPopoutName);
+    if (Option.isNone(target) || target.value.isDestroyed()) return;
+    const window = target.value;
     const state = htmlFullscreenState(window);
     if (fullscreen) {
       // macOS reports fullscreen until its exit animation ends, and Electron queues the re-entry.

@@ -1253,6 +1253,11 @@ export interface DesktopBridge {
     listener: (fullscreen: boolean) => void,
     threadPopoutName?: string,
   ) => () => void;
+  /**
+   * Resizes the main window, or the thread pop-out `threadPopoutName`, to OS fullscreen for the
+   * app's own HTML fullscreen elements while keeping preview guests inside their webview.
+   */
+  syncHtmlFullscreen?: (fullscreen: boolean, threadPopoutName?: string) => Promise<void>;
   getWindowZoomFactor: () => number;
   /**
    * Whether the main window is out of view, which its page cannot see while a pop-out is open or

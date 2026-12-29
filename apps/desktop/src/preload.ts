@@ -60,13 +60,16 @@ if (clientPlatform === "darwin") {
   window.addEventListener("resize", syncWindowControlInset);
 }
 
+const invokeSyncHtmlFullscreen = (fullscreen: boolean, threadPopoutName?: string) =>
+  ipcRenderer.invoke(IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL, {
+    fullscreen,
+    ...(threadPopoutName === undefined ? {} : { threadPopoutName }),
+  });
+
 const syncHtmlFullscreen = () => {
   const element = document.fullscreenElement;
   // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
-  void ipcRenderer.invoke(
-    IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
-    element !== null && element.tagName !== "WEBVIEW",
-  );
+  void invokeSyncHtmlFullscreen(element !== null && element.tagName !== "WEBVIEW");
 };
 // A reload or renderer crash never reports the old document's exit, so each document reports its start.
 syncHtmlFullscreen();
@@ -365,6 +368,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.removeListener(IpcChannels.WINDOW_FULLSCREEN_STATE_CHANNEL, wrappedListener);
     };
   },
+  syncHtmlFullscreen: (fullscreen, threadPopoutName) =>
+    invokeSyncHtmlFullscreen(fullscreen, threadPopoutName),
   onWindowHiddenStateChange: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, hidden: unknown) => {
       if (typeof hidden === "boolean") listener(hidden);
