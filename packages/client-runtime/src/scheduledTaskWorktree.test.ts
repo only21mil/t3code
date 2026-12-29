@@ -2,7 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import {
   scheduledTaskBaseBranches,
-  scheduledTaskExistingWorktreePath,
+  scheduledTaskExistingWorktree,
   scheduledTaskWorktreeBaseRef,
 } from "./scheduledTaskWorktree.ts";
 
@@ -32,19 +32,25 @@ it("matches local base branches when the search has spaces", () => {
 });
 
 it("trims stray edge whitespace on typed checkout paths while keeping untouched saved paths", () => {
-  expect(scheduledTaskExistingWorktreePath("/repo/wt ")).toBe("/repo/wt");
-  expect(scheduledTaskExistingWorktreePath(" /repo/wt")).toBe("/repo/wt");
+  expect(scheduledTaskExistingWorktree("/repo/wt ")).toEqual({
+    type: "existing_worktree",
+    worktreePath: "/repo/wt",
+  });
+  expect(scheduledTaskExistingWorktree(" /repo/wt")).toEqual({
+    type: "existing_worktree",
+    worktreePath: "/repo/wt",
+  });
   expect(
-    scheduledTaskExistingWorktreePath("/repo/wt ", {
-      type: "existing_worktree",
-      worktreePath: "/repo/wt ",
+    scheduledTaskExistingWorktree("/repo/wt ", {
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt " },
     }),
-  ).toBe("/repo/wt ");
+  ).toEqual({ type: "existing_worktree", worktreePath: "/repo/wt " });
   expect(
-    scheduledTaskExistingWorktreePath("/repo/other ", {
-      type: "existing_worktree",
-      worktreePath: "/repo/wt ",
+    scheduledTaskExistingWorktree("/repo/other ", {
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt " },
     }),
-  ).toBe("/repo/other");
-  expect(scheduledTaskExistingWorktreePath("/repo/wt ", { type: "root" })).toBe("/repo/wt");
+  ).toEqual({ type: "existing_worktree", worktreePath: "/repo/other" });
+  expect(
+    scheduledTaskExistingWorktree("/repo/wt ", { workspaceStrategy: { type: "root" } }),
+  ).toEqual({ type: "existing_worktree", worktreePath: "/repo/wt" });
 });

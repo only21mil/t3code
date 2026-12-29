@@ -26,7 +26,6 @@ import {
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
   projectPathWhitespaceMessage,
-  resolveThreadWorkspacePath,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
@@ -2497,39 +2496,24 @@ function OpenCommandPaletteDialog(props: {
     if (!browseEnvironmentId) return;
     if (workspaceFolder !== null) {
       if (workspaceFolderSubmitting.current || !rawCwd.trim()) return;
-      let path: string;
-      if (workspaceFolder.mode === "directory") {
-        const resolved = resolveThreadWorkspacePath(
-          {
-            mode: "directory",
-            rawPath: rawCwd,
-            currentProjectCwd: currentProjectCwdForBrowse,
-            platform: browseEnvironmentPlatform,
-          },
-          messages,
-        );
-        if (!resolved.ok) {
-          setWorkspaceFolderError(resolved.error);
-          return;
-        }
-        path = resolved.path;
-      } else {
-        path = resolveProjectPathForDispatch(
+      const preserveEdge = workspaceFolder.mode === "directory";
+      const path = resolveProjectPathForDispatch(
+        rawCwd,
+        currentProjectCwdForBrowse,
+        browseEnvironmentPlatform,
+        preserveEdge,
+      );
+      if (path.length === 0) return;
+      if (
+        !preserveEdge &&
+        hasUnrepresentableProjectPathWhitespace(
           rawCwd,
-          currentProjectCwdForBrowse,
           browseEnvironmentPlatform,
-        );
-        if (path.length === 0) return;
-        if (
-          hasUnrepresentableProjectPathWhitespace(
-            rawCwd,
-            browseEnvironmentPlatform,
-            currentProjectCwdForBrowse,
-          )
-        ) {
-          setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
-          return;
-        }
+          currentProjectCwdForBrowse,
+        )
+      ) {
+        setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
+        return;
       }
       const close = closeProjectView ?? captureProjectViewClose();
       const isCurrent = captureProjectViewCurrent();

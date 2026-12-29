@@ -17,7 +17,6 @@ import {
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
-  resolveThreadWorkspacePath,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 
@@ -367,31 +366,31 @@ describe("add project shared logic", () => {
 
   it("preserves POSIX edge whitespace for thread workspace directory moves", () => {
     expect(
-      resolveThreadWorkspacePath({
-        mode: "directory",
+      resolveAddProjectPath({
         rawPath: "/tmp/spaced ",
         platform: "Linux",
+        preserveEdgeWhitespace: true,
       }),
     ).toEqual({ ok: true, path: "/tmp/spaced " });
     expect(
-      resolveThreadWorkspacePath({
-        mode: "directory",
+      resolveAddProjectPath({
         rawPath: "/tmp/spaced /",
         platform: "Linux",
+        preserveEdgeWhitespace: true,
       }),
     ).toEqual({ ok: true, path: "/tmp/spaced " });
     expect(
-      resolveThreadWorkspacePath({
-        mode: "directory",
+      resolveAddProjectPath({
         rawPath: "C:\\repo\\wt\\",
         platform: "win32",
+        preserveEdgeWhitespace: true,
       }),
     ).toEqual({ ok: true, path: "C:\\repo\\wt" });
     expect(
-      resolveThreadWorkspacePath({
-        mode: "project-directory",
+      resolveAddProjectPath({
         rawPath: "/tmp/spaced /",
         platform: "Linux",
+        preserveEdgeWhitespace: false,
       }).ok,
     ).toBe(false);
   });

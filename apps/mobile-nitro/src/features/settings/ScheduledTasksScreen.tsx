@@ -20,7 +20,7 @@ import {
   type ScheduledTaskTemplate,
 } from "@t3tools/client-runtime/scheduled-task-templates";
 import {
-  scheduledTaskExistingWorktreePath,
+  scheduledTaskExistingWorktree,
   scheduledTaskWorktreeBaseRef,
 } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
@@ -740,13 +740,7 @@ function ScheduledTaskEditor(props: {
         currentDraft.workspace === "root"
           ? { type: "root" }
           : currentDraft.workspace === "existing_worktree"
-            ? {
-                type: "existing_worktree",
-                worktreePath: scheduledTaskExistingWorktreePath(
-                  currentDraft.checkoutPath,
-                  task?.workspaceStrategy,
-                ),
-              }
+            ? scheduledTaskExistingWorktree(currentDraft.checkoutPath, task)
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

@@ -12,8 +12,8 @@ export function getOrphanedWorktreePathForThread(
     return null;
   }
 
-  const targetWorktreePath = targetThread.worktreePath;
-  if (targetWorktreePath === null || targetWorktreePath.trim().length === 0) {
+  const targetWorktreePath = targetThread.worktreePath?.trim() ? targetThread.worktreePath : null;
+  if (!targetWorktreePath) {
     return null;
   }
 

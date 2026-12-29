@@ -50,7 +50,7 @@ import {
   type ScheduledTaskTemplate,
 } from "@t3tools/client-runtime/scheduled-task-templates";
 import {
-  scheduledTaskExistingWorktreePath,
+  scheduledTaskExistingWorktree,
   scheduledTaskWorktreeBaseRef,
 } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
@@ -897,13 +897,7 @@ function TaskForm({
         draft.workspace === "root"
           ? { type: "root" }
           : draft.workspace === "existing_worktree"
-            ? {
-                type: "existing_worktree",
-                worktreePath: scheduledTaskExistingWorktreePath(
-                  draft.checkoutPath,
-                  (liveTask ?? draft.task)?.workspaceStrategy,
-                ),
-              }
+            ? scheduledTaskExistingWorktree(draft.checkoutPath, liveTask ?? draft.task)
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

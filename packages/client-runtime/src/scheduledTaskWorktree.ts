@@ -20,12 +20,16 @@ export function scheduledTaskWorktreeBaseRef(
 }
 
 // Trim stray edge whitespace typed or pasted into the checkout box while preserving an untouched saved path.
-export function scheduledTaskExistingWorktreePath(
+export function scheduledTaskExistingWorktree(
   draftPath: string,
-  savedStrategy?: ScheduledTask["workspaceStrategy"] | null,
-): string {
-  const savedPath = savedStrategy?.type === "existing_worktree" ? savedStrategy.worktreePath : null;
-  return savedPath !== null && draftPath === savedPath ? savedPath : draftPath.trim();
+  saved?: Pick<ScheduledTask, "workspaceStrategy"> | null,
+) {
+  const strategy = saved?.workspaceStrategy;
+  const worktreePath =
+    strategy?.type === "existing_worktree" && draftPath === strategy.worktreePath
+      ? draftPath
+      : draftPath.trim();
+  return { type: "existing_worktree" as const, worktreePath };
 }
 
 // Git refs cannot hold ASCII whitespace, so `feature login` searches as `feature-login`.

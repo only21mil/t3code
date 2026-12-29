@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
-  resolveDirectoryPathForDispatch,
   resolveProjectPathForDispatch,
 } from "./projects.ts";
 
@@ -44,17 +43,19 @@ describe("hasUnrepresentableProjectPathWhitespace", () => {
   });
 });
 
-describe("resolveDirectoryPathForDispatch", () => {
+describe("resolveProjectPathForDispatch with preserveEdgeWhitespace", () => {
   it("preserves POSIX edge whitespace while collapsing dot segments and trailing slashes", () => {
-    expect(resolveDirectoryPathForDispatch("/tmp/spaced ", null, "Linux")).toBe("/tmp/spaced ");
-    expect(resolveDirectoryPathForDispatch("/tmp/spaced /", null, "Linux")).toBe("/tmp/spaced ");
-    expect(resolveDirectoryPathForDispatch("/tmp/spaced /sub/..", null, "Linux")).toBe(
+    expect(resolveProjectPathForDispatch("/tmp/spaced ", null, "Linux", true)).toBe("/tmp/spaced ");
+    expect(resolveProjectPathForDispatch("/tmp/spaced /", null, "Linux", true)).toBe(
       "/tmp/spaced ",
     );
-    expect(resolveDirectoryPathForDispatch("./spaced ", "/repo/base ", "Linux")).toBe(
+    expect(resolveProjectPathForDispatch("/tmp/spaced /sub/..", null, "Linux", true)).toBe(
+      "/tmp/spaced ",
+    );
+    expect(resolveProjectPathForDispatch("./spaced ", "/repo/base ", "Linux", true)).toBe(
       "/repo/base /spaced ",
     );
-    expect(resolveDirectoryPathForDispatch(" C:\\Users\\me\\wt\\ ", null, "Win32")).toBe(
+    expect(resolveProjectPathForDispatch(" C:\\Users\\me\\wt\\ ", null, "Win32", true)).toBe(
       "C:\\Users\\me\\wt",
     );
   });
