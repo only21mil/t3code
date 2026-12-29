@@ -1,11 +1,15 @@
 import type { PullRequestDiffResult } from "@t3tools/contracts/pullRequest";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   advancePullRequestDiffPagination,
   initialPullRequestDiffPaginationState,
+  isPullRequestDiffContinuationStale,
   reconcilePullRequestDiffPagination,
+  refreshStalePullRequestDiffContinuation,
   reloadPullRequestDiffPagination,
   retainPullRequestDiffPage,
 } from "./pullRequestDiffPages.ts";
@@ -157,5 +161,161 @@ describe("pullRequestDiffPages", () => {
     const updated = retainPullRequestDiffPage(loaded, null, page("a.ts", "2", "v2"));
     expect(updated).toHaveLength(1);
     expect(updated[0]?.result.patch).toContain("+v2");
+  });
+
+  it("flags cached continuations as stale across remounts when page one refreshed, while keeping warm cache hits", () => {
+    const key = "pr:4";
+    const p1v1 = page("a.ts", "2", "v1");
+    const p2v1 = page("b.ts", null, "v1");
+    const p1v2 = page("a.ts", "2", "v2");
+
+    // Visit 1 loads page 1 and page 2 within the same millisecond.
+    const firstV1 = AsyncResult.success(p1v1, { timestamp: 1_000 });
+    const secondV1 = AsyncResult.success(p2v1, { timestamp: 1_000 });
+    let visit1 = initialPullRequestDiffPaginationState(key);
+    visit1 = reconcilePullRequestDiffPagination(visit1, {
+      key,
+      firstPage: firstV1,
+      currentPage: firstV1,
+    }).state;
+    visit1 = advancePullRequestDiffPagination(visit1, "2");
+    visit1 = reconcilePullRequestDiffPagination(visit1, {
+      key,
+      firstPage: firstV1,
+      currentPage: secondV1,
+    }).state;
+
+    // Remount without any refresh: cached page 2 is still paired with firstV1 -> cache hit.
+    expect(isPullRequestDiffContinuationStale(firstV1, secondV1, false)).toBe(false);
+
+    // Cross-screen refresh updates page 1 (same ms OR later ms) before visit 2 mounts.
+    const firstV2SameMs = AsyncResult.success(p1v2, { timestamp: 1_000 });
+    const firstV2Later = AsyncResult.success(p1v1, { timestamp: 65_000 });
+    expect(isPullRequestDiffContinuationStale(firstV2SameMs, secondV1, false)).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstV2Later, secondV1, false)).toBe(true);
+
+    // Registry helper refreshes warm stale atoms and skips cold atoms.
+    const registry = AtomRegistry.make();
+    try {
+      let page2Version = "v1";
+      let reads = 0;
+      const page2Atom = Atom.make(() => {
+        reads += 1;
+        return page2Version === "v1" ? secondV1 : AsyncResult.success(page("b.ts", null, "v2"));
+      }).pipe(Atom.keepAlive);
+      const coldAtom = Atom.make(() => AsyncResult.success(page("c.ts", null, "v1")));
+
+      expect(refreshStalePullRequestDiffContinuation(registry, firstV2SameMs, coldAtom, true)).toBe(
+        false,
+      );
+      expect(registry.get(page2Atom)).toBe(secondV1);
+      expect(reads).toBe(1);
+      expect(refreshStalePullRequestDiffContinuation(registry, firstV1, page2Atom, false)).toBe(
+        false,
+      );
+      expect(reads).toBe(1);
+
+      page2Version = "v2";
+      expect(
+        refreshStalePullRequestDiffContinuation(registry, firstV2SameMs, page2Atom, false),
+      ).toBe(true);
+      const refreshed = registry.get(page2Atom);
+      expect(reads).toBe(2);
+      expect(refreshed._tag === "Success" && refreshed.value.patch).toContain("+v2");
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("marks continuations stale when page one refreshes with identical content on the same mount", () => {
+    const key = "pr:5";
+    const p1 = page("a.ts", "2", "v1");
+    const p2 = page("b.ts", null, "v1");
+    const firstAt0 = AsyncResult.success(p1, { timestamp: 0 });
+    const secondAt45s = AsyncResult.success(p2, { timestamp: 45_000 });
+    const firstAt65s = AsyncResult.success(p1, { timestamp: 65_000 });
+
+    let state = initialPullRequestDiffPaginationState(key);
+    state = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstAt0,
+      currentPage: firstAt0,
+    }).state;
+    expect(state.staleContinuations).toBe(false);
+
+    const afterEqualRefresh = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstAt65s,
+      currentPage: firstAt65s,
+    });
+    expect(afterEqualRefresh.state.staleContinuations).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstAt65s, secondAt45s, false)).toBe(true);
+  });
+
+  it("restarts on intermediate continuation changes or unobserved continuations during refresh", () => {
+    const key = "pr:6";
+    const p1 = page("a.ts", "2", "v1");
+    const p2v1 = page("b.ts", "3", "v1");
+    const p2v2 = page("b.ts", "3", "v2");
+    const p3 = page("c.ts", null, "v1");
+    const firstV1 = AsyncResult.success(p1, { timestamp: 1_000 });
+    const secondV1 = AsyncResult.success(p2v1, { timestamp: 1_010 });
+    const thirdV1 = AsyncResult.success(p3, { timestamp: 1_020 });
+
+    let state = initialPullRequestDiffPaginationState(key);
+    state = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV1,
+      currentPage: firstV1,
+    }).state;
+    state = advancePullRequestDiffPagination(state, "2");
+    state = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV1,
+      currentPage: secondV1,
+    }).state;
+    state = advancePullRequestDiffPagination(state, "3");
+    state = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV1,
+      currentPage: thirdV1,
+      intermediatePages: [{ cursor: "2", result: secondV1 }],
+    }).state;
+    expect(state.pages).toHaveLength(3);
+
+    // Unchanged 3-page background refresh keeps all 3 pages mounted.
+    const firstV2 = AsyncResult.success(p1, { timestamp: 2_000 });
+    const secondV2Same = AsyncResult.success(p2v1, { timestamp: 2_010 });
+    const thirdV2Same = AsyncResult.success(p3, { timestamp: 2_020 });
+    const kept = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV2,
+      currentPage: thirdV2Same,
+      intermediatePages: [{ cursor: "2", result: secondV2Same }],
+    });
+    expect(kept.state.cursor).toBe("3");
+    expect(kept.state.pages).toHaveLength(3);
+
+    // Changing only intermediate page 2 restarts to page 1 so stale page 2 is never retained.
+    const secondV2Changed = AsyncResult.success(p2v2, { timestamp: 2_010 });
+    const changedMiddle = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV2,
+      currentPage: thirdV2Same,
+      intermediatePages: [{ cursor: "2", result: secondV2Changed }],
+    });
+    expect(changedMiddle.state.cursor).toBeNull();
+    expect(changedMiddle.state.pages.map((entry) => entry.result)).toEqual([p1]);
+    expect(changedMiddle.state.staleContinuations).toBe(true);
+
+    // If intermediate page 2 is NOT observed when page 1 refreshes, restart instead of keeping unverified page 2.
+    const unobservedMiddle = reconcilePullRequestDiffPagination(state, {
+      key,
+      firstPage: firstV2,
+      currentPage: thirdV2Same,
+    });
+    expect(unobservedMiddle.state.cursor).toBeNull();
+    expect(unobservedMiddle.state.pages.map((entry) => entry.result)).toEqual([p1]);
+    expect(unobservedMiddle.state.staleContinuations).toBe(true);
   });
 });

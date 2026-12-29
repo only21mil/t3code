@@ -32,30 +32,53 @@ const diffAtoms = await vi.hoisted(async () => {
     truncated: false,
     nextCursor: null,
   };
-  const pagedDiffAtom = Atom.family((scope: string) => {
+  // Flat single-family key so each page atom stays held directly by its idle TTL without an
+  // intermediate WeakRef family closure that GC could collect between renders.
+  const pagedDiffAtom = Atom.family((key: string) => {
+    const separator = key.lastIndexOf(":");
+    const scope = key.slice(0, separator);
+    const cursor = key.slice(separator + 1);
     const shortPages = scope.endsWith(":true");
-    return Atom.family((cursor: string) =>
-      Atom.make(() => {
-        const addition = mocks.pagedAddition;
-        const pages: Record<string, PullRequestDiffResult> = {
-          first: {
-            patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
-              filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`, addition),
-            ).join(""),
-            truncated: true,
-            nextCursor: "page-2",
-          },
-          "page-2": {
-            patch:
-              (shortPages ? filePatch("late.ts", addition) : "") +
-              filePatch("late.test.ts", addition),
-            truncated: false,
-            nextCursor: null,
-          },
-        };
-        return AsyncResult.success(pages[cursor]!);
-      }).pipe(Atom.setIdleTTL(60_000)),
-    );
+    const threePages = scope.endsWith(":three");
+    return Atom.make(() => {
+      const addition = mocks.pagedAddition;
+      const middleAddition = mocks.pagedMiddleAddition ?? addition;
+      const pages: Record<string, PullRequestDiffResult> = threePages
+        ? {
+            first: {
+              patch: filePatch("a-first.ts", addition),
+              truncated: true,
+              nextCursor: "page-2",
+            },
+            "page-2": {
+              patch: filePatch("b-middle.ts", middleAddition),
+              truncated: true,
+              nextCursor: "page-3",
+            },
+            "page-3": {
+              patch: filePatch("c-last.ts", addition),
+              truncated: false,
+              nextCursor: null,
+            },
+          }
+        : {
+            first: {
+              patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
+                filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`, addition),
+              ).join(""),
+              truncated: true,
+              nextCursor: "page-2",
+            },
+            "page-2": {
+              patch:
+                (shortPages ? filePatch("late.ts", addition) : "") +
+                filePatch("late.test.ts", addition),
+              truncated: false,
+              nextCursor: null,
+            },
+          };
+      return AsyncResult.success(pages[cursor]!);
+    }).pipe(Atom.setIdleTTL(60_000));
   });
   return {
     // An environment query whose refetch returns equal content hands back the previous value
@@ -111,7 +134,9 @@ const {
 const mocks = vi.hoisted(() => ({
   paged: false,
   shortPages: false,
+  threePages: false,
   pagedAddition: "after()",
+  pagedMiddleAddition: null as string | null,
   holdNextPage: false,
   withTestFile: false,
   onlyTestFiles: false,
@@ -188,8 +213,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         input: { cursor?: string; commit?: string };
       }) => {
         mocks.diffCommits.push(input.commit);
-        if (mocks.paged)
-          return pagedDiffAtom(`${environmentId}:${mocks.shortPages}`)(input.cursor ?? "first");
+        if (mocks.paged) {
+          const mode = mocks.threePages ? "three" : String(mocks.shortPages);
+          return pagedDiffAtom(`${environmentId}:${mode}:${input.cursor ?? "first"}`);
+        }
         if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
         if (mocks.whitespaceOnly) return whitespaceOnlyDiffAtom;
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
@@ -258,7 +285,9 @@ function setup({ paged }: { paged: boolean }) {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   mocks.paged = paged;
   mocks.shortPages = false;
+  mocks.threePages = false;
   mocks.pagedAddition = "after()";
+  mocks.pagedMiddleAddition = null;
   mocks.holdNextPage = false;
   mocks.withTestFile = false;
   mocks.onlyTestFiles = false;
@@ -807,4 +836,49 @@ it("refreshes cached continuation pages after a multi-page diff reloads", async 
   await expect.element(screen.getByText("late.ts", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("commitTwo()", { exact: true }).nth(1)).toBeVisible();
   await expect.element(screen.getByText("commitOne()", { exact: true })).not.toBeInTheDocument();
+});
+
+it("refreshes intermediate continuation pages on a 3-page background refresh", async () => {
+  const { environmentId } = setup({ paged: true });
+  mocks.threePages = true;
+  mocks.pagedAddition = "commitOne()";
+  const threePageDetail: PullRequestDetailView = {
+    ...detail,
+    changedFiles: 3,
+    capabilities: { ...detail.capabilities, viewedFiles: "host" },
+  };
+  const threePageTab = (backgroundRefreshToken: number) => (
+    <PullRequestCodeTab
+      scrollerRef={() => {}}
+      environmentId={environmentId}
+      reference={threePageDetail}
+      detail={threePageDetail}
+      selectedCommitOid={null}
+      onSelectedCommitChange={() => {}}
+      onRefresh={() => {}}
+      backgroundRefreshToken={backgroundRefreshToken}
+    />
+  );
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[900px]";
+  await using screen = await render(threePageTab(0), { container });
+  await expect.element(screen.getByText("a-first.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("b-middle.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("c-last.ts", { exact: true })).toBeVisible();
+  // Expand b-middle.ts (page 2) so its diff lines are rendered.
+  await screen.getByRole("button", { name: "Expand diff", exact: true }).nth(1).click();
+  await expect.element(screen.getByText("commitOne()", { exact: true })).toBeVisible();
+
+  // Only page 2 changes while pages 1 and 3 stay identical.
+  mocks.pagedMiddleAddition = "commitTwo()";
+  await screen.rerender(threePageTab(1));
+
+  await expect.element(screen.getByText("a-first.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("b-middle.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("commitTwo()", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("commitOne()", { exact: true })).not.toBeInTheDocument();
+  const surface = document.querySelector<HTMLElement>(".diff-render-surface")!;
+  surface.scrollTop = surface.scrollHeight;
+  surface.dispatchEvent(new Event("scroll"));
+  await expect.element(screen.getByText("c-last.ts", { exact: true })).toBeVisible();
 });

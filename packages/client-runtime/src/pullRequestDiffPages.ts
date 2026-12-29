@@ -1,28 +1,50 @@
 import type { PullRequestDiffResult } from "@t3tools/contracts/pullRequest";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 export interface PullRequestDiffPage {
   readonly cursor: string | null;
   readonly result: PullRequestDiffResult;
 }
 
+export interface PullRequestDiffContinuationPage {
+  readonly cursor: string;
+  readonly result: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>;
+}
+
 export interface PullRequestDiffPaginationState {
   readonly key: string;
   readonly cursor: string | null;
   readonly pages: ReadonlyArray<PullRequestDiffPage>;
+  /** The settled first-page result the retained pages were built against. */
+  readonly firstPageResult: AsyncResult.Success<PullRequestDiffResult, unknown> | undefined;
   /** The first page as it stood when a reload was asked for; unset until that atom moves on. */
   readonly reloadedFrom: AsyncResult.AsyncResult<unknown, unknown> | undefined;
   /** Pages past the first may be cached from an older head and must be refreshed before reading. */
   readonly staleContinuations: boolean;
 }
 
-export const NO_PULL_REQUEST_DIFF_PAGES: ReadonlyArray<PullRequestDiffPage> = [];
+const NO_PULL_REQUEST_DIFF_PAGES: ReadonlyArray<PullRequestDiffPage> = [];
+
+const NO_INTERMEDIATE_PAGES: ReadonlyArray<PullRequestDiffContinuationPage> = [];
+
+/**
+ * Pairs each settled continuation result with the settled first-page result it was loaded
+ * alongside so remounts and cross-screen refreshes recognize stale cached continuations even when
+ * page one refreshed with identical content or within the same millisecond.
+ */
+const continuationFirstPage = new WeakMap<
+  AsyncResult.Success<PullRequestDiffResult, unknown>,
+  AsyncResult.Success<PullRequestDiffResult, unknown>
+>();
 
 export function initialPullRequestDiffPaginationState(key: string): PullRequestDiffPaginationState {
   return {
     key,
     cursor: null,
     pages: NO_PULL_REQUEST_DIFF_PAGES,
+    firstPageResult: undefined,
     reloadedFrom: undefined,
     staleContinuations: false,
   };
@@ -72,16 +94,61 @@ export function retainPullRequestDiffPage(
   return [...pages.slice(0, index), { cursor, result }];
 }
 
-function settledDiffResult(
+function settledSuccess(
   result: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>,
-): PullRequestDiffResult | null {
-  return result._tag === "Success" && !result.waiting ? result.value : null;
+): AsyncResult.Success<PullRequestDiffResult, unknown> | null {
+  return result._tag === "Success" && !result.waiting ? result : null;
+}
+
+function isKnownStaleContinuation(
+  settledFirst: AsyncResult.Success<PullRequestDiffResult, unknown>,
+  continuation: AsyncResult.Success<PullRequestDiffResult, unknown>,
+): boolean {
+  const pairedFirst = continuationFirstPage.get(continuation);
+  return pairedFirst !== undefined && pairedFirst !== settledFirst;
+}
+
+/**
+ * Whether a cached continuation result in the atom registry may belong to an older head than
+ * `firstPage` and must be refreshed before advancing to it.
+ */
+export function isPullRequestDiffContinuationStale(
+  firstPage: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>,
+  cachedContinuation: AsyncResult.AsyncResult<PullRequestDiffResult, unknown> | null,
+  staleContinuations: boolean,
+): boolean {
+  if (cachedContinuation === null || cachedContinuation.waiting) return false;
+  if (cachedContinuation._tag === "Initial") return false;
+  if (cachedContinuation._tag === "Failure") return true;
+  if (staleContinuations) return true;
+  const settledFirst = settledSuccess(firstPage);
+  if (settledFirst === null) return true;
+  if (cachedContinuation.timestamp < settledFirst.timestamp) return true;
+  const pairedFirst = continuationFirstPage.get(cachedContinuation);
+  if (pairedFirst !== undefined) return pairedFirst !== settledFirst;
+  return cachedContinuation.timestamp <= settledFirst.timestamp;
+}
+
+/** Refreshes `nextPageAtom` when the registry holds a cached continuation that may predate `firstPage`. */
+export function refreshStalePullRequestDiffContinuation(
+  registry: AtomRegistry.AtomRegistry,
+  firstPage: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>,
+  nextPageAtom: Atom.Atom<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>,
+  staleContinuations: boolean,
+): boolean {
+  if (!registry.has(nextPageAtom)) return false;
+  const cached = registry.get(nextPageAtom);
+  if (!isPullRequestDiffContinuationStale(firstPage, cached, staleContinuations)) return false;
+  registry.refresh(nextPageAtom);
+  return true;
 }
 
 export interface ReconcilePullRequestDiffPaginationInput {
   readonly key: string;
   readonly firstPage: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>;
   readonly currentPage: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>;
+  /** Additional loaded continuation pages (e.g. pages 2..N-1) kept mounted during background refreshes. */
+  readonly intermediatePages?: ReadonlyArray<PullRequestDiffContinuationPage>;
 }
 
 export interface ReconciledPullRequestDiffPagination {
@@ -93,8 +160,9 @@ export interface ReconciledPullRequestDiffPagination {
 
 /**
  * Keeps loaded diff pages on one head revision: waiting continuations are ignored so a refetch
- * cannot splice an older head's cached page, and any settled change restarts from page one while
- * marking later cursors stale so `loadMore` refreshes them instead of reusing cached pages.
+ * cannot splice an older head's cached page, and any settled change or stale continuation restarts
+ * from page one while marking later cursors stale so `loadMore` refreshes them instead of reusing
+ * cached pages.
  */
 export function reconcilePullRequestDiffPagination(
   state: PullRequestDiffPaginationState,
@@ -103,16 +171,21 @@ export function reconcilePullRequestDiffPagination(
   const sameKey = state.key === input.key;
   const stored = sameKey ? state.pages : NO_PULL_REQUEST_DIFF_PAGES;
   const cursor = sameKey ? state.cursor : null;
+  const previousFirstPage = sameKey ? state.firstPageResult : undefined;
   const reloadedFrom = sameKey ? state.reloadedFrom : undefined;
-  const firstPageValue = settledDiffResult(input.firstPage);
+  const settledFirst = settledSuccess(input.firstPage);
+  const firstPageValue = settledFirst?.value ?? null;
+  const settledCurrent = cursor === null ? settledFirst : settledSuccess(input.currentPage);
   // Past page one only a settled read counts; a refetch still holds the page an older head gave.
   const pageData =
     cursor === null
       ? AsyncResult.getOrElse(input.currentPage, () => null)
-      : settledDiffResult(input.currentPage);
+      : (settledCurrent?.value ?? null);
 
   // Pages read again (after a reconnect or refresh) may come from a newer head than the pages
-  // beside them, so any changed page restarts from page one and invalidates cached continuations.
+  // beside them, so any changed or stale page restarts from page one and invalidates continuations.
+  const firstPageRefreshed =
+    previousFirstPage !== undefined && settledFirst !== null && settledFirst !== previousFirstPage;
   const firstPageChanged =
     stored.length > 0 &&
     firstPageValue !== null &&
@@ -122,8 +195,50 @@ export function reconcilePullRequestDiffPagination(
     pageData !== null &&
     stored.some((page) => page.cursor === cursor) &&
     retainPullRequestDiffPage(stored, cursor, pageData) !== stored;
-  const restarted = cursor !== null && (firstPageChanged || currentContinuationChanged);
-  const staleContinuations = sameKey && (restarted || firstPageChanged || state.staleContinuations);
+  const currentContinuationStale =
+    cursor !== null &&
+    settledFirst !== null &&
+    settledCurrent !== null &&
+    isKnownStaleContinuation(settledFirst, settledCurrent);
+
+  const intermediatePages = input.intermediatePages ?? NO_INTERMEDIATE_PAGES;
+  const observedIntermediateCursors =
+    intermediatePages.length === 0 ? null : new Set(intermediatePages.map((entry) => entry.cursor));
+  let intermediateContinuationInvalidated = false;
+  for (const entry of intermediatePages) {
+    if (!stored.some((page) => page.cursor === entry.cursor)) continue;
+    if (!entry.result.waiting && entry.result._tag === "Failure") {
+      intermediateContinuationInvalidated = true;
+      break;
+    }
+    const settled = settledSuccess(entry.result);
+    if (settled === null) continue;
+    if (
+      retainPullRequestDiffPage(stored, entry.cursor, settled.value) !== stored ||
+      (settledFirst !== null && isKnownStaleContinuation(settledFirst, settled))
+    ) {
+      intermediateContinuationInvalidated = true;
+      break;
+    }
+  }
+  const hasUnobservedContinuationOnRefresh =
+    firstPageRefreshed &&
+    stored.some(
+      (page) =>
+        page.cursor !== null &&
+        page.cursor !== cursor &&
+        observedIntermediateCursors?.has(page.cursor) !== true,
+    );
+
+  const restarted =
+    cursor !== null &&
+    (firstPageChanged ||
+      currentContinuationChanged ||
+      currentContinuationStale ||
+      intermediateContinuationInvalidated ||
+      hasUnobservedContinuationOnRefresh);
+  const staleContinuations =
+    sameKey && (restarted || firstPageChanged || firstPageRefreshed || state.staleContinuations);
 
   const pages = restarted
     ? firstPageChanged && firstPageValue !== null
@@ -133,13 +248,27 @@ export function reconcilePullRequestDiffPagination(
       ? retainPullRequestDiffPage(stored, cursor, pageData)
       : stored;
   const nextCursorValue = restarted ? null : cursor;
+  const nextFirstPageResult = settledFirst ?? previousFirstPage;
   const nextReloadedFrom =
     reloadedFrom !== undefined && input.firstPage !== reloadedFrom ? undefined : reloadedFrom;
+
+  if (!restarted && settledFirst !== null) {
+    if (cursor !== null && settledCurrent !== null && !continuationFirstPage.has(settledCurrent)) {
+      continuationFirstPage.set(settledCurrent, settledFirst);
+    }
+    for (const entry of intermediatePages) {
+      const settled = settledSuccess(entry.result);
+      if (settled !== null && !continuationFirstPage.has(settled)) {
+        continuationFirstPage.set(settled, settledFirst);
+      }
+    }
+  }
 
   const changed =
     !sameKey ||
     state.cursor !== nextCursorValue ||
     state.pages !== pages ||
+    state.firstPageResult !== nextFirstPageResult ||
     state.reloadedFrom !== nextReloadedFrom ||
     state.staleContinuations !== staleContinuations;
   const nextState: PullRequestDiffPaginationState = changed
@@ -147,6 +276,7 @@ export function reconcilePullRequestDiffPagination(
         key: input.key,
         cursor: nextCursorValue,
         pages,
+        firstPageResult: nextFirstPageResult,
         reloadedFrom: nextReloadedFrom,
         staleContinuations,
       }
@@ -169,7 +299,7 @@ export function advancePullRequestDiffPagination(
 
 export function reloadPullRequestDiffPagination(
   key: string,
-  firstPage: AsyncResult.AsyncResult<unknown, unknown>,
+  firstPage: AsyncResult.AsyncResult<PullRequestDiffResult, unknown>,
   keepPages: ReadonlyArray<PullRequestDiffPage> = NO_PULL_REQUEST_DIFF_PAGES,
   cursor: string | null = null,
 ): PullRequestDiffPaginationState {
@@ -177,6 +307,7 @@ export function reloadPullRequestDiffPagination(
     key,
     cursor,
     pages: keepPages,
+    firstPageResult: keepPages.length > 0 ? (settledSuccess(firstPage) ?? undefined) : undefined,
     reloadedFrom: firstPage,
     staleContinuations: true,
   };

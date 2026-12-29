@@ -2,6 +2,7 @@ import {
   advancePullRequestDiffPagination,
   initialPullRequestDiffPaginationState,
   reconcilePullRequestDiffPagination,
+  refreshStalePullRequestDiffContinuation,
   reloadPullRequestDiffPagination,
 } from "@t3tools/client-runtime/pull-request-diff-pages";
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
@@ -218,8 +219,13 @@ export function usePullRequestDiff(
     !reconciled.reloadStarting;
   const loadMore = () => {
     if (!canLoadMore) return;
-    // Cursors are page numbers, so a page cached before the reload may hold an older head's lines.
-    if (staleContinuations) registry.refresh(pageAtom(nextCursor));
+    // Cursors are page numbers, so a page cached before a reload, refresh, or reconnect may hold an older head.
+    refreshStalePullRequestDiffContinuation(
+      registry,
+      firstPage,
+      pageAtom(nextCursor),
+      staleContinuations,
+    );
     setState(advancePullRequestDiffPagination(reconciled.state, nextCursor));
   };
   const reload = (refreshFirst: () => void) => {

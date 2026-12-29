@@ -8,10 +8,10 @@ import {
   type PullRequestDiffFolds,
 } from "@t3tools/client-runtime/pull-request-diff-fold";
 import {
-  NO_PULL_REQUEST_DIFF_PAGES,
   advancePullRequestDiffPagination,
   initialPullRequestDiffPaginationState,
   reconcilePullRequestDiffPagination,
+  refreshStalePullRequestDiffContinuation,
   reloadPullRequestDiffPagination,
   type PullRequestDiffPage,
 } from "@t3tools/client-runtime/pull-request-diff-pages";
@@ -215,6 +215,28 @@ const withheldFileDiffsAtom = Atom.family((key: string) => {
       get(pullRequestEnvironment.diff({ environmentId, input: { ...input, path } })),
     ),
   ).pipe(Atom.withLabel(`pull-request-withheld-file-diffs:${key}`));
+});
+
+const EMPTY_INTERMEDIATE_DIFF_PAGES: ReadonlyArray<
+  AsyncResult.AsyncResult<PullRequestDiffResult, unknown>
+> = [];
+
+const EMPTY_INTERMEDIATE_DIFF_PAGES_ATOM = Atom.make(EMPTY_INTERMEDIATE_DIFF_PAGES).pipe(
+  Atom.withLabel("pull-request-intermediate-diff-pages:empty"),
+);
+
+// Observes loaded continuation pages past page one so background refreshes catch mid-diff edits.
+const intermediateDiffPagesAtom = Atom.family((key: string) => {
+  const { environmentId, input, cursors } = JSON.parse(key) as {
+    readonly environmentId: PullRequestDiffTarget["environmentId"];
+    readonly input: PullRequestDiffTarget["input"];
+    readonly cursors: ReadonlyArray<string>;
+  };
+  return Atom.make((get) =>
+    cursors.map((cursor) =>
+      get(pullRequestEnvironment.diff({ environmentId, input: { ...input, cursor } })),
+    ),
+  ).pipe(Atom.withLabel(`pull-request-intermediate-diff-pages:${key}`));
 });
 
 const NO_PATHS: ReadonlyArray<string> = [];
@@ -631,13 +653,13 @@ function PullRequestCodeTab({
     setPaginationState(initialPullRequestDiffPaginationState(scopeKey));
   }
 
+  const diffInput = { ...reference, ...(commit === null ? {} : { commit }) };
   const diffPageAtom = (pageCursor: string | null) =>
     pullRequestEnvironment.diff({
       environmentId,
       input: {
-        ...reference,
+        ...diffInput,
         ...(pageCursor === null ? {} : { cursor: pageCursor }),
-        ...(commit === null ? {} : { commit }),
       },
     });
   const firstDiffPageAtom = diffPageAtom(null);
@@ -646,10 +668,31 @@ function PullRequestCodeTab({
   const currentDiffPageAtom = diffPageAtom(requestedCursor);
   const currentDiffPage = useAtomValue(currentDiffPageAtom);
   const diffQuery = useEnvironmentQuery(currentDiffPageAtom, messages);
+  const intermediateCursors =
+    paginationState.key === scopeKey
+      ? paginationState.pages.flatMap((page) =>
+          page.cursor !== null && page.cursor !== requestedCursor ? [page.cursor] : [],
+        )
+      : NO_PATHS;
+  const intermediateResults = useAtomValue(
+    intermediateCursors.length === 0
+      ? EMPTY_INTERMEDIATE_DIFF_PAGES_ATOM
+      : intermediateDiffPagesAtom(
+          JSON.stringify({ environmentId, input: diffInput, cursors: intermediateCursors }),
+        ),
+  );
+  const intermediatePages =
+    intermediateCursors.length === 0
+      ? undefined
+      : intermediateCursors.map((pageCursor, index) => ({
+          cursor: pageCursor,
+          result: intermediateResults[index]!,
+        }));
   const reconciled = reconcilePullRequestDiffPagination(paginationState, {
     key: scopeKey,
     firstPage: firstDiffPage,
     currentPage: currentDiffPage,
+    ...(intermediatePages === undefined ? {} : { intermediatePages }),
   });
   if (reconciled.changed) {
     setPaginationState(reconciled.state);
@@ -694,24 +737,31 @@ function PullRequestCodeTab({
     readonly shownKeys: ReadonlyMap<string, string>;
   }>({ scope: "", paths: NO_PATHS, shownKeys: new Map() });
   const withheldPaths = withheldLoads.scope === scopeKey ? withheldLoads.paths : NO_PATHS;
-  const withheldInput = { ...reference, ...(commit === null ? {} : { commit }) };
   const atomRegistry = useContext(RegistryContext);
   const withheldFileDiff = (path: string) =>
-    pullRequestEnvironment.diff({ environmentId, input: { ...withheldInput, path } });
+    pullRequestEnvironment.diff({ environmentId, input: { ...diffInput, path } });
   const refreshWithheldFiles = useEffectEvent(() => {
     for (const path of withheldPaths) atomRegistry.refresh(withheldFileDiff(path));
   });
   const refreshDiffPages = useEffectEvent((keepMounted: boolean) => {
     const beforeRefresh = atomRegistry.get(firstDiffPageAtom);
     if (keepMounted) {
-      // Keeping slices mounted preserves scroll; mark continuations stale and refresh the active page too.
-      const activeCursor = paginationState.key === scopeKey ? paginationState.cursor : null;
-      setPaginationState((previous) => {
-        const kept = previous.key === scopeKey ? previous.pages : NO_PULL_REQUEST_DIFF_PAGES;
-        return reloadPullRequestDiffPagination(scopeKey, beforeRefresh, kept, activeCursor);
-      });
+      // Keeping slices mounted preserves scroll; refresh every loaded page and any active cursor.
+      const kept = reconciled.state.pages;
+      const activeCursor = reconciled.state.cursor;
+      setPaginationState(
+        reloadPullRequestDiffPagination(scopeKey, beforeRefresh, kept, activeCursor),
+      );
       refreshFirstDiffPage();
-      if (activeCursor !== null) atomRegistry.refresh(diffPageAtom(activeCursor));
+      const refreshed = new Set<string>();
+      for (const page of kept) {
+        if (page.cursor === null) continue;
+        refreshed.add(page.cursor);
+        atomRegistry.refresh(diffPageAtom(page.cursor));
+      }
+      if (activeCursor !== null && !refreshed.has(activeCursor)) {
+        atomRegistry.refresh(diffPageAtom(activeCursor));
+      }
     } else {
       setPaginationState(reloadPullRequestDiffPagination(scopeKey, beforeRefresh));
       refreshFirstDiffPage();
@@ -762,7 +812,7 @@ function PullRequestCodeTab({
   } = diffModel(loadedSlices, `pull-request:${scopeKey}:${ignoreWhitespace}`, ignoreWhitespace);
   const withheldResults = useAtomValue(
     withheldFileDiffsAtom(
-      JSON.stringify({ environmentId, input: withheldInput, paths: withheldPaths }),
+      JSON.stringify({ environmentId, input: diffInput, paths: withheldPaths }),
     ),
   );
   // A refetch keeps showing the last patch, whose lines may not exist at the new head.
@@ -1113,10 +1163,13 @@ function PullRequestCodeTab({
     !reconciled.reloadStarting;
   const loadNextSlice = () => {
     if (!canLoadNextSlice) return;
-    // Cursors are page numbers, so a page cached before a reload or reconnect may hold an older head.
-    if (reconciled.state.staleContinuations) {
-      atomRegistry.refresh(diffPageAtom(nextCursor));
-    }
+    // Cursors are page numbers, so a page cached before a reload, refresh, or reconnect may hold an older head.
+    refreshStalePullRequestDiffContinuation(
+      atomRegistry,
+      firstDiffPage,
+      diffPageAtom(nextCursor),
+      reconciled.state.staleContinuations,
+    );
     setPaginationState(advancePullRequestDiffPagination(reconciled.state, nextCursor));
   };
   const codeViewScroll = useCodeViewScrollRestore(

@@ -83,19 +83,27 @@ function setup() {
       </RegistryContext.Provider>,
     ),
   );
+  let mountKey = 0;
   return {
     requests,
     reconnect() {
       act(() => registry.set(session, registry.get(session) + 1));
     },
     refreshFirstPage() {
-      act(() => registry.refresh(queries(null)));
+      act(() => {
+        registry.refresh(queries(null));
+        registry.get(queries(null));
+      });
+    },
+    unmount() {
+      act(() => root.render(null));
     },
     remount() {
+      mountKey += 1;
       act(() =>
         root.render(
           <RegistryContext.Provider value={registry}>
-            <Probe key="new-route" />
+            <Probe key={`route-${mountKey}`} />
           </RegistryContext.Provider>,
         ),
       );
@@ -302,6 +310,38 @@ it("refreshes cached continuations when page one changes before loading page two
   expect(screen.current.patch).toContain("+visit-2");
 
   // Loading page two must refresh its cached atom rather than splicing visit-1's page two.
+  act(() => screen.current.loadMore());
+  expect(screen.requests.map((request) => request.cursor)).toEqual([
+    null,
+    "second",
+    null,
+    "second",
+  ]);
+  expect(screen.current.patch).not.toContain("+visit-1");
+  await screen.succeed(3, patch("second.ts", null, "visit-2"));
+  expect(screen.current.patch).toContain("second.ts");
+  expect(screen.current.patch).toContain("+visit-2");
+  expect(screen.current.patch).not.toContain("+visit-1");
+});
+
+it("refreshes cached continuations when remounting after page one already settled to a newer head", async () => {
+  using screen = setup();
+  await screen.succeed(0, patch("first.ts", "second", "visit-1"));
+  act(() => screen.current.loadMore());
+  await screen.succeed(1, patch("second.ts", null, "visit-1"));
+
+  // Leave the screen while both diff atoms stay warm in the shared registry.
+  screen.unmount();
+  // Another screen refreshes page one and lets it settle before this screen mounts again.
+  screen.refreshFirstPage();
+  await screen.succeed(2, patch("first.ts", "second", "visit-2"));
+
+  // Mounting fresh sees already-settled visit-2 page one with empty local state.
+  screen.remount();
+  expect(screen.current.patch).toContain("+visit-2");
+  expect(screen.current.patch).not.toContain("second.ts");
+
+  // Loading page two must still refresh the cached visit-1 continuation atom.
   act(() => screen.current.loadMore());
   expect(screen.requests.map((request) => request.cursor)).toEqual([
     null,

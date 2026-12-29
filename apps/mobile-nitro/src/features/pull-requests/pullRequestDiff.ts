@@ -3,12 +3,12 @@ import {
   advancePullRequestDiffPagination,
   initialPullRequestDiffPaginationState,
   reconcilePullRequestDiffPagination,
+  refreshStalePullRequestDiffContinuation,
   reloadPullRequestDiffPagination,
 } from "@t3tools/client-runtime/pull-request-diff-pages";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
-import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -55,13 +55,9 @@ function hasLoadedViewedFilesCapability(
   registry: AtomRegistry.AtomRegistry,
   target: ReturnType<typeof pullRequestTarget>,
 ): boolean {
-  const node = registry.getNodes().get(pullRequests.detail(target));
-  if (node === undefined) return false;
-  const detail = Option.getOrNull(
-    Option.flatMap(node.valueOption(), (value) =>
-      AsyncResult.value(value as AsyncResult.AsyncResult<PullRequestDetail, unknown>),
-    ),
-  );
+  const detailAtom = pullRequests.detail(target);
+  if (!registry.has(detailAtom)) return false;
+  const detail = AsyncResult.getOrElse(registry.get(detailAtom), () => null);
   return Boolean(detail?.capabilities.viewedFiles);
 }
 
@@ -109,16 +105,18 @@ export function usePullRequestDiff(params: PullRequestParams) {
     ) {
       return;
     }
-    // Cursors are page numbers, so a page cached before a reload or reconnect may hold an older head.
-    if (staleContinuations) {
-      appAtomRegistry.refresh(
-        pullRequests.diff({ ...target, input: { ...target.input, cursor: nextCursor } }),
-      );
-    }
+    // Cursors are page numbers, so a page cached before a reload, refresh, or reconnect may hold an older head.
+    refreshStalePullRequestDiffContinuation(
+      appAtomRegistry,
+      firstPage,
+      pullRequests.diff({ ...target, input: { ...target.input, cursor: nextCursor } }),
+      staleContinuations,
+    );
     setState(advancePullRequestDiffPagination(reconciled.state, nextCursor));
   }, [
     activeCursor,
     error,
+    firstPage,
     nextCursor,
     pending,
     reconciled.reloadStarting,
