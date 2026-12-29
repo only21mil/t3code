@@ -108,6 +108,11 @@ async function macActiveWindow(): Promise<ActiveWindow | undefined> {
     return !visible.some((reference, referenceIndex) => {
       if (referenceIndex <= index) return false;
       return (
+        // Chrome exposes an opaque untitled 1x1 helper window ahead of its browser window.
+        (bounds.width <= 1 &&
+          bounds.height <= 1 &&
+          reference.bounds.width > bounds.width &&
+          reference.bounds.height > bounds.height) ||
         (bounds.x === reference.bounds.x &&
           bounds.width === reference.bounds.width &&
           bounds.y <= reference.bounds.y &&
