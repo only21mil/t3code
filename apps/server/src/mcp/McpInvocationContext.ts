@@ -239,14 +239,20 @@ export const hiddenFromOutsideClients = (): boolean => {
   return scope === undefined || scope.thread !== undefined;
 };
 
-/** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
-export const hiddenWithoutBackgroundWait = (): boolean => {
+const hiddenWithoutThreadCapability = (capability: McpCapability) => (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
-  );
+  return scope === undefined || (scope.thread !== undefined && scope.capabilities.has(capability));
 };
+
+/** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
+export const hiddenWithoutBackgroundWait = hiddenWithoutThreadCapability("background-wait");
+
+/** `hiddenFromOutsideClients`, and hidden from a thread without browser preview access. */
+export const hiddenWithoutPreview = hiddenWithoutThreadCapability("preview");
+
+/** `hiddenFromOutsideClients`, and hidden from a thread without device access. */
+export const hiddenWithoutDevice = hiddenWithoutThreadCapability("device");
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {

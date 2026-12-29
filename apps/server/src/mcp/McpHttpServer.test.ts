@@ -76,6 +76,7 @@ import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
+import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -2191,4 +2192,163 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "hides preview and device tools unless the thread credential grants their capability",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issueFor = (
+          name: string,
+          capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+        ) =>
+          registry
+            .issue({
+              threadId: ThreadId.make(`thread-${name}`),
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              capabilities: new Set(capabilities),
+            })
+            .pipe(
+              Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)),
+            );
+
+        const neitherToken = yield* issueFor("neither", ["orchestration"]);
+        const previewToken = yield* issueFor("preview", ["orchestration", "preview"]);
+        const deviceToken = yield* issueFor("device", ["orchestration", "device"]);
+
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.layerPreviewToolkit,
+            McpHttpServer.toolkitRegistration(
+              PreviewControlsToolkit,
+              PreviewControlsHandlers.layer,
+            ),
+            McpHttpServer.layerDeviceToolkit,
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(DeviceService.layer.pipe(Layer.provide(NetService.layer))),
+          Layer.provide(layerLiveThreadShell),
+          Layer.provide(makeLayerMcpSupport("t3-mcp-capability-visibility-")),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const session = (token: string, exposure?: "deferred" | "deferred-proxy") =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpc = (method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(
+                  Effect.flatMap((response) => response.text),
+                  Effect.map((text): unknown =>
+                    text
+                      .split("\n")
+                      .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                      .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                      .find((message) => message.id === 2),
+                  ),
+                );
+            return {
+              listed: rpc("tools/list", {}).pipe(
+                Effect.map((body) =>
+                  (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
+                    .map((listed) => listed.name)
+                    .sort(),
+                ),
+              ),
+              search: (query: string) =>
+                rpc("tools/call", { name: "tool_search", arguments: { query } }).pipe(
+                  Effect.map((body) =>
+                    (
+                      body as {
+                        result: {
+                          structuredContent: { tools: ReadonlyArray<{ name: string }> };
+                        };
+                      }
+                    ).result.structuredContent.tools
+                      .map((found) => found.name)
+                      .sort(),
+                  ),
+                ),
+              call: (name: string, args: object) =>
+                rpc("tools/call", { name, arguments: args }).pipe(
+                  Effect.map(
+                    (body) =>
+                      body as {
+                        readonly error?: { readonly message: string };
+                      },
+                  ),
+                ),
+            };
+          });
+
+        const expectedPreviewTools = [
+          ...Object.keys(PreviewToolkit.tools),
+          ...Object.keys(PreviewControlsToolkit.tools),
+        ].sort();
+        const expectedDeviceTools = [
+          "device_close",
+          "device_list",
+          "device_open",
+          "device_screenshot",
+        ];
+
+        const neither = yield* session(neitherToken);
+        const neitherProxy = yield* session(neitherToken, "deferred-proxy");
+        const preview = yield* session(previewToken);
+        const previewProxy = yield* session(previewToken, "deferred-proxy");
+        const device = yield* session(deviceToken);
+        const deviceProxy = yield* session(deviceToken, "deferred-proxy");
+
+        expect(yield* neither.listed).toEqual([]);
+        expect(yield* neitherProxy.search("preview")).toEqual([]);
+        expect(yield* neitherProxy.search("device")).toEqual([]);
+        expect(
+          (yield* neitherProxy.call("tool_call", { name: "preview_status", arguments: {} })).error
+            ?.message,
+        ).toContain("Tool 'preview_status' not found");
+        expect(
+          (yield* neitherProxy.call("tool_call", { name: "device_list", arguments: {} })).error
+            ?.message,
+        ).toContain("Tool 'device_list' not found");
+
+        expect(yield* preview.listed).toEqual(expectedPreviewTools);
+        expect(yield* previewProxy.search("preview")).toContain("preview_status");
+        expect(yield* previewProxy.search("preview_snapshot")).toContain("preview_snapshot");
+        expect(yield* previewProxy.search("t3_preview_list")).toContain("t3_preview_list");
+        expect(yield* previewProxy.search("device")).toEqual([]);
+
+        expect(yield* device.listed).toEqual(expectedDeviceTools);
+        expect(yield* deviceProxy.search("device")).toEqual(expectedDeviceTools);
+        expect(yield* deviceProxy.search("preview")).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
