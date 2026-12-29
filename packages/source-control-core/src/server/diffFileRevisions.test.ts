@@ -2,8 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   diffFileSection,
+  joinDiffFileSections,
   parseDiffFilePaths,
   parseDiffFileRevisions,
+  splitDiffFileSections,
   truncateLongDiffLines,
 } from "./diffFileRevisions.ts";
 
@@ -163,5 +165,85 @@ describe("diffFileSection", () => {
     const patch = `${aToB}${bToA}${gone}`;
     assert.strictEqual(diffFileSection(patch, "a.ts"), bToA);
     assert.strictEqual(diffFileSection(patch, "gone.ts"), gone);
+  });
+});
+
+describe("splitDiffFileSections", () => {
+  it("splits renames, deletions, binary, mode-only, quoted, and hunkless sections and round-trips byte-for-byte", () => {
+    const preamble = "commit abc123\n\n";
+    const rename = patchOf(
+      "diff --git a/src/old.ts b/src/new.ts",
+      "similarity index 90%",
+      "rename from src/old.ts",
+      "rename to src/new.ts",
+      "--- a/src/old.ts",
+      "+++ b/src/new.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    );
+    const deleted = patchOf(
+      "diff --git a/gone.ts b/gone.ts",
+      "deleted file mode 100644",
+      "--- a/gone.ts",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-bye",
+    );
+    const binary = patchOf(
+      "diff --git a/assets/logo.png b/assets/logo.png",
+      "new file mode 100644",
+      "Binary files /dev/null and b/assets/logo.png differ",
+    );
+    const modeOnly = patchOf(
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+    );
+    const quoted = patchOf(
+      'diff --git "a/caf\\303\\251/r\\303\\251sum\\303\\251.ts" "b/caf\\303\\251/r\\303\\251sum\\303\\251.ts"',
+      '--- "a/caf\\303\\251/r\\303\\251sum\\303\\251.ts"',
+      '+++ "b/caf\\303\\251/r\\303\\251sum\\303\\251.ts"',
+      "@@ -1 +1 @@",
+      "-x",
+      "+y",
+    );
+    const withheld = [
+      "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml",
+      "--- a/pnpm-lock.yaml",
+      "+++ b/pnpm-lock.yaml",
+    ].join("\n");
+
+    const patch = `${preamble}${rename}${deleted}${binary}${modeOnly}${quoted}${withheld}`;
+    const split = splitDiffFileSections(patch);
+
+    assert.strictEqual(split.preamble, preamble);
+    assert.deepStrictEqual(
+      split.sections.map(({ oldPath, newPath, path }) => ({ oldPath, newPath, path })),
+      [
+        { oldPath: "src/old.ts", newPath: "src/new.ts", path: "src/new.ts" },
+        { oldPath: "gone.ts", newPath: null, path: "gone.ts" },
+        { oldPath: "assets/logo.png", newPath: "assets/logo.png", path: "assets/logo.png" },
+        { oldPath: "scripts/run.sh", newPath: "scripts/run.sh", path: "scripts/run.sh" },
+        { oldPath: "café/résumé.ts", newPath: "café/résumé.ts", path: "café/résumé.ts" },
+        { oldPath: "pnpm-lock.yaml", newPath: "pnpm-lock.yaml", path: "pnpm-lock.yaml" },
+      ],
+    );
+    assert.strictEqual(
+      joinDiffFileSections(
+        split.sections.map((section) => section.section),
+        split.preamble,
+      ),
+      patch,
+    );
+    // Moving a trailing section that lacked a final newline ahead of another keeps headers separate.
+    const reordered = joinDiffFileSections([withheld, rename]);
+    assert.strictEqual(reordered, `${withheld}\n${rename}`);
+  });
+
+  it("treats a patch without diff --git headers as preamble with no sections", () => {
+    const split = splitDiffFileSections("raw non-git diff\n");
+    assert.strictEqual(split.preamble, "raw non-git diff\n");
+    assert.deepStrictEqual(split.sections, []);
   });
 });

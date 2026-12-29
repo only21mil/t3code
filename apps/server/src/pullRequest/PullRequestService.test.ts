@@ -25,6 +25,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import { orderDiffFilesForReview } from "@t3tools/shared/diffFileOrder";
+import { parseDiffFilePaths } from "@t3tools/source-control-core/server/diffFileRevisions";
 import { driver as bitbucketDriver } from "@t3tools/source-control-bitbucket/server/driver";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -3283,8 +3285,9 @@ it.effect(
       });
       const ref = { projectId: "p1" as ProjectId, repository: "pingdotgg/t3code", number: 1 };
 
-      yield* service.diff(ref);
-      yield* service.diff({ ...ref, cursor: "2" });
+      const first = yield* service.diff(ref);
+      assert.isNotNull(first.nextCursor);
+      yield* service.diff({ ...ref, cursor: first.nextCursor! });
 
       yield* service.diffFileContents({
         ...ref,
@@ -3314,6 +3317,256 @@ it.effect(
       assert.strictEqual(halfRename._tag, "PullRequestOperationError");
       assert.deepStrictEqual(read, ["src/old.ts->src/new.ts", "gone.md->gone.md"]);
       assert.deepStrictEqual(diffReads, [undefined, "2"]);
+    }),
+);
+
+const filePatch = (path: string, body = "+line\n") =>
+  `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${body}`;
+
+it.effect(
+  "serves multi-page PR diffs in review order from cache while preserving metadata and path reads",
+  () =>
+    Effect.gen(function* () {
+      const diffReads: Array<{ readonly cursor?: string; readonly path?: string }> = [];
+      const hostPages: Record<
+        string,
+        {
+          readonly patch: string;
+          readonly truncated: boolean;
+          readonly nextCursor: string | null;
+          readonly omittedFileStats?: ReadonlyArray<{
+            readonly path: string;
+            readonly additions: number;
+            readonly deletions: number;
+          }>;
+          readonly withheldFilesReadable?: boolean;
+        }
+      > = {
+        first: {
+          patch: `${filePatch("pnpm-lock.yaml", "")}${filePatch("src/z.test.ts")}`,
+          truncated: true,
+          nextCursor: "2",
+          omittedFileStats: [{ path: "pnpm-lock.yaml", additions: 500, deletions: 200 }],
+          withheldFilesReadable: true,
+        },
+        "2": {
+          patch: `${filePatch("src/a.ts")}${filePatch("apps/web/index.ts")}`,
+          truncated: false,
+          nextCursor: "3",
+        },
+        "3": {
+          patch: filePatch("README.md"),
+          truncated: false,
+          nextCursor: null,
+        },
+      };
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            capabilities: {
+              ...fakePullRequestProvider(SourceControlProviderKind.make("github")).capabilities,
+              withheldFileDiff: true,
+            },
+            getDiffFilePaths: () =>
+              Effect.die("Loaded ordered diff slices must not call getDiffFilePaths"),
+            getDiffFileContents: () => Effect.succeed({ oldContents: "old", newContents: "new" }),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                diffReads.push({
+                  ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+                  ...(input.path === undefined ? {} : { path: input.path }),
+                });
+                if (input.path !== undefined) {
+                  return {
+                    patch: filePatch(input.path, "+full-content\n"),
+                    truncated: false,
+                    nextCursor: null,
+                  };
+                }
+                return hostPages[input.cursor ?? "first"]!;
+              }),
+          }),
+        ],
+      });
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+      const page1 = yield* service.diff(ref);
+      assert.isTrue(page1.withheldFilesReadable);
+      assert.isFalse(page1.truncated);
+      assert.isUndefined(page1.omittedFileStats);
+      assert.isNotNull(page1.nextCursor);
+      assert.deepStrictEqual(diffReads, [{}, { cursor: "2" }, { cursor: "3" }]);
+
+      const page2 = yield* service.diff({ ...ref, cursor: page1.nextCursor! });
+      assert.isFalse(page2.truncated);
+      assert.isUndefined(page2.omittedFileStats);
+      assert.isNotNull(page2.nextCursor);
+
+      const page3 = yield* service.diff({ ...ref, cursor: page2.nextCursor! });
+      assert.isTrue(page3.truncated);
+      assert.deepStrictEqual(page3.omittedFileStats, [
+        { path: "pnpm-lock.yaml", additions: 500, deletions: 200 },
+      ]);
+      assert.isNull(page3.nextCursor);
+      // Pages 2 and 3 served strictly from the ordered cache with zero extra host reads.
+      assert.deepStrictEqual(diffReads, [{}, { cursor: "2" }, { cursor: "3" }]);
+
+      // Appending each page through the client sort never inserts above files from earlier pages.
+      const pagePaths = [page1, page2, page3].map((page) =>
+        parseDiffFilePaths(page.patch).map((entry) => entry.newPath ?? entry.oldPath!),
+      );
+      const accumulated: string[] = [];
+      for (const paths of pagePaths) {
+        const previousLength = accumulated.length;
+        const previousSnapshot = [...accumulated];
+        accumulated.push(...paths);
+        const clientOrdered = orderDiffFilesForReview(accumulated, (path) => path);
+        assert.deepStrictEqual(clientOrdered.slice(0, previousLength), previousSnapshot);
+        assert.deepStrictEqual(clientOrdered, accumulated);
+      }
+      assert.deepStrictEqual(accumulated, [
+        "apps/web/index.ts",
+        "README.md",
+        "src/a.ts",
+        "src/z.test.ts",
+        "pnpm-lock.yaml",
+      ]);
+
+      // Single-file withheld reads bypass ordered pagination and hit the provider directly.
+      const single = yield* service.diff({ ...ref, path: "pnpm-lock.yaml" });
+      assert.strictEqual(single.patch, filePatch("pnpm-lock.yaml", "+full-content\n"));
+      assert.deepStrictEqual(diffReads.at(-1), { path: "pnpm-lock.yaml" });
+
+      // Expanding a file from a later ordered page uses recorded slices without leaking synthetic cursors.
+      const expanded = yield* service.diffFileContents({
+        ...ref,
+        changeType: "change",
+        oldPath: "src/z.test.ts",
+        newPath: "src/z.test.ts",
+      });
+      assert.deepStrictEqual(expanded, { oldContents: "old", newContents: "new" });
+    }),
+);
+
+it.effect("recovers synthetic diff cursors after cache expiry or service restart", () =>
+  Effect.gen(function* () {
+    let shrunk = false;
+    const makeProvider = () =>
+      fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+        getDiff: (input) =>
+          Effect.sync(() => {
+            if (shrunk) {
+              return { patch: filePatch("src/only.ts"), truncated: false, nextCursor: null };
+            }
+            return input.cursor === undefined
+              ? { patch: filePatch("z.test.ts"), truncated: false, nextCursor: "2" }
+              : { patch: filePatch("a.ts"), truncated: false, nextCursor: null };
+          }),
+      });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const serviceA = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [makeProvider()],
+    });
+    const page1 = yield* serviceA.diff(ref);
+    assert.isNotNull(page1.nextCursor);
+    assert.deepStrictEqual(
+      parseDiffFilePaths(page1.patch).map((entry) => entry.newPath),
+      ["a.ts"],
+    );
+
+    // A fresh service instance (simulating restart or eviction) recomputes deterministically.
+    const serviceB = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [makeProvider()],
+    });
+    const page2 = yield* serviceB.diff({ ...ref, cursor: page1.nextCursor! });
+    assert.isNull(page2.nextCursor);
+    assert.deepStrictEqual(
+      parseDiffFilePaths(page2.patch).map((entry) => entry.newPath),
+      ["z.test.ts"],
+    );
+
+    // If the PR later shrinks to a single page, an old synthetic cursor ends cleanly.
+    shrunk = true;
+    const serviceC = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [makeProvider()],
+    });
+    const ended = yield* serviceC.diff({ ...ref, cursor: page1.nextCursor! });
+    assert.deepStrictEqual(ended, { patch: "", truncated: false, nextCursor: null });
+  }),
+);
+
+it.effect(
+  "falls back to host pagination when a later page fails or the diff exceeds the page cap",
+  () =>
+    Effect.gen(function* () {
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+      // Case 1: transient failure on page 2 falls back to host's page 1 + host nextCursor.
+      let failSecond = true;
+      const errorService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getDiff: (input) => {
+              if (input.cursor === undefined) {
+                return Effect.succeed({
+                  patch: filePatch("z.test.ts"),
+                  truncated: false,
+                  nextCursor: "host-2",
+                });
+              }
+              if (failSecond) return Effect.fail(requestFailed);
+              return Effect.succeed({
+                patch: filePatch("a.ts"),
+                truncated: false,
+                nextCursor: null,
+              });
+            },
+          }),
+        ],
+      });
+      const fallbackPage1 = yield* errorService.diff(ref);
+      assert.strictEqual(fallbackPage1.nextCursor, "host-2");
+      failSecond = false;
+      const hostPage2 = yield* errorService.diff({ ...ref, cursor: "host-2" });
+      assert.isNull(hostPage2.nextCursor);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(hostPage2.patch).map((entry) => entry.newPath),
+        ["a.ts"],
+      );
+
+      // Case 2: PR exceeding the 34-page cap falls back cleanly to host page 1 + host nextCursor.
+      const capService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getDiff: (input) => {
+              const page = input.cursor === undefined ? 1 : Number(input.cursor);
+              return Effect.succeed({
+                patch: filePatch(`src/file-${String(page).padStart(2, "0")}.ts`),
+                truncated: false,
+                nextCursor: page < 40 ? String(page + 1) : null,
+              });
+            },
+          }),
+        ],
+      });
+      const cappedPage1 = yield* capService.diff(ref);
+      assert.strictEqual(cappedPage1.nextCursor, "2");
+      assert.deepStrictEqual(
+        parseDiffFilePaths(cappedPage1.patch).map((entry) => entry.newPath),
+        ["src/file-01.ts"],
+      );
     }),
 );
 

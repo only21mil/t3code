@@ -139,16 +139,109 @@ function nextEntry(patch: string, from: number): number {
   return at === -1 ? -1 : at + 1;
 }
 
+function parseSectionHeader(section: string): Omit<Entry, "inBody"> | null {
+  if (!section.startsWith(ENTRY)) return null;
+  let entry: Entry | null = null;
+  let lineStart = 0;
+  while (lineStart < section.length) {
+    const lineEnd = section.indexOf("\n", lineStart);
+    const rawLine = lineEnd === -1 ? section.slice(lineStart) : section.slice(lineStart, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (entry === null) {
+      const [oldPath, newPath] = headerPaths(line.slice(ENTRY.length));
+      entry = { oldPath, newPath, deleted: false, revision: null, inBody: false };
+    } else if (
+      line.startsWith("@@") ||
+      line.startsWith("Binary files ") ||
+      line === "GIT binary patch"
+    ) {
+      break;
+    } else if (line.startsWith("index ")) {
+      entry.revision = headRevision(line.slice("index ".length));
+    } else if (line.startsWith("deleted file mode")) {
+      entry.deleted = true;
+    } else if (line.startsWith("copy from ")) {
+      entry.oldPath = unquoteGitPatchPath(line.slice("copy from ".length));
+    } else if (line.startsWith("copy to ")) {
+      entry.newPath = unquoteGitPatchPath(line.slice("copy to ".length));
+    } else if (line.startsWith("rename from ")) {
+      entry.oldPath = unquoteGitPatchPath(line.slice("rename from ".length));
+    } else if (line.startsWith("rename to ")) {
+      entry.newPath = unquoteGitPatchPath(line.slice("rename to ".length));
+    } else if (line.startsWith("--- ")) {
+      entry.oldPath = sidePath(line.slice(4), "a/");
+    } else if (line.startsWith("+++ ")) {
+      const side = sidePath(line.slice(4), "b/");
+      entry.newPath = side;
+      if (side === null) entry.deleted = true;
+    }
+    if (lineEnd === -1) break;
+    lineStart = lineEnd + 1;
+  }
+  if (entry === null) return null;
+  const { inBody: _inBody, ...closed } = entry;
+  return closed;
+}
+
+function entryReviewPath(entry: Omit<Entry, "inBody">): string | null {
+  return entry.deleted ? (entry.oldPath ?? entry.newPath) : (entry.newPath ?? entry.oldPath);
+}
+
+/** Splits a multi-file git patch into exact per-file sections and any leading preamble. */
+export function splitDiffFileSections(patch: string) {
+  const first = patch.startsWith(ENTRY) ? 0 : nextEntry(patch, 0);
+  if (first === -1) {
+    return {
+      preamble: patch,
+      sections: [] as ReadonlyArray<{
+        readonly oldPath: string | null;
+        readonly newPath: string | null;
+        readonly path: string | null;
+        readonly section: string;
+      }>,
+    };
+  }
+  const preamble = patch.slice(0, first);
+  const sections: Array<{
+    readonly oldPath: string | null;
+    readonly newPath: string | null;
+    readonly path: string | null;
+    readonly section: string;
+  }> = [];
+  let start = first;
+  while (start !== -1) {
+    const end = nextEntry(patch, start);
+    const section = end === -1 ? patch.slice(start) : patch.slice(start, end);
+    const entry = parseSectionHeader(section);
+    sections.push({
+      oldPath: entry?.oldPath ?? null,
+      newPath: entry?.newPath ?? null,
+      path: entry === null ? null : entryReviewPath(entry),
+      section,
+    });
+    start = end;
+  }
+  return { preamble, sections };
+}
+
+/** Joins split sections back into a patch without letting a missing trailing newline merge headers. */
+export function joinDiffFileSections(sections: ReadonlyArray<string>, preamble = ""): string {
+  let result = preamble;
+  for (const section of sections) {
+    if (result.length > 0 && !result.endsWith("\n")) result += "\n";
+    result += section;
+  }
+  return result;
+}
+
 /** The one file's section of a multi-file patch, or null when no section names `path`. */
 export function diffFileSection(patch: string, path: string): string | null {
   let start = patch.startsWith(ENTRY) ? 0 : nextEntry(patch, 0);
   while (start !== -1) {
     const end = nextEntry(patch, start);
     const section = end === -1 ? patch.slice(start) : patch.slice(start, end);
-    // Only the header names the file; hunks can be megabytes.
-    const hunk = section.indexOf("\n@@");
-    const [entry] = parseEntries(hunk === -1 ? section : section.slice(0, hunk));
-    if (entry !== undefined && (entry.newPath ?? entry.oldPath) === path) return section;
+    const entry = parseSectionHeader(section);
+    if (entry !== null && entryReviewPath(entry) === path) return section;
     start = end;
   }
   return null;

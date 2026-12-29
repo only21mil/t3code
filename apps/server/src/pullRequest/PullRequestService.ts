@@ -1,5 +1,10 @@
+import { orderDiffFilesForReview } from "@t3tools/shared/diffFileOrder";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
-import { parseDiffFilePaths } from "@t3tools/source-control-core/server/diffFileRevisions";
+import {
+  joinDiffFileSections,
+  parseDiffFilePaths,
+  splitDiffFileSections,
+} from "@t3tools/source-control-core/server/diffFileRevisions";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -42,6 +47,7 @@ import {
   type PullRequestChangeBreakdown,
   type PullRequestFilesViewedResult,
   type PullRequestDiffResult,
+  type PullRequestOmittedFileStat,
   type PullRequestInvalidateInput,
   type PullRequestReportStateInput,
   type PullRequestListEntry,
@@ -167,6 +173,33 @@ const DETAIL_CACHE_CAPACITY = 128;
 const DIFF_CACHE_CAPACITY = 128;
 // Each holder stays within this UTF-16 patch budget as well as its entry-count bound.
 const DIFF_CACHE_PATCH_BUDGET_BYTES = 32 * 1024 * 1024;
+// Bounds server-side full-PR diff ordering so giant diffs fall back to host pagination instead of
+// exhausting memory or host quotas.
+const ORDERED_DIFF_MAX_PAGES = 34;
+const ORDERED_DIFF_MAX_FILES = 1_000;
+const ORDERED_DIFF_MAX_BYTES = 16 * 1024 * 1024;
+const ORDERED_DIFF_CONCURRENCY = 6;
+const ORDERED_DIFF_CACHE_CAPACITY = 16;
+const ORDERED_DIFF_CURSOR_PREFIX = "t3-ordered-diff:v1:";
+const encodeOrderedDiffCursor = (pageIndex: number) => `${ORDERED_DIFF_CURSOR_PREFIX}${pageIndex}`;
+const parseOrderedDiffCursor = (cursor: string | undefined): number | null => {
+  if (cursor === undefined || !cursor.startsWith(ORDERED_DIFF_CURSOR_PREFIX)) return null;
+  const raw = cursor.slice(ORDERED_DIFF_CURSOR_PREFIX.length);
+  if (!/^[1-9]\d*$/u.test(raw)) return null;
+  const pageIndex = Number(raw);
+  return Number.isSafeInteger(pageIndex) ? pageIndex : null;
+};
+type OrderedDiffPayload =
+  | {
+      readonly kind: "ordered";
+      readonly pages: ReadonlyArray<PullRequestDiffResult>;
+      readonly totalBytes: number;
+    }
+  | {
+      readonly kind: "passthrough";
+      readonly firstPage: PullRequestDiffResult;
+    };
+type OrderedDiffCacheEntry = OrderedDiffPayload & { readonly observedAt: number };
 const canCacheDiff = (value: PullRequestDiffResult) =>
   value.patch.length * 2 <= DIFF_CACHE_PATCH_BUDGET_BYTES;
 const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffResult]>) => {
@@ -182,6 +215,103 @@ const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffR
   }
   return evictions;
 };
+const orderedDiffCacheEvictions = (entries: Iterable<readonly [string, OrderedDiffCacheEntry]>) => {
+  let bytes = 0;
+  const evictions: string[] = [];
+  for (const [key, value] of Array.from(entries).toReversed()) {
+    const size = value.kind === "ordered" ? value.totalBytes : 0;
+    if (bytes + size > DIFF_CACHE_PATCH_BUDGET_BYTES) {
+      evictions.push(key);
+    } else {
+      bytes += size;
+    }
+  }
+  return evictions;
+};
+function sliceOrderedDiffPages(
+  pages: ReadonlyArray<{
+    readonly slice: PullRequestDiffResult;
+    readonly split: ReturnType<typeof splitDiffFileSections>;
+  }>,
+  pageSize: number,
+  firstPage: PullRequestDiffResult,
+): ReadonlyArray<PullRequestDiffResult> | null {
+  const omittedStatsByPath = new Map<string, PullRequestOmittedFileStat>();
+  const allSections: Array<{
+    readonly path: string;
+    readonly section: string;
+    readonly originTruncatedWithoutStats: boolean;
+  }> = [];
+  const seenCrossPageKeys = new Set<string>();
+  let anyEmptyTruncatedPage = false;
+
+  for (const { slice, split } of pages) {
+    const pageOmitted = slice.omittedFileStats ?? [];
+    for (const stat of pageOmitted) {
+      if (!omittedStatsByPath.has(stat.path)) {
+        omittedStatsByPath.set(stat.path, stat);
+      }
+    }
+    const originTruncatedWithoutStats = slice.truncated && pageOmitted.length === 0;
+    if (split.sections.length === 0) {
+      if (slice.truncated) anyEmptyTruncatedPage = true;
+      continue;
+    }
+    // Track keys per page so a file-to-symlink typechange within one page stays intact while
+    // cross-page shifts from concurrent pushes do not duplicate a file.
+    const pageKeys = new Set<string>();
+    for (const entry of split.sections) {
+      const fileKey = JSON.stringify([entry.oldPath, entry.newPath]);
+      if (seenCrossPageKeys.has(fileKey)) continue;
+      pageKeys.add(fileKey);
+      allSections.push({
+        path: entry.path!,
+        section: entry.section,
+        originTruncatedWithoutStats,
+      });
+    }
+    for (const key of pageKeys) seenCrossPageKeys.add(key);
+  }
+  if (allSections.length === 0) return null;
+
+  const ordered = orderDiffFilesForReview(allSections, (entry) => entry.path);
+  const matchedOmittedPaths = new Set<string>();
+  for (const entry of ordered) {
+    if (omittedStatsByPath.has(entry.path)) matchedOmittedPaths.add(entry.path);
+  }
+  const unmatchedOmittedStats = Array.from(omittedStatsByPath.values()).filter(
+    (stat) => !matchedOmittedPaths.has(stat.path),
+  );
+
+  const totalSlices = Math.max(1, Math.ceil(ordered.length / pageSize));
+  const emittedOmittedPaths = new Set<string>();
+  const sliced: Array<PullRequestDiffResult> = [];
+  for (let pageIndex = 0; pageIndex < totalSlices; pageIndex += 1) {
+    const chunk = ordered.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
+    const pageOmittedStats: Array<PullRequestOmittedFileStat> =
+      pageIndex === 0 ? [...unmatchedOmittedStats] : [];
+    let truncated = pageIndex === 0 && (anyEmptyTruncatedPage || unmatchedOmittedStats.length > 0);
+    for (const entry of chunk) {
+      if (entry.originTruncatedWithoutStats) truncated = true;
+      const stat = omittedStatsByPath.get(entry.path);
+      if (stat !== undefined && !emittedOmittedPaths.has(entry.path)) {
+        emittedOmittedPaths.add(entry.path);
+        pageOmittedStats.push(stat);
+        truncated = true;
+      }
+    }
+    sliced.push({
+      patch: joinDiffFileSections(chunk.map((entry) => entry.section)),
+      truncated,
+      nextCursor: pageIndex + 1 < totalSlices ? encodeOrderedDiffCursor(pageIndex + 1) : null,
+      ...(pageOmittedStats.length === 0 ? {} : { omittedFileStats: pageOmittedStats }),
+      ...(pageIndex === 0 && firstPage.withheldFilesReadable !== undefined
+        ? { withheldFilesReadable: firstPage.withheldFilesReadable }
+        : {}),
+    });
+  }
+  return sliced;
+}
 const FILES_VIEWED_CACHE_CAPACITY = 128;
 const VIEWER_CACHE_CAPACITY = 32;
 
@@ -2677,36 +2807,153 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const fetchDiffPage = (project: SupportedProject, input: PullRequestDiffInput) =>
+    input.path !== undefined && project.api.capabilities.withheldFileDiff !== true
+      ? Effect.fail(
+          new PullRequestOperationError({
+            operation: "diff",
+            detail: "This host cannot read one file of a change request's diff.",
+          }),
+        )
+      : project.api.capabilities.diff
+        ? project.api
+            .getDiff({
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+              ...(input.path === undefined ? {} : { path: input.path }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.commit === undefined ? {} : { commit: input.commit }),
+            })
+            .pipe(Effect.mapError(toPullRequestError("diff")))
+        : Effect.fail(
+            new PullRequestOperationError({
+              operation: "diff",
+              detail: "This host cannot provide a diff for a change request.",
+            }),
+          );
+
   const diffUncached: PullRequestService["Service"]["diff"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap((project) =>
-        input.path !== undefined && project.api.capabilities.withheldFileDiff !== true
-          ? Effect.fail(
-              new PullRequestOperationError({
-                operation: "diff",
-                detail: "This host cannot read one file of a change request's diff.",
-              }),
-            )
-          : project.api.capabilities.diff
-            ? project.api
-                .getDiff({
-                  cwd: project.project.workspaceRoot,
-                  repository: project.repository,
-                  host: project.host,
-                  number: input.number,
-                  ...(input.path === undefined ? {} : { path: input.path }),
-                  ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-                  ...(input.commit === undefined ? {} : { commit: input.commit }),
-                })
-                .pipe(Effect.mapError(toPullRequestError("diff")))
-            : Effect.fail(
-                new PullRequestOperationError({
-                  operation: "diff",
-                  detail: "This host cannot provide a diff for a change request.",
+    requireProject(input).pipe(Effect.flatMap((project) => fetchDiffPage(project, input)));
+
+  const buildOrderedDiffPages = Effect.fn("PullRequestService.buildOrderedDiffPages")(
+    function* (
+      project: SupportedProject,
+      input: PullRequestDiffInput,
+      firstPage: PullRequestDiffResult,
+      knownChangedFiles: number | undefined,
+    ) {
+      if (firstPage.nextCursor === null) return null;
+      const firstSplit = splitDiffFileSections(firstPage.patch);
+      if (
+        firstSplit.preamble.length > 0 ||
+        firstSplit.sections.length === 0 ||
+        firstSplit.sections.some((section) => section.path === null)
+      ) {
+        return null;
+      }
+      const pageSize = firstSplit.sections.length;
+      let totalBytes = firstPage.patch.length * 2;
+      let totalFiles = pageSize;
+      if (totalBytes > ORDERED_DIFF_MAX_BYTES || totalFiles > ORDERED_DIFF_MAX_FILES) {
+        return null;
+      }
+      if (
+        input.commit === undefined &&
+        knownChangedFiles !== undefined &&
+        knownChangedFiles > ORDERED_DIFF_MAX_FILES
+      ) {
+        return null;
+      }
+
+      const pages: Array<{
+        readonly slice: PullRequestDiffResult;
+        readonly split: ReturnType<typeof splitDiffFileSections>;
+      }> = [{ slice: firstPage, split: firstSplit }];
+      const acceptPage = (slice: PullRequestDiffResult): boolean => {
+        totalBytes += slice.patch.length * 2;
+        if (totalBytes > ORDERED_DIFF_MAX_BYTES) return false;
+        const split = splitDiffFileSections(slice.patch);
+        if (
+          split.preamble.length > 0 ||
+          split.sections.some((section) => section.path === null) ||
+          (slice.patch.trim().length > 0 && split.sections.length === 0)
+        ) {
+          return false;
+        }
+        totalFiles += split.sections.length;
+        if (totalFiles > ORDERED_DIFF_MAX_FILES) return false;
+        pages.push({ slice, split });
+        return true;
+      };
+
+      const seenCursors = new Set<string>();
+      let cursor: string | null = firstPage.nextCursor;
+      // Parallelize numeric page reads only when the known file count gives a bounded page range.
+      if (
+        cursor === "2" &&
+        (project.kind === "github" || project.kind === "gitlab") &&
+        input.commit === undefined &&
+        knownChangedFiles !== undefined
+      ) {
+        const estimatedPages = Math.ceil(knownChangedFiles / pageSize);
+        if (estimatedPages > ORDERED_DIFF_MAX_PAGES) return null;
+        if (estimatedPages >= 3) {
+          const pageNumbers = Array.from({ length: estimatedPages - 1 }, (_, index) => index + 2);
+          let parallelBytes = totalBytes;
+          const fetched = yield* Effect.forEach(
+            pageNumbers,
+            (pageNumber) =>
+              fetchDiffPage(project, { ...input, cursor: String(pageNumber) }).pipe(
+                Effect.tap((slice) => {
+                  parallelBytes += slice.patch.length * 2;
+                  return parallelBytes > ORDERED_DIFF_MAX_BYTES
+                    ? Effect.fail(
+                        new PullRequestOperationError({
+                          operation: "diff",
+                          detail: "Diff exceeded ordered pagination memory cap.",
+                        }),
+                      )
+                    : Effect.void;
                 }),
               ),
-      ),
-    );
+            { concurrency: ORDERED_DIFF_CONCURRENCY },
+          );
+          cursor = null;
+          for (let index = 0; index < fetched.length; index += 1) {
+            const pageNumber = pageNumbers[index]!;
+            seenCursors.add(String(pageNumber));
+            const slice = fetched[index]!;
+            if (!acceptPage(slice)) return null;
+            if (slice.nextCursor === null) {
+              cursor = null;
+              break;
+            }
+            if (index + 1 < fetched.length && slice.nextCursor !== String(pageNumber + 1)) {
+              cursor = slice.nextCursor;
+              break;
+            }
+            if (index + 1 === fetched.length) {
+              cursor = slice.nextCursor;
+            }
+          }
+        }
+      }
+
+      while (cursor !== null) {
+        if (pages.length >= ORDERED_DIFF_MAX_PAGES) return null;
+        if (seenCursors.has(cursor)) return null;
+        seenCursors.add(cursor);
+        const slice = yield* fetchDiffPage(project, { ...input, cursor });
+        if (!acceptPage(slice)) return null;
+        cursor = slice.nextCursor;
+      }
+
+      return sliceOrderedDiffPages(pages, pageSize, firstPage);
+    },
+    Effect.orElseSucceed(() => null),
+  );
 
   const readDiffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
     requireProject(input).pipe(
@@ -4436,15 +4683,131 @@ const make = Effect.gen(function* () {
     return Cache.get(mode === "conversation" ? conversationCache : activityCache, key);
   };
 
+  const orderedDiffCache = yield* Cache.makeWith(
+    (scopeKey: string) => {
+      const [reference, commit] = JSON.parse(scopeKey) as [string, string | null, string | null];
+      const ref = refOfCacheKey(reference);
+      const baseInput = {
+        ...ref,
+        ...(commit === null ? {} : { commit }),
+      } as PullRequestDiffInput;
+      return requireProject(ref).pipe(
+        Effect.flatMap((project) =>
+          fetchDiffPage(project, baseInput).pipe(
+            Effect.flatMap((firstPage) => {
+              if (firstPage.nextCursor === null) {
+                return Effect.succeed<OrderedDiffPayload>({
+                  kind: "passthrough",
+                  firstPage,
+                });
+              }
+              const knownChangedFiles =
+                commit === null ? lastGoodSummary.peek(reference)?.changedFiles : undefined;
+              return buildOrderedDiffPages(project, baseInput, firstPage, knownChangedFiles).pipe(
+                Effect.map((pages): OrderedDiffPayload =>
+                  pages === null
+                    ? { kind: "passthrough", firstPage }
+                    : {
+                        kind: "ordered",
+                        pages,
+                        totalBytes: pages.reduce((sum, page) => sum + page.patch.length * 2, 0),
+                      },
+                ),
+              );
+            }),
+          ),
+        ),
+        observeRead,
+        Effect.map(({ value, observedAt }): OrderedDiffCacheEntry => ({ ...value, observedAt })),
+        Effect.tap((entry) => {
+          if (entry.kind === "ordered") {
+            for (let index = 0; index < entry.pages.length; index += 1) {
+              const pageCursor = index === 0 ? null : encodeOrderedDiffCursor(index);
+              diffFiles.record(
+                JSON.stringify([reference, pageCursor, commit]),
+                entry.pages[index]!,
+                entry.observedAt,
+              );
+            }
+          }
+          return Effect.void;
+        }),
+      );
+    },
+    {
+      capacity: ORDERED_DIFF_CACHE_CAPACITY,
+      timeToLive: (exit, scopeKey) => {
+        if (
+          !Exit.isSuccess(exit) ||
+          exit.value.kind !== "ordered" ||
+          exit.value.pages.length <= 1
+        ) {
+          return Duration.zero;
+        }
+        const commit = (JSON.parse(scopeKey) as ReadonlyArray<unknown>)[1];
+        const ttl = Duration.toMillis(commit === null ? DIFF_CACHE_TTL : COMMIT_DIFF_CACHE_TTL);
+        return Duration.millis(
+          Math.max(0, exit.value.observedAt + ttl - clock.currentTimeMillisUnsafe()),
+        );
+      },
+    },
+  );
+  const evictOrderedDiffs = Cache.entries(orderedDiffCache).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(orderedDiffCacheEvictions(entries), (evicted) =>
+        Cache.invalidate(orderedDiffCache, evicted),
+      ),
+    ),
+    Effect.uninterruptible,
+  );
+
   const diffCache = yield* Cache.makeWith(
     (key: string) => {
-      const [reference, cursor, commit, , path] = JSON.parse(key) as [
+      const [reference, cursor, commit, updatedAt, path] = JSON.parse(key) as [
         string,
         string | null,
         string | null,
         string | null,
         string | null,
       ];
+      const orderedPageIndex = path === null ? parseOrderedDiffCursor(cursor ?? undefined) : null;
+      if (path === null && (cursor === null || orderedPageIndex !== null)) {
+        const scopeKey = JSON.stringify([reference, commit, updatedAt]);
+        return Cache.get(orderedDiffCache, scopeKey).pipe(
+          Effect.ensuring(evictOrderedDiffs),
+          Effect.flatMap((entry) => {
+            if (entry.kind === "ordered") {
+              const pageIndex = orderedPageIndex ?? 0;
+              const value =
+                pageIndex < entry.pages.length
+                  ? entry.pages[pageIndex]!
+                  : { patch: "", truncated: false, nextCursor: null };
+              return Effect.succeed({ value, observedAt: entry.observedAt });
+            }
+            if (orderedPageIndex === null) {
+              return Effect.succeed({ value: entry.firstPage, observedAt: entry.observedAt });
+            }
+            // Synthetic cursor arrived after eviction or restart and the diff now fits on one page.
+            if (entry.firstPage.nextCursor === null) {
+              return Effect.succeed({
+                value: { patch: "", truncated: false, nextCursor: null },
+                observedAt: entry.observedAt,
+              });
+            }
+            return Effect.fail(
+              new PullRequestOperationError({
+                operation: "diff",
+                detail:
+                  "The pull request diff could not be continued in review order. Refresh to reload the diff.",
+              }),
+            );
+          }),
+          Effect.tap(({ value, observedAt }) => {
+            diffFiles.record(JSON.stringify([reference, cursor, commit]), value, observedAt);
+            return Effect.void;
+          }),
+        );
+      }
       return diffUncached({
         ...refOfCacheKey(reference),
         ...(path === null ? {} : { path }),
@@ -4490,6 +4853,7 @@ const make = Effect.gen(function* () {
       }),
     ),
     Effect.zipWith(Cache.keys(diffCache), (stale, keys) => stale + Array.from(keys).length),
+    Effect.zipWith(Cache.keys(orderedDiffCache), (held, keys) => held + Array.from(keys).length),
     Effect.map((held) => {
       if (held > 0) armDiffSweep();
     }),
@@ -5267,7 +5631,11 @@ const make = Effect.gen(function* () {
       const cached = held.get(key);
       if (cached !== undefined && now - cached.at <= ttlMs) return cached;
       const project = yield* requireProject(input);
-      if (project.api.capabilities.diff && project.api.getDiffFilePaths) {
+      if (
+        project.api.capabilities.diff &&
+        project.api.getDiffFilePaths &&
+        parseOrderedDiffCursor(input.cursor) === null
+      ) {
         const slice = yield* project.api
           .getDiffFilePaths({
             cwd: project.project.workspaceRoot,

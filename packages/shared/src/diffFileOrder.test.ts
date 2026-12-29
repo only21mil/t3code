@@ -55,4 +55,35 @@ describe("orderDiffFilesForReview", () => {
       "web/settings.test.ts",
     ]);
   });
+
+  it("is prefix-monotonic so appending review-ordered pages never moves earlier files", () => {
+    const paths = [
+      "README.md",
+      "CHANGELOG.md",
+      "pnpm-lock.yaml",
+      "dist/bundle.js",
+      "apps/server/src/ws.ts",
+      "apps/server/src/ws.test.ts",
+      "apps/server/src/pullRequest/PullRequestService.ts",
+      "apps/server/src/pullRequest/PullRequestService.test.ts",
+      "apps/web/src/components/App.tsx",
+      "apps/web/src/components/App.test.tsx",
+      "apps/web/src/components/__snapshots__/App.test.tsx.snap",
+      "apps/web/package-lock.json",
+      "packages/shared/src/diffFileOrder.ts",
+      "packages/shared/src/diffFileOrder.test.ts",
+      "packages/shared/src/api.generated.ts",
+      "packages/core/vendor/lib.js",
+      "tests/e2e/smoke.spec.ts",
+      "docs/guide.md",
+      "a/only-test.test.ts",
+      "z/deep/nested/source.ts",
+      "z/deep/nested/source.test.ts",
+    ];
+    const full = order(paths);
+    for (let prefixLength = 1; prefixLength <= full.length; prefixLength += 1) {
+      const prefix = full.slice(0, prefixLength);
+      expect(order(prefix)).toEqual(prefix);
+    }
+  });
 });
