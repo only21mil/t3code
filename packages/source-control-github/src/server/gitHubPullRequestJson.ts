@@ -1165,6 +1165,7 @@ export interface GitHubPullRequestSummary {
   readonly url: string;
   readonly headBranch: string;
   readonly baseBranch: string;
+  readonly headSha?: string | undefined;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
   readonly closedAt: string | null;
@@ -1216,12 +1217,14 @@ export function toPullRequestSummary(
 ): GitHubPullRequestSummary {
   const checksState =
     "commits" in pr ? rollupChecksState(commitRollupStates(pr.commits)) : linkedChecksState(pr);
+  const headSha = trimmed(pr.headRefOid);
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     headBranch: pr.headRefName,
     baseBranch: pr.baseRefName,
+    ...(headSha === null ? {} : { headSha }),
     state: toState(pr),
     isDraft: pr.isDraft,
     closedAt: trimmed(pr.closedAt),

@@ -15,13 +15,19 @@ import {
   toPullRequestActivityPage,
   toPullRequestCore,
   toPullRequestRows,
+  toPullRequestSummary,
   toReviewerCandidates,
   toReviewThreadCommentsPage,
   toReviewThreadPage,
   toViewerPermissions,
   toHeadWorkflowRuns,
 } from "./gitHubPullRequestJson.ts";
-import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
+import {
+  PullRequestSummary,
+  PullRequestSummaryLegacy,
+  PullRequestSummaryWithStacks,
+  PullRequestWatchFingerprint,
+} from "./pullRequestBatches.graphql.ts";
 import {
   PullRequestActivity,
   PullRequestCore,
@@ -92,6 +98,11 @@ const decodePullRequestActivityJson = through(
   toPullRequestActivityPage,
 );
 const decodePullRequestCoreJson = through(PullRequestCore.result, toPullRequestCore);
+const decodePullRequestSummaryWithStacks = Schema.decodeUnknownSync(
+  PullRequestSummaryWithStacks.result,
+);
+const decodePullRequestSummary = Schema.decodeUnknownSync(PullRequestSummary.result);
+const decodePullRequestSummaryLegacy = Schema.decodeUnknownSync(PullRequestSummaryLegacy.result);
 type Json = Record<string, any>;
 const LAST_PAGE = { hasNextPage: false, endCursor: null };
 const nodesIn = (connection: Json | null | undefined): ReadonlyArray<Json> =>
@@ -1353,5 +1364,83 @@ describe("head workflow runs", () => {
       awaitingApproval: true,
       unfinished: [],
     });
+  });
+});
+
+describe("pull request summary decoding", () => {
+  it("maps headRefOid to headSha across dotcom, standard, and legacy summary queries", () => {
+    const base = {
+      number: 42,
+      title: "Order PR diff pages",
+      url: "https://github.com/acme/web/pull/42",
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      reviewDecision: "APPROVED",
+      additions: 12,
+      deletions: 3,
+      changedFiles: 5,
+      updatedAt: "2026-08-24T12:34:56.000Z",
+      mergedAt: null,
+      closedAt: null,
+      headRefName: "feat/ordered-diff",
+      baseRefName: "main",
+      headRefOid: "  0123456789abcdef0123456789abcdef01234567  ",
+      author: {
+        __typename: "User",
+        login: "octocat",
+        avatarUrl: "https://avatars.githubusercontent.com/u/1",
+        name: "Octo Cat",
+      },
+    };
+    const commitRollup = {
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+    };
+
+    const dotcom = decodePullRequestSummaryWithStacks({
+      repository: {
+        pullRequest: {
+          ...base,
+          latestReviews: { nodes: [] },
+          latestOpinionatedReviews: { nodes: [] },
+          baseRef: null,
+          statusCheckRollup: { state: "SUCCESS" },
+          potentialMergeCommit: null,
+          stack: null,
+          stackEntry: null,
+        },
+      },
+    });
+    const standard = decodePullRequestSummary({
+      repository: {
+        pullRequest: {
+          ...base,
+          ...commitRollup,
+          latestReviews: { nodes: [] },
+          latestOpinionatedReviews: { nodes: [] },
+        },
+      },
+    });
+    const legacy = decodePullRequestSummaryLegacy({
+      repository: {
+        pullRequest: {
+          ...base,
+          ...commitRollup,
+          latestReviews: { nodes: [] },
+          latestOpinionatedReviews: { nodes: [] },
+        },
+      },
+    });
+
+    for (const pr of [
+      dotcom.repository?.pullRequest,
+      standard.repository?.pullRequest,
+      legacy.repository?.pullRequest,
+    ]) {
+      expect(pr).toBeTruthy();
+      const summary = toPullRequestSummary(pr!);
+      expect(summary.headSha).toBe("0123456789abcdef0123456789abcdef01234567");
+      expect(summary.baseBranch).toBe("main");
+    }
   });
 });

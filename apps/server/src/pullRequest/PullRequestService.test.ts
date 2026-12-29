@@ -3375,6 +3375,12 @@ it.effect(
             getDiffFilePaths: () =>
               Effect.die("Loaded ordered diff slices must not call getDiffFilePaths"),
             getDiffFileContents: () => Effect.succeed({ oldContents: "old", newContents: "new" }),
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "head-sha-ordered-1",
+                changedFiles: 5,
+              }),
             getDiff: (input) =>
               Effect.sync(() => {
                 diffReads.push({
@@ -3400,7 +3406,8 @@ it.effect(
       assert.isFalse(page1.truncated);
       assert.isUndefined(page1.omittedFileStats);
       assert.isNotNull(page1.nextCursor);
-      assert.deepStrictEqual(diffReads, [{}, { cursor: "2" }, { cursor: "3" }]);
+      // Cold multi-page build re-reads page 1 under the captured head revision before pages 2..3.
+      assert.deepStrictEqual(diffReads, [{}, {}, { cursor: "2" }, { cursor: "3" }]);
 
       const pages = [page1];
       let cursor: string | null = page1.nextCursor;
@@ -3415,7 +3422,7 @@ it.effect(
         { path: "pnpm-lock.yaml", additions: 500, deletions: 200 },
       ]);
       // Later pages served strictly from the ordered cache with zero extra host reads.
-      assert.deepStrictEqual(diffReads, [{}, { cursor: "2" }, { cursor: "3" }]);
+      assert.deepStrictEqual(diffReads, [{}, {}, { cursor: "2" }, { cursor: "3" }]);
 
       // Appending each page through the client sort never inserts above files from earlier pages.
       const pagePaths = pages.map((page) =>
@@ -3462,6 +3469,12 @@ it.effect(
       let mode: "initial" | "pushed" | "shrunk" | "oversized" = "initial";
       const makeProvider = () =>
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.sync(() => ({
+              ...changeRequest(1, "2026-07-02T00:00:00Z"),
+              headSha: mode === "pushed" ? "sha-pushed" : "sha-initial",
+              changedFiles: mode === "oversized" ? 40 : 2,
+            })),
           getDiff: (input) =>
             Effect.sync(() => {
               if (mode === "shrunk") {
@@ -3584,7 +3597,14 @@ it.effect(
               Effect.sync(() => ({
                 ...hostedChangeRequest("body"),
                 headSha: "head-sha-1",
+                changedFiles: 3,
                 updatedAt,
+              })),
+            getChangeRequestSummary: () =>
+              Effect.sync(() => ({
+                ...changeRequest(1, updatedAt),
+                headSha: "head-sha-1",
+                changedFiles: 3,
               })),
             getDiffFilePaths: () =>
               Effect.die("changesFile should reuse the long-lived ordered snapshot"),
@@ -3612,7 +3632,7 @@ it.effect(
       yield* service.detail(ref);
       const page1 = yield* service.diff(ref);
       assert.isNotNull(page1.nextCursor);
-      assert.strictEqual(diffFetches, 2);
+      const fetchesAfterBuild = diffFetches;
 
       // Advance past the 60s diffCache TTL and simulate a PR comment mutating updatedAt (same headSha).
       yield* TestClock.adjust("90 seconds");
@@ -3629,7 +3649,7 @@ it.effect(
         newPath: "unserved.test.ts",
       });
       assert.deepStrictEqual(contents, { oldContents: "old", newContents: "new" });
-      assert.strictEqual(diffFetches, 2);
+      assert.strictEqual(diffFetches, fetchesAfterBuild);
     }),
 );
 
@@ -3700,6 +3720,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-tiny",
+                changedFiles: 303,
+              }),
             getDiff: (input) =>
               Effect.succeed(
                 input.cursor === undefined
@@ -3743,6 +3769,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-timeout",
+                changedFiles: 2,
+              }),
             getDiff: (input) => {
               if (input.cursor === undefined) {
                 return Effect.succeed({
@@ -3794,6 +3826,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-gitlab",
+                changedFiles: 3,
+              }),
             getDiff: (input) =>
               Effect.succeed(
                 input.cursor === undefined
@@ -3833,6 +3871,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: (input) =>
+              Effect.succeed({
+                ...changeRequest(input.number, "2026-07-02T00:00:00Z"),
+                headSha: `sha-evict-${input.number}`,
+                changedFiles: 2,
+              }),
             getDiffFilePaths: (input) =>
               Effect.sync(() => {
                 pathCursors.push(input.cursor);
@@ -3922,6 +3966,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-dup",
+                changedFiles: 3,
+              }),
             getDiff: (input) =>
               Effect.succeed(
                 input.cursor === undefined
@@ -3942,9 +3992,14 @@ it.effect(
         ["src/dup.ts"],
       );
 
-      // Case 3: stale summary with changedFiles: 1500 still orders when the PR shrank to 2 pages,
-      // and never fires a parallel burst.
+      // Case 3: stale summary with changedFiles: 1200 still orders when the fresh summary sees 10 files.
       const shrunkReads: Array<string | undefined> = [];
+      const shrunkPage1 = Array.from({ length: 5 }, (_, index) =>
+        filePatch(`tests/z-${index + 1}.test.ts`),
+      ).join("");
+      const shrunkPage2 = Array.from({ length: 5 }, (_, index) =>
+        filePatch(`src/a-${index + 1}.ts`),
+      ).join("");
       const shrunkService = yield* makeService({
         projects: [
           project({
@@ -3958,13 +4013,23 @@ it.effect(
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
             getChangeRequest: () =>
-              Effect.succeed({ ...hostedChangeRequest("body"), changedFiles: 1500 }),
+              Effect.succeed({
+                ...hostedChangeRequest("body"),
+                headSha: "sha-shrunk",
+                changedFiles: 1200,
+              }),
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-shrunk",
+                changedFiles: 10,
+              }),
             getDiff: (input) =>
               Effect.sync(() => {
                 shrunkReads.push(input.cursor);
                 return input.cursor === undefined
-                  ? { patch: filePatch("z.test.ts"), truncated: false, nextCursor: "2" }
-                  : { patch: filePatch("a.ts"), truncated: false, nextCursor: null };
+                  ? { patch: shrunkPage1, truncated: false, nextCursor: "2" }
+                  : { patch: shrunkPage2, truncated: false, nextCursor: null };
               }),
           }),
         ],
@@ -3974,9 +4039,381 @@ it.effect(
       assert.isNull(shrunkOrdered.nextCursor);
       assert.deepStrictEqual(
         parseDiffFilePaths(shrunkOrdered.patch).map((entry) => entry.newPath),
-        ["a.ts", "z.test.ts"],
+        [
+          "src/a-1.ts",
+          "src/a-2.ts",
+          "src/a-3.ts",
+          "src/a-4.ts",
+          "src/a-5.ts",
+          "tests/z-1.test.ts",
+          "tests/z-2.test.ts",
+          "tests/z-3.test.ts",
+          "tests/z-4.test.ts",
+          "tests/z-5.test.ts",
+        ],
       );
       assert.deepStrictEqual(shrunkReads, [undefined, "2"]);
+    }),
+);
+
+it.effect(
+  "closes the cold page-1 revision window and fails closed when head revision cannot be verified",
+  () =>
+    Effect.gen(function* () {
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+      // Case 1: push lands between the initial cold page-1 probe and the first summary read with
+      // disjoint paths; re-fetching page 1 under the captured revision prevents mixing revisions.
+      let probeCalls = 0;
+      let headSha = "sha-old";
+      const closedWindowService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.sync(() => ({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha,
+                changedFiles: 2,
+              })),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                if (input.cursor === undefined) {
+                  probeCalls += 1;
+                  if (probeCalls === 1) {
+                    headSha = "sha-new";
+                    return {
+                      patch: filePatch("stale-z.test.ts"),
+                      truncated: false,
+                      nextCursor: "2",
+                    };
+                  }
+                  return {
+                    patch: filePatch("fresh-z.test.ts"),
+                    truncated: false,
+                    nextCursor: "2",
+                  };
+                }
+                return { patch: filePatch("fresh-a.ts"), truncated: false, nextCursor: null };
+              }),
+          }),
+        ],
+      });
+      const verified = yield* closedWindowService.diff(ref);
+      assert.isNull(verified.nextCursor);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(verified.patch).map((entry) => entry.newPath),
+        ["fresh-a.ts", "fresh-z.test.ts"],
+      );
+      assert.strictEqual(probeCalls, 2);
+
+      // Case 2: getChangeRequestSummary fails -> fail closed with 0 extra page fetches.
+      const failingReads: Array<string | undefined> = [];
+      const failingSummaryService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () => Effect.fail(requestFailed),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                failingReads.push(input.cursor);
+                return input.cursor === undefined
+                  ? { patch: filePatch("z.test.ts"), truncated: false, nextCursor: "2" }
+                  : { patch: filePatch("a.ts"), truncated: false, nextCursor: null };
+              }),
+          }),
+        ],
+      });
+      const failClosedError = yield* failingSummaryService.diff(ref);
+      assert.strictEqual(failClosedError.nextCursor, "2");
+      assert.deepStrictEqual(failingReads, [undefined]);
+
+      // Case 3: summary omits headSha -> fail closed with 0 extra page fetches.
+      const unpinnedReads: Array<string | undefined> = [];
+      const missingHeadService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                changedFiles: 2,
+              }),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                unpinnedReads.push(input.cursor);
+                return input.cursor === undefined
+                  ? { patch: filePatch("z.test.ts"), truncated: false, nextCursor: "2" }
+                  : { patch: filePatch("a.ts"), truncated: false, nextCursor: null };
+              }),
+          }),
+        ],
+      });
+      const failClosedMissingHead = yield* missingHeadService.diff(ref);
+      assert.strictEqual(failClosedMissingHead.nextCursor, "2");
+      assert.deepStrictEqual(unpinnedReads, [undefined]);
+    }),
+);
+
+it.effect(
+  "invalidates orderedDiffCache immediately on base-branch retarget and prefers fresher summary over stale detail",
+  () =>
+    Effect.gen(function* () {
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      let baseBranch = "main";
+      let updatedAt = "2026-07-02T00:00:00Z";
+      let diffCalls = 0;
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () =>
+              Effect.sync(() => ({
+                ...hostedChangeRequest("body"),
+                baseBranch,
+                headSha: "sha-retarget",
+                changedFiles: 35,
+                updatedAt,
+              })),
+            getChangeRequestSummary: () =>
+              Effect.sync(() => ({
+                ...changeRequest(1, updatedAt),
+                baseBranch,
+                headSha: "sha-retarget",
+                changedFiles: 35,
+              })),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                diffCalls += 1;
+                if (baseBranch === "main") {
+                  return input.cursor === undefined
+                    ? { patch: filePatch("main-z.test.ts"), truncated: false, nextCursor: "2" }
+                    : { patch: filePatch("main-a.ts"), truncated: false, nextCursor: null };
+                }
+                return input.cursor === undefined
+                  ? { patch: filePatch("release-z.test.ts"), truncated: false, nextCursor: "2" }
+                  : { patch: filePatch("release-a.ts"), truncated: false, nextCursor: null };
+              }),
+          }),
+        ],
+      });
+
+      yield* service.detail(ref);
+      const initial = yield* service.diff(ref);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(initial.patch).map((entry) => entry.newPath),
+        ["main-a.ts", "main-z.test.ts"],
+      );
+      assert.strictEqual(diffCalls, 2);
+
+      // Retarget base branch to `release` (same headSha); refresh only via summary so lastGoodDetail
+      // still holds the older `main` baseBranch.
+      yield* TestClock.adjust("5 seconds");
+      baseBranch = "release";
+      updatedAt = "2026-07-02T00:00:05Z";
+      yield* service.summary({ ...ref, allowStale: false });
+
+      const retargeted = yield* service.diff(ref);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(retargeted.patch).map((entry) => entry.newPath),
+        ["release-a.ts", "release-z.test.ts"],
+      );
+      assert.strictEqual(diffCalls, 4);
+    }),
+);
+
+it.effect(
+  "refreshes direct page-1 diff calls after 60s while preserving 10-minute continuation snapshots",
+  () =>
+    Effect.gen(function* () {
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      const largeBody = `+${"d".repeat(180_000)}\n`;
+      let version: "v1" | "v2" = "v1";
+      let diffFetches = 0;
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.sync(() => ({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: version === "v1" ? "sha-v1" : "sha-v2",
+                changedFiles: 2,
+              })),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                diffFetches += 1;
+                if (version === "v1") {
+                  return input.cursor === undefined
+                    ? {
+                        patch: filePatch("z-v1.test.ts", largeBody),
+                        truncated: false,
+                        nextCursor: "2",
+                      }
+                    : {
+                        patch: filePatch("a-v1.ts", largeBody),
+                        truncated: false,
+                        nextCursor: null,
+                      };
+                }
+                return input.cursor === undefined
+                  ? {
+                      patch: filePatch("z-v2.test.ts", largeBody),
+                      truncated: false,
+                      nextCursor: "2",
+                    }
+                  : { patch: filePatch("a-v2.ts", largeBody), truncated: false, nextCursor: null };
+              }),
+          }),
+        ],
+      });
+
+      // Direct diff(ref) with no prior detail()/summary() call (MCP-style).
+      const page1V1 = yield* service.diff(ref);
+      assert.isNotNull(page1V1.nextCursor);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(page1V1.patch).map((entry) => entry.newPath),
+        ["a-v1.ts"],
+      );
+      const fetchesAfterV1 = diffFetches;
+
+      // Advance past the 60s page-1 TTL and push v2 on the host.
+      yield* TestClock.adjust("61 seconds");
+      version = "v2";
+
+      // Continuation page 2 on the old synthetic cursor still hits the 10-minute orderedSnapshots.
+      const page2V1 = yield* service.diff({ ...ref, cursor: page1V1.nextCursor! });
+      assert.isNull(page2V1.nextCursor);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(page2V1.patch).map((entry) => entry.newPath),
+        ["z-v1.test.ts"],
+      );
+      assert.strictEqual(diffFetches, fetchesAfterV1);
+
+      // Direct page-1 read triggers staleDiff background revalidation, which must miss the expired
+      // 60s orderedDiffCache and fetch v2 instead of re-stamping stale v1 for 10 minutes.
+      yield* service.diff(ref);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      const refreshedPage1 = yield* service.diff(ref);
+      assert.deepStrictEqual(
+        parseDiffFilePaths(refreshedPage1.patch).map((entry) => entry.newPath),
+        ["a-v2.ts"],
+      );
+      assert.isAbove(diffFetches, fetchesAfterV1);
+    }),
+);
+
+it.effect(
+  "returns host order with zero extra page fetches for >1000-file PRs and caches the cap fallback for 60s",
+  () =>
+    Effect.gen(function* () {
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+      // Case 1: GitHub 2,000-file PR does 0 extra page fetches and avoids retrying within 60s on PR comments.
+      let updatedAt = "2026-07-02T00:00:00Z";
+      const ghDiffReads: Array<string | undefined> = [];
+      let ghSummaryReads = 0;
+      const ghGiantService = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.sync(() => {
+                ghSummaryReads += 1;
+                return {
+                  ...changeRequest(1, updatedAt),
+                  headSha: "sha-giant",
+                  changedFiles: 2_000,
+                };
+              }),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                ghDiffReads.push(input.cursor);
+                return {
+                  patch: filePatch("z-giant.test.ts"),
+                  truncated: false,
+                  nextCursor: "2",
+                };
+              }),
+          }),
+        ],
+      });
+      const ghPage1 = yield* ghGiantService.diff(ref);
+      assert.strictEqual(ghPage1.nextCursor, "2");
+      assert.deepStrictEqual(ghDiffReads, [undefined]);
+      assert.strictEqual(ghSummaryReads, 1);
+
+      // Re-reading within 60s after a PR comment (same baseBranch & headSha) hits cached cap fallback.
+      yield* TestClock.adjust("10 seconds");
+      updatedAt = "2026-07-02T00:00:10Z";
+      yield* ghGiantService.summary({ ...ref, allowStale: false }, { bypassCache: true });
+      const ghReRead = yield* ghGiantService.diff(ref);
+      assert.strictEqual(ghReRead.nextCursor, "2");
+      // First read had cold scope (baseBranch/headSha null); after summary warms scope, one read
+      // populates the pinned scope and subsequent comment updates reuse it with 0 extra fetches.
+      const readsAfterWarmScope = ghDiffReads.length;
+      const summariesAfterWarmScope = ghSummaryReads;
+      yield* TestClock.adjust("10 seconds");
+      updatedAt = "2026-07-02T00:00:20Z";
+      yield* ghGiantService.summary({ ...ref, allowStale: false }, { bypassCache: true });
+      const ghCommentReRead = yield* ghGiantService.diff(ref);
+      assert.strictEqual(ghCommentReRead.nextCursor, "2");
+      assert.strictEqual(ghDiffReads.length, readsAfterWarmScope);
+      assert.strictEqual(ghSummaryReads, summariesAfterWarmScope + 1); // only from service.summary
+
+      // Case 2: GitLab "1000+" sentinel (parsed as changedFiles: 1000) does 0 extra page fetches.
+      const glDiffReads: Array<string | undefined> = [];
+      let glSummaryReads = 0;
+      const glGiantService = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("gitlab"),
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+            getChangeRequestSummary: () =>
+              Effect.sync(() => {
+                glSummaryReads += 1;
+                return {
+                  ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                  headSha: "sha-gl-giant",
+                  changedFiles: 1_000,
+                };
+              }),
+            getDiff: (input) =>
+              Effect.sync(() => {
+                glDiffReads.push(input.cursor);
+                return {
+                  patch: filePatch("z-gl-giant.test.ts"),
+                  truncated: false,
+                  nextCursor: "2",
+                };
+              }),
+          }),
+        ],
+      });
+      const glPage1 = yield* glGiantService.diff(ref);
+      assert.strictEqual(glPage1.nextCursor, "2");
+      assert.deepStrictEqual(glDiffReads, [undefined]);
+      assert.strictEqual(glSummaryReads, 1);
     }),
 );
 
@@ -3994,6 +4431,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-error",
+                changedFiles: 2,
+              }),
             getDiff: (input) => {
               if (input.cursor === undefined) {
                 return Effect.succeed({
@@ -4029,6 +4472,12 @@ it.effect(
         ],
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                headSha: "sha-cap",
+                changedFiles: 40,
+              }),
             getDiff: (input) => {
               const page = input.cursor === undefined ? 1 : Number(input.cursor);
               return Effect.succeed({

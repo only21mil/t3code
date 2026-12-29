@@ -1143,6 +1143,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           number: seven?.number,
           state: seven?.state,
           headBranch: seven?.headBranch,
+          headSha: seven?.headSha,
           author: seven?.author?.login,
           changedFiles: seven?.changedFiles,
           reviewDecision: seven?.reviewDecision,
@@ -1153,6 +1154,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           number: 7,
           state: "open",
           headBranch: "feat/7",
+          headSha: "abc123",
           author: "octocat",
           changedFiles: 2,
           reviewDecision: "approved",
@@ -1293,9 +1295,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
           .pipe(Effect.forkChild);
         yield* TestClock.adjust("10 millis");
 
+        const enterpriseSummary = yield* Fiber.join(summary);
         assert.deepStrictEqual(
-          [listed.items[0]?.number, searched.items[0]?.number, (yield* Fiber.join(summary)).number],
-          [7, 7, 7],
+          [
+            listed.items[0]?.number,
+            searched.items[0]?.number,
+            enterpriseSummary.number,
+            enterpriseSummary.headSha,
+          ],
+          [7, 7, 7, "abc123"],
         );
         const queries = mockedExecute.mock.calls.map((_, index) => queryAt(index));
         for (const query of queries) {

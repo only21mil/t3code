@@ -17,6 +17,7 @@ fragment PullRequestSummaryFieldsBase on PullRequest {
   closedAt
   headRefName
   baseRefName
+  headRefOid
   author {
     login
     avatarUrl
@@ -117,7 +118,6 @@ query PullRequestSummaryWithStacks(
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       ...PullRequestSummaryFields
-      headRefOid
       baseRef {
         ...PullRequestRefUpdateRule
         rules(first: 100) {

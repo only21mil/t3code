@@ -222,12 +222,39 @@ type OrderedDiffPayload =
   | {
       readonly kind: "passthrough";
       readonly firstPage: PullRequestDiffResult;
+      readonly cacheable: boolean;
     };
 
 type OrderedDiffCacheEntry = OrderedDiffPayload & {
   readonly observedAt: number;
   readonly cachedAt: number;
 };
+
+interface OrderedDiffSummarySnapshot {
+  readonly headRevision: string | null;
+  readonly changedFiles: number | undefined;
+}
+
+type BuildOrderedDiffOutcome =
+  | { readonly kind: "ordered"; readonly snapshot: OrderedDiffSnapshot }
+  | { readonly kind: "single-page"; readonly firstPage: PullRequestDiffResult }
+  | { readonly kind: "cap-fallback" }
+  | { readonly kind: "transient-fallback" };
+
+class OrderedDiffCapExceeded {
+  readonly _tag = "OrderedDiffCapExceeded";
+}
+
+// GitLab's `changes_count` caps at the sentinel `"1000+"` (parsed as 1000), so treat `>= 1000` on
+// GitLab as exceeding the ordered-diff file budget.
+const exceedsOrderedFileCap = (
+  providerKind: SourceControlProviderKind,
+  changedFiles: number | undefined,
+) =>
+  changedFiles !== undefined &&
+  (providerKind === "gitlab"
+    ? changedFiles >= ORDERED_DIFF_MAX_FILES
+    : changedFiles > ORDERED_DIFF_MAX_FILES);
 
 const canCacheDiff = (value: PullRequestDiffResult) =>
   value.patch.length * 2 <= DIFF_CACHE_PATCH_BUDGET_BYTES;
@@ -2954,18 +2981,23 @@ const make = Effect.gen(function* () {
   const diffUncached: PullRequestService["Service"]["diff"] = (input) =>
     requireProject(input).pipe(Effect.flatMap((project) => fetchDiffPage(project, input)));
 
-  const readHeadRevision = (project: SupportedProject, input: PullRequestRef) => {
+  const readSummarySnapshot = (
+    project: SupportedProject,
+    input: PullRequestRef,
+  ): Effect.Effect<OrderedDiffSummarySnapshot | null> => {
     const readSummary = project.api.getChangeRequestSummary;
-    if (readSummary === undefined) return Effect.succeed<string | null>(null);
+    if (readSummary === undefined) return Effect.succeed(null);
     return readSummary({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
       host: project.host,
       number: input.number,
     }).pipe(
-      Effect.map((summary) =>
-        summary.headSha === undefined ? null : `${summary.baseBranch}:${summary.headSha}`,
-      ),
+      Effect.map((summary) => ({
+        headRevision:
+          summary.headSha === undefined ? null : `${summary.baseBranch}:${summary.headSha}`,
+        changedFiles: summary.changedFiles,
+      })),
       Effect.orElseSucceed(() => null),
     );
   };
@@ -2976,28 +3008,69 @@ const make = Effect.gen(function* () {
       input: PullRequestDiffInput,
       firstPage: PullRequestDiffResult,
       knownChangedFiles: number | undefined,
-      initialHeadRevision: string | null,
-    ) {
-      if (firstPage.nextCursor === null) return null;
-      const firstSplit = splitDiffFileSections(firstPage.patch);
+      initialSnapshot: OrderedDiffSummarySnapshot | null,
+      didPrefetchBeforePage1: boolean,
+    ): Effect.fn.Return<BuildOrderedDiffOutcome, PullRequestError | OrderedDiffCapExceeded> {
+      if (firstPage.nextCursor === null) {
+        return { kind: "single-page", firstPage };
+      }
+
+      const isUnpinnedMultiPageHost =
+        input.commit === undefined && (project.kind === "github" || project.kind === "gitlab");
+      let activeFirstPage = firstPage;
+      let beforeSnapshot = initialSnapshot;
+
+      if (isUnpinnedMultiPageHost) {
+        if (!didPrefetchBeforePage1) {
+          beforeSnapshot = yield* readSummarySnapshot(project, input);
+        }
+        // Fail closed when revision identity cannot be verified on an unpinned multi-page host.
+        if (beforeSnapshot === null || beforeSnapshot.headRevision === null) {
+          return { kind: "transient-fallback" };
+        }
+        if (exceedsOrderedFileCap(project.kind, beforeSnapshot.changedFiles)) {
+          return { kind: "cap-fallback" };
+        }
+        if (!didPrefetchBeforePage1) {
+          // Close the window between the initial page-1 probe and `beforeSnapshot` by re-reading
+          // page 1 under `beforeSnapshot.headRevision` before fetching pages 2..N.
+          activeFirstPage = yield* fetchDiffPage(project, input);
+          if (activeFirstPage.nextCursor === null) {
+            return { kind: "single-page", firstPage: activeFirstPage };
+          }
+        }
+      } else if (
+        input.commit === undefined &&
+        exceedsOrderedFileCap(project.kind, knownChangedFiles)
+      ) {
+        beforeSnapshot = yield* readSummarySnapshot(project, input);
+        if (exceedsOrderedFileCap(project.kind, beforeSnapshot?.changedFiles)) {
+          return { kind: "cap-fallback" };
+        }
+      }
+
+      const beforeHeadRevision = beforeSnapshot?.headRevision ?? null;
+      const effectiveChangedFiles = beforeSnapshot?.changedFiles ?? knownChangedFiles;
+
+      const firstSplit = splitDiffFileSections(activeFirstPage.patch);
       if (
         firstSplit.preamble.length > 0 ||
         firstSplit.sections.length === 0 ||
         firstSplit.sections.some((section) => section.path === null)
       ) {
-        return null;
+        return { kind: "cap-fallback" };
       }
       const hostPageSize = firstSplit.sections.length;
-      let totalBytes = firstPage.patch.length * 2;
+      let totalBytes = activeFirstPage.patch.length * 2;
       let totalFiles = hostPageSize;
       if (totalBytes > ORDERED_DIFF_MAX_BYTES || totalFiles > ORDERED_DIFF_MAX_FILES) {
-        return null;
+        return { kind: "cap-fallback" };
       }
 
       const pages: Array<{
         readonly slice: PullRequestDiffResult;
         readonly split: ReturnType<typeof splitDiffFileSections>;
-      }> = [{ slice: firstPage, split: firstSplit }];
+      }> = [{ slice: activeFirstPage, split: firstSplit }];
       const acceptParsedPage = (
         slice: PullRequestDiffResult,
         split: ReturnType<typeof splitDiffFileSections>,
@@ -3013,28 +3086,19 @@ const make = Effect.gen(function* () {
         return true;
       };
 
-      const isUnpinnedMultiPageHost =
-        input.commit === undefined && (project.kind === "github" || project.kind === "gitlab");
-      const beforeHeadRevision =
-        initialHeadRevision !== null
-          ? initialHeadRevision
-          : isUnpinnedMultiPageHost
-            ? yield* readHeadRevision(project, input)
-            : null;
-
       const seenCursors = new Set<string>();
-      let cursor: string | null = firstPage.nextCursor;
+      let cursor: string | null = activeFirstPage.nextCursor;
       // Parallelize numeric page reads only when a non-sentinel count (< 1,000, avoiding GitLab's
       // "1000+" cap) gives a bounded page range. Missing or stale >= 1,000 counts fall through to
       // sequential pagination so a shrunk PR still orders cleanly.
       if (
         cursor === "2" &&
         isUnpinnedMultiPageHost &&
-        knownChangedFiles !== undefined &&
-        knownChangedFiles > hostPageSize &&
-        knownChangedFiles < ORDERED_DIFF_MAX_FILES
+        effectiveChangedFiles !== undefined &&
+        effectiveChangedFiles > hostPageSize &&
+        effectiveChangedFiles < ORDERED_DIFF_MAX_FILES
       ) {
-        const estimatedPages = Math.ceil(knownChangedFiles / hostPageSize);
+        const estimatedPages = Math.ceil(effectiveChangedFiles / hostPageSize);
         if (estimatedPages >= 3 && estimatedPages <= ORDERED_DIFF_MAX_PAGES) {
           const pageNumbers = Array.from({ length: estimatedPages - 1 }, (_, index) => index + 2);
           let parallelBytes = totalBytes;
@@ -3046,33 +3110,18 @@ const make = Effect.gen(function* () {
                 Effect.flatMap((slice) => {
                   parallelBytes += slice.patch.length * 2;
                   if (parallelBytes > ORDERED_DIFF_MAX_BYTES) {
-                    return Effect.fail(
-                      new PullRequestOperationError({
-                        operation: "diff",
-                        detail: "Diff exceeded ordered pagination memory cap.",
-                      }),
-                    );
+                    return Effect.fail(new OrderedDiffCapExceeded());
                   }
                   const split = splitDiffFileSections(slice.patch);
                   if (
                     split.preamble.length > 0 ||
                     split.sections.some((section) => section.path === null)
                   ) {
-                    return Effect.fail(
-                      new PullRequestOperationError({
-                        operation: "diff",
-                        detail: "Diff page could not be split for ordered pagination.",
-                      }),
-                    );
+                    return Effect.fail(new OrderedDiffCapExceeded());
                   }
                   parallelFiles += split.sections.length;
                   if (parallelFiles > ORDERED_DIFF_MAX_FILES) {
-                    return Effect.fail(
-                      new PullRequestOperationError({
-                        operation: "diff",
-                        detail: "Diff exceeded ordered pagination file cap.",
-                      }),
-                    );
+                    return Effect.fail(new OrderedDiffCapExceeded());
                   }
                   return Effect.succeed({ pageNumber, slice, split });
                 }),
@@ -3082,7 +3131,7 @@ const make = Effect.gen(function* () {
           cursor = null;
           for (const { pageNumber, slice, split } of fetched) {
             seenCursors.add(String(pageNumber));
-            if (!acceptParsedPage(slice, split)) return null;
+            if (!acceptParsedPage(slice, split)) return { kind: "cap-fallback" };
             cursor = slice.nextCursor;
             if (cursor === null || cursor !== String(pageNumber + 1)) break;
           }
@@ -3090,30 +3139,41 @@ const make = Effect.gen(function* () {
       }
 
       while (cursor !== null) {
-        if (pages.length >= ORDERED_DIFF_MAX_PAGES) return null;
-        if (seenCursors.has(cursor)) return null;
+        if (pages.length >= ORDERED_DIFF_MAX_PAGES) return { kind: "cap-fallback" };
+        if (seenCursors.has(cursor)) return { kind: "transient-fallback" };
         seenCursors.add(cursor);
         const slice = yield* fetchDiffPage(project, { ...input, cursor });
-        if (!acceptParsedPage(slice, splitDiffFileSections(slice.patch))) return null;
+        if (!acceptParsedPage(slice, splitDiffFileSections(slice.patch))) {
+          return { kind: "cap-fallback" };
+        }
         cursor = slice.nextCursor;
       }
 
       // Confirm the PR head/base did not move while fetching unpinned host pages.
-      if (beforeHeadRevision !== null) {
-        const afterHeadRevision = yield* readHeadRevision(project, input);
-        if (afterHeadRevision !== beforeHeadRevision) return null;
+      if (isUnpinnedMultiPageHost) {
+        const afterSnapshot = yield* readSummarySnapshot(project, input);
+        if (afterSnapshot === null || afterSnapshot.headRevision !== beforeHeadRevision) {
+          return { kind: "transient-fallback" };
+        }
       }
 
-      const prepared = prepareOrderedDiffPages(pages, firstPage, {
+      const prepared = prepareOrderedDiffPages(pages, activeFirstPage, {
         providerKind: project.kind,
         commit: input.commit,
         headRevision: beforeHeadRevision,
       });
-      if (prepared === null) return null;
-      return prepared.finalize(yield* hashRevision(prepared.revisionPayload));
+      if (prepared === null) return { kind: "transient-fallback" };
+      return {
+        kind: "ordered",
+        snapshot: prepared.finalize(yield* hashRevision(prepared.revisionPayload)),
+      };
     },
     Effect.timeout(ORDERED_DIFF_FETCH_TIMEOUT),
-    Effect.orElseSucceed(() => null),
+    Effect.catchIf(
+      (error): error is OrderedDiffCapExceeded => error instanceof OrderedDiffCapExceeded,
+      () => Effect.succeed<BuildOrderedDiffOutcome>({ kind: "cap-fallback" }),
+    ),
+    Effect.orElseSucceed((): BuildOrderedDiffOutcome => ({ kind: "transient-fallback" })),
   );
 
   const readDiffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
@@ -4077,7 +4137,13 @@ const make = Effect.gen(function* () {
       if (snapshot === undefined) return read(key, effect);
       return revalidate(read(key, effect)).pipe(Effect.as(snapshot.value));
     };
-    return { peek: (key: string) => held.get(key)?.value, read, record, serveHeld };
+    return {
+      peek: (key: string) => held.get(key)?.value,
+      peekEntry: (key: string) => held.get(key),
+      read,
+      record,
+      serveHeld,
+    };
   };
   const lastGoodSummary = makeLastGoodRead<PullRequestSummary>(DETAIL_CACHE_CAPACITY);
   const lastGoodDetail = makeLastGoodRead<PullRequestDetail>(DETAIL_CACHE_CAPACITY);
@@ -4858,22 +4924,52 @@ const make = Effect.gen(function* () {
       revisionToken,
     ]);
 
-  const orderedScopeKey = (reference: string, commit: string | null) =>
-    JSON.stringify([
-      reference,
-      commit,
-      commit === null
-        ? (lastGoodDetail.peek(reference)?.headSha ??
-          lastGoodSummary.peek(reference)?.headSha ??
-          null)
-        : null,
-    ]);
+  const latestHeldRevision = (reference: string) => {
+    const summaryEntry = lastGoodSummary.peekEntry(reference);
+    const detailEntry = lastGoodDetail.peekEntry(reference);
+    if (summaryEntry === undefined && detailEntry === undefined) {
+      return {
+        updatedAt: null,
+        baseBranch: null,
+        headSha: null,
+        changedFiles: undefined,
+      };
+    }
+    const summaryNewer =
+      detailEntry === undefined
+        ? true
+        : summaryEntry === undefined
+          ? false
+          : summaryEntry.value.updatedAt !== detailEntry.value.updatedAt
+            ? summaryEntry.value.updatedAt > detailEntry.value.updatedAt
+            : (summaryEntry.value.observedAt ?? summaryEntry.at) >=
+              (detailEntry.value.observedAt ?? detailEntry.at);
+    const primary = summaryNewer ? summaryEntry!.value : detailEntry!.value;
+    const fallback = summaryNewer ? detailEntry?.value : summaryEntry?.value;
+    const sameUpdatedAt = fallback !== undefined && fallback.updatedAt === primary.updatedAt;
+    return {
+      updatedAt: primary.updatedAt,
+      baseBranch: primary.baseBranch,
+      headSha: primary.headSha ?? (sameUpdatedAt ? (fallback.headSha ?? null) : null),
+      changedFiles: primary.changedFiles ?? (sameUpdatedAt ? fallback.changedFiles : undefined),
+    };
+  };
+
+  const orderedScopeKey = (reference: string, commit: string | null) => {
+    if (commit !== null) return JSON.stringify([reference, commit, null, null]);
+    const revision = latestHeldRevision(reference);
+    return JSON.stringify([reference, null, revision.baseBranch, revision.headSha]);
+  };
 
   const orderedSnapshots = (() => {
     const ttlMs = Duration.toMillis(DIFF_STALE_WINDOW);
     const held = new Map<
       string,
-      OrderedDiffSnapshot & { readonly observedAt: number; readonly cachedAt: number }
+      OrderedDiffSnapshot & {
+        readonly observedAt: number;
+        readonly cachedAt: number;
+        readonly scopeKey: string;
+      }
     >();
     const get = (key: string) =>
       Effect.map(Clock.currentTimeMillis, (now) => {
@@ -4885,9 +4981,35 @@ const make = Effect.gen(function* () {
         }
         return entry;
       });
+    const getForPinnedScope = (scopeKey: string) => {
+      const [, commit, , headSha] = JSON.parse(scopeKey) as [
+        string,
+        string | null,
+        string | null,
+        string | null,
+      ];
+      if (commit === null && headSha === null) return Effect.undefined;
+      return Effect.map(Clock.currentTimeMillis, (now) => {
+        let matched:
+          | (OrderedDiffSnapshot & { readonly observedAt: number; readonly cachedAt: number })
+          | undefined;
+        for (const [key, entry] of held) {
+          if (now - entry.cachedAt > ttlMs) {
+            held.delete(key);
+            continue;
+          }
+          if (entry.scopeKey === scopeKey) matched = entry;
+        }
+        return matched;
+      });
+    };
     const record = (
       key: string,
-      entry: OrderedDiffSnapshot & { readonly observedAt: number; readonly cachedAt: number },
+      entry: OrderedDiffSnapshot & {
+        readonly observedAt: number;
+        readonly cachedAt: number;
+        readonly scopeKey: string;
+      },
     ) =>
       Effect.sync(() => {
         held.delete(key);
@@ -4911,12 +5033,17 @@ const make = Effect.gen(function* () {
     const clear = Effect.sync(() => {
       held.clear();
     });
-    return { get, record, dropExpired, clear };
+    return { get, getForPinnedScope, record, dropExpired, clear };
   })();
 
   const orderedDiffCache = yield* Cache.makeWith(
     (scopeKey: string) => {
-      const [reference, commit] = JSON.parse(scopeKey) as [string, string | null, string | null];
+      const [reference, commit] = JSON.parse(scopeKey) as [
+        string,
+        string | null,
+        string | null,
+        string | null,
+      ];
       const ref = refOfCacheKey(reference);
       const baseInput = {
         ...ref,
@@ -4927,51 +5054,65 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const observedAt = yield* Clock.currentTimeMillis;
             const knownChangedFiles =
-              commit === null ? lastGoodSummary.peek(reference)?.changedFiles : undefined;
-            // When a cached summary already shows a multi-page unpinned PR, capture its head
-            // revision before page 1 so a push between page 1 and page N is caught.
-            const beforeHeadRevision =
+              commit === null ? latestHeldRevision(reference).changedFiles : undefined;
+            const shouldPrefetchSummary =
               commit === null &&
               (project.kind === "github" || project.kind === "gitlab") &&
               knownChangedFiles !== undefined &&
-              knownChangedFiles > ORDERED_DIFF_MAX_PAGE_FILES
-                ? yield* readHeadRevision(project, baseInput)
-                : null;
+              knownChangedFiles > ORDERED_DIFF_MAX_PAGE_FILES;
+            // When a cached summary already shows a multi-page unpinned PR, capture its head
+            // revision and fresh file count before page 1 so a push between page 1 and page N is
+            // caught and giant PRs (>1,000 files) exit without extra page fetches.
+            const initialSnapshot = shouldPrefetchSummary
+              ? yield* readSummarySnapshot(project, baseInput)
+              : null;
             const firstPage = yield* fetchDiffPage(project, baseInput);
             if (firstPage.nextCursor === null) {
               const cachedAt = yield* Clock.currentTimeMillis;
               return {
                 kind: "passthrough",
                 firstPage,
+                cacheable: false,
                 observedAt,
                 cachedAt,
               } satisfies OrderedDiffCacheEntry;
             }
-            const ordered = yield* buildOrderedDiffPages(
+            const outcome = yield* buildOrderedDiffPages(
               project,
               baseInput,
               firstPage,
               knownChangedFiles,
-              beforeHeadRevision,
+              initialSnapshot,
+              shouldPrefetchSummary,
             );
             const cachedAt = yield* Clock.currentTimeMillis;
-            if (ordered === null) {
+            if (outcome.kind === "single-page") {
+              return {
+                kind: "passthrough",
+                firstPage: outcome.firstPage,
+                cacheable: false,
+                observedAt,
+                cachedAt,
+              } satisfies OrderedDiffCacheEntry;
+            }
+            if (outcome.kind !== "ordered") {
               return {
                 kind: "passthrough",
                 firstPage,
+                cacheable: outcome.kind === "cap-fallback",
                 observedAt,
                 cachedAt,
               } satisfies OrderedDiffCacheEntry;
             }
             const entry: OrderedDiffCacheEntry = {
               kind: "ordered",
-              ...ordered,
+              ...outcome.snapshot,
               observedAt,
               cachedAt,
             };
             yield* orderedSnapshots.record(
-              orderedSnapshotKey(ref, commit, ordered.revisionToken),
-              entry,
+              orderedSnapshotKey(ref, commit, outcome.snapshot.revisionToken),
+              { ...entry, scopeKey },
             );
             return entry;
           }),
@@ -4980,14 +5121,15 @@ const make = Effect.gen(function* () {
     },
     {
       capacity: ORDERED_DIFF_CACHE_CAPACITY,
-      timeToLive: (exit) => {
-        if (!Exit.isSuccess(exit) || exit.value.kind !== "ordered") {
+      timeToLive: (exit, key) => {
+        if (!Exit.isSuccess(exit)) return Duration.zero;
+        const entry = exit.value;
+        if (entry.kind === "passthrough" && (!entry.cacheable || !canCacheDiff(entry.firstPage))) {
           return Duration.zero;
         }
-        const ttl = Duration.toMillis(DIFF_STALE_WINDOW);
-        return Duration.millis(
-          Math.max(0, exit.value.cachedAt + ttl - clock.currentTimeMillisUnsafe()),
-        );
+        const [, commit] = JSON.parse(key) as [string, string | null, string | null, string | null];
+        const ttl = Duration.toMillis(commit === null ? DIFF_CACHE_TTL : COMMIT_DIFF_CACHE_TTL);
+        return Duration.millis(Math.max(0, entry.cachedAt + ttl - clock.currentTimeMillisUnsafe()));
       },
     },
   );
@@ -4995,7 +5137,7 @@ const make = Effect.gen(function* () {
     Effect.flatMap((entries) =>
       Effect.forEach(
         diffPatchBudgetEvictions(entries, (entry) =>
-          entry.kind === "ordered" ? entry.totalBytes : 0,
+          entry.kind === "ordered" ? entry.totalBytes : entry.firstPage.patch.length * 2,
         ),
         (evicted) => Cache.invalidate(orderedDiffCache, evicted),
       ),
@@ -5134,14 +5276,16 @@ const make = Effect.gen(function* () {
   );
   const readDiff = (input: PullRequestDiffInput) => {
     const orderedCursor = input.path === undefined ? parseOrderedDiffCursor(input.cursor) : null;
+    const reference = refCacheKey(input);
+    const revision =
+      input.commit === undefined && orderedCursor === null ? latestHeldRevision(reference) : null;
     const key = JSON.stringify([
-      refCacheKey(input),
+      reference,
       input.cursor ?? null,
       input.commit ?? null,
-      input.commit === undefined && orderedCursor === null
-        ? (lastGoodSummary.peek(refCacheKey(input))?.updatedAt ?? null)
-        : null,
+      revision?.updatedAt ?? null,
       input.path ?? null,
+      ...(revision === null ? [] : [revision.baseBranch, revision.headSha]),
     ]);
     const evictDiffs = Cache.entries(diffCache).pipe(
       Effect.flatMap((entries) =>
@@ -6010,14 +6154,24 @@ const make = Effect.gen(function* () {
           ),
         );
     };
-    return Cache.getSuccess(orderedDiffCache, orderedScopeKey(reference, commit)).pipe(
+    const scopeKey = orderedScopeKey(reference, commit);
+    return Cache.getSuccess(orderedDiffCache, scopeKey).pipe(
       Effect.flatMap(
         Option.match({
           onSome: (entry) =>
             entry.kind === "ordered"
               ? Effect.succeed(entry.changedFiles.has(wanted))
               : walk(undefined),
-          onNone: () => walk(undefined),
+          onNone: () =>
+            orderedSnapshots
+              .getForPinnedScope(scopeKey)
+              .pipe(
+                Effect.flatMap((snapshot) =>
+                  snapshot !== undefined
+                    ? Effect.succeed(snapshot.changedFiles.has(wanted))
+                    : walk(undefined),
+                ),
+              ),
         }),
       ),
     );
