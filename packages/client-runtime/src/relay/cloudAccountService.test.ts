@@ -37,7 +37,8 @@ function makeService() {
     onSignOutTransition: () => log.push("signOutTransition"),
     cleanUp: async ({ accountId, wasActive }) => {
       log.push(`cleanUp:${accountId}:${wasActive}`);
-      cleanedUp.shift()?.resolve();
+      const next = cleanedUp.shift();
+      if (next) queueMicrotask(() => next.resolve());
     },
     prepare: async ({ accountId }) => {
       log.push(`prepare:${accountId}`);
@@ -232,5 +233,301 @@ describe("createCloudAccountService", () => {
     expect(isSubscribed()).toBe(false);
     expect(service.getState()).toEqual({ _tag: "Unobserved" });
     expect(log).toEqual(["prepare:a", "activate:a:false", "detach"]);
+  });
+
+  it("does not repeat cleanUp when retrying a switch whose prepare step failed", async () => {
+    const log: string[] = [];
+    const failed = Promise.withResolvers<void>();
+    const activatedA = Promise.withResolvers<void>();
+    const activatedB = Promise.withResolvers<void>();
+    let prepareBAttempts = 0;
+    const service = createCloudAccountService<CloudAccountSource>({
+      deactivate: () => log.push("deactivate"),
+      detach: () => log.push("detach"),
+      cleanUp: async ({ accountId, wasActive }) => {
+        log.push(`cleanUp:${accountId}:${wasActive}`);
+      },
+      prepare: async ({ accountId }) => {
+        log.push(`prepare:${accountId}`);
+        if (accountId === "b" && ++prepareBAttempts === 1) {
+          queueMicrotask(failed.resolve);
+          throw new Error("restore failed");
+        }
+      },
+      activate: ({ accountId, isAccountTransition }) => {
+        log.push(`activate:${accountId}:${isAccountTransition}`);
+        if (accountId === "a") activatedA.resolve();
+        if (accountId === "b") activatedB.resolve();
+      },
+    });
+    const { source, emit } = makeSource();
+    service.attach(source);
+    emit({ id: "a" });
+    await activatedA.promise;
+    log.length = 0;
+
+    emit({ id: "b" });
+    await failed.promise;
+    expect(service.getState()).toEqual({
+      _tag: "Failed",
+      accountId: "b",
+      step: {
+        _tag: "SignIn",
+        accountId: "b",
+        switchFromAccountId: null,
+        isAccountTransition: true,
+      },
+      wasActive: false,
+    });
+
+    emit({ id: "b" });
+    await activatedB.promise;
+    expect(service.getState()).toEqual({ _tag: "Active", accountId: "b" });
+    expect(log).toEqual([
+      "deactivate",
+      "cleanUp:a:true",
+      "prepare:b",
+      "prepare:b",
+      "activate:b:true",
+    ]);
+  });
+
+  it("cleans up the stranded active account on sign-out or switch after cleanUp fails", async () => {
+    for (const nextTarget of [null, { id: "c" }] as const) {
+      const log: string[] = [];
+      const failed = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      const activatedA = Promise.withResolvers<void>();
+      let failOnce = true;
+      const service = createCloudAccountService<CloudAccountSource>({
+        deactivate: () => log.push("deactivate"),
+        detach: () => log.push("detach"),
+        onSignOutTransition: () => log.push("signOutTransition"),
+        cleanUp: async ({ accountId, wasActive }) => {
+          log.push(`cleanUp:${accountId}:${wasActive}`);
+          if (accountId === "a" && failOnce) {
+            failOnce = false;
+            queueMicrotask(failed.resolve);
+            throw new Error("cleanup failed");
+          }
+          if (nextTarget === null) queueMicrotask(done.resolve);
+        },
+        prepare: async ({ accountId }) => {
+          log.push(`prepare:${accountId}`);
+        },
+        activate: ({ accountId, isAccountTransition }) => {
+          log.push(`activate:${accountId}:${isAccountTransition}`);
+          if (accountId === "a") activatedA.resolve();
+          if (accountId === "c") done.resolve();
+        },
+      });
+      const { source, emit } = makeSource();
+      service.attach(source);
+      emit({ id: "a" });
+      await activatedA.promise;
+      log.length = 0;
+
+      emit({ id: "b" });
+      await failed.promise;
+      expect(service.getState()).toMatchObject({
+        _tag: "Failed",
+        accountId: "b",
+        wasActive: true,
+      });
+
+      emit(nextTarget);
+      await done.promise;
+      if (nextTarget === null) {
+        expect(service.getState()).toEqual({ _tag: "SignedOut" });
+        expect(log).toEqual([
+          "deactivate",
+          "cleanUp:a:true",
+          "signOutTransition",
+          "deactivate",
+          "cleanUp:a:true",
+        ]);
+      } else {
+        expect(service.getState()).toEqual({ _tag: "Active", accountId: "c" });
+        expect(log).toEqual([
+          "deactivate",
+          "cleanUp:a:true",
+          "deactivate",
+          "cleanUp:a:true",
+          "prepare:c",
+          "activate:c:true",
+        ]);
+      }
+    }
+  });
+
+  it("preserves pending cleanUp when an in-flight switch cleanup fails after being superseded", async () => {
+    const log: string[] = [];
+    const activatedA = Promise.withResolvers<void>();
+    const activatedC = Promise.withResolvers<void>();
+    const firstCleanUpStarted = Promise.withResolvers<void>();
+    const firstCleanUpGate = Promise.withResolvers<void>();
+    let cleanUpCalls = 0;
+    const service = createCloudAccountService<CloudAccountSource>({
+      deactivate: () => log.push("deactivate"),
+      detach: () => log.push("detach"),
+      cleanUp: async ({ accountId, wasActive }) => {
+        log.push(`cleanUp:${accountId}:${wasActive}`);
+        if (++cleanUpCalls === 1) {
+          firstCleanUpStarted.resolve();
+          await firstCleanUpGate.promise;
+        }
+      },
+      prepare: async ({ accountId }) => {
+        log.push(`prepare:${accountId}`);
+      },
+      activate: ({ accountId, isAccountTransition }) => {
+        log.push(`activate:${accountId}:${isAccountTransition}`);
+        if (accountId === "a") activatedA.resolve();
+        if (accountId === "c") activatedC.resolve();
+      },
+    });
+    const { source, emit } = makeSource();
+    service.attach(source);
+    emit({ id: "a" });
+    await activatedA.promise;
+    log.length = 0;
+
+    emit({ id: "b" });
+    await firstCleanUpStarted.promise;
+    emit({ id: "c" });
+    firstCleanUpGate.reject(new Error("cleanup failed"));
+    await activatedC.promise;
+
+    expect(service.getState()).toEqual({ _tag: "Active", accountId: "c" });
+    expect(log).toEqual([
+      "deactivate",
+      "cleanUp:a:true",
+      "deactivate",
+      "cleanUp:a:true",
+      "prepare:c",
+      "activate:c:true",
+    ]);
+  });
+
+  it("retries failed sign-out cleanup on the next null emission and before a new sign-in", async () => {
+    for (const recovery of [null, { id: "b" }] as const) {
+      const log: string[] = [];
+      const activatedA = Promise.withResolvers<void>();
+      const failed = Promise.withResolvers<void>();
+      const recovered = Promise.withResolvers<void>();
+      let failOnce = true;
+      const service = createCloudAccountService<CloudAccountSource>({
+        deactivate: () => log.push("deactivate"),
+        detach: () => log.push("detach"),
+        onSignOutTransition: () => log.push("signOutTransition"),
+        cleanUp: async ({ accountId, wasActive }) => {
+          log.push(`cleanUp:${accountId}:${wasActive}`);
+          if (failOnce) {
+            failOnce = false;
+            queueMicrotask(failed.resolve);
+            throw new Error("sign-out cleanup failed");
+          }
+          if (recovery === null) queueMicrotask(recovered.resolve);
+        },
+        prepare: async ({ accountId }) => {
+          log.push(`prepare:${accountId}`);
+        },
+        activate: ({ accountId, isAccountTransition }) => {
+          log.push(`activate:${accountId}:${isAccountTransition}`);
+          if (accountId === "a") activatedA.resolve();
+          if (accountId === "b") recovered.resolve();
+        },
+      });
+      const { source, emit } = makeSource();
+      service.attach(source);
+      emit({ id: "a" });
+      await activatedA.promise;
+      log.length = 0;
+
+      emit(null);
+      expect(service.getState()).toEqual({ _tag: "SigningOut" });
+      await failed.promise;
+      expect(service.getState()).toEqual({
+        _tag: "Failed",
+        accountId: null,
+        step: { _tag: "SignOut", previousAccountId: "a", isAccountTransition: true },
+        wasActive: true,
+      });
+
+      emit(recovery);
+      await recovered.promise;
+      if (recovery === null) {
+        expect(service.getState()).toEqual({ _tag: "SignedOut" });
+        expect(log).toEqual([
+          "signOutTransition",
+          "deactivate",
+          "cleanUp:a:true",
+          "cleanUp:a:true",
+        ]);
+      } else {
+        expect(service.getState()).toEqual({ _tag: "Active", accountId: "b" });
+        expect(log).toEqual([
+          "signOutTransition",
+          "deactivate",
+          "cleanUp:a:true",
+          "cleanUp:a:true",
+          "prepare:b",
+          "activate:b:true",
+        ]);
+      }
+    }
+  });
+
+  it("detaches and unsubscribes cleanly when a synchronous addListener emission re-attaches", async () => {
+    const log: string[] = [];
+    const activatedB = Promise.withResolvers<void>();
+    const source2 = makeSource();
+    let unsub1Calls = 0;
+    const detach2: { current: (() => void) | null } = { current: null };
+    let reattached = false;
+    const service = createCloudAccountService<CloudAccountSource>({
+      deactivate: () => {
+        log.push("deactivate");
+        if (!reattached) {
+          reattached = true;
+          detach2.current = service.attach(source2.source);
+        }
+      },
+      detach: () => log.push("detach"),
+      cleanUp: async ({ accountId, wasActive }) => {
+        log.push(`cleanUp:${accountId}:${wasActive}`);
+      },
+      activate: ({ accountId, isAccountTransition }) => {
+        log.push(`activate:${accountId}:${isAccountTransition}`);
+        if (accountId === "b") activatedB.resolve();
+      },
+    });
+    const source1: CloudAccountSource = {
+      addListener: (listener) => {
+        log.push("sub1");
+        listener({ user: null, client: { id: "client_1", signedInSessions: [] } });
+        return () => {
+          unsub1Calls += 1;
+          log.push("unsub1");
+        };
+      },
+    };
+
+    const detach1 = service.attach(source1);
+    expect(unsub1Calls).toBe(1);
+    expect(source2.isSubscribed()).toBe(true);
+
+    // Detaching the superseded first attachment must not detach source2.
+    detach1();
+    expect(source2.isSubscribed()).toBe(true);
+
+    source2.emit({ id: "b" });
+    await activatedB.promise;
+    expect(service.getState()).toEqual({ _tag: "Active", accountId: "b" });
+    expect(log).toEqual(["sub1", "deactivate", "detach", "unsub1", "activate:b:false"]);
+
+    detach2.current?.();
+    expect(source2.isSubscribed()).toBe(false);
+    expect(service.getState()).toEqual({ _tag: "Unobserved" });
   });
 });
