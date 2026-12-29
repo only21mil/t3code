@@ -8919,11 +8919,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...currentRootNode, status: "interrupted", completedAt: now },
       });
     }
-    // A steer keeps Plan even where the provider can only take it by restarting the turn.
-    const leavesPlanMode = input.forceRestart
-      ? leavePlanModeEvent(input.projection, input, now)
-      : undefined;
-    if (leavesPlanMode !== undefined) yield* emitEvent(leavesPlanMode);
     if (selectionChanged) {
       yield* emitEvent({
         type: providerInstanceChanged
@@ -8933,7 +8928,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: input.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          ...(leavesPlanMode?.payload ?? input.projection.thread),
+          ...input.projection.thread,
           providerInstanceId: input.modelSelection.instanceId,
           modelSelection: input.modelSelection,
           updatedAt: now,
@@ -9964,6 +9959,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // A provider that can stop a turn but not restart it with new input runs a
     // restart as the next turn: first in the queue, with the running turn stopped.
+    // Leaving Plan mode also stops the Plan turn first so it never runs with Build limits.
     if (dispatchMode.type === "restart_active" && !isNativeMaintenanceCommand(command)) {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -9975,12 +9971,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const targetMessage = projection.messages.find(
         (message) => message.id === target?.userMessageId,
       );
+      const leavesPlanOnRestart =
+        command.leavesPlanMode === true &&
+        projection.thread.interactionMode === "plan" &&
+        projection.runs.some((run) => run.status === "completed");
       if (
         target?.status === "running" &&
         turns !== undefined &&
         turns.supportsInterrupt &&
         turns.supportsQueuedMessages &&
-        !turns.supportsSteeringByInterruptRestart &&
+        (!turns.supportsSteeringByInterruptRestart || leavesPlanOnRestart) &&
         (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
@@ -20701,23 +20701,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    // A message that turns the thread to Build can wait in the queue or have started just now.
-    // Behind it, or written into it, a Plan caller's text would run as Build.
+    // A message that turns the thread to Build can wait in the queue, sit pending as an unread
+    // steer, or have started just now. Behind it, or written into it, a Plan caller's text would
+    // run as Build.
     if (
       limit?.interactionMode === "plan" &&
       (command.type === "message.dispatch" ||
         command.type === "queued-run.edit" ||
         command.type === "queued-run.reorder")
     ) {
-      const { thread, runs, messages } = yield* loadProjectionForCommand(
+      if (command.type === "queued-run.edit" || command.type === "queued-run.reorder") {
+        yield* mapDispatchError(command)(requeueUnreadSteers(command.threadId));
+      }
+      const { thread, runs, turnItems } = yield* loadProjectionForCommand(
         command,
-        ["runs", "messages"],
-        { runStatuses: ["queued"], recentCommandRuns: { keepRunIds: [] } },
+        ["runs", "turnItems"],
+        {
+          runStatuses: ["queued"],
+          turnItemTypes: ["user_message"],
+          turnItemStatuses: ["pending"],
+        },
       );
-      const queued = new Set(runs.map((run) => run.userMessageId));
-      const turnsToBuild = messages.some(
-        (message) => message.leavesPlanMode && queued.has(message.id),
-      );
+      const waitingMessageIds = [
+        ...runs.map((run) => run.userMessageId),
+        ...turnItems.flatMap((item) =>
+          item.type === "user_message" && isUnreadSteer(item) ? [item.messageId] : [],
+        ),
+      ];
+      const turnsToBuild =
+        waitingMessageIds.length > 0 &&
+        (yield* loadProjectionForCommand(command, ["messages"], {
+          messageIds: waitingMessageIds,
+        })).messages.some((message) => message.leavesPlanMode === true);
       yield* refuseAboveDispatchModeLimit(command, thread.id, {
         ...thread,
         ...(turnsToBuild ? { interactionMode: "default" as const } : {}),

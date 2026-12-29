@@ -1176,6 +1176,7 @@ const make = Effect.gen(function* () {
     const leavesPlanMode =
       target.thread.interactionMode === "plan" &&
       input.createdBy === "agent" &&
+      input.creationSource === "mcp" &&
       input.scheduledTaskId === undefined &&
       (yield* DispatchModeLimit)?.interactionMode !== "plan";
     const dispatched = yield* dispatch({
