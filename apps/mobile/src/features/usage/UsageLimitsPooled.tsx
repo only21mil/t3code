@@ -82,7 +82,7 @@ function AccountChip({ email }: { readonly email: string }) {
   );
 }
 
-// Same gap-and-tick as the Limits rows; labeled pooled bars use edge notches to stay off text.
+// Same gap-and-tick as the Limits rows; numbered pooled bars use edge notches to stay off text.
 function PaceGap({
   timeLeft,
   children,
@@ -107,12 +107,12 @@ function PaceGap({
         ? children
         : (
             [
-              [0, tickX - 3],
-              [tickX + 3, width],
+              ["left", 0, tickX - 3],
+              ["right", tickX + 3, width],
             ] as const
-          ).map(([start, end]) => (
+          ).map(([side, start, end]) => (
             <View
-              key={start}
+              key={side}
               className="absolute top-0 bottom-0 overflow-hidden"
               style={{ left: start, width: end - start }}
             >
@@ -361,7 +361,7 @@ function PoolWindowRow({
           >
             <PaceGap
               timeLeft={timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed)}
-              notched
+              notched={!inlineLabels}
             >
               <View className="absolute inset-0 rounded-md bg-subtle" />
               <View className="absolute inset-0 overflow-hidden rounded-md">
@@ -377,7 +377,7 @@ function PoolWindowRow({
                 pointerEvents="none"
                 className="absolute inset-0 flex-row items-center justify-between gap-2 overflow-hidden rounded-md px-2"
               >
-                <View className="min-w-0 shrink flex-row items-center gap-1.5">
+                <View className="min-w-0 shrink flex-row items-center gap-1.5 rounded bg-grouped-card px-1.5 py-0.5">
                   {account.email ? <AccountChip email={account.email} /> : null}
                   {account.email && !(account.displayName && inlineName) ? null : (
                     <Text
@@ -392,7 +392,7 @@ function PoolWindowRow({
                   </Text>
                 </View>
                 {inlineReset && (resetsIn || credits) ? (
-                  <View className="shrink-0 flex-row items-center gap-1 rounded bg-grouped-card/85 px-1.5 py-0.5">
+                  <View className="shrink-0 flex-row items-center gap-1 rounded bg-grouped-card px-1.5 py-0.5">
                     {resetsIn ? (
                       <>
                         <SymbolView

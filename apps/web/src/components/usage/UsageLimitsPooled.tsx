@@ -415,7 +415,6 @@ function SegmentTriggers({
   const timeLeft = paceRemainingPercent(window, now);
   const pacePercent = timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed);
   const [segmentRef, paceMark] = usePaceMark(pacePercent);
-  const fullHeightMarker = !showAccountName && pacePercent !== null;
   const m = useMessages();
   const resetsIn = formatResetsIn(window, now, m);
   const refillIn = formatResetsIn(window, now, m, "refill");
@@ -497,21 +496,10 @@ function SegmentTriggers({
               className="absolute inset-y-0 flex w-1.5 -translate-x-1/2 flex-col justify-between"
               style={paceMark.tick}
             >
-              {/* Keep the middle clear when the bar carries an account name or a segment number. */}
-              <span
-                className={cn(
-                  "flex h-1 justify-center rounded-b-xs bg-background pb-px @2xl/pool:h-1.5 @2xl/pool:py-px",
-                  fullHeightMarker && "@2xl/pool:h-full @2xl/pool:rounded-none @2xl/pool:py-0.5",
-                )}
-              >
+              <span className="flex h-1 justify-center rounded-b-xs bg-background pb-px @2xl/pool:h-full @2xl/pool:rounded-none @2xl/pool:py-0.5">
                 <span className="w-0.5 rounded-full bg-foreground" />
               </span>
-              <span
-                className={cn(
-                  "flex h-1 justify-center rounded-t-xs bg-background pt-px @2xl/pool:h-1.5 @2xl/pool:py-px",
-                  fullHeightMarker && "@2xl/pool:hidden",
-                )}
-              >
+              <span className="flex h-1 justify-center rounded-t-xs bg-background pt-px @2xl/pool:hidden">
                 <span className="w-0.5 rounded-full bg-foreground" />
               </span>
             </span>
@@ -525,25 +513,19 @@ function SegmentTriggers({
         </span>
         <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs @2xl/pool:flex">
           {showAccountName ? (
-            <AccountName
-              account={account}
-              className="min-w-0 truncate font-medium text-foreground"
-            />
-          ) : null}
-          {/* A single-account bar repeats the headline percentage. */}
-          {showAccountName ? (
-            <span className="shrink-0 font-semibold text-foreground tabular-nums">
-              {usageLimitDisplayPercent(remaining, showUsed)}%
+            <span className="flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background px-1.5 py-0.5 text-foreground">
+              <AccountName account={account} className="min-w-0 truncate font-medium" />
+              <span className="shrink-0 font-semibold tabular-nums">{displayed}%</span>
             </span>
           ) : null}
           {resetsIn || credits ? (
             <span
               className={cn(
-                "flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums",
+                "flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums",
                 // The marker uses physical left even in RTL. Keep the badge in the opposite half.
-                fullHeightMarker
+                !showAccountName && pacePercent !== null
                   ? ["max-w-[calc(50%-0.5rem)]", pacePercent > 50 ? "mr-auto" : "ml-auto"]
-                  : "ms-auto",
+                  : "ms-auto shrink-0",
               )}
             >
               {refillIn ?? ""}
