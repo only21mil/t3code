@@ -304,7 +304,7 @@ describe("file save sessions in React", () => {
     expect(addToast).not.toHaveBeenCalled();
   });
 
-  it("stops notifying a released surface listener after another surface mounts for the same file", async () => {
+  it("clears a released surface once its flush settles after another surface mounts, then stops notifying it", async () => {
     const firstWrite = Promise.withResolvers<unknown>();
     runAtomCommand
       .mockReset()
@@ -332,9 +332,10 @@ describe("file save sessions in React", () => {
 
     firstWrite.resolve(AsyncResult.success(undefined));
     await vi.runAllTimersAsync();
-    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerA).toHaveBeenCalledExactlyOnceWith("README.md", false);
     expect(listenerB).toHaveBeenLastCalledWith("README.md", false);
 
+    listenerA.mockClear();
     edit("from B", "from A");
     await vi.runAllTimersAsync();
     expect(listenerA).not.toHaveBeenCalled();

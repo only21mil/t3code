@@ -65,8 +65,8 @@ interface FileSaveSession {
   readonly coordinator: FileSaveCoordinator;
   /** Lease count per active listener; surfaces may share one listener. */
   readonly listeners: Map<FilePendingListener, number>;
-  /** Last released surface's listener, kept until its release flush settles or another surface acquires. */
-  releaseListener: FilePendingListener | null;
+  /** Released listeners kept for one clearing `pending = false` before being dropped. */
+  readonly pendingClearListeners: Set<FilePendingListener>;
   readonly unsubscribeWritable: () => void;
   leases: number;
   /** The last release flushed, and the session stays open until that settles. */
@@ -92,16 +92,18 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
 
   const create = (key: string, target: FileSaveTarget): FileSaveSession => {
     const listeners = new Map<FilePendingListener, number>();
+    const pendingClearListeners = new Set<FilePendingListener>();
     const coordinator: FileSaveCoordinator = new FileSaveCoordinator({
       debounceMs: deps.debounceMs,
       canPersist: () => deps.canPersist(target),
-      // While no surface holds a lease, keep notifying the last released listener
-      // so a release flush can still clear the pending marker.
+      // Released listeners stay until the current draft clears so an in-flight
+      // save still clears their pending marker even if another surface acquires.
       onPendingChange: (pending) => {
-        if (listeners.size > 0) {
-          for (const listener of listeners.keys()) listener(target.relativePath, pending);
-        } else {
-          session.releaseListener?.(target.relativePath, pending);
+        for (const listener of listeners.keys()) listener(target.relativePath, pending);
+        if (!pending && pendingClearListeners.size > 0) {
+          const clearing = [...pendingClearListeners];
+          pendingClearListeners.clear();
+          for (const listener of clearing) listener(target.relativePath, false);
         }
       },
       persist: (contents) => deps.persist(target, contents),
@@ -126,7 +128,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
         if (!session.flushingOnRelease) return;
         session.flushingOnRelease = false;
         if (session.leases === 0) {
-          session.releaseListener = null;
+          session.pendingClearListeners.clear();
           session.listeners.clear();
           if (sessions.get(key) === session) sessions.delete(key);
           session.unsubscribeWritable();
@@ -140,7 +142,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     const session: FileSaveSession = {
       coordinator,
       listeners,
-      releaseListener: null,
+      pendingClearListeners,
       unsubscribeWritable,
       leases: 0,
       flushingOnRelease: false,
@@ -154,7 +156,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     const session = existing ?? create(key, target);
     sessions.set(key, session);
     session.leases += 1;
-    session.releaseListener = null;
+    session.pendingClearListeners.delete(onPendingChange);
     session.listeners.set(onPendingChange, (session.listeners.get(onPendingChange) ?? 0) + 1);
     if (!existing) recover(target, session.coordinator);
     else if (session.coordinator.unconfirmedContents !== null) {
@@ -168,9 +170,13 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       session.leases -= 1;
       const count = (session.listeners.get(onPendingChange) ?? 1) - 1;
       if (count > 0) session.listeners.set(onPendingChange, count);
-      else session.listeners.delete(onPendingChange);
+      else {
+        session.listeners.delete(onPendingChange);
+        if (session.coordinator.unconfirmedContents !== null) {
+          session.pendingClearListeners.add(onPendingChange);
+        }
+      }
       if (session.leases > 0) return;
-      session.releaseListener = onPendingChange;
       session.flushingOnRelease = true;
       session.coordinator.flush();
     };

@@ -153,7 +153,7 @@ describe("file save sessions", () => {
     expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
   });
 
-  it("drops a released surface's retained listener when another surface reacquires or after release flush settles", async () => {
+  it("clears a released surface once its pending draft saves even after another surface acquires, then drops it", async () => {
     using h = setup();
     let finishFirstWrite = () => {};
     h.persist.mockImplementationOnce(
@@ -173,19 +173,24 @@ describe("file save sessions", () => {
 
     // Surface B reacquires before Surface A's release flush settles.
     const releaseB = h.sessions.acquire(target, listenerB);
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenLastCalledWith("file.txt", true);
+
     finishFirstWrite();
     await vi.runAllTimersAsync();
 
-    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerA).toHaveBeenCalledExactlyOnceWith("file.txt", false);
     expect(listenerB).toHaveBeenLastCalledWith("file.txt", false);
 
     // Further edits on Surface B must never reach released Surface A.
+    listenerA.mockClear();
     h.sessions.change(target, "from B");
     await vi.advanceTimersByTimeAsync(500);
     expect(listenerA).not.toHaveBeenCalled();
     expect(listenerB).toHaveBeenLastCalledWith("file.txt", false);
 
-    // Reacquiring with the same listener during a release flush must not leak its lease count.
+    // Reacquiring with the same listener during a release flush must not leak its lease count,
+    // and an edit made before the flush settles must only deliver one clearing false to a released listener.
     let finishSecondWrite = () => {};
     h.persist.mockImplementationOnce(
       () =>
@@ -210,8 +215,37 @@ describe("file save sessions", () => {
     expect(listenerB).not.toHaveBeenCalled();
     expect(listenerC).toHaveBeenLastCalledWith("file.txt", false);
 
-    // After the final release flush settles, the session is closed and unsubscribed.
+    // If Surface C edits and releases while another surface takes over and edits again before settlement,
+    // Surface C gets no pending=true for the new edit and one clearing false once saved.
+    let finishThirdWrite = () => {};
+    h.persist.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishThirdWrite = () => resolve(AsyncResult.success(undefined));
+        }),
+    );
+    h.sessions.change(target, "from C again");
+    await vi.advanceTimersByTimeAsync(500);
     releaseC();
+    listenerC.mockClear();
+
+    const listenerD = vi.fn();
+    const releaseD = h.sessions.acquire(target, listenerD);
+    h.sessions.change(target, "from D during flush");
+    expect(listenerC).not.toHaveBeenCalled();
+
+    finishThirdWrite();
+    await vi.runAllTimersAsync();
+    expect(listenerC).toHaveBeenCalledExactlyOnceWith("file.txt", false);
+    expect(listenerD).toHaveBeenLastCalledWith("file.txt", false);
+
+    listenerC.mockClear();
+    h.sessions.change(target, "from D later");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listenerC).not.toHaveBeenCalled();
+
+    // After the final release flush settles, the session is closed and unsubscribed.
+    releaseD();
     await vi.runAllTimersAsync();
     expect(h.state.onWritable).toHaveLength(0);
   });
