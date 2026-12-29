@@ -16,7 +16,7 @@ export const IMAGE_ATTACHMENT_MAX_EDGE = 2000;
 export const IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS = 20_000;
 
 /**
- * Bounds non-image file copies (such as 50 MB PDFs or videos from cloud providers on slower links)
+ * Bounds file-picker and shared attachment copies (such as 50 MB PDFs or videos on slower links)
  * so healthy slow transfers finish while a stalled provider still fails instead of hanging.
  */
 export const FILE_ATTACHMENT_PREPARATION_TIMEOUT_MS = 120_000;
@@ -37,8 +37,7 @@ export function createImagePreparationBudget(options?: {
   readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
 }): ImagePreparationBudget {
-  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + (options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS);
   return {
     ...(options?.signal ? { signal: options.signal } : {}),
     remainingMs: () => Math.max(0, deadline - Date.now()),
@@ -57,13 +56,6 @@ function runLateResolve<T>(value: T, onLateResolve?: (value: T) => void): void {
   }
 }
 
-function settleLate<T>(promise: Promise<T>, onLateResolve?: (value: T) => void): void {
-  void promise.then(
-    (value) => runLateResolve(value, onLateResolve),
-    () => undefined,
-  );
-}
-
 export function withImagePreparationTimeout<T>(
   promise: Promise<T>,
   options?: {
@@ -72,56 +64,42 @@ export function withImagePreparationTimeout<T>(
     readonly onLateResolve?: ((value: T) => void) | undefined;
   },
 ): Promise<T> {
-  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
-  const signal = options?.signal;
-  const onLateResolve = options?.onLateResolve;
+  const {
+    timeoutMs = IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
+    signal,
+    onLateResolve,
+  } = options ?? {};
 
-  if (signal?.aborted) {
-    settleLate(promise, onLateResolve);
-    return Promise.reject(imagePreparationAbortError(signal));
-  }
-  if (timeoutMs <= 0) {
-    settleLate(promise, onLateResolve);
-    return Promise.reject(new ImageAttachmentTimeoutError());
+  if (signal?.aborted || timeoutMs <= 0) {
+    void promise.then(
+      (value) => runLateResolve(value, onLateResolve),
+      () => undefined,
+    );
+    return Promise.reject(
+      signal?.aborted ? imagePreparationAbortError(signal) : new ImageAttachmentTimeoutError(),
+    );
   }
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      if (settled || !signal) return;
-      settled = true;
-      cleanup();
-      reject(imagePreparationAbortError(signal));
-    };
-    const timer = setTimeout(() => {
+    const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      cleanup();
-      reject(new ImageAttachmentTimeoutError());
-    }, timeoutMs);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
+    const onAbort = () => settle(() => reject(imagePreparationAbortError(signal!)));
+    const timer = setTimeout(
+      () => settle(() => reject(new ImageAttachmentTimeoutError())),
+      timeoutMs,
+    );
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
     promise.then(
-      (value) => {
-        if (settled) {
-          runLateResolve(value, onLateResolve);
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve(value);
-      },
-      (error) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(error);
-      },
+      (value) => (settled ? runLateResolve(value, onLateResolve) : settle(() => resolve(value))),
+      (error) => settle(() => reject(error)),
     );
   });
 }

@@ -44,10 +44,9 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
       setPreview({ file, src: localUrl });
     }
     if (cached === undefined) {
-      const currentSignal = readSignal();
       void createComposerImageThumbnail(file, {
         resize: readResizeImageAttachments(),
-        ...(currentSignal ? { signal: currentSignal } : {}),
+        signal: readSignal(),
       }).then(async (thumbnail) => {
         if (disposed) return;
         if (!thumbnail) {

@@ -126,24 +126,23 @@ function isTimeoutOrAbort(error: unknown, signal?: AbortSignal): boolean {
   return isImageAttachmentTimeoutError(error) || signal?.aborted === true;
 }
 
-function readBlobArrayBuffer(blob: Blob, budget: ImagePreparationBudget): Promise<ArrayBuffer> {
-  return withImagePreparationTimeout(blob.arrayBuffer(), {
-    timeoutMs: budget.remainingMs(),
-    signal: budget.signal,
-  });
+function budgetOptions(budget: ImagePreparationBudget): ImagePreparationTimeoutOptions {
+  return { timeoutMs: budget.remainingMs(), signal: budget.signal };
+}
+
+function withBudget<T>(
+  promise: Promise<T>,
+  budget: ImagePreparationBudget,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  return withImagePreparationTimeout(promise, { ...budgetOptions(budget), onLateResolve });
 }
 
 function decodeImageBitmap(
   source: ImageBitmapSource,
   budget: ImagePreparationBudget,
-  options?: ImageBitmapOptions,
 ): Promise<ImageBitmap> {
-  const pending = options ? createImageBitmap(source, options) : createImageBitmap(source);
-  return withImagePreparationTimeout(pending, {
-    timeoutMs: budget.remainingMs(),
-    signal: budget.signal,
-    onLateResolve: (bitmap) => bitmap.close(),
-  });
+  return withBudget(createImageBitmap(source), budget, (bitmap) => bitmap.close());
 }
 
 async function readHeicMetadata(
@@ -155,7 +154,7 @@ async function readHeicMetadata(
   let metaOffset = 0;
   for (let boxes = 0; boxes < MAX_HEIC_TOP_LEVEL_BOXES && metaOffset + 8 <= file.size; boxes++) {
     const header = new DataView(
-      await readBlobArrayBuffer(file.slice(metaOffset, metaOffset + 16), budget),
+      await withBudget(file.slice(metaOffset, metaOffset + 16).arrayBuffer(), budget),
     );
     if (header.getUint32(4) === 0x6d657461) break;
     const extended = header.getUint32(0) === 1;
@@ -164,8 +163,8 @@ async function readHeicMetadata(
     if (size < (extended ? 16 : 8) || size > file.size - metaOffset) return unreadable;
     metaOffset += size;
   }
-  const metadata = await readBlobArrayBuffer(
-    file.slice(metaOffset, metaOffset + MAX_IMAGE_METADATA_BYTES),
+  const metadata = await withBudget(
+    file.slice(metaOffset, metaOffset + MAX_IMAGE_METADATA_BYTES).arrayBuffer(),
     budget,
   );
   const view = new DataView(metadata);
@@ -214,18 +213,10 @@ export function readFileAsDataUrl(
   if (options?.signal?.aborted) {
     return Promise.reject(imagePreparationAbortError(options.signal));
   }
-  const timeoutMs = options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS;
-  if (timeoutMs <= 0) {
+  if ((options?.timeoutMs ?? IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS) <= 0) {
     return Promise.reject(new ImageAttachmentTimeoutError());
   }
   const reader = new FileReader();
-  const abortReader = () => {
-    try {
-      if (typeof reader.abort === "function") reader.abort();
-    } catch {
-      // Ignore abort failures on completed or mocked FileReaders.
-    }
-  };
   const read = new Promise<string>((resolve, reject) => {
     reader.addEventListener("load", () => {
       if (typeof reader.result === "string") {
@@ -242,8 +233,14 @@ export function readFileAsDataUrl(
     });
   });
   reader.readAsDataURL(file);
-  return withImagePreparationTimeout(read, { ...options, timeoutMs }).catch((error) => {
-    if (isTimeoutOrAbort(error, options?.signal)) abortReader();
+  return withImagePreparationTimeout(read, options).catch((error) => {
+    if (isTimeoutOrAbort(error, options?.signal)) {
+      try {
+        if (typeof reader.abort === "function") reader.abort();
+      } catch {
+        // Ignore abort failures on completed or mocked FileReaders.
+      }
+    }
     throw error;
   });
 }
@@ -277,14 +274,17 @@ function canRecompress(): boolean {
   );
 }
 
-interface PendingImageWorkerTask {
+interface ImageWorkerTaskSpec {
   readonly task: ImageWorkerTask;
   readonly canRetryOnReset: boolean;
   readonly budget: ImagePreparationBudget;
-  readonly timer: ReturnType<typeof setTimeout>;
-  readonly onAbort: () => void;
   readonly resolve: (result: { value: ImageWorkerResults[ImageWorkerTask["kind"]] } | null) => void;
   readonly reject: (error: unknown) => void;
+}
+
+interface PendingImageWorkerTask extends ImageWorkerTaskSpec {
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly onAbort: () => void;
 }
 
 let imageWorker: Worker | null = null;
@@ -301,22 +301,8 @@ function clearPendingImageWorkerTask(id: number): PendingImageWorkerTask | undef
   return entry;
 }
 
-function settleImageWorkerMessage(worker: Worker, response: ImageWorkerResponse): void {
-  if (worker !== imageWorker) return;
-  const entry = clearPendingImageWorkerTask(response.id);
-  if (!entry) return;
-  entry.resolve("value" in response ? { value: response.value } : null);
-}
-
-function dispatchImageWorkerTask(input: {
-  readonly task: ImageWorkerTask;
-  readonly transfer: Transferable[];
-  readonly budget: ImagePreparationBudget;
-  readonly canRetryOnReset: boolean;
-  readonly resolve: PendingImageWorkerTask["resolve"];
-  readonly reject: PendingImageWorkerTask["reject"];
-}): void {
-  const { task, transfer, budget, canRetryOnReset, resolve, reject } = input;
+function dispatchImageWorkerTask(spec: ImageWorkerTaskSpec, transfer: Transferable[] = []): void {
+  const { task, budget, resolve, reject } = spec;
   if (budget.signal?.aborted) {
     reject(imagePreparationAbortError(budget.signal));
     return;
@@ -332,22 +318,13 @@ function dispatchImageWorkerTask(input: {
     return;
   }
   const id = nextImageWorkerId++;
-  const onAbort = () => {
-    expireImageWorkerTask(id, imagePreparationAbortError(budget.signal!));
-  };
-  const timer = setTimeout(() => {
-    expireImageWorkerTask(id, new ImageAttachmentTimeoutError());
-  }, remainingMs);
+  const onAbort = () => expireImageWorkerTask(id, imagePreparationAbortError(budget.signal!));
+  const timer = setTimeout(
+    () => expireImageWorkerTask(id, new ImageAttachmentTimeoutError()),
+    remainingMs,
+  );
   budget.signal?.addEventListener("abort", onAbort, { once: true });
-  pendingImageWorkerTasks.set(id, {
-    task,
-    canRetryOnReset,
-    budget,
-    timer,
-    onAbort,
-    resolve,
-    reject,
-  });
+  pendingImageWorkerTasks.set(id, { ...spec, timer, onAbort });
   try {
     worker.postMessage({ id, task }, transfer);
   } catch {
@@ -376,24 +353,15 @@ function expireImageWorkerTask(id: number, reason: unknown): void {
   }
 
   for (const bystander of bystanders) {
-    if (!bystander.canRetryOnReset) {
-      if (bystander.budget.signal?.aborted) {
-        bystander.reject(imagePreparationAbortError(bystander.budget.signal));
-      } else if (bystander.budget.remainingMs() <= 0) {
-        bystander.reject(new ImageAttachmentTimeoutError());
-      } else {
-        bystander.resolve(null);
-      }
-      continue;
+    if (bystander.canRetryOnReset) {
+      dispatchImageWorkerTask(bystander);
+    } else if (bystander.budget.signal?.aborted) {
+      bystander.reject(imagePreparationAbortError(bystander.budget.signal));
+    } else if (bystander.budget.remainingMs() <= 0) {
+      bystander.reject(new ImageAttachmentTimeoutError());
+    } else {
+      bystander.resolve(null);
     }
-    dispatchImageWorkerTask({
-      task: bystander.task,
-      transfer: [],
-      budget: bystander.budget,
-      canRetryOnReset: true,
-      resolve: bystander.resolve,
-      reject: bystander.reject,
-    });
   }
 }
 
@@ -409,9 +377,11 @@ function startImageWorker(): Worker | null {
     return null;
   }
   imageWorker = worker;
-  worker.addEventListener("message", (event: MessageEvent<ImageWorkerResponse>) =>
-    settleImageWorkerMessage(worker, event.data),
-  );
+  worker.addEventListener("message", (event: MessageEvent<ImageWorkerResponse>) => {
+    if (worker !== imageWorker) return;
+    const entry = clearPendingImageWorkerTask(event.data.id);
+    entry?.resolve("value" in event.data ? { value: event.data.value } : null);
+  });
   worker.addEventListener("error", () => {
     if (imageWorker !== worker) return;
     imageWorkerUnavailable = true;
@@ -438,14 +408,10 @@ async function runInImageWorker<Task extends ImageWorkerTask>(
   const result = await new Promise<{
     value: ImageWorkerResults[ImageWorkerTask["kind"]];
   } | null>((resolve, reject) => {
-    dispatchImageWorkerTask({
-      task,
+    dispatchImageWorkerTask(
+      { task, budget, canRetryOnReset: transfer.length === 0, resolve, reject },
       transfer,
-      budget,
-      canRetryOnReset: transfer.length === 0,
-      resolve,
-      reject,
-    });
+    );
   });
   return result as { value: ImageWorkerResults[Task["kind"]] } | null;
 }
@@ -480,10 +446,7 @@ function createBoundedEncodeCanvas(budget: ImagePreparationBudget): EncodeCanvas
         bitmap.close();
       }
     }
-    return withImagePreparationTimeout(
-      encodeCanvasOnThisThread(canvas, colorSpace, quality, mimeType),
-      { timeoutMs: budget.remainingMs(), signal: budget.signal },
-    );
+    return withBudget(encodeCanvasOnThisThread(canvas, colorSpace, quality, mimeType), budget);
   };
 }
 
@@ -562,13 +525,8 @@ async function renderComposerImageThumbnail(
   try {
     const inWorker = await runInImageWorker({ kind: "thumbnail", file }, [], budget);
     if (inWorker) return inWorker.value;
-    const blob = await withImagePreparationTimeout(
-      renderThumbnail(file, createBoundedEncodeCanvas(budget)),
-      { timeoutMs: budget.remainingMs(), signal: budget.signal },
-    );
-    return blob
-      ? await readFileAsDataUrl(blob, { timeoutMs: budget.remainingMs(), signal: budget.signal })
-      : null;
+    const blob = await withBudget(renderThumbnail(file, createBoundedEncodeCanvas(budget)), budget);
+    return blob ? await readFileAsDataUrl(blob, budgetOptions(budget)) : null;
   } catch {
     return null;
   }
@@ -580,13 +538,11 @@ async function renderComposerImageThumbnailFromBitmap(
   budget: ImagePreparationBudget,
 ): Promise<string | null> {
   try {
-    const blob = await withImagePreparationTimeout(
+    const blob = await withBudget(
       renderThumbnailFromBitmap(bitmap, colorSpace, createBoundedEncodeCanvas(budget)),
-      { timeoutMs: budget.remainingMs(), signal: budget.signal },
+      budget,
     );
-    return blob
-      ? await readFileAsDataUrl(blob, { timeoutMs: budget.remainingMs(), signal: budget.signal })
-      : null;
+    return blob ? await readFileAsDataUrl(blob, budgetOptions(budget)) : null;
   } catch {
     return null;
   }
@@ -648,10 +604,7 @@ async function reencodeWithinBudget(
   let bitmap: ImageBitmap;
   let colorSpace: PredefinedColorSpace;
   try {
-    colorSpace = await withImagePreparationTimeout(readImageColorSpace(file), {
-      timeoutMs: budget.remainingMs(),
-      signal: budget.signal,
-    });
+    colorSpace = await withBudget(readImageColorSpace(file), budget);
     bitmap = await decodeImageBitmap(file, budget);
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -718,10 +671,7 @@ export async function compressImageForStash(
       return {
         ok: true,
         image: {
-          dataUrl: await readFileAsDataUrl(file, {
-            timeoutMs: budget.remainingMs(),
-            signal: budget.signal,
-          }),
+          dataUrl: await readFileAsDataUrl(file, budgetOptions(budget)),
           mimeType: file.type,
           sizeBytes: file.size,
           recompressed: false,
@@ -741,10 +691,7 @@ export async function compressImageForStash(
     return {
       ok: true,
       image: {
-        dataUrl: await readFileAsDataUrl(reencoded.blob, {
-          timeoutMs: budget.remainingMs(),
-          signal: budget.signal,
-        }),
+        dataUrl: await readFileAsDataUrl(reencoded.blob, budgetOptions(budget)),
         mimeType: reencoded.mimeType,
         sizeBytes: reencoded.blob.size,
         recompressed: true,
@@ -771,9 +718,9 @@ async function fitImageFileToMaxEdge(
     const fitted =
       inWorker ??
       ({
-        value: await withImagePreparationTimeout(
+        value: await withBudget(
           fitImageToMaxEdge(file, mimeType, QUALITY_STEPS[0], createBoundedEncodeCanvas(budget)),
-          { timeoutMs: budget.remainingMs(), signal: budget.signal },
+          budget,
         ),
       } as const);
     if (!fitted.value) return null;
@@ -872,14 +819,19 @@ const heicPreparations = new WeakMap<File, HeicPreparation>();
 // Preparing tiles share full-size decodes, so keep only one HEIC bitmap alive at a time.
 let heicPreparationQueue = Promise.resolve();
 
-function waitForHeicQueueTurn(previous: Promise<void>, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
-    const onAbort = () => resolve(false);
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortValue: T,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(onAbortValue);
+  return new Promise<T>((resolve) => {
+    const onAbort = () => resolve(onAbortValue);
     signal.addEventListener("abort", onAbort, { once: true });
-    void previous.then(() => {
+    void promise.then((value) => {
       signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
+      resolve(signal.aborted ? onAbortValue : value);
     });
   });
 }
@@ -896,18 +848,16 @@ function attachHeicWaiter(
   role: "attachment" | "thumbnail",
   signal: AbortSignal | undefined,
 ): void {
-  if (role === "attachment") preparation.attachmentWaiters += 1;
-  else preparation.thumbnailWaiters += 1;
+  const key = role === "attachment" ? "attachmentWaiters" : "thumbnailWaiters";
+  preparation[key] += 1;
   if (!signal || preparation.settled) return;
   const onAbort = () => {
-    if (role === "attachment") preparation.attachmentWaiters -= 1;
-    else preparation.thumbnailWaiters -= 1;
+    preparation[key] -= 1;
     if (preparation.settled) return;
-    const shouldAbort =
-      role === "attachment"
-        ? preparation.attachmentWaiters === 0
-        : preparation.attachmentWaiters === 0 && preparation.thumbnailWaiters === 0;
-    if (shouldAbort) {
+    if (
+      preparation.attachmentWaiters === 0 &&
+      (role === "attachment" || preparation.thumbnailWaiters === 0)
+    ) {
       evictHeicPreparation(file, preparation);
       preparation.controller.abort(imagePreparationAbortError(signal));
     }
@@ -956,8 +906,9 @@ function prepareHeicImage(
   attachHeicWaiter(file, preparation, role, options?.signal);
 
   const image = (async (): Promise<CompressImageFileResult> => {
-    const acquired = await waitForHeicQueueTurn(previous, controller.signal);
-    if (!acquired) return { ok: false, reason: "unreadable" };
+    if ((await raceAbort<void | null>(previous, controller.signal, null)) === null) {
+      return { ok: false, reason: "unreadable" };
+    }
     const budget = createImagePreparationBudget({
       timeoutMs: preparation.timeoutMs,
       signal: controller.signal,
@@ -1031,15 +982,10 @@ async function convertHeicImage(
         : undefined;
     const decodedNatively = bitmap !== undefined;
     if (!bitmap) {
-      const { heicTo } = await withImagePreparationTimeout(loadHeicDecoder(), {
-        timeoutMs: budget.remainingMs(),
-        signal: budget.signal,
-      });
-      bitmap = await withImagePreparationTimeout(heicTo({ blob: file, type: "bitmap" }), {
-        timeoutMs: budget.remainingMs(),
-        signal: budget.signal,
-        onLateResolve: (lateBitmap) => lateBitmap.close(),
-      });
+      const { heicTo } = await withBudget(loadHeicDecoder(), budget);
+      bitmap = await withBudget(heicTo({ blob: file, type: "bitmap" }), budget, (lateBitmap) =>
+        lateBitmap.close(),
+      );
     }
     const imageSize = (resize ? fitImageAttachmentSize(bitmap) : null) ?? {
       width: bitmap.width,
@@ -1085,31 +1031,12 @@ export async function prepareImageForAttachment(
 ): Promise<CompressImageFileResult> {
   const resize = options?.resize ?? true;
   if (!isHeicImageFile(file)) {
-    return compressImageToByteLimit(file, maxBytes, {
-      resize,
-      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-    });
+    return compressImageToByteLimit(file, maxBytes, { ...options, resize });
   }
   const signal = options?.signal;
-  if (signal?.aborted) {
-    return { ok: false, reason: "unreadable" };
-  }
+  if (signal?.aborted) return { ok: false, reason: "unreadable" };
   const preparation = prepareHeicImage(file, resize, "attachment", options);
-  const prepared = signal
-    ? await new Promise<CompressImageFileResult>((resolve) => {
-        if (signal.aborted) {
-          resolve({ ok: false, reason: "unreadable" });
-          return;
-        }
-        const onAbort = () => resolve({ ok: false, reason: "unreadable" });
-        signal.addEventListener("abort", onAbort, { once: true });
-        void preparation.image.then((result) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(result);
-        });
-      })
-    : await preparation.image;
+  const prepared = await raceAbort(preparation.image, signal, { ok: false, reason: "unreadable" });
   if (!prepared.ok || prepared.file.size <= maxBytes) return prepared;
   const result = await compressImageToByteLimit(prepared.file, maxBytes, {
     preferredMimeType: "image/jpeg",
@@ -1119,7 +1046,7 @@ export async function prepareImageForAttachment(
       preparation.activeBudget?.remainingMs() ??
       options?.timeoutMs ??
       IMAGE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
-    ...(signal !== undefined ? { signal } : {}),
+    signal,
   });
 
   return result.ok ? { ...result, recompressed: true } : result;
