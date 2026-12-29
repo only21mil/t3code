@@ -265,6 +265,29 @@ describe("scheduled task batched edits", () => {
     await act(async () => button("Save changes").click());
     expect(mocks.upsert.mock.calls.map(([{ input }]) => input.id)).toEqual([undefined, "task"]);
   });
+  it("preserves edge whitespace in an existing_worktree checkout path on save", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    const spacedPath = "/tmp/repo/worktree ";
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          workspace: "existing_worktree",
+          checkoutPath: spacedPath,
+        },
+      }),
+    );
+    await act(async () => button("Save changes").click());
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        workspaceStrategy: { type: "existing_worktree", worktreePath: spacedPath },
+      }),
+    });
+  });
   it("keeps a fixed time on a DST spring-forward day in the phone's zone", () => {
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!editor) throw new Error("Missing editor");

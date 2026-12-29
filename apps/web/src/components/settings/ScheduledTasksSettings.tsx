@@ -1909,7 +1909,7 @@ function ScheduledTaskEditorForm({
       draft.workspaceMode === "root"
         ? { type: "root" }
         : draft.workspaceMode === "existing_worktree"
-          ? { type: "existing_worktree", worktreePath: draft.existingWorktreePath.trim() }
+          ? { type: "existing_worktree", worktreePath: draft.existingWorktreePath }
           : {
               type: "worktree",
               baseRef: worktreeBaseRef,

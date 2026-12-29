@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   GitRefName,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   ThreadId,
   TrimmedNonEmptyString,
@@ -54,7 +55,7 @@ export const WorktreeSetupSnapshot = Schema.Struct({
   endedAt: Schema.NullOr(IsoDateTime),
   branch: Schema.NullOr(GitRefName),
   baseRef: Schema.NullOr(GitRefName),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(NonBlankString),
   setupScript: Schema.NullOr(
     Schema.Struct({
       name: TrimmedNonEmptyString,

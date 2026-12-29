@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { GitRefName, NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
@@ -59,7 +59,7 @@ export const WorktreeMcpContinuationStatus = Schema.Union([
 export type WorktreeMcpContinuationStatus = typeof WorktreeMcpContinuationStatus.Type;
 
 export const WorktreeMcpHandoffResult = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: NonBlankString,
   branch: GitRefName,
   baseRef: GitRefName,
   startedFromOrigin: Schema.Boolean,
@@ -71,9 +71,9 @@ export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
 export const WorktreeMcpStatusResult = Schema.Struct({
   attached: Schema.Boolean,
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(NonBlankString),
   branch: Schema.NullOr(GitRefName),
-  projectWorkspaceRoot: TrimmedNonEmptyString,
+  projectWorkspaceRoot: NonBlankString,
   defaultStartFromOrigin: Schema.Boolean.annotate({
     description: "`startFromOrigin` default for `t3_worktree_handoff`.",
   }),

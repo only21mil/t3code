@@ -399,6 +399,22 @@ describe("ScheduledTasksSettings", () => {
     });
   });
 
+  it("preserves edge whitespace in an existing_worktree path on save", async () => {
+    setupEffortTask();
+    const spacedPath = "/tmp/repo/worktree ";
+    const spacedTask: ScheduledTask = {
+      ...state.tasks[0]!,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: spacedPath },
+    };
+    state.tasks = [spacedTask];
+    await using _screen = await render(<ScheduledTasksSettings taskId={spacedTask.id} />);
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledOnce());
+    expect(state.upsert.mock.lastCall?.[1].input).toMatchObject({
+      workspaceStrategy: { type: "existing_worktree", worktreePath: spacedPath },
+    });
+  });
+
   it("shows loading instead of disconnected while a machine's config is pending", async () => {
     setup();
     state.connected = false;

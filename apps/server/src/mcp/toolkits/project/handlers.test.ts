@@ -20,6 +20,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -823,19 +824,24 @@ it.effect("a launch binds only an existing checkout that is one of the project's
     );
     const repo = path.join(root, "repo");
     const worktree = path.join(root, "feature");
+    const spacedWorktree = path.join(
+      root,
+      (yield* HostProcess.Platform) === "win32" ? " feature-spaced" : " feature-spaced ",
+    );
     const outside = path.join(root, "outside");
     const alias = path.join(root, "alias");
     yield* fileSystem.makeDirectory(repo);
     yield* fileSystem.makeDirectory(outside);
 
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const importedWorktreePaths: Array<string | undefined> = [];
     const { projectId, modelSelection, built, call } = yield* clientLaunchHarness({
       runtimeModeCeiling: "auto",
       launched,
       workspaceRoot: repo,
       linked: true,
       importThread: (input) => {
-        expect(input.worktreePath).toBe(worktree);
+        importedWorktreePaths.push(input.worktreePath);
         return Effect.succeed({
           threadId: ThreadId.make("thread:import:test"),
           projectId: input.projectId,
@@ -849,6 +855,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       ["init", "-b", "main"],
       ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
       ["worktree", "add", "-b", "feature", worktree],
+      ["worktree", "add", "-b", "feature-spaced", spacedWorktree],
     ]) {
       yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
     }
@@ -875,10 +882,12 @@ it.effect("a launch binds only an existing checkout that is one of the project's
     // The thread keeps the registered worktree path when launched through a link to it.
     yield* Effect.promise(() => NodeFSP.symlink(worktree, alias, "junction"));
     expect((yield* launchInto(alias)).at(-1)?.result).toMatchObject({ projectId });
+    expect((yield* launchInto(spacedWorktree)).at(-1)?.result).toMatchObject({ projectId });
     expect(launched.map((launch) => launch.workspaceStrategy)).toEqual([
       { type: "existing_worktree", worktreePath: worktree },
       { type: "existing_worktree", worktreePath: repo },
       { type: "existing_worktree", worktreePath: worktree },
+      { type: "existing_worktree", worktreePath: spacedWorktree },
     ]);
 
     const imported = yield* call("t3_thread_import", {
@@ -894,6 +903,21 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       worktreePath: alias,
     });
     expect(imported.at(-1)?.result).toMatchObject({ projectId, created: true });
+
+    const importedSpaced = yield* call("t3_thread_import", {
+      source: {
+        environmentId: EnvironmentId.make("elsewhere"),
+        threadId: ThreadId.make("thread-there-spaced"),
+        handoffId: "handoff-spaced",
+      },
+      projectId,
+      title: "Moved spaced",
+      modelSelection,
+      messages: [],
+      worktreePath: spacedWorktree,
+    });
+    expect(importedSpaced.at(-1)?.result).toMatchObject({ projectId, created: true });
+    expect(importedWorktreePaths).toEqual([worktree, spacedWorktree]);
 
     yield* fileSystem.remove(worktree, { recursive: true });
     yield* fileSystem.makeDirectory(worktree);

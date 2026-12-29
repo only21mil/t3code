@@ -3,10 +3,13 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
+  CommandId,
   EnvironmentId,
   MessageId,
   NodeId,
   PlanId,
+  ProjectId,
+  ProviderSessionId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
@@ -19,9 +22,13 @@ import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
+  OrchestrationV2Command,
+  OrchestrationV2GetWorktreeThreadIdsInput,
   OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ProviderSessionJson,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2SubscribeThreadInput,
@@ -31,6 +38,11 @@ import {
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+import { OrchestratorMcpThreadImportInput } from "./orchestratorMcp.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+import { ThreadWorkspaceDestination } from "./rpc.ts";
+import { WorktreeMcpHandoffResult, WorktreeMcpStatusResult } from "./worktreeMcp.ts";
+import { WorktreeSetupSnapshot } from "./worktreeSetup.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
@@ -49,6 +61,13 @@ const encodeThreadHistoryPage = Schema.encodeSync(
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+const decodeLaunchWorkspaceStrategy = Schema.decodeSync(
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+);
+const decodeGetWorktreeThreadIdsInput = Schema.decodeSync(OrchestrationV2GetWorktreeThreadIdsInput);
+const decodeOrchestrationV2Command = Schema.decodeSync(OrchestrationV2Command);
+const decodeThreadImportInput = Schema.decodeSync(OrchestratorMcpThreadImportInput);
+const decodeThreadWorkspaceDestination = Schema.decodeSync(ThreadWorkspaceDestination);
 
 describe("orchestration V2 contracts", () => {
   it("preserves trailing spaces in picked repository paths", () => {
@@ -808,5 +827,317 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+describe("orchestration worktreePath and session cwd edge whitespace", () => {
+  const spacedPath = " /tmp/my-repo ";
+  const trailingSpacePath = "/tmp/my-repo ";
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const isoNow = DateTime.formatIso(now);
+
+  const roundTrip = <
+    S extends Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never },
+  >(
+    schema: S,
+    input: unknown,
+  ) => {
+    const codec = Schema.toCodecJson(schema);
+    const decoded = Schema.decodeUnknownSync(codec)(input);
+    return { decoded, encoded: Schema.encodeSync(codec)(decoded) };
+  };
+
+  it("preserves edge whitespace across orchestration commands, RPC inputs, provider sessions, and MCP schemas", () => {
+    const existingStrategy = roundTrip(OrchestrationV2ThreadLaunchWorkspaceStrategy, {
+      type: "existing_worktree",
+      worktreePath: spacedPath,
+    });
+    expect(existingStrategy.decoded).toEqual({
+      type: "existing_worktree",
+      worktreePath: spacedPath,
+    });
+    expect(existingStrategy.encoded).toEqual({
+      type: "existing_worktree",
+      worktreePath: spacedPath,
+    });
+
+    const getWorktree = roundTrip(OrchestrationV2GetWorktreeThreadIdsInput, {
+      worktreePath: trailingSpacePath,
+    });
+    expect(getWorktree.decoded).toEqual({ worktreePath: trailingSpacePath });
+    expect(getWorktree.encoded).toEqual({ worktreePath: trailingSpacePath });
+
+    const threadCreate = roundTrip(OrchestrationV2Command, {
+      type: "thread.create",
+      commandId: CommandId.make("cmd-create"),
+      threadId: ThreadId.make("thread-1"),
+      projectId: ProjectId.make("project-1"),
+      title: "Spaced worktree",
+      createdBy: "user",
+      creationSource: "web",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "main",
+      worktreePath: trailingSpacePath,
+    });
+    expect(threadCreate.decoded).toMatchObject({ worktreePath: trailingSpacePath });
+    expect(threadCreate.encoded).toMatchObject({ worktreePath: trailingSpacePath });
+
+    const metadataUpdate = roundTrip(OrchestrationV2Command, {
+      type: "thread.metadata.update",
+      commandId: CommandId.make("cmd-meta"),
+      threadId: ThreadId.make("thread-1"),
+      worktreePath: trailingSpacePath,
+      expectedWorktreePath: spacedPath,
+    });
+    expect(metadataUpdate.decoded).toMatchObject({
+      worktreePath: trailingSpacePath,
+      expectedWorktreePath: spacedPath,
+    });
+    expect(metadataUpdate.encoded).toMatchObject({
+      worktreePath: trailingSpacePath,
+      expectedWorktreePath: spacedPath,
+    });
+
+    const prSync = roundTrip(OrchestrationV2Command, {
+      type: "thread.pull-request.sync",
+      commandId: CommandId.make("cmd-pr"),
+      threadId: ThreadId.make("thread-1"),
+      projectId: ProjectId.make("project-1"),
+      snapshotSequence: 1,
+      expected: {
+        workspaceRoot: spacedPath,
+        branch: "main",
+        worktreePath: trailingSpacePath,
+        linkedPullRequest: null,
+        branchPullRequest: null,
+      },
+      branchPullRequest: null,
+    });
+    expect(prSync.decoded).toMatchObject({
+      expected: { workspaceRoot: spacedPath, worktreePath: trailingSpacePath },
+    });
+    expect(prSync.encoded).toMatchObject({
+      expected: { workspaceRoot: spacedPath, worktreePath: trailingSpacePath },
+    });
+
+    const capabilities = decodeOrchestrationV2ProviderCapabilities({
+      sessions: {
+        supportsMultipleProviderThreadsPerSession: false,
+        supportsModelSwitchInSession: false,
+        supportsProviderSwitchingViaHandoff: true,
+        supportsRuntimeModeSwitchInSession: false,
+        pendingRequestsSurviveRestart: false,
+      },
+      threads: {
+        canCreateEmptyThread: true,
+        canReadThreadSnapshot: false,
+        canRollbackThread: true,
+        canForkThread: false,
+        canForkFromTurn: false,
+        canForkFromSubagentThread: false,
+        exposesNativeThreadId: true,
+      },
+      turns: {
+        exposesNativeTurnId: false,
+        emitsTurnStarted: true,
+        emitsTurnCompleted: true,
+        supportsInterrupt: true,
+        supportsActiveSteering: false,
+        supportsSteeringByInterruptRestart: true,
+        supportsQueuedMessages: true,
+        terminalStatusQuality: "strong",
+      },
+      streaming: {
+        streamsAssistantText: true,
+        streamsReasoning: true,
+        streamsToolOutput: true,
+        streamsPlanText: false,
+        emitsMessageCompleted: true,
+      },
+      tools: {
+        exposesToolItemIds: true,
+        emitsToolStarted: true,
+        emitsToolCompleted: true,
+        emitsToolOutput: true,
+        supportsMcpTools: false,
+        supportsDynamicToolCallbacks: false,
+      },
+      approvals: {
+        supportsCommandApproval: true,
+        supportsFileReadApproval: true,
+        supportsFileChangeApproval: true,
+        supportsApplyPatchApproval: false,
+        approvalsHaveNativeRequestIds: false,
+        approvalCallbacksAreLiveOnly: true,
+        approvalsCanOriginateFromSubagents: false,
+      },
+      planning: {
+        emitsPlanUpdated: true,
+        emitsTodoList: true,
+        emitsProposedPlan: false,
+        supportsStructuredQuestions: true,
+        planDeltasHaveItemIds: false,
+      },
+      subagents: {
+        supportsSubagents: false,
+        exposesSubagentThreadIds: false,
+        emitsSubagentLifecycle: false,
+        canWaitForSubagents: false,
+        canCloseSubagents: false,
+        canForkSubagentThread: false,
+      },
+      context: {
+        acceptsSystemContext: false,
+        acceptsDeveloperContext: false,
+        acceptsSyntheticUserContext: true,
+        canGenerateSummaries: true,
+        canConsumeHandoffSummaries: true,
+        supportsDeltaHandoff: true,
+        supportsFullThreadHandoff: true,
+        maxRecommendedHandoffChars: null,
+      },
+      checkpointing: {
+        appCanCheckpointFilesystem: true,
+        supportsNestedCheckpointScopes: true,
+        providerCanRollbackConversation: true,
+        providerRollbackReturnsSnapshot: true,
+        providerCanReadConversationSnapshot: false,
+      },
+      identity: {
+        nativeThreadIds: "strong",
+        nativeTurnIds: "weak",
+        nativeItemIds: "weak",
+        nativeRequestIds: "weak",
+      },
+    });
+    const session = roundTrip(OrchestrationV2ProviderSessionJson, {
+      id: ProviderSessionId.make("session-1"),
+      driver: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "ready",
+      cwd: spacedPath,
+      model: "gpt-5.4",
+      capabilities,
+      createdAt: isoNow,
+      updatedAt: isoNow,
+      lastError: null,
+    });
+    expect(session.decoded).toMatchObject({ cwd: spacedPath });
+    expect(session.encoded).toMatchObject({ cwd: spacedPath });
+
+    const nativeMetadata = roundTrip(OrchestrationV2ProviderThreadNativeMetadata, {
+      cursorStoreCwd: spacedPath,
+    });
+    expect(nativeMetadata.decoded).toEqual({ cursorStoreCwd: spacedPath });
+    expect(nativeMetadata.encoded).toEqual({ cursorStoreCwd: spacedPath });
+
+    const threadImport = roundTrip(OrchestratorMcpThreadImportInput, {
+      source: {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("thread-1"),
+        handoffId: "handoff-1",
+      },
+      projectId: ProjectId.make("project-1"),
+      title: "Imported",
+      modelSelection,
+      worktreePath: spacedPath,
+      messages: [],
+    });
+    expect(threadImport.decoded).toMatchObject({ worktreePath: spacedPath });
+    expect(threadImport.encoded).toMatchObject({ worktreePath: spacedPath });
+
+    const setupSnapshot = roundTrip(WorktreeSetupSnapshot, {
+      threadId: ThreadId.make("thread-1"),
+      phase: "done",
+      startedAt: isoNow,
+      endedAt: isoNow,
+      branch: "main",
+      baseRef: "main",
+      worktreePath: spacedPath,
+      setupScript: null,
+      stages: [],
+      error: null,
+      sequence: 1,
+    });
+    expect(setupSnapshot.decoded).toMatchObject({ worktreePath: spacedPath });
+    expect(setupSnapshot.encoded).toMatchObject({ worktreePath: spacedPath });
+
+    const handoffResult = roundTrip(WorktreeMcpHandoffResult, {
+      worktreePath: spacedPath,
+      branch: "feature",
+      baseRef: "main",
+      startedFromOrigin: false,
+      setupScript: { status: "no-script" },
+      continuation: { status: "skipped" },
+      note: "ok",
+    });
+    expect(handoffResult.decoded).toMatchObject({ worktreePath: spacedPath });
+    expect(handoffResult.encoded).toMatchObject({ worktreePath: spacedPath });
+
+    const statusResult = roundTrip(WorktreeMcpStatusResult, {
+      attached: true,
+      worktreePath: trailingSpacePath,
+      branch: "main",
+      projectWorkspaceRoot: spacedPath,
+      defaultStartFromOrigin: true,
+    });
+    expect(statusResult.decoded).toMatchObject({
+      worktreePath: trailingSpacePath,
+      projectWorkspaceRoot: spacedPath,
+    });
+    expect(statusResult.encoded).toMatchObject({
+      worktreePath: trailingSpacePath,
+      projectWorkspaceRoot: spacedPath,
+    });
+
+    for (const type of ["directory", "project-directory"] as const) {
+      const dest = roundTrip(ThreadWorkspaceDestination, { type, path: spacedPath });
+      expect(dest.decoded).toEqual({ type, path: spacedPath });
+      expect(dest.encoded).toEqual({ type, path: spacedPath });
+    }
+  });
+
+  it("still rejects blank worktreePath and session cwd values", () => {
+    expect(() =>
+      decodeLaunchWorkspaceStrategy({
+        type: "existing_worktree",
+        worktreePath: "   ",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeGetWorktreeThreadIdsInput({
+        worktreePath: "\t",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeOrchestrationV2Command({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("cmd-blank"),
+        threadId: ThreadId.make("thread-1"),
+        expectedWorktreePath: " ",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeThreadImportInput({
+        source: {
+          environmentId: EnvironmentId.make("env-1"),
+          threadId: ThreadId.make("thread-1"),
+          handoffId: "handoff-blank",
+        },
+        projectId: ProjectId.make("project-1"),
+        title: "Imported",
+        modelSelection,
+        worktreePath: "   ",
+        messages: [],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeThreadWorkspaceDestination({
+        type: "directory",
+        path: "  ",
+      }),
+    ).toThrow();
   });
 });

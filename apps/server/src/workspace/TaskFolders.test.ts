@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import { OrchestrationV2GetWorktreeThreadIdsInput } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -41,6 +43,7 @@ import {
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
+const decodeWorktreeThreadIdsInput = Schema.decodeEffect(OrchestrationV2GetWorktreeThreadIdsInput);
 
 const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
   layerTaskFoldersWithGit(state, policy).pipe(
@@ -1932,8 +1935,13 @@ it.effect("findWorktreeThreadIds matches threads that store a symlink alias of t
     const tmp = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-worktree-alias-" });
     const worktree = path.join(tmp, "feature");
     const alias = path.join(tmp, "feature-alias");
+    const spacedAlias = path.join(
+      tmp,
+      (yield* HostProcess.Platform) === "win32" ? " feature-alias" : " feature-alias ",
+    );
     yield* fileSystem.makeDirectory(worktree);
     yield* fileSystem.symlink(worktree, alias);
+    yield* fileSystem.symlink(worktree, spacedAlias);
 
     const aliasOwnerId = ThreadId.make("thread:worktree-alias-owner");
     const otherId = ThreadId.make("thread:worktree-other");
@@ -1945,6 +1953,18 @@ it.effect("findWorktreeThreadIds matches threads that store a symlink alias of t
       worktree,
     );
     assert.deepEqual(matched, [aliasOwnerId]);
+
+    const decoded = yield* decodeWorktreeThreadIdsInput({
+      worktreePath: spacedAlias,
+    });
+    const matchedViaSpacedAlias = yield* TaskFolders.findWorktreeThreadIds(
+      [
+        { threadId: aliasOwnerId, worktreePath: worktree },
+        { threadId: otherId, worktreePath: path.join(tmp, "unrelated") },
+      ],
+      decoded.worktreePath,
+    );
+    assert.deepEqual(matchedViaSpacedAlias, [aliasOwnerId]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

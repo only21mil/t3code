@@ -111,4 +111,20 @@ describe("getOrphanedWorktreePathForThread", () => {
     const result = getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"));
     expect(result).toBe("/tmp/repo/worktrees/feature-a");
   });
+
+  it("preserves edge whitespace in orphaned worktree paths and ignores blank paths", () => {
+    const spacedPath = "/tmp/repo/worktrees/feature-a ";
+    const threads = [
+      makeThread({
+        id: ThreadId.make("thread-1"),
+        worktreePath: spacedPath,
+      }),
+      makeThread({
+        id: ThreadId.make("thread-2"),
+        worktreePath: "   ",
+      }),
+    ];
+    expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"))).toBe(spacedPath);
+    expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-2"))).toBeNull();
+  });
 });
