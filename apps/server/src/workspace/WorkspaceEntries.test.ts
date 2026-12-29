@@ -625,9 +625,11 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           }
 
           for (const targetForm of ["NFD", "NFC"] as const) {
+            const distractorForm = targetForm === "NFD" ? "NFC" : "NFD";
             const typoCwd = yield* makeTempDir({
               prefix: `t3code-workspace-korean-typo-${targetForm.toLowerCase()}-`,
             });
+            yield* writeTextFile(typoCwd, "보고서-alpha.md".normalize(distractorForm));
             yield* writeTextFile(typoCwd, `${nfdReport}1.md`);
             yield* writeTextFile(typoCwd, `${nfdReport}2.md`);
             yield* writeTextFile(typoCwd, `${nfdReport}3.md`);
@@ -635,14 +637,45 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             const typoTarget = "docs/회의/보고서-final.md".normalize(targetForm);
             yield* writeTextFile(typoCwd, typoTarget);
 
-            const typoRes = yield* workspaceEntries.search({
-              cwd: typoCwd,
-              query: "보고서-fianl.md",
-              limit: 20,
-              kind: "file",
-            });
-            expect(typoRes.entries.map((entry) => entry.path)[0], targetForm).toBe(typoTarget);
+            for (const query of ["보고서-fianl.md", "보고서-fianl.md".normalize("NFD")]) {
+              const typoRes = yield* workspaceEntries.search({
+                cwd: typoCwd,
+                query,
+                limit: 20,
+                kind: "file",
+              });
+              expect(
+                typoRes.entries.map((entry) => entry.path)[0],
+                `${targetForm} ${query === query.normalize("NFC") ? "NFC" : "NFD"}`,
+              ).toBe(typoTarget);
+            }
           }
+
+          const singleBraceCwd = yield* makeTempDir({
+            prefix: "t3code-workspace-single-brace-glob-",
+          });
+          const singleBraceExact = `docs/${nfdReport}.md`;
+          yield* writeTextFile(singleBraceCwd, singleBraceExact);
+          yield* writeTextFile(singleBraceCwd, "docs/보_고_서.md");
+          yield* writeTextFile(singleBraceCwd, "Café.txt".normalize("NFD"));
+          yield* writeTextFile(singleBraceCwd, "café.txt".normalize("NFD"));
+          const singleBraceRanked = yield* workspaceEntries.search({
+            cwd: singleBraceCwd,
+            query: "보고서.md docs/{보고서}.md",
+            limit: 5,
+            kind: "file",
+          });
+          expect(singleBraceRanked.entries.map((entry) => entry.path)[0]).toBe(singleBraceExact);
+
+          const singleBraceCaseExcl = yield* workspaceEntries.search({
+            cwd: singleBraceCwd,
+            query: "!{Café.txt}",
+            limit: 10,
+            kind: "file",
+          });
+          expect(
+            singleBraceCaseExcl.entries.map((entry) => entry.path.normalize("NFC")).toSorted(),
+          ).toEqual(["café.txt", "docs/보_고_서.md", "docs/보고서.md"]);
 
           for (const diskForm of ["NFC", "NFD"] as const) {
             const globExclCwd = yield* makeTempDir({

@@ -1025,7 +1025,7 @@ function decideByIgnoreFiles(
   return undefined;
 }
 
-const GLOB_WORD = /[*?]|\{[^}]*,/;
+const GLOB_WORD = /[*?{]/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
 
 export function isSearchFilterWord(
@@ -1123,7 +1123,7 @@ function exclusionMatcher(word: string, recursiveSegmentStar = false): (path: st
     const folders = `/${needle.replace(/^\/+|\/+$/g, "")}/`;
     return (path) => `/${path.toLowerCase()}`.includes(folders);
   }
-  if (/[*?{]/.test(word)) return globMatcher(word, recursiveSegmentStar && word.includes("**"));
+  if (GLOB_WORD.test(word)) return globMatcher(word, recursiveSegmentStar && word.includes("**"));
   return (path) => path.toLowerCase().includes(needle);
 }
 

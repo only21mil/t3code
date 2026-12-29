@@ -182,6 +182,66 @@ function pathDepth(entryPath: string): number {
   return depth;
 }
 
+function minSubsequenceTypos(haystack: string, needle: string, maxTypos = 6): number {
+  if (needle.length === 0) return 0;
+  if (needle.length > 128) return Number.POSITIVE_INFINITY;
+  const dead = haystack.length + 1;
+  let states: number[] = Array.from({ length: maxTypos + 1 }, () => 0);
+  for (let i = 0; i < needle.length; i += 1) {
+    const ch = needle[i]!;
+    const next: number[] = Array.from({ length: maxTypos + 1 }, () => dead);
+    for (let t = 0; t <= maxTypos; t += 1) {
+      const pos = states[t]!;
+      if (pos > haystack.length) continue;
+      if (t + 1 <= maxTypos && pos < next[t + 1]!) {
+        next[t + 1] = pos;
+      }
+      const found = haystack.indexOf(ch, pos);
+      if (found !== -1 && found + 1 < next[t]!) {
+        next[t] = found + 1;
+      }
+    }
+    states = next;
+  }
+  for (let t = 0; t <= maxTypos; t += 1) {
+    if (states[t]! <= haystack.length) return t;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function scoreTypoDistance(
+  entryPath: string,
+  query: string,
+  isDirectory: boolean,
+  fileSearch: boolean,
+  directoryOnly: boolean,
+): number {
+  const value = entryPath.toLowerCase();
+  const basename = value.slice(value.lastIndexOf("/") + 1);
+  const baseCandidates = isDirectory
+    ? [`${value}/`, value, `${basename}/`, basename]
+    : [value, basename];
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  let total = 0;
+  for (const word of words) {
+    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length, fileSearch, directoryOnly)) {
+      continue;
+    }
+    const { path: unpositioned } = splitFilePathPosition(word);
+    const target = unpositioned || word;
+    const candidates = target.startsWith("/")
+      ? [...baseCandidates, isDirectory ? `/${value}/` : `/${value}`]
+      : baseCandidates;
+    let best = Number.POSITIVE_INFINITY;
+    for (const candidate of candidates) {
+      const typos = minSubsequenceTypos(candidate, target);
+      if (typos < best) best = typos;
+    }
+    total += best;
+  }
+  return total;
+}
+
 /** Lower is closer. Both arguments must be in the same Unicode form. */
 function scorePathMatch(
   entryPath: string,
@@ -521,23 +581,38 @@ export const make = Effect.gen(function* () {
         const ranked = [...candidateByPath.values()]
           .map(({ entry, pageRank }) => {
             const comparable = comparablePath(entry.path);
+            const isDirectory = entry.kind === "directory";
+            const score = scorePathMatch(
+              comparable,
+              composedQuery,
+              isDirectory,
+              fileSearch,
+              directoryOnly,
+            );
             return {
               entry,
               comparable,
               pageRank,
               depth: pathDepth(comparable),
-              score: scorePathMatch(
-                comparable,
-                composedQuery,
-                entry.kind === "directory",
-                fileSearch,
-                directoryOnly,
-              ),
+              score,
+              typoScore: Number.isFinite(score)
+                ? 0
+                : scoreTypoDistance(
+                    comparable,
+                    composedQuery,
+                    isDirectory,
+                    fileSearch,
+                    directoryOnly,
+                  ),
             };
           })
           .toSorted((left, right) => {
             if (left.score !== right.score) return left.score - right.score;
-            if (!Number.isFinite(left.score)) return left.pageRank - right.pageRank;
+            if (!Number.isFinite(left.score)) {
+              const typoDiff =
+                left.typoScore === right.typoScore ? 0 : left.typoScore - right.typoScore;
+              return typoDiff || left.pageRank - right.pageRank;
+            }
             return (
               left.depth - right.depth ||
               left.comparable.length - right.comparable.length ||
