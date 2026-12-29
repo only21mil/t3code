@@ -177,6 +177,16 @@ describe("markdownParts", () => {
         ].join("\n"),
       },
     ]);
+    const multilineLinked = "[\n  ![Screenshot](screenshot.png)\n](https://example.com/)";
+    expect(markdownParts(multilineLinked)).toEqual([
+      { kind: "markdown", line: 0, text: "[![Screenshot](screenshot.png)](https://example.com/)" },
+    ]);
+    expect(preparedMarkdown(multilineLinked, true)).toBe(
+      "[![Screenshot](screenshot.png)](https://example.com/)",
+    );
+    expect(preparedMarkdown("[ ![Screenshot](screenshot.png) ](https://example.com/)", true)).toBe(
+      "[![Screenshot](screenshot.png)](https://example.com/)",
+    );
   });
 
   it("handles angle-bracketed paths with spaces, titles, and CRLF line endings", () => {

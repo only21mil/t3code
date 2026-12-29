@@ -230,6 +230,41 @@ describe("file embeds in native thread and file Markdown", () => {
     );
   });
 
+  it("trims whitespace around a link's sole image so native renders it as a block", async () => {
+    for (const source of [
+      '<p align="center">\n  <a href="https://example.com/">\n    <img src="screenshot.png" alt="Screenshot" width="800">\n  </a>\n</p>',
+      "[\n  ![Screenshot](screenshot.png)\n](https://example.com/)",
+      "[ ![Screenshot](screenshot.png) ](https://example.com/)",
+      "[\n  ![Screenshot][shot]\n][site]\n\n[shot]: screenshot.png\n[site]: https://example.com/",
+    ]) {
+      const tree = await parseMarkdown(
+        markdownForNativeRendering(source, ENRICHED_INLINE_FILE_LINK_REGEX),
+      );
+      expect(tree.children).toMatchObject([
+        {
+          type: "Paragraph",
+          children: [
+            {
+              type: "Link",
+              attributes: { url: "https://example.com/" },
+              children: [{ type: "Image", attributes: { url: "screenshot.png" } }],
+            },
+          ],
+        },
+      ]);
+    }
+    expect(
+      markdownForNativeParsing("> [\n>   ![Screenshot](screenshot.png)\n> ](https://example.com/)"),
+    ).toBe("> [![Screenshot](screenshot.png)](https://example.com/)");
+    expect(
+      markdownForNativeParsing(
+        "[\n  Caption\n  ![Screenshot](screenshot.png)\n](https://example.com/)",
+      ),
+    ).toBe("[\n  Caption\n  ![Screenshot](screenshot.png)\n](https://example.com/)");
+    const fenced = "```md\n[\n  ![Screenshot](screenshot.png)\n](https://example.com/)\n```";
+    expect(markdownForNativeParsing(fenced)).toBe(fenced);
+  });
+
   it("retains standalone audio players and image/video embeds in threads", () => {
     const source =
       "![sound](./sound.mp3)\n\n![image](./image.png)\n\n![clip](./clip.mp4)\n\ninline ![photo](./photo.png)";

@@ -191,6 +191,7 @@
     "./threadSearch": "./src/threadSearch.ts",
     "./markdownClipboard": "./src/markdownClipboard.ts",
     "./markdownLinks": "./src/markdownLinks.ts",
+    "./markdownLinkedImages": "./src/markdownLinkedImages.ts",
     "./markdownNativeAutolinks": "./src/markdownNativeAutolinks.ts",
     "./markdownProseFileLinks": "./src/markdownProseFileLinks.ts",
     "./markdownScriptPunctuationAutolinks": "./src/markdownScriptPunctuationAutolinks.ts",

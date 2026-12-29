@@ -14,6 +14,7 @@ import {
   parseMarkdownFileLink,
   visitMarkdownLines,
 } from "@t3tools/shared/markdownLinks";
+import { markdownWithTrimmedLinkedImages } from "@t3tools/shared/markdownLinkedImages";
 import {
   markdownWithNativeAutolinks as wrapNativeAutolinks,
   mayShareUnfinishedHtmlTag,
@@ -814,10 +815,11 @@ export function markdownWithReadOnlyTasks(markdown: string): string {
  * The document split around block & trailing images outside code, the ones apps/mobile draws
  * with its own image renderer (left aligned, at most 480 pt, tappable). One part when none.
  */
-export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
-  if (!markdown.includes("![") && !/<img\b/i.test(markdown)) {
-    return [{ kind: "markdown", line: 0, text: markdown }];
+export const markdownParts = cached((source: string): ReadonlyArray<MarkdownPart> => {
+  if (!source.includes("![") && !/<img\b/i.test(source)) {
+    return [{ kind: "markdown", line: 0, text: source }];
   }
+  const markdown = markdownWithTrimmedLinkedImages(source);
   const rawLines = markdown.split(/\r?\n/);
   const scan = mediaScanSource(markdown);
   const scanLines = scan === markdown ? rawLines : scan.split(/\r?\n/);
@@ -1073,13 +1075,13 @@ export const markdownWithHtmlImages = cached((markdown: string): string =>
   rewriteInlineMarkdownImageUrls(markdown, NO_REPLACEMENTS),
 );
 
-const HTML_IMAGE = /<img\b/i;
+const HTML_OR_LINKED_IMAGE = /<img\b|\[[^[\]]*!\[/i;
 
 /** For the iOS renderer, whose md4c reads display math only inside a paragraph. */
 export const markdownWithWholeMath = cached((text) => markdownWithWholeDisplayMath(text, true));
 
 export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean) {
-  const markdown = markdownWithHtmlImages(text);
+  const markdown = markdownWithTrimmedLinkedImages(markdownWithHtmlImages(text));
   return nativeAutolinks ? markdownWithNativeAutolinks(markdown) : markdown;
 }
 
@@ -1093,9 +1095,9 @@ function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: 
     return { markdown: markdownWithProseFileLinks(markdown, windowsDrivePaths), closed };
   };
   const fold = createMarkdownBlockFold(
-    // An `<img>` is rewritten with the link definitions of the whole document.
+    // An `<img>` or linked image is rewritten with the link definitions of the whole document.
     (source) => {
-      if (HTML_IMAGE.test(source)) return null;
+      if (HTML_OR_LINKED_IMAGE.test(source)) return null;
       const { markdown, closed } = prepared(source);
       return closed ? { source, markdown } : null;
     },
@@ -1113,7 +1115,7 @@ function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: 
     const blocks = fold(text);
     if (
       blocks === null ||
-      HTML_IMAGE.test(blocks.tail) ||
+      HTML_OR_LINKED_IMAGE.test(blocks.tail) ||
       (blocks.finished.opensTag && mayShareUnfinishedHtmlTag.later(blocks.tail))
     ) {
       return markdownWithProseFileLinks(

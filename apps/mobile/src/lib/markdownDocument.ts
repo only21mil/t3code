@@ -9,6 +9,7 @@ import {
   isInlineCodeFileLink,
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
+import { markdownWithTrimmedLinkedImages } from "@t3tools/shared/markdownLinkedImages";
 import {
   markdownWithNativeAutolinks,
   mayHoldNativeMath,
@@ -785,7 +786,7 @@ function normalizedMarkdown(markdown: string): string {
 }
 
 export function markdownForNativeParsing(markdown: string): string {
-  return markdownWithImageParagraphs(normalizedMarkdown(markdown));
+  return markdownWithImageParagraphs(markdownWithTrimmedLinkedImages(normalizedMarkdown(markdown)));
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
