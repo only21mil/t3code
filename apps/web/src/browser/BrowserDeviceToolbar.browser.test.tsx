@@ -3,7 +3,8 @@ import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../test/render";
+import { PortalContainerContext } from "~/components/ui/portal-container";
+import { act, render } from "../../test/render";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 
 function Viewport({ width = 1920, height = 1080 }: { width?: number; height?: number }) {
@@ -79,4 +80,77 @@ it("applies a typed size when Enter is pressed", async () => {
   await expect
     .element(screen.getByRole("status", { name: "Saved viewport" }))
     .toHaveTextContent("1024 × 576");
+});
+
+it("keeps a typed size uncommitted when focus moves within a pop-out toolbar or into its select popup", async () => {
+  using stack = new DisposableStack();
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  stack.defer(() => frame.remove());
+  const popoutDoc = frame.contentDocument!;
+  const container = popoutDoc.body.appendChild(popoutDoc.createElement("div"));
+  const popups = popoutDoc.body.appendChild(popoutDoc.createElement("div"));
+  const outsideButton = popoutDoc.body.appendChild(popoutDoc.createElement("button"));
+  outsideButton.type = "button";
+  outsideButton.textContent = "Leave pop-out toolbar";
+
+  const onChange = vi.fn(async () => {});
+  await using _screen = await render(
+    <PortalContainerContext value={popups}>
+      <BrowserDeviceToolbar
+        setting={{ _tag: "freeform", width: 1280, height: 720 }}
+        width={800}
+        aspectRatio={null}
+        onAspectRatioChange={() => {}}
+        onChange={onChange}
+      />
+    </PortalContainerContext>,
+    { container },
+  );
+
+  const widthInput = container.querySelector<HTMLInputElement>(
+    'input[aria-label="Viewport width"]',
+  )!;
+  const heightInput = container.querySelector<HTMLInputElement>(
+    'input[aria-label="Viewport height"]',
+  )!;
+  expect(widthInput instanceof HTMLElement).toBe(false);
+  expect(heightInput instanceof Node).toBe(false);
+
+  // Focus width input and type a new width inside the pop-out.
+  await act(() => {
+    widthInput.focus();
+    const descriptor = Object.getOwnPropertyDescriptor(
+      (frame.contentWindow as Window & typeof globalThis).HTMLInputElement.prototype,
+      "value",
+    )!;
+    descriptor.set!.call(widthInput, "1024");
+    widthInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(widthInput.value).toBe("1024");
+
+  // Moving focus to the height input inside the same pop-out toolbar must not commit.
+  await act(() => {
+    heightInput.focus();
+  });
+  expect(onChange).not.toHaveBeenCalled();
+
+  // Moving focus into a portalled select-positioner in the pop-out must not commit either.
+  const positioner = popups.appendChild(popoutDoc.createElement("div"));
+  positioner.dataset.slot = "select-positioner";
+  const option = positioner.appendChild(popoutDoc.createElement("button"));
+  option.type = "button";
+  expect(option instanceof HTMLElement).toBe(false);
+  await act(() => {
+    option.focus();
+  });
+  expect(onChange).not.toHaveBeenCalled();
+
+  // Leaving the toolbar to an outside control in the pop-out commits the typed size.
+  await act(() => {
+    widthInput.focus();
+    outsideButton.focus();
+  });
+  await vi.waitFor(() =>
+    expect(onChange).toHaveBeenCalledWith({ _tag: "freeform", width: 1024, height: 720 }),
+  );
 });

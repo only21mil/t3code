@@ -1,4 +1,6 @@
 // Floating UI's safePolygon, which Base UI bundles but does not export, detached from its hover hooks.
+import { isNodeOfAnyWindow } from "./ownerWindow";
+
 export type SafePolygonSide = "top" | "bottom" | "left" | "right";
 
 export interface SafePolygonRect {
@@ -77,7 +79,7 @@ function isInsideAxisAlignedRect(
 }
 
 function containsTarget(container: HTMLElement, target: EventTarget | null) {
-  return target instanceof Node && container.contains(target);
+  return isNodeOfAnyWindow(target) && container.contains(target);
 }
 
 export function isPointInSafePolygon(input: {
@@ -322,17 +324,18 @@ export function trackSafePolygon(options: {
 }) {
   const { reference, floating, side, origin, hasOpenChild, onLand, onClose } = options;
   const doc = reference.ownerDocument;
+  const view = doc.defaultView ?? window;
   const moveEventName = options.leaveEvent.type.startsWith("pointer") ? "pointermove" : "mousemove";
   let active = true;
   let listenerAttached = false;
   let lastX: number | null = null;
   let lastY: number | null = null;
   let lastCursorTime = performance.now();
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let timeoutId: number | null = null;
 
   const clearTimer = () => {
     if (timeoutId !== null) {
-      clearTimeout(timeoutId);
+      view.clearTimeout(timeoutId);
       timeoutId = null;
     }
   };
@@ -418,7 +421,10 @@ export function trackSafePolygon(options: {
       closeIfNoOpenChild();
       return;
     }
-    timeoutId = setTimeout(closeIfNoOpenChild, IDLE_CLOSE_MS);
+    timeoutId = view.setTimeout(() => {
+      timeoutId = null;
+      closeIfNoOpenChild();
+    }, IDLE_CLOSE_MS);
   };
 
   const onMove = (event: MouseEvent) => {

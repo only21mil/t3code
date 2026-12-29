@@ -1,3 +1,5 @@
+import { isElementOfAnyWindow } from "./ownerWindow";
+
 interface Pointer {
   readonly pointerId: number;
   readonly pointerType: string;
@@ -41,8 +43,7 @@ export function isPressMove(press: Pointer, move: Move): boolean {
   if (pressedPens.has(move.pointerId)) return false;
   const target = move.currentTarget;
   if (
-    typeof Element !== "undefined" &&
-    target instanceof Element &&
+    isElementOfAnyWindow(target) &&
     target.hasPointerCapture(press.pointerId) &&
     !target.hasPointerCapture(move.pointerId)
   ) {

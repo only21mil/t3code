@@ -17,16 +17,28 @@ export function eventDocument(event: Event): Document {
   return "document" in target ? (target as Window).document : document;
 }
 
+/** `instanceof Node` for a node of either window. */
+export function isNodeOfAnyWindow(target: EventTarget | null | undefined): target is Node {
+  return (
+    typeof Node !== "undefined" &&
+    target != null &&
+    "nodeType" in target &&
+    typeof target.nodeType === "number"
+  );
+}
+
 /**
  * `instanceof Element` for an element of either window. Markup parsed from HTML in a thread
  * pop-out, such as a highlighted code block, is made by the pop-out's window.
  */
-export function isElementOfAnyWindow(target: EventTarget | null): target is Element {
-  return target !== null && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
+export function isElementOfAnyWindow(target: EventTarget | null | undefined): target is Element {
+  return isNodeOfAnyWindow(target) && target.nodeType === Node.ELEMENT_NODE;
 }
 
 /** `instanceof HTMLElement` for an element of either window; SVG and MathML elements are not. */
-export function isHTMLElementOfAnyWindow(target: EventTarget | null): target is HTMLElement {
+export function isHTMLElementOfAnyWindow(
+  target: EventTarget | null | undefined,
+): target is HTMLElement {
   return isElementOfAnyWindow(target) && target.namespaceURI === "http://www.w3.org/1999/xhtml";
 }
 

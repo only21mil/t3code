@@ -21,16 +21,22 @@ function clampToBounds(width: number, bounds: ResizeBounds): number {
   return Math.max(bounds.min, Math.min(bounds.max, width));
 }
 
+interface ScheduledFrame {
+  readonly id: number;
+  readonly view: Window;
+}
+
 interface ActiveDrag<T extends HTMLElement> {
   session: ResizeSession;
   target: T;
+  view: Window | null;
   pointerId: number;
   pointerType: string;
   startX: number;
   pendingX: number;
   width: number;
   moved: boolean;
-  frame: number | null;
+  frame: ScheduledFrame | null;
   onBlur: () => void;
 }
 
@@ -49,10 +55,13 @@ function createResizeDrag<T extends HTMLElement>() {
   const finish = (commit: boolean) => {
     const active = drag;
     if (!active) return;
-    if (active.frame !== null) cancelAnimationFrame(active.frame);
+    if (active.frame !== null) {
+      active.frame.view.cancelAnimationFrame(active.frame.id);
+      active.frame = null;
+    }
     // The handle's own window: a thread pop-out is another one.
     const doc = active.target.ownerDocument;
-    doc.defaultView?.removeEventListener("blur", active.onBlur);
+    active.view?.removeEventListener("blur", active.onBlur);
     if (commit) flush();
     // Release can synchronously dispatch lostpointercapture.
     drag = null;
@@ -61,8 +70,8 @@ function createResizeDrag<T extends HTMLElement>() {
         active.target.releasePointerCapture(active.pointerId);
       }
     } catch {}
-    doc.body.style.removeProperty("cursor");
-    doc.body.style.removeProperty("user-select");
+    doc.body?.style.removeProperty("cursor");
+    doc.body?.style.removeProperty("user-select");
     active.session.cleanup?.(commit);
     if (commit) active.session.finish(active.width, active.moved);
   };
@@ -97,10 +106,12 @@ function createResizeDrag<T extends HTMLElement>() {
       event.stopPropagation();
       const onBlur = () => finish(!session.cancelOnInterrupt);
       const doc = event.currentTarget.ownerDocument;
-      doc.defaultView?.addEventListener("blur", onBlur);
+      const view = doc.defaultView;
+      view?.addEventListener("blur", onBlur);
       drag = {
         session,
         target: event.currentTarget,
+        view,
         pointerId: event.pointerId,
         pointerType: event.pointerType,
         startX: event.clientX,
@@ -120,10 +131,16 @@ function createResizeDrag<T extends HTMLElement>() {
       active.pendingX = event.clientX;
       if (Math.abs(event.clientX - active.startX) > 2) active.moved = true;
       if (active.frame !== null) return;
-      active.frame = requestAnimationFrame(() => {
+      const view = active.target.ownerDocument.defaultView ?? active.view ?? window;
+      let settled = false;
+      const id = view.requestAnimationFrame(() => {
+        settled = true;
         active.frame = null;
-        flush();
+        if (drag === active) flush();
       });
+      if (!settled && drag === active) {
+        active.frame = { id, view };
+      }
     },
     onPointerUp: (event: PointerEvent<T>) => end(event, true),
     onPointerCancel: (event: PointerEvent<T>) => end(event, false),
