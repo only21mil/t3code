@@ -24,6 +24,7 @@ import { useMessages, msg } from "gt-react";
 import { useRef, useState, type ReactElement } from "react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { readLocalApi } from "../../localApi";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
@@ -65,6 +66,7 @@ function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
 
 export function useMediaActions(source: MediaActionSource) {
   const m = useMessages();
+  const view = useOwnerWindow();
   const hostEnvironmentId =
     source.asset &&
     (source.asset.resource._tag === "workspace-file" || source.asset.resource._tag === "media-file")
@@ -104,7 +106,7 @@ export function useMediaActions(source: MediaActionSource) {
     return url;
   };
   const save = async () => {
-    await downloadMedia(await actionUrl(), mediaFileName(source));
+    await downloadMedia(await actionUrl(), mediaFileName(source), view);
   };
   const copyImage = async () => {
     assertCanReadMedia();

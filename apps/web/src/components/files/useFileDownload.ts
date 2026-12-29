@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readHostEnvironmentId } from "~/state/primaryEnvironment";
 
 import { downloadMedia } from "../media/mediaContent";
@@ -11,6 +12,7 @@ import { useFileUrl } from "./useFileUrl";
 export function useFileDownload(environmentId: EnvironmentId | null) {
   const m = useMessages();
   const gt = useGT();
+  const view = useOwnerWindow();
   const fileUrl = useFileUrl(environmentId);
   if (fileUrl === null) return null;
   return (cwd: string, filePath: string | Promise<string> | readonly string[]) => {
@@ -39,7 +41,7 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
         const path = await file;
         const name = path.split(/[\\/]/).at(-1) || path;
         try {
-          await downloadMedia(await fileUrl(cwd, path), name);
+          await downloadMedia(await fileUrl(cwd, path), name, view);
         } catch (cause) {
           if (failed.length === 0) error = cause;
           failed.push(name);

@@ -80,6 +80,7 @@ import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
+import { downloadBlob } from "~/components/media/mediaContent";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
@@ -87,7 +88,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { useDiffThemeName } from "~/lib/diffRendering";
 import { observeResize } from "~/lib/observeResize";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, isHTMLElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { FILE_PREVIEW_DIALOG_ID } from "~/lib/previewFocus";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
@@ -471,6 +472,7 @@ function WorkspaceFileSaveAction(props: {
 }) {
   const m = useMessages();
   const gt = useGT();
+  const view = useOwnerWindow();
   const [saving, setSaving] = useState(false);
   const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, props.resource);
   return (
@@ -484,13 +486,7 @@ function WorkspaceFileSaveAction(props: {
           if (!url) throw new Error(gt`Reconnect to the environment and try again.`);
           const response = await fetch(url);
           if (!response.ok) throw new Error(gt`The file could not be loaded. Try again.`);
-          // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-          const downloadUrl = URL.createObjectURL(await response.blob());
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-          const anchor = document.createElement("a");
-          anchor.href = downloadUrl;
-          anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-          anchor.click();
+          downloadBlob(await response.blob(), props.name.split(/[\\/]/).at(-1) || props.name, view);
         })()
           .catch((cause: unknown) =>
             toastManager.add({
@@ -1355,7 +1351,7 @@ function EditableFileSurface({
     // Base UI pulls focus back into a dialog whose focused element is removed, after the message
     // box took it. Blur before the first state update, which queues the removal.
     const focused = view.document.activeElement;
-    if (focused instanceof HTMLElement && focused.closest(`#${FILE_PREVIEW_DIALOG_ID}`)) {
+    if (isHTMLElementOfAnyWindow(focused) && focused.closest(`#${FILE_PREVIEW_DIALOG_ID}`)) {
       focused.blur();
     }
     setSelectedRange(null);
@@ -1966,7 +1962,7 @@ function FilePreviewPanelContent({
       .composedPath()
       .find(
         (node): node is Element =>
-          node instanceof Element && node.matches('[role="treeitem"][data-item-path]'),
+          isElementOfAnyWindow(node) && node.matches('[role="treeitem"][data-item-path]'),
       );
     const path = row?.getAttribute("data-item-path");
     if (!path || path.endsWith("/")) return;

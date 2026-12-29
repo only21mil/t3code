@@ -53,7 +53,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { focusFullscreenVideo } from "~/lib/videoFullscreenFocus";
 
-import type { AttachPreviewFile } from "../media/mediaContent";
+import { downloadBlob, type AttachPreviewFile } from "../media/mediaContent";
 import { localFileUrl } from "./archiveImageUrl";
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { previewFailureText } from "./previewFailureMessages";
@@ -391,17 +391,7 @@ export function AttachmentFilePreview(props: {
   const save = () => {
     setSaving(true);
     void settlePromise(async () => {
-      const file = await readFile();
-      // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-      const downloadUrl = URL.createObjectURL(file);
-      // Scheduled before the click so the URL is revoked even if the click throws.
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-      // Pop-outs bind createElement to the main document, so adopt the link into the pop-out unless it already closed.
-      const targetDoc = view.closed ? document : view.document;
-      const anchor = targetDoc.adoptNode(document.createElement("a"));
-      anchor.href = downloadUrl;
-      anchor.download = props.name;
-      anchor.click();
+      downloadBlob(await readFile(), props.name, view);
     }).then((result) => {
       if (!AsyncResult.isSuccess(result)) {
         const cause = Cause.squash(result.cause);

@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   openFile: vi.fn(),
   clipboard: vi.fn(),
   copyText: vi.fn(),
+  ownerWindow: {} as Window,
   menuFinished: null as (() => void) | null,
 }));
 
@@ -27,6 +28,7 @@ vi.mock("react", async (importOriginal) => ({
   useState: <A,>(initial: A) => [initial, () => {}],
 }));
 vi.mock("../../hooks/useCopyToClipboard", () => ({ writeTextToClipboard: state.copyText }));
+vi.mock("../../lib/ownerWindow", () => ({ useOwnerWindow: () => state.ownerWindow }));
 vi.mock("../../localApi", () => ({
   readLocalApi: () => ({ contextMenu: { show: state.showMenu } }),
 }));
@@ -145,7 +147,11 @@ it("saves the original image and copies the decoded preview", async () => {
   await save();
   await copyImage();
 
-  expect(state.download).toHaveBeenCalledWith("https://host.test/scan.tiff", "scan.tiff");
+  expect(state.download).toHaveBeenCalledWith(
+    "https://host.test/scan.tiff",
+    "scan.tiff",
+    state.ownerWindow,
+  );
   expect(state.png).toHaveBeenCalledWith("blob:decoded-preview");
 });
 
