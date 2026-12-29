@@ -13,6 +13,7 @@ function bytes(...parts: ReadonlyArray<number | string | ReadonlyArray<number>>)
 }
 
 const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+const u32le = (n: number) => [n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff];
 const u16 = (n: number) => [(n >>> 8) & 0xff, n & 0xff];
 const u16le = (n: number) => [n & 0xff, (n >>> 8) & 0xff];
 
@@ -121,5 +122,29 @@ describe("readImageDimensions", () => {
         ]),
       ),
     ).toEqual({ width: 800, height: 600 });
+  });
+
+  it("swaps the axes for a WebP whose EXIF orientation rotates it 90 degrees", () => {
+    const chunk = (fourcc: string, body: Uint8Array) =>
+      bytes(fourcc, u32le(body.length), [...body], body.length & 1 ? [0] : []);
+    const vp8x = chunk(
+      "VP8X",
+      bytes(0x08, 0, 0, 0, 799 & 0xff, (799 >> 8) & 0xff, 0, 599 & 0xff, (599 >> 8) & 0xff, 0),
+    );
+    const tiff = (orientation: number) =>
+      bytes(
+        [0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03],
+        [0x00, 0x00, 0x00, 0x01, 0x00, orientation, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+      );
+    const webp = (...chunks: ReadonlyArray<Uint8Array>) =>
+      bytes("RIFF", u32le(0), "WEBP", [...vp8x], ...chunks.map((c) => [...c]));
+
+    expect(readImageDimensions(webp(chunk("EXIF", tiff(6))))).toEqual({ width: 600, height: 800 });
+    expect(
+      readImageDimensions(
+        webp(chunk("VP8 ", bytes(1, 2, 3)), chunk("EXIF", bytes("Exif\0\0", [...tiff(8)]))),
+      ),
+    ).toEqual({ width: 600, height: 800 });
+    expect(readImageDimensions(webp(chunk("EXIF", tiff(1))))).toEqual({ width: 800, height: 600 });
   });
 });
