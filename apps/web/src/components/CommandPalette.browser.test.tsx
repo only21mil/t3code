@@ -57,6 +57,10 @@ vi.mock("../state/entities", async (original) => ({
   useServerConfigs: () =>
     new Map([[EnvironmentId.make("local"), { environment: { capabilities: {} } }]]),
 }));
+vi.mock("../state/session", async (original) => ({
+  ...(await original<typeof import("../state/session")>()),
+  useEnvironmentScope: () => true,
+}));
 
 function setup(state: Partial<typeof entities> = {}) {
   // Earlier browser test files share this origin's localStorage; a remembered project
