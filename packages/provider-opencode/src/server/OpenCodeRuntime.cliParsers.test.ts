@@ -32,6 +32,8 @@ it.layer(NodeServices.layer)("toOpenCodeFileParts", (it) => {
         attachments: [
           attachment("application/pdf"),
           attachment("text/plain"),
+          { ...attachment("image/png"), type: "image" as const },
+          // Plain file image attachments stay path-only rather than inlining as image parts.
           attachment("image/png"),
           // ZIP file parts fail Anthropic before turn start; send only the prompt's path line.
           attachment("application/zip"),
@@ -40,7 +42,7 @@ it.layer(NodeServices.layer)("toOpenCodeFileParts", (it) => {
           attachment("text/markdown"),
           attachment("application/octet-stream"),
 
-          attachment("image/bmp"),
+          { ...attachment("image/bmp"), type: "image" as const },
           attachment("image/svg+xml"),
 
           attachment("application/pdf", 21 * 1024 * 1024),

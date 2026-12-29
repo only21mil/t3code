@@ -34,6 +34,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
@@ -423,22 +424,20 @@ export function openCodeQuestionId(
 }
 
 // OpenCode inlines only text/plain; other text MIME parts reach APIs that reject them.
-const OPENCODE_NATIVE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const OPENCODE_NATIVE_FILE_PART_MAX_BYTES = 20 * 1024 * 1024;
 
-function isOpenCodeNativeFilePart(input: {
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-}): boolean {
-  if (input.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES) {
+function isOpenCodeNativeFilePart(attachment: ChatAttachment): boolean {
+  if (attachment.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES) {
     return false;
   }
-  const normalized = input.mimeType.trim().toLowerCase();
-  return (
-    OPENCODE_NATIVE_IMAGE_MIMES.has(normalized) ||
-    normalized === "text/plain" ||
-    normalized === "application/pdf"
-  );
+  if (isProviderNativeImageAttachment(attachment)) {
+    return true;
+  }
+  if (attachment.type !== "file") {
+    return false;
+  }
+  const normalized = attachment.mimeType.trim().toLowerCase();
+  return normalized === "text/plain" || normalized === "application/pdf";
 }
 
 export const toOpenCodeFileParts = Effect.fn("OpenCodeRuntime.toOpenCodeFileParts")(
@@ -466,15 +465,14 @@ export const toOpenCodeFileParts = Effect.fn("OpenCodeRuntime.toOpenCodeFilePart
       }
 
       // OpenCode inlines the file under `mime`; Anthropic rejects a type that disagrees with the bytes.
-      const sniffedMimeType = OPENCODE_NATIVE_IMAGE_MIMES.has(
-        attachment.mimeType.trim().toLowerCase(),
-      )
-        ? yield* input.fileSystem.stream(attachmentPath, { bytesToRead: 12 }).pipe(
-            Stream.runCollect,
-            Effect.map((chunks) => imageMimeTypeFromBytes(Buffer.concat(chunks))),
-            Effect.orElseSucceed(() => null),
-          )
-        : null;
+      const sniffedMimeType =
+        attachment.type === "image"
+          ? yield* input.fileSystem.stream(attachmentPath, { bytesToRead: 12 }).pipe(
+              Stream.runCollect,
+              Effect.map((chunks) => imageMimeTypeFromBytes(Buffer.concat(chunks))),
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
       parts.push({
         type: "file",
         mime: sniffedMimeType ?? attachment.mimeType,
