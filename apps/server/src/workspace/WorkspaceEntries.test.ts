@@ -623,6 +623,26 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             });
             expect(posRes.entries.map((entry) => entry.path)[0], query).toBe(posExact);
           }
+
+          for (const targetForm of ["NFD", "NFC"] as const) {
+            const typoCwd = yield* makeTempDir({
+              prefix: `t3code-workspace-korean-typo-${targetForm.toLowerCase()}-`,
+            });
+            yield* writeTextFile(typoCwd, `${nfdReport}1.md`);
+            yield* writeTextFile(typoCwd, `${nfdReport}2.md`);
+            yield* writeTextFile(typoCwd, `${nfdReport}3.md`);
+            yield* writeTextFile(typoCwd, `a/${nfdReport}4.md`);
+            const typoTarget = "docs/회의/보고서-final.md".normalize(targetForm);
+            yield* writeTextFile(typoCwd, typoTarget);
+
+            const typoRes = yield* workspaceEntries.search({
+              cwd: typoCwd,
+              query: "보고서-fianl.md",
+              limit: 20,
+              kind: "file",
+            });
+            expect(typoRes.entries.map((entry) => entry.path)[0], targetForm).toBe(typoTarget);
+          }
         }).pipe(
           Effect.provide(
             Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(

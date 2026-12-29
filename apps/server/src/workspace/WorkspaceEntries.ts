@@ -500,12 +500,27 @@ export const make = Effect.gen(function* () {
           )
           .filter((page) => page.length > 0);
         if (pages.length <= 1) return { entries: pages[0] ?? [], truncated };
-        const ranked = [...new Map(pages.flat().map((entry) => [entry.path, entry])).values()]
-          .map((entry) => {
+        const candidateByPath = new Map<
+          string,
+          { readonly entry: ProjectEntry; pageRank: number }
+        >();
+        for (const page of pages) {
+          for (const [pageIndex, entry] of page.entries()) {
+            const existing = candidateByPath.get(entry.path);
+            if (!existing) {
+              candidateByPath.set(entry.path, { entry, pageRank: pageIndex });
+            } else if (pageIndex < existing.pageRank) {
+              existing.pageRank = pageIndex;
+            }
+          }
+        }
+        const ranked = [...candidateByPath.values()]
+          .map(({ entry, pageRank }) => {
             const comparable = comparablePath(entry.path);
             return {
               entry,
               comparable,
+              pageRank,
               depth: pathDepth(comparable),
               score: scorePathMatch(
                 comparable,
@@ -516,12 +531,15 @@ export const make = Effect.gen(function* () {
               ),
             };
           })
-          .toSorted(
-            (left, right) =>
-              (left.score === right.score ? 0 : left.score - right.score) ||
+          .toSorted((left, right) => {
+            if (left.score !== right.score) return left.score - right.score;
+            if (!Number.isFinite(left.score)) return left.pageRank - right.pageRank;
+            return (
               left.depth - right.depth ||
-              left.comparable.length - right.comparable.length,
-          );
+              left.comparable.length - right.comparable.length ||
+              left.pageRank - right.pageRank
+            );
+          });
         return {
           entries: ranked.slice(0, input.limit).map(({ entry }) => entry),
           truncated: truncated || ranked.length > input.limit,
