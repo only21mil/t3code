@@ -1470,6 +1470,7 @@ function ThreadListRowView(props: ThreadRowData) {
 
   const menuItems = () => {
     const swipeActions = resolveSwipeActions();
+    if (!canOperate && !(triageOnly && TRIAGE_ACTION_IDS.has(swipeActions.primary))) return [];
     const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
     const sharePermitted = appAtomRegistry.get(
       serverEnvironment.createGuestShare.permissionAtom(thread.environmentId),
