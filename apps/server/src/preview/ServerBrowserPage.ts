@@ -824,46 +824,84 @@ const renderingOf = async (input: SnapshotInput) => {
   };
 };
 
-const trackStage = async <A>(
-  stages: SnapshotStages,
-  stage: SnapshotStage,
-  operation: () => Promise<A>,
-) => {
-  const { running } = stages;
-  running.set(stage, (running.get(stage) ?? 0) + 1);
-  try {
-    const result = await operation();
-    stages.timedOut.delete(stage);
-    return result;
-  } catch (cause) {
-    if (isTimeout(cause)) stages.timedOut.add(stage);
-    throw cause;
-  } finally {
-    const count = (running.get(stage) ?? 1) - 1;
-    if (count === 0) running.delete(stage);
-    else running.set(stage, count);
-  }
-};
-
-const readMainFrame = async (cdp: CDPSession) => {
-  const { frameTree } = await cdp.send("Page.getFrameTree");
-  const { id, loaderId, url, urlFragment, unreachableUrl } = frameTree.frame;
-  return {
-    id,
-    loaderId,
-    url: url ? `${url}${urlFragment ?? ""}` : undefined,
-    unreachableUrl,
-  };
-};
-
 const capture = async (
   input: SnapshotInput,
   deadline: number,
   stages: SnapshotStages,
-  metadataOnly: boolean,
+  mode: "full" | "metadata" | "screenshot",
 ) => {
-  const track = <A>(stage: SnapshotStage, operation: () => Promise<A>) =>
-    trackStage(stages, stage, operation);
+  const { running } = stages;
+  const track = async <A>(stage: SnapshotStage, operation: () => Promise<A>) => {
+    running.set(stage, (running.get(stage) ?? 0) + 1);
+    try {
+      const result = await operation();
+      stages.timedOut.delete(stage);
+      return result;
+    } catch (cause) {
+      if (isTimeout(cause)) stages.timedOut.add(stage);
+      throw cause;
+    } finally {
+      const count = (running.get(stage) ?? 1) - 1;
+      if (count === 0) running.delete(stage);
+      else running.set(stage, count);
+    }
+  };
+  if (mode === "screenshot") {
+    const mainFrame = input.page.mainFrame();
+    let navigated = false;
+    const changed = Promise.withResolvers<never>();
+    void changed.promise.catch(Function.constVoid);
+    const onNavigate = (frame: Frame) => {
+      if (frame !== mainFrame) return;
+      navigated = true;
+      changed.reject(pageChanged());
+    };
+    const step = <A>(stage: SnapshotStage, operation: () => Promise<A>) => {
+      if (navigated) return changed.promise;
+      const work = track(stage, operation);
+      void work.catch(Function.constVoid);
+      return Promise.race([changed.promise, work]);
+    };
+    const readFrame = () =>
+      step("frames", () => input.cdp.send("Page.getFrameTree").then((r) => r.frameTree.frame));
+    input.page.on("framenavigated", onNavigate);
+    try {
+      const scale = input.fullScreenshot
+        ? 1
+        : await step("metrics", () => renderingOf(input)).then(({ renderScale, viewport }) =>
+            Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale)),
+          );
+      if (Date.now() >= deadline) throw snapshotTimedOut();
+      const urlBefore = input.page.url();
+      const before = await readFrame();
+      const full = await step("screenshot", () => captureViewport(input.cdp, { format: "png" }));
+      const data =
+        scale < 1 ? await step("screenshot", () => shrinkPng(input.cdp, full, scale)) : full;
+      const after = await readFrame();
+      const frameKey = (f: typeof before) =>
+        JSON.stringify([f.id, f.loaderId, f.url, f.urlFragment ?? ""]);
+      if (navigated || input.page.url() !== urlBefore || frameKey(before) !== frameKey(after))
+        throw pageChanged();
+      const url =
+        after.unreachableUrl || !after.url
+          ? input.page.url()
+          : `${after.url}${after.urlFragment ?? ""}`;
+      return {
+        url: withoutDataPayload(url),
+        title: "",
+        loading: false,
+        visibleText: "",
+        accessibilityTree: "",
+        consoleEntries: [],
+        networkEntries: [],
+        actionTimeline: [],
+        screenshot: { mimeType: "image/png" as const, data, ...pngSize(data) },
+      };
+    } finally {
+      input.page.off("framenavigated", onNavigate);
+    }
+  }
+  const metadataOnly = mode === "metadata";
   const { renderScale, viewport } = await track("metrics", () => renderingOf(input));
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw snapshotTimedOut();
@@ -958,88 +996,24 @@ const capture = async (
   };
 };
 
-const captureScreenshot = async (
-  input: SnapshotInput,
-  deadline: number,
-  stages: SnapshotStages,
-) => {
-  const mainFrame = input.page.mainFrame();
-  let navigated = false;
-  const changed = Promise.withResolvers<never>();
-  void changed.promise.catch(Function.constVoid);
-  const onNavigate = (frame: Frame) => {
-    if (frame !== mainFrame) return;
-    navigated = true;
-    changed.reject(pageChanged());
-  };
-  input.page.on("framenavigated", onNavigate);
-  try {
-    const step = <A>(stage: SnapshotStage, operation: () => Promise<A>) => {
-      const work = trackStage(stages, stage, operation);
-      void work.catch(Function.constVoid);
-      return Promise.race([work, changed.promise]);
-    };
-    const scale = input.fullScreenshot
-      ? 1
-      : await step("metrics", () => renderingOf(input)).then(({ renderScale, viewport }) =>
-          Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale)),
-        );
-    // A late metrics reply must not begin a capture after viewers have resumed.
-    if (Date.now() >= deadline) throw snapshotTimedOut();
-    const urlBefore = input.page.url();
-    const before = await step("frames", () => readMainFrame(input.cdp));
-    const full = await step("screenshot", () => captureViewport(input.cdp, { format: "png" }));
-    const data =
-      scale < 1 ? await step("screenshot", () => shrinkPng(input.cdp, full, scale)) : full;
-    const after = await step("frames", () => readMainFrame(input.cdp));
-    if (
-      navigated ||
-      input.page.url() !== urlBefore ||
-      before.id !== after.id ||
-      before.loaderId !== after.loaderId ||
-      before.url !== after.url
-    ) {
-      throw pageChanged();
-    }
-    const url = after.unreachableUrl ? input.page.url() : (after.url ?? input.page.url());
-    return {
-      url: withoutDataPayload(url),
-      title: "",
-      loading: false,
-      visibleText: "",
-      accessibilityTree: "",
-      consoleEntries: [],
-      networkEntries: [],
-      actionTimeline: [],
-      screenshot: { mimeType: "image/png" as const, data, ...pngSize(data) },
-    };
-  } finally {
-    input.page.off("framenavigated", onNavigate);
-  }
-};
-
 /** Snapshots begun per page; observers' snapshots aren't queued, so two can overlap. */
 const snapshotTurns = new WeakMap<Page, number>();
 
-const runSnapshot = async <A>(
-  input: SnapshotInput,
-  attempt: (deadline: number, stages: SnapshotStages) => Promise<A>,
-  trackTurn: boolean,
-) => {
+const runSnapshot = async (input: SnapshotInput, mode: "full" | "metadata" | "screenshot") => {
   const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
   const stages: SnapshotStages = { running: new Map(), timedOut: new Set() };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(snapshotTimedOut(stages)), SNAPSHOT_TIMEOUT_MS);
   });
-  const turn = trackTurn ? (snapshotTurns.get(input.page) ?? 0) + 1 : undefined;
+  const turn = mode === "screenshot" ? undefined : (snapshotTurns.get(input.page) ?? 0) + 1;
   if (turn !== undefined) snapshotTurns.set(input.page, turn);
   // Retry only before the deadline and the next snapshot, whose refs a later retry would revoke.
-  const captured = attempt(deadline, stages).catch((cause: unknown) =>
+  const captured = capture(input, deadline, stages, mode).catch((cause: unknown) =>
     Date.now() < deadline &&
     (turn === undefined || snapshotTurns.get(input.page) === turn) &&
     !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
-      ? attempt(deadline, stages)
+      ? capture(input, deadline, stages, mode)
       : Promise.reject(cause),
   );
   try {
@@ -1052,21 +1026,13 @@ const runSnapshot = async <A>(
 };
 
 export const snapshot = (input: SnapshotInput) =>
-  runSnapshot(
-    input,
-    (deadline, stages) => capture(input, deadline, stages, false),
-    true,
-  ) as Promise<PreviewAutomationSnapshot>;
+  runSnapshot(input, "full") as Promise<PreviewAutomationSnapshot>;
 
 export const snapshotMetadata = (input: SnapshotInput) =>
-  runSnapshot(
-    input,
-    (deadline, stages) => capture(input, deadline, stages, true),
-    true,
-  ) as Promise<PreviewAutomationSnapshotMetadata>;
+  runSnapshot(input, "metadata") as Promise<PreviewAutomationSnapshotMetadata>;
 
 export const snapshotScreenshot = (input: SnapshotInput) =>
-  runSnapshot(input, (deadline, stages) => captureScreenshot(input, deadline, stages), false);
+  runSnapshot(input, "screenshot") as Promise<PreviewAutomationSnapshot>;
 
 /** Ends the wait when a dialog opens; `work` itself stays blocked until the dialog is answered. */
 export const orDialog = async <A, B>(
