@@ -1,6 +1,7 @@
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
+  formatComposerFileSha256Digest,
 } from "@t3tools/client-runtime/state/attachments";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -879,8 +880,11 @@ export async function convertPastedImagesToAttachments(input: {
         name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
       );
-      const contentDigest = await new File(fileUri).digest("SHA-256").catch(() => undefined);
       const attachment = await ownedComposerImageAttachment({ fileUri, name, mimeType });
+      const contentDigest = await new File(fileUri)
+        .digest("SHA-256")
+        .then(formatComposerFileSha256Digest)
+        .catch(() => undefined);
       attachments.push(contentDigest ? { ...attachment, contentDigest } : attachment);
     } catch (cause) {
       console.warn("Failed to read pasted image", uri, cause);

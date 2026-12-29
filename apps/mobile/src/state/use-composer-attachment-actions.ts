@@ -7,7 +7,9 @@ import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttac
 import type { ServerConfig } from "@t3tools/contracts/server";
 import {
   clampFileAttachmentUploadBytes,
-  dedupeComposerAttachments,
+  formatComposerFileSha256Digest,
+  hasCurrentComposerContentDigest,
+  prepareComposerAttachmentDigests,
 } from "@t3tools/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType, isHeicImage } from "@t3tools/shared/image";
@@ -30,7 +32,6 @@ import {
   countComposerDraftAttachmentsAfterSelection,
   getComposerDraftAfterSelection,
   getComposerDraftSnapshot,
-  scheduleUnusedComposerAttachmentCleanup,
   type ComposerDraftInsertion,
 } from "./use-composer-drafts";
 import { startComposerDraftOperation } from "./composerDraftOperations";
@@ -45,7 +46,7 @@ async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<st
   const cached = cache.get(item.fileUri);
   if (cached) return cached;
   const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
+  const digest = formatComposerFileSha256Digest(await new File(item.fileUri).digest("SHA-256"));
   if (digest) cache.set(item.fileUri, digest);
   return digest;
 }
@@ -75,18 +76,19 @@ export function useComposerAttachmentActions(props: {
     attachments: ReadonlyArray<DraftComposerAttachment>,
     insertion: ComposerDraftInsertion,
   ) => {
-    if (!operation.signal.aborted) {
-      const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
-      attachments = await dedupeComposerAttachments(
-        existing,
-        attachments,
-        (item) => readAttachmentDigest(item, fileDigests.current),
-        (item) => scheduleUnusedComposerAttachmentCleanup([item]),
-      );
+    const resolveDigest = (item: DraftComposerAttachment) =>
+      hasCurrentComposerContentDigest(item.contentDigest)
+        ? item.contentDigest
+        : item.fileUri
+          ? fileDigests.current.get(item.fileUri)
+          : undefined;
+    if (!operation.signal.aborted && attachments.length > 0) {
+      attachments = await prepareComposerAttachmentDigests({
+        readExisting: () => getComposerDraftSnapshot(operation.draftKey()).attachments,
+        incoming: attachments,
+        readDigest: (item) => readAttachmentDigest(item, fileDigests.current),
+        isAborted: () => operation.signal.aborted,
+      });
     }
     if (operation.signal.aborted) {
       await Promise.all(
@@ -104,6 +106,7 @@ export function useComposerAttachmentActions(props: {
       appendReference: true,
       skipImageReferencesWithoutText: true,
       addition: operation.addition,
+      resolveDigest,
       // The selection was in the draft this left, so chips go after the new draft's text.
       insertion: moved ? { text, start: text.length, end: text.length } : insertion,
       maxAttachments:

@@ -45,9 +45,14 @@ const composerDraftFileMocks = vi.hoisted(() => {
   let onWrite: (() => void) | null = null;
   const writes: string[] = [];
   const readImage = vi.fn(async () => "YWJj");
+  const digestFile = vi.fn(
+    async (_uri: string, _algorithm: string) =>
+      "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  );
 
   return {
     readImage,
+    digestFile,
     blockRead() {
       readBarrier = new Promise<void>((resolve) => {
         releaseRead = resolve;
@@ -94,6 +99,14 @@ const composerDraftFileMocks = vi.hoisted(() => {
       parentDirectory = null;
       uri = "file:///documents/attachment.png";
 
+      constructor(parent?: string | { readonly uri?: string }, name?: string) {
+        if (typeof parent === "string") {
+          this.uri = name ? `${parent}/${name}` : parent;
+        } else if (parent?.uri) {
+          this.uri = name ? `${parent.uri}/${name}` : parent.uri;
+        }
+      }
+
       create() {}
 
       async copy() {}
@@ -108,6 +121,10 @@ const composerDraftFileMocks = vi.hoisted(() => {
 
       async base64() {
         return readImage();
+      }
+
+      async digest(algorithm: string) {
+        return digestFile(this.uri, algorithm);
       }
 
       write(value: string) {
@@ -995,6 +1012,72 @@ describe("mobile composer drafts", () => {
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
     ).toEqual(["red", "green", "legacy"]);
     await repeatCleanup.promise;
+
+    // Restoring a persisted draft upgrades legacy unprefixed base64 digests to sha256:<hex>,
+    // so pasting the same image after an update still deduplicates instead of taking a second slot.
+    const upgradedKey = "environment-1:thread-upgraded-legacy";
+    const rawHex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    composerDraftFileMocks.digestFile.mockResolvedValueOnce(rawHex);
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        [upgradedKey]: {
+          text: "",
+          attachments: [makeStoredPaste("saved-legacy", "legacy-base64-sha256-hex")],
+        },
+      },
+    });
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+    expect(
+      appAtomRegistry.get(composerDraftsAtom)[upgradedKey]?.attachments[0]?.contentDigest,
+    ).toBe(`sha256:${rawHex}`);
+    const repastedCleanup = Promise.withResolvers<void>();
+    composerAttachmentCleanupMocks.remove.mockImplementation(async (uri) => {
+      if (uri === makeStoredPaste("repasted").fileUri) repastedCleanup.resolve();
+      return undefined;
+    });
+    expect(
+      appendComposerDraftAttachments(upgradedKey, [
+        makeStoredPaste("repasted", `sha256:${rawHex}`),
+      ]),
+    ).toBe(0);
+    expect(
+      appAtomRegistry.get(composerDraftsAtom)[upgradedKey]?.attachments.map(({ id }) => id),
+    ).toEqual(["saved-legacy"]);
+    await repastedCleanup.promise;
+
+    // Lazily resolved digests deduplicate against live draft attachments, and keep the incoming
+    // file when the matching attachment was removed before append runs.
+    const liveKey = "new-task:environment-1:project-live-digest";
+    const { contentDigest: _dropped, ...heldPdf } = makeVideo("held-lazy");
+    const dupPdf = makeVideo("dup-lazy", `sha256:${rawHex}`);
+    const digests = new Map<string, string>([[heldPdf.fileUri, `sha256:${rawHex}`]]);
+    const resolveDigest = (item: DraftComposerAttachment) =>
+      item.contentDigest?.startsWith("sha256:")
+        ? item.contentDigest
+        : item.fileUri
+          ? digests.get(item.fileUri)
+          : undefined;
+    const dupCleanup = Promise.withResolvers<void>();
+    const heldCleanup = Promise.withResolvers<void>();
+    composerAttachmentCleanupMocks.remove.mockImplementation(async (uri) => {
+      if (uri === dupPdf.fileUri) dupCleanup.resolve();
+      if (uri === heldPdf.fileUri) heldCleanup.resolve();
+      return undefined;
+    });
+    appAtomRegistry.set(composerDraftsAtom, { [liveKey]: { text: "", attachments: [heldPdf] } });
+    expect(appendComposerDraftAttachments(liveKey, [dupPdf], { resolveDigest })).toBe(0);
+    expect(
+      appAtomRegistry.get(composerDraftsAtom)[liveKey]?.attachments.map(({ id }) => id),
+    ).toEqual(["held-lazy"]);
+    await dupCleanup.promise;
+    replaceComposerDraftAttachments(liveKey, []);
+    await heldCleanup.promise;
+    expect(appendComposerDraftAttachments(liveKey, [dupPdf], { resolveDigest })).toBe(0);
+    expect(
+      appAtomRegistry.get(composerDraftsAtom)[liveKey]?.attachments.map(({ id }) => id),
+    ).toEqual(["dup-lazy"]);
   });
 
   it("keeps shared attachment files until every draft releases them", async () => {

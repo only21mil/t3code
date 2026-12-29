@@ -14,7 +14,10 @@ import {
   addedOrderIndex,
   beginAttachmentAddition,
   endAttachmentAddition,
+  formatComposerFileSha256Digest,
   insertInAddedOrder,
+  isSameComposerAttachment,
+  prepareComposerAttachmentDigests,
   previewFileMimeType,
   runAttachmentUploadCycle,
 } from "./attachments.ts";
@@ -178,5 +181,68 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("composer attachment digest matching", () => {
+  const file = (
+    id: string,
+    overrides: Partial<{
+      readonly fileUri: string;
+      readonly contentDigest: string | undefined;
+      readonly name: string;
+    }> = {},
+  ) => ({
+    id,
+    name: overrides.name ?? "pasted-image.png",
+    mimeType: "image/png",
+    sizeBytes: 5,
+    fileUri: overrides.fileUri ?? `file:///attachments/${id}.png`,
+    ...(overrides.contentDigest === undefined ? {} : { contentDigest: overrides.contentDigest }),
+  });
+
+  it("treats unversioned legacy digests and sha256 digests as incomparable", () => {
+    const legacy = file("old", { contentDigest: "legacy-base64-hex" });
+    const current = file("new", { contentDigest: formatComposerFileSha256Digest("AA11") });
+    expect(isSameComposerAttachment(legacy, current)).toBe(false);
+    expect(
+      isSameComposerAttachment(
+        file("a", { contentDigest: "sha256:aa11" }),
+        file("b", { contentDigest: "sha256:aa11" }),
+      ),
+    ).toBe(true);
+    expect(
+      isSameComposerAttachment(
+        file("a", { contentDigest: "sha256:aa11" }),
+        file("b", { contentDigest: "sha256:bb22" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("re-hashes legacy digests and keeps incoming files when a matching draft item is removed mid-hash", async () => {
+    const gate = Promise.withResolvers<void>();
+    const cache = new Map<string, string>();
+    let live = [file("held", { contentDigest: "legacy-base64-hex" })];
+    const incoming = [file("incoming", { contentDigest: "sha256:abcd" })];
+
+    const pending = prepareComposerAttachmentDigests({
+      readExisting: () => live,
+      incoming,
+      readDigest: async (item) => {
+        await gate.promise;
+        const digest = "sha256:abcd";
+        if (item.fileUri) cache.set(item.fileUri, digest);
+        return digest;
+      },
+    });
+
+    // Simulate user removing the matching draft attachment while hashing is in flight.
+    live = [];
+    gate.resolve();
+    const prepared = await pending;
+
+    expect(cache.get("file:///attachments/held.png")).toBe("sha256:abcd");
+    expect(prepared).toEqual(incoming);
+    expect(live.some((existing) => isSameComposerAttachment(existing, prepared[0]!))).toBe(false);
   });
 });

@@ -164,7 +164,7 @@ describe("native pasted image cleanup", () => {
         mimeType: "image/jpeg",
         fileUri: `${STORED}-pasted-image.jpeg`,
         previewUri: `${STORED}-pasted-image.jpeg`,
-        contentDigest: NodeCrypto.createHash("sha256").update("hello").digest("hex"),
+        contentDigest: `sha256:${NodeCrypto.createHash("sha256").update("hello").digest("hex")}`,
       }),
     ]);
     expect(attachments[0]).not.toHaveProperty("dataUrl");

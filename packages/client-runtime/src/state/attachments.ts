@@ -410,6 +410,17 @@ export function insertInAddedOrder<T extends { readonly id: string }>(
   return [...held.slice(0, at), ...added, ...held.slice(at)];
 }
 
+const COMPOSER_FILE_SHA256_PREFIX = "sha256:";
+
+export function formatComposerFileSha256Digest(hex: string): string | undefined {
+  const normalized = hex.trim().toLowerCase();
+  return normalized ? `${COMPOSER_FILE_SHA256_PREFIX}${normalized}` : undefined;
+}
+
+export function hasCurrentComposerContentDigest(digest: string | undefined): digest is string {
+  return digest !== undefined && digest.startsWith(COMPOSER_FILE_SHA256_PREFIX);
+}
+
 export interface AttachmentIdentity {
   readonly name: string;
   readonly mimeType: string;
@@ -418,36 +429,93 @@ export interface AttachmentIdentity {
   readonly dataUrl?: string | undefined;
   readonly fileUri?: string | undefined;
 }
+
 const sameMeta = (a: AttachmentIdentity, b: AttachmentIdentity) =>
   a.sizeBytes === b.sizeBytes && a.mimeType === b.mimeType && a.name === b.name;
+
+const digestScheme = (digest: string) => {
+  const colon = digest.indexOf(":");
+  return colon > 0 ? digest.slice(0, colon) : "";
+};
+
 export function isSameComposerAttachment(a: AttachmentIdentity, b: AttachmentIdentity): boolean {
   if (!sameMeta(a, b)) return false;
-  if (a.contentDigest && b.contentDigest) return a.contentDigest === b.contentDigest;
+  if (
+    a.contentDigest &&
+    b.contentDigest &&
+    digestScheme(a.contentDigest) === digestScheme(b.contentDigest)
+  ) {
+    return a.contentDigest === b.contentDigest;
+  }
   return a.dataUrl === b.dataUrl && Boolean(a.dataUrl || (a.fileUri && a.fileUri === b.fileUri));
 }
-export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
-  existing: ReadonlyArray<T>,
-  incoming: ReadonlyArray<T>,
-  readDigest: (item: T) => Promise<string | undefined>,
-  onDuplicate?: (item: T) => unknown,
-): Promise<Array<T>> {
-  const seen = [...existing];
-  const stamp = async (item: T): Promise<T> => {
-    const contentDigest = item.contentDigest || (await readDigest(item).catch(() => undefined));
-    return contentDigest && !item.contentDigest ? { ...item, contentDigest } : item;
-  };
-  for (let next of incoming) {
-    let duplicate = false;
-    for (let i = 0; i < seen.length && !duplicate; i += 1) {
-      if (!sameMeta(seen[i]!, next)) continue;
-      if (!isSameComposerAttachment(seen[i]!, next)) {
-        seen[i] = await stamp(seen[i]!);
-        next = await stamp(next);
+
+export async function prepareComposerAttachmentDigests<T extends AttachmentIdentity>(input: {
+  readonly readExisting: () => ReadonlyArray<T>;
+  readonly incoming: ReadonlyArray<T>;
+  readonly readDigest: (item: T) => Promise<string | undefined>;
+  readonly hasCurrentDigest?: (digest: string | undefined) => boolean;
+  readonly isAborted?: () => boolean;
+}): Promise<Array<T>> {
+  const hasDigest = input.hasCurrentDigest ?? hasCurrentComposerContentDigest;
+  const incoming = [...input.incoming];
+  const attempted = new Set<string>();
+  const keyOf = (item: T) => item.fileUri ?? "";
+  const canHash = (item: T) =>
+    !hasDigest(item.contentDigest) && Boolean(item.fileUri) && !attempted.has(keyOf(item));
+
+  while (!input.isAborted?.()) {
+    const existing = input.readExisting();
+    const toHashExisting: T[] = [];
+    const toHashIncoming: number[] = [];
+    const seenExisting = new Set<string>();
+    const seenIncoming = new Set<number>();
+
+    const queueExisting = (item: T) => {
+      const key = keyOf(item);
+      if (!canHash(item) || seenExisting.has(key)) return;
+      seenExisting.add(key);
+      toHashExisting.push(item);
+    };
+    const queueIncoming = (index: number) => {
+      const item = incoming[index]!;
+      if (!canHash(item) || seenIncoming.has(index)) return;
+      seenIncoming.add(index);
+      toHashIncoming.push(index);
+    };
+
+    for (let i = 0; i < incoming.length; i += 1) {
+      const next = incoming[i]!;
+      for (const held of existing) {
+        if (!sameMeta(held, next)) continue;
+        if (isSameComposerAttachment(held, next)) continue;
+        queueExisting(held);
+        queueIncoming(i);
       }
-      duplicate = isSameComposerAttachment(seen[i]!, next);
+      for (let j = 0; j < i; j += 1) {
+        const earlier = incoming[j]!;
+        if (!sameMeta(earlier, next)) continue;
+        if (isSameComposerAttachment(earlier, next)) continue;
+        queueIncoming(j);
+        queueIncoming(i);
+      }
     }
-    if (duplicate) onDuplicate?.(next);
-    else seen.push(next);
+
+    if (toHashExisting.length === 0 && toHashIncoming.length === 0) break;
+
+    for (const item of toHashExisting) {
+      if (input.isAborted?.()) break;
+      attempted.add(keyOf(item));
+      await input.readDigest(item).catch(() => undefined);
+    }
+    for (const index of toHashIncoming) {
+      if (input.isAborted?.()) break;
+      const item = incoming[index]!;
+      attempted.add(keyOf(item));
+      const digest = await input.readDigest(item).catch(() => undefined);
+      if (digest) incoming[index] = { ...item, contentDigest: digest };
+    }
   }
-  return seen.slice(existing.length);
+
+  return incoming;
 }

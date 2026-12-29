@@ -4,6 +4,8 @@ import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import {
   type AttachmentAddition,
+  formatComposerFileSha256Digest,
+  hasCurrentComposerContentDigest,
   insertInAddedOrder,
   isSameComposerAttachment,
 } from "@t3tools/client-runtime/state/attachments";
@@ -1001,6 +1003,51 @@ async function getComposerDraftsFile() {
   return new File(directory, COMPOSER_DRAFTS_FILE);
 }
 
+async function upgradeLegacyAttachmentDigests(
+  attachments: ReadonlyArray<DraftComposerAttachment>,
+): Promise<ReadonlyArray<DraftComposerAttachment>> {
+  if (
+    attachments.every(
+      (attachment) =>
+        attachment.contentDigest === undefined ||
+        hasCurrentComposerContentDigest(attachment.contentDigest),
+    )
+  ) {
+    return attachments;
+  }
+  const { File } = await import("expo-file-system");
+  return Promise.all(
+    attachments.map(async (attachment) => {
+      if (
+        attachment.contentDigest === undefined ||
+        hasCurrentComposerContentDigest(attachment.contentDigest)
+      ) {
+        return attachment;
+      }
+      const upgraded = attachment.fileUri
+        ? await new File(attachment.fileUri)
+            .digest("SHA-256")
+            .then(formatComposerFileSha256Digest)
+            .catch(() => undefined)
+        : undefined;
+      const { contentDigest: _legacy, ...rest } = attachment;
+      return upgraded ? { ...rest, contentDigest: upgraded } : rest;
+    }),
+  );
+}
+
+async function upgradeLegacyDraftMapDigests(
+  drafts: Record<string, ComposerDraft>,
+): Promise<Record<string, ComposerDraft>> {
+  const entries = await Promise.all(
+    Object.entries(drafts).map(async ([key, draft]) => {
+      const attachments = await upgradeLegacyAttachmentDigests(draft.attachments);
+      return [key, attachments === draft.attachments ? draft : { ...draft, attachments }] as const;
+    }),
+  );
+  return Object.fromEntries(entries);
+}
+
 async function loadPersistedComposerState(): Promise<
   ReturnType<typeof decodePersistedComposerState>
 > {
@@ -1019,7 +1066,36 @@ async function loadPersistedComposerState(): Promise<
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerState(JSON.parse(raw) as unknown);
+    const persisted = decodePersistedComposerState(JSON.parse(raw) as unknown);
+    const drafts = await upgradeLegacyDraftMapDigests(persisted.drafts);
+    const signedOutEntries = await Promise.all(
+      Object.entries(persisted.cloudDrafts.signedOut).map(
+        async ([id, saved]) =>
+          [
+            id,
+            {
+              ...saved,
+              drafts: await upgradeLegacyDraftMapDigests(saved.drafts),
+              queuedMessages: await Promise.all(
+                saved.queuedMessages.map(async (message) => {
+                  const attachments = await upgradeLegacyAttachmentDigests(message.attachments);
+                  return attachments === message.attachments
+                    ? message
+                    : { ...message, attachments };
+                }),
+              ),
+            },
+          ] as const,
+      ),
+    );
+    return {
+      ...persisted,
+      drafts,
+      cloudDrafts: {
+        ...persisted.cloudDrafts,
+        signedOut: Object.fromEntries(signedOutEntries),
+      },
+    };
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,
@@ -1690,6 +1766,8 @@ export function appendComposerDraftAttachments(
     readonly allOrNothing?: boolean;
     /** The work that prepared them, when it took time: keeps them in the order they were added. */
     readonly addition?: AttachmentAddition;
+    /** Supplies freshly computed digests for live attachments during duplicate checks. */
+    readonly resolveDigest?: (attachment: DraftComposerAttachment) => string | undefined;
   },
 ): number {
   if (incoming.length === 0) {
@@ -1707,13 +1785,20 @@ export function appendComposerDraftAttachments(
       options?.appendReference === true &&
       voiceMessageDuration(attachment) === null &&
       !(skipImageReferences && isImageDraftAttachment(attachment));
+    const withDigest = (attachment: DraftComposerAttachment): DraftComposerAttachment => {
+      const digest = options?.resolveDigest?.(attachment);
+      return digest && digest !== attachment.contentDigest
+        ? { ...attachment, contentDigest: digest }
+        : attachment;
+    };
     const plan = (retained: ComposerDraft, allowReferences: boolean) => {
-      const seen = [...retained.attachments];
+      const seen = retained.attachments.map(withDigest);
       const unique = options?.restore
         ? incoming
         : incoming.filter((attachment) => {
-            if (seen.some((other) => isSameComposerAttachment(other, attachment))) return false;
-            seen.push(attachment);
+            const resolved = withDigest(attachment);
+            if (seen.some((other) => isSameComposerAttachment(other, resolved))) return false;
+            seen.push(resolved);
             return true;
           });
       if (options?.restore || options?.uncapped) {
