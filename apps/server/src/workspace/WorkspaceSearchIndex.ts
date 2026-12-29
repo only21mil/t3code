@@ -1028,12 +1028,18 @@ function decideByIgnoreFiles(
 const GLOB_WORD = /[*?]|\{[^}]*,/;
 const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
 
-export function isSearchFilterWord(word: string, wordCount = 1): boolean {
+export function isSearchFilterWord(
+  word: string,
+  wordCount = 1,
+  fileSearch = true,
+  directoryOnly = false,
+): boolean {
   return (
     isFffExclusionWord(word) ||
     GLOB_WORD.test(word) ||
-    word.startsWith("type:") ||
-    (!isLonePathSearchWord(word, wordCount) &&
+    (!directoryOnly && word.startsWith("type:")) ||
+    (fileSearch &&
+      !isLonePathSearchWord(word, wordCount) &&
       (word.startsWith("/") || word.endsWith("/")) &&
       /[^/]/.test(word))
   );
@@ -1084,6 +1090,20 @@ function parseGlobQuery(query: string) {
       return true;
     },
   };
+}
+
+export function expandUnicodeExclusions(query: string): string {
+  return query
+    .split(/(\s+)/)
+    .map((token) => {
+      const nfc = token.normalize("NFC");
+      const nfd = token.normalize("NFD");
+      if (nfc === nfd || !isFffExclusionWord(nfc) || !isFffExclusionWord(nfd)) {
+        return token;
+      }
+      return `${nfc} ${nfd}`;
+    })
+    .join("");
 }
 
 export function createExclusionFilter(query: string): (path: string) => boolean {

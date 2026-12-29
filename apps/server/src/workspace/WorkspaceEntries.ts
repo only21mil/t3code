@@ -183,14 +183,28 @@ function pathDepth(entryPath: string): number {
 }
 
 /** Lower is closer. Both arguments must be in the same Unicode form. */
-function scorePathMatch(entryPath: string, query: string): number {
+function scorePathMatch(
+  entryPath: string,
+  query: string,
+  isDirectory: boolean,
+  fileSearch: boolean,
+  directoryOnly: boolean,
+): number {
   const value = entryPath.toLowerCase();
   const basename = value.slice(value.lastIndexOf("/") + 1);
+  const baseCandidates = isDirectory
+    ? [`${value}/`, value, `${basename}/`, basename]
+    : [value, basename];
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   let total = 0;
   for (const word of words) {
-    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length)) continue;
-    const scores = [value, basename].map(
+    if (WorkspaceSearchIndex.isSearchFilterWord(word, words.length, fileSearch, directoryOnly)) {
+      continue;
+    }
+    const candidates = word.startsWith("/")
+      ? [...baseCandidates, isDirectory ? `/${value}/` : `/${value}`]
+      : baseCandidates;
+    const scores = candidates.map(
       (candidate) =>
         scoreQueryMatch({
           value: candidate,
@@ -448,17 +462,23 @@ export const make = Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         // The index compares names as saved: macOS keeps many decomposed, while keyboards compose.
         const composedQuery = comparablePath(normalizedQuery);
-        const spellings =
+        const rawSpellings =
           hostPlatform === "darwin"
             ? [...new Set([normalizedQuery, composedQuery, composedQuery.normalize("NFD")])]
             : [normalizedQuery];
+        const spellings =
+          rawSpellings.length > 1
+            ? [...new Set(rawSpellings.map(WorkspaceSearchIndex.expandUnicodeExclusions))]
+            : rawSpellings;
         const results = yield* Effect.forEach(
           spellings,
           (query) => searchIndex.search(query, input.limit, input.kind, input.imageOnly),
           { concurrency: "unbounded" },
         );
-        if (spellings.length === 1) return results[0]!;
+        if (rawSpellings.length === 1) return results[0]!;
         const truncated = results.some((found) => found.truncated);
+        const fileSearch = input.kind === "file" || Boolean(input.imageOnly);
+        const directoryOnly = input.kind === "directory" && !input.imageOnly;
         const matchesExclusions = WorkspaceSearchIndex.createExclusionFilter(composedQuery);
         const pages = results
           .map((found) =>
@@ -476,7 +496,13 @@ export const make = Effect.gen(function* () {
               entry,
               comparable,
               depth: pathDepth(comparable),
-              score: scorePathMatch(comparable, composedQuery),
+              score: scorePathMatch(
+                comparable,
+                composedQuery,
+                entry.kind === "directory",
+                fileSearch,
+                directoryOnly,
+              ),
             };
           })
           .toSorted(

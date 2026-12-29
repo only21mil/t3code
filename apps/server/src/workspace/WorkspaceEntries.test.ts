@@ -488,6 +488,13 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           });
           expect(slashFiltered.entries.map((entry) => entry.path)[0]).toBe(exactSrc);
 
+          const mixedSlashRanked = yield* workspaceEntries.search({
+            cwd,
+            query: "보고서.md /src",
+            limit: 5,
+          });
+          expect(mixedSlashRanked.entries.map((entry) => entry.path)[0]).toBe(exactSrc);
+
           const typeFiltered = yield* workspaceEntries.search({
             cwd,
             query: "보고서.md type:markdown",
@@ -511,6 +518,65 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             kind: "file",
           });
           expect(fullPathExact.entries.map((entry) => entry.path)[0]).toBe(exactDeep);
+        }).pipe(
+          Effect.provide(
+            Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+              Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+              Layer.provide(VcsProcess.layer),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+            ),
+          ),
+        ),
+    );
+
+    it.effect(
+      "ranks macOS directory entries with trailing slash and expands Unicode exclusions before per-spelling limits",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-korean-dir-rank-limit-" });
+          const nfdDraft = "초안".normalize("NFD");
+          const nfdSub = "하위".normalize("NFD");
+          const nfdReport = "보고서".normalize("NFD");
+          yield* writeTextFile(cwd, `${nfdDraft}/${nfdReport}.md`);
+          yield* writeTextFile(cwd, `${nfdDraft}/${nfdSub}/b.md`);
+          for (const letter of "abcdefghijklmnopqrst") {
+            yield* writeTextFile(cwd, `${letter}/k.md`);
+          }
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          for (const kind of ["directory", undefined] as const) {
+            const res = yield* workspaceEntries.search({
+              cwd,
+              query: "초안/",
+              limit: 10,
+              ...(kind ? { kind } : {}),
+            });
+            expect(res.entries[0], `${String(kind)} 초안/`).toEqual({
+              path: nfdDraft,
+              kind: "directory",
+            });
+          }
+
+          const limitCwd = yield* makeTempDir({
+            prefix: "t3code-workspace-korean-excl-before-limit-",
+          });
+          for (let i = 1; i <= 12; i += 1) {
+            yield* writeTextFile(limitCwd, `${nfdDraft}/보고서_${i}.md`);
+            yield* writeTextFile(limitCwd, `초안/${nfdReport}_${i}.md`);
+          }
+          yield* writeTextFile(limitCwd, "최종/보고서.md");
+          yield* writeTextFile(limitCwd, `최종/${nfdReport}_nfd.md`);
+
+          const kept = yield* workspaceEntries.search({
+            cwd: limitCwd,
+            query: "보고서 !초안/",
+            limit: 5,
+            kind: "file",
+          });
+          expect(kept.entries.map((entry) => entry.path.normalize("NFC")).toSorted()).toEqual([
+            "최종/보고서.md",
+            "최종/보고서_nfd.md",
+          ]);
         }).pipe(
           Effect.provide(
             Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
