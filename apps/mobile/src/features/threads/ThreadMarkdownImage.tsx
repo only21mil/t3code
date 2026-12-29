@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
-import type { AssetResource } from "@t3tools/contracts/assets";
+import { SOURCE_CONTROL_MEDIA_ASSET, type AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -316,12 +316,20 @@ export function ThreadMarkdownImage(props: {
   readonly environmentId: EnvironmentId;
   readonly resource: Extract<
     AssetResource,
-    { readonly _tag: "attachment" | "media-file" | "draft-workspace-file" | "tool-output-image" }
+    {
+      readonly _tag:
+        | "attachment"
+        | "media-file"
+        | "draft-workspace-file"
+        | "tool-output-image"
+        | typeof SOURCE_CONTROL_MEDIA_ASSET;
+    }
   >;
   readonly alt: string | null;
   /** The size its message recorded, used until the asset URL brings the file's own. */
   readonly storedSize?: { readonly width: number; readonly height: number } | undefined;
   readonly srcFragment?: string;
+  readonly fallbackUri?: string;
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
@@ -338,17 +346,39 @@ export function ThreadMarkdownImage(props: {
       ? `attachment:${props.resource.attachmentId}`
       : props.resource._tag === "tool-output-image"
         ? `tool-output:${props.resource.itemId}:${props.resource.index}`
-        : `workspace:${props.resource.path}`;
+        : props.resource._tag === SOURCE_CONTROL_MEDIA_ASSET
+          ? `source-control:${props.resource.url}`
+          : `workspace:${props.resource.path}`;
   // The view keeps the first decoded size per key, so a file edited in place needs a
   // new key; a re-signed URL for the same revision must not get one.
   const sourceKey =
     assetUrl._tag === "Success" && assetUrl.fileRevision !== undefined
       ? `${resourceKey}@${assetUrl.fileRevision}`
       : resourceKey;
+  const fallbackUri = assetUrl._tag === "Failure" ? props.fallbackUri : undefined;
+  const unavailable = assetUrl._tag === "Failure" && fallbackUri === undefined;
+  const uri =
+    assetUrl._tag === "Success"
+      ? assetUrl.url + (props.srcFragment ?? "")
+      : fallbackUri !== undefined
+        ? fallbackUri + (props.srcFragment ?? "")
+        : null;
+  const actionsSource: MediaActionsSource | undefined =
+    fallbackUri !== undefined && props.actionsSource && "resource" in props.actionsSource
+      ? {
+          name: props.actionsSource.name,
+          mimeType: props.actionsSource.mimeType,
+          ...(props.actionsSource.reference ? { reference: props.actionsSource.reference } : {}),
+          ...(props.actionsSource.sourceIdentifier
+            ? { sourceIdentifier: props.actionsSource.sourceIdentifier }
+            : {}),
+          uri: fallbackUri + (props.srcFragment ?? ""),
+        }
+      : props.actionsSource;
 
   return (
     <ThreadMarkdownImageView
-      uri={assetUrl._tag === "Success" ? assetUrl.url + (props.srcFragment ?? "") : null}
+      uri={uri}
       cacheKey={
         assetUrl._tag === "Success"
           ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
@@ -360,9 +390,9 @@ export function ThreadMarkdownImage(props: {
         environmentId: props.environmentId,
         resource: props.resource,
       })}
-      unavailable={assetUrl._tag === "Failure"}
+      unavailable={unavailable}
       unavailableDetail={
-        assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
+        unavailable && assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
           ? gt`This connection cannot read host files. Pair again with a new link to view it.`
           : undefined
       }
@@ -370,23 +400,29 @@ export function ThreadMarkdownImage(props: {
         (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.storedSize
       }
       format={
-        (props.resource._tag === "media-file" || props.resource._tag === "draft-workspace-file") &&
-        /\.svg$/i.test(props.resource.path)
+        ((props.resource._tag === "media-file" || props.resource._tag === "draft-workspace-file") &&
+          /\.svg$/i.test(props.resource.path)) ||
+        (props.resource._tag === SOURCE_CONTROL_MEDIA_ASSET &&
+          /\.svg(?:[?#]|$)/i.test(props.resource.url))
           ? "svg"
           : undefined
       }
       alt={props.alt}
-      actionsSource={props.actionsSource}
+      actionsSource={actionsSource}
       onPressPreview={(source) => {
         const { uri: _uri, ...rest } = source as FilePreviewSource & { uri?: string };
         props.onPressPreview(
-          withGallery({
-            ...rest,
-            gallery: undefined,
-            environmentId: props.environmentId,
-            resource: props.resource,
-            ...(props.srcFragment === undefined ? {} : { srcFragment: props.srcFragment }),
-          }),
+          withGallery(
+            fallbackUri !== undefined
+              ? { ...rest, gallery: undefined, uri: fallbackUri + (props.srcFragment ?? "") }
+              : {
+                  ...rest,
+                  gallery: undefined,
+                  environmentId: props.environmentId,
+                  resource: props.resource,
+                  ...(props.srcFragment === undefined ? {} : { srcFragment: props.srcFragment }),
+                },
+          ),
         );
       }}
     />

@@ -1,4 +1,6 @@
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
 import { useEnvironmentConnection } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveMobileMarkdownMediaSource } from "../lib/markdownMediaSource";
@@ -45,18 +47,32 @@ export function useMarkdownImageSource(props: {
         workspaceRoot,
         imageEmbed: true,
       });
-      if (media?.access === "direct") return { uri: normalizeNativeMarkdownUrl(media.uri) };
-      if (
-        captured ||
-        !fileAccess.canReadFiles ||
-        media === null ||
-        media.access === "unavailable" ||
-        httpBaseUrl === null ||
-        connectionPhase === "offline" ||
-        connectionPhase === "error" ||
-        connectionPhase === "unsupported" ||
-        connectionPhase === "reconnecting"
-      )
+      const canSign =
+        !captured &&
+        fileAccess.canReadFiles &&
+        httpBaseUrl !== null &&
+        connectionPhase !== "offline" &&
+        connectionPhase !== "error" &&
+        connectionPhase !== "unsupported" &&
+        connectionPhase !== "reconnecting";
+      if (media?.access === "direct") {
+        const directUri = normalizeNativeMarkdownUrl(media.uri);
+        const fetchUrl =
+          canSign && workspaceRoot !== null
+            ? sourceControlClients.mediaUrl(directUri)?.fetchUrl
+            : undefined;
+        if (!fetchUrl || workspaceRoot === null || httpBaseUrl === null) return { uri: directUri };
+        const result = await createUrl({
+          environmentId,
+          input: {
+            resource: { _tag: SOURCE_CONTROL_MEDIA_ASSET, cwd: workspaceRoot, url: fetchUrl },
+          },
+        });
+        if (result._tag !== "Success") return { uri: directUri };
+        const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
+        return { uri: uri === null ? directUri : uri + media.srcFragment };
+      }
+      if (!canSign || media === null || media.access === "unavailable" || httpBaseUrl === null)
         throw new Error("Markdown image is unavailable");
       const result = await createUrl({ environmentId, input: { resource: media.resource } });
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");

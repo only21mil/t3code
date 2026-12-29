@@ -2161,7 +2161,6 @@ const CHAT_MARKDOWN_COMPONENTS = {
         : (sourceControlClients.mediaUrl(resolveProtocolRelativeMediaUrl(directUri))?.fetchUrl ??
           null);
     if (
-      sourceControlContent &&
       cwd !== undefined &&
       environmentId !== null &&
       directUri !== null &&

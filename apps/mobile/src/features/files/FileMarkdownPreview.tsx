@@ -1,4 +1,5 @@
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
@@ -186,6 +187,23 @@ export function FileMarkdownPreview(props: {
               actionsSource: preview?.source.actionsSource,
             }}
             thumbnailVisible
+          />
+        );
+      }
+      if (
+        preview?.kind === "image" &&
+        "resource" in preview.source &&
+        preview.source.resource._tag === SOURCE_CONTROL_MEDIA_ASSET
+      ) {
+        return (
+          <ThreadMarkdownImage
+            environmentId={preview.source.environmentId}
+            resource={preview.source.resource}
+            alt={image.alt}
+            srcFragment={preview.source.srcFragment}
+            fallbackUri={preview.source.resource.url}
+            actionsSource={preview.source.actionsSource}
+            onPressPreview={setExpandedFile}
           />
         );
       }

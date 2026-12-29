@@ -1,3 +1,4 @@
+import { SOURCE_CONTROL_MEDIA_ASSET, type AssetResource } from "@t3tools/contracts/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { readAloudText } from "@t3tools/shared/read-aloud";
@@ -16,6 +17,17 @@ import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { markdownTree } from "../markdown/wordsHast";
 
+const requestedAssets = vi.hoisted(() => [] as Array<AssetResource | null>);
+vi.mock(import("~/assets/assetUrls"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAssetUrlState: (environmentId, resource, ...rest) => {
+      requestedAssets.push(resource);
+      return actual.useAssetUrlState(environmentId, resource, ...rest);
+    },
+  };
+});
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
   workspaceSearch: vi.fn(),
   filesystemMetadata: vi.fn(),
@@ -584,6 +596,7 @@ function setup() {
   settingsOverrides.mathRenderingEnabled = false;
   nativeFileDrag.enabled = false;
   renderDiagram.mockReset();
+  requestedAssets.length = 0;
   threadWorktrees.clear();
   contextMenuChoice.value = null;
   workspaceSearch.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
@@ -1052,6 +1065,27 @@ describe("ChatMarkdown media previews", () => {
       ]);
       expect(audio[0]!.getAttribute("src")).toBe("https://example.com/My%20Song.mp3?v=1");
     });
+  });
+
+  it("proxies forge images in chat messages when an environment and workspace are present", async () => {
+    setup();
+    const image = "https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422";
+    const threadRef = { environmentId: EnvironmentId.make("media"), threadId: ThreadId.make("t") };
+    {
+      await using _screen = await renderText(`![shot](${image})`, { cwd: "/repo", threadRef });
+      await vi.waitFor(() =>
+        expect(requestedAssets).toContainEqual({
+          _tag: SOURCE_CONTROL_MEDIA_ASSET,
+          cwd: "/repo",
+          url: image,
+        }),
+      );
+    }
+
+    requestedAssets.length = 0;
+    await using guest = await render(<ChatMarkdown cwd={undefined} text={`![shot](${image})`} />);
+    await expect.element(guest.getByAltText("shot")).toHaveAttribute("src", image);
+    expect(requestedAssets).toEqual([]);
   });
 });
 

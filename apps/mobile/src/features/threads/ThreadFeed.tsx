@@ -31,6 +31,7 @@ import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
 } from "@t3tools/contracts/assistantCitations";
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import {
   type ThreadId,
@@ -4481,6 +4482,23 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     const imageSource = classifyMarkdownImageSource(image.href, props.workspaceRoot ?? null);
     if (imageSource._tag === "Direct") {
+      if (
+        media?.kind === "image" &&
+        "resource" in media.source &&
+        media.source.resource._tag === SOURCE_CONTROL_MEDIA_ASSET
+      ) {
+        return (
+          <ThreadMarkdownImage
+            environmentId={media.source.environmentId}
+            resource={media.source.resource}
+            alt={image.alt}
+            srcFragment={media.source.srcFragment}
+            fallbackUri={media.source.resource.url}
+            actionsSource={media.source.actionsSource}
+            onPressPreview={onPressPreview}
+          />
+        );
+      }
       return (
         <ThreadMarkdownImageView
           uri={normalizeNativeMarkdownUrl(imageSource.uri)}

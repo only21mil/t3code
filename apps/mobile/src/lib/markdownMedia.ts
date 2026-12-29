@@ -13,6 +13,8 @@ import {
   mediaUrlReference,
   mediaReferenceFileName,
 } from "@t3tools/client-runtime/media-reference";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizeNativeMarkdownUrl, resolveMarkdownLinkPresentation } from "./markdownLinks";
 import { resolveMobileMarkdownMediaSource } from "./markdownMediaSource";
@@ -134,25 +136,39 @@ export function resolveMarkdownMediaPreview(
   if (input.captured && media.access !== "direct") return null;
   const { kind, name, mimeType, reference, srcFragment } = media;
 
-  const target =
-    media.access === "direct"
-      ? { uri: normalizeNativeMarkdownUrl(media.uri) }
-      : {
-          environmentId: input.environmentId,
-          resource: media.resource,
-          ...(srcFragment ? { srcFragment } : {}),
-        };
-  const actionsSource: MediaActionsSource =
-    media.access === "direct"
-      ? { reference, uri: media.uri, name, mimeType }
-      : {
-          reference,
-          environmentId: input.environmentId,
-          threadId: input.threadId,
-          resource: media.resource,
-          name,
-          mimeType,
-        };
+  const directUri = media.access === "direct" ? normalizeNativeMarkdownUrl(media.uri) : null;
+  const forgeFetchUrl =
+    directUri !== null && kind === "image" && !input.captured && input.workspaceRoot
+      ? sourceControlClients.mediaUrl(directUri)?.fetchUrl
+      : undefined;
+  const resource =
+    media.access === "environment"
+      ? media.resource
+      : forgeFetchUrl && input.workspaceRoot
+        ? ({
+            _tag: SOURCE_CONTROL_MEDIA_ASSET,
+            cwd: input.workspaceRoot,
+            url: forgeFetchUrl,
+          } as const)
+        : null;
+
+  const target = resource
+    ? {
+        environmentId: input.environmentId,
+        resource,
+        ...(srcFragment ? { srcFragment } : {}),
+      }
+    : { uri: directUri! };
+  const actionsSource: MediaActionsSource = resource
+    ? {
+        reference,
+        environmentId: input.environmentId,
+        threadId: input.threadId,
+        resource,
+        name,
+        mimeType,
+      }
+    : { reference, uri: media.access === "direct" ? media.uri : directUri!, name, mimeType };
   return kind === "video"
     ? { kind, source: { type: "media", name, mimeType, ...target, actionsSource } }
     : { kind, source: { kind, name, ...target, actionsSource } };

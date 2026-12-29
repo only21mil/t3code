@@ -1,3 +1,4 @@
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -118,5 +119,22 @@ describe("resolveMarkdownMediaPreview", () => {
     expect(resolveMarkdownMediaPreview("/tmp/clip.mp4", { ...input, imageEmbed: true })?.kind).toBe(
       "video",
     );
+  });
+
+  it("proxies forge image embeds when a workspace is present and stays direct when captured or without one", () => {
+    const href = "https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422";
+    expect(resolveMarkdownMediaPreview(href, { ...input, imageEmbed: true })).toMatchObject({
+      kind: "image",
+      source: {
+        environmentId: input.environmentId,
+        resource: { _tag: SOURCE_CONTROL_MEDIA_ASSET, cwd: "/repo", url: href },
+      },
+    });
+    expect(
+      resolveMarkdownMediaPreview(href, { ...input, captured: true, imageEmbed: true }),
+    ).toMatchObject({ kind: "image", source: { uri: href } });
+    expect(
+      resolveMarkdownMediaPreview(href, { ...input, workspaceRoot: null, imageEmbed: true }),
+    ).toMatchObject({ kind: "image", source: { uri: href } });
   });
 });
