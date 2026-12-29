@@ -337,6 +337,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
+  resolveThreadFeedOpenState,
   resolveThreadFeedReflowAnchor,
   type ThreadFeedReflowAnchor,
   type ThreadWorkGroupScrollPosition,
@@ -4628,9 +4629,33 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
+  // Opening at a message: once the filled list has loaded, the render that sees
+  // the jump unfolds a run hiding the message and stops following the end, so
+  // the committed list holds the target row with end maintenance off.
+  // Opening at the last user message rides the same path once, from the first rows the feed shows.
+  const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
+  const openState = resolveThreadFeedOpenState({
+    contentPresentationKind: props.contentPresentation.kind,
+    feedThreadKey,
+    landedListKey,
+    openAnchorMessageId,
+    feed: props.feed,
+    openAtLastUserMessage: !!props.openAtLastUserMessage,
+    hasJumpToMessage: !!props.jumpToMessageId,
+  });
+  if (openState.landedListKey !== landedListKey) setLandedListKey(openState.landedListKey);
+  if (openState.openAnchorMessageId !== openAnchorMessageId) {
+    setOpenAnchorMessageId(openState.openAnchorMessageId);
+  }
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  const settling = openState.settling;
+  const jumpToMessageId = props.jumpToMessageId ?? openState.openAnchorMessageId ?? null;
+  const jumpsToOpenAnchor = !props.jumpToMessageId && jumpToMessageId !== null;
+  const jumpReady = !!jumpToMessageId && loadedListKey === feedThreadKey;
+  if (jumpReady && revealedMessageId !== jumpToMessageId) {
+    setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
+  }
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4680,26 +4705,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const [expandedWorkRowHeights] = useState(() => new Map<string, number>());
 
-  // Opening at a message: once the filled list has loaded, the render that sees
-  // the jump unfolds a run hiding the message and stops following the end, so
-  // the committed list holds the target row with end maintenance off.
-  // Opening at the last user message rides the same path once, from the first rows the feed shows.
-  const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
-  if (openAnchorMessageId === undefined && props.feed.length > 0) {
-    const lastUserMessage =
-      props.openAtLastUserMessage && !props.jumpToMessageId
-        ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")
-        : undefined;
-    setOpenAnchorMessageId(lastUserMessage?.type === "message" ? lastUserMessage.message.id : null);
-  }
-  // An explicit jump owns the opening; the feed must not return to the anchor after it lands.
-  if (props.jumpToMessageId && openAnchorMessageId) setOpenAnchorMessageId(null);
-  const jumpToMessageId = props.jumpToMessageId ?? openAnchorMessageId ?? null;
-  const jumpsToOpenAnchor = !props.jumpToMessageId && jumpToMessageId !== null;
-  const jumpReady = !!jumpToMessageId && loadedListKey === feedThreadKey;
-  if (jumpReady && revealedMessageId !== jumpToMessageId) {
-    setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
-  }
   const [appendPendingTurn] = useState(createPendingTurnAppender);
   const { presentation: basePresentedFeed, failedRunIds } = useThreadFeedPresentation(
     props,

@@ -1,9 +1,62 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
+import type { ThreadContentPresentation } from "./threadContentPresentation";
 
 export interface ThreadWorkGroupScrollPosition {
   readonly rowId: string;
   readonly offsetWithinRow: number;
   readonly scrollOffset: number;
+}
+
+type ThreadFeedOpenStateEntry<AnchorId> =
+  | {
+      readonly type: "message";
+      readonly message: { readonly id: AnchorId; readonly role: string };
+    }
+  | { readonly type: string };
+
+function isUserMessageEntry<AnchorId>(entry: ThreadFeedOpenStateEntry<AnchorId>): entry is {
+  readonly type: "message";
+  readonly message: { readonly id: AnchorId; readonly role: string };
+} {
+  return entry.type === "message" && "message" in entry && entry.message.role === "user";
+}
+
+export function resolveThreadFeedOpenState<AnchorId>(input: {
+  readonly contentPresentationKind: ThreadContentPresentation["kind"];
+  readonly feedThreadKey: string;
+  readonly landedListKey: string | null;
+  readonly openAnchorMessageId: AnchorId | null | undefined;
+  readonly feed: ReadonlyArray<ThreadFeedOpenStateEntry<AnchorId>>;
+  readonly openAtLastUserMessage: boolean;
+  readonly hasJumpToMessage: boolean;
+}): {
+  readonly landedListKey: string | null;
+  readonly openAnchorMessageId: AnchorId | null | undefined;
+  readonly settling: boolean;
+} {
+  // An already-ready empty thread has no history to position; settle it before the first message arrives.
+  const isReadyEmpty = input.contentPresentationKind === "ready" && input.feed.length === 0;
+  const landedListKey = isReadyEmpty ? input.feedThreadKey : input.landedListKey;
+  let openAnchorMessageId = input.openAnchorMessageId;
+  if (openAnchorMessageId === undefined) {
+    if (isReadyEmpty) {
+      openAnchorMessageId = null;
+    } else if (input.feed.length > 0) {
+      const lastUserMessage =
+        input.openAtLastUserMessage && !input.hasJumpToMessage
+          ? input.feed.findLast(isUserMessageEntry)
+          : undefined;
+      openAnchorMessageId = lastUserMessage ? lastUserMessage.message.id : null;
+    }
+  }
+  if (input.hasJumpToMessage && openAnchorMessageId) {
+    openAnchorMessageId = null;
+  }
+  return {
+    landedListKey,
+    openAnchorMessageId,
+    settling: input.feed.length > 0 && landedListKey !== input.feedThreadKey,
+  };
 }
 
 export function resolveThreadWorkGroupInitialScroll(

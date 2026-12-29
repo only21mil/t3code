@@ -1,8 +1,84 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  resolveThreadFeedOpenState,
   resolveThreadFeedReflowAnchor,
   resolveThreadFeedSubmissionAnchor,
 } from "./thread-feed-scroll-position";
+
+describe("resolveThreadFeedOpenState", () => {
+  const userMessage = (id: string) => ({
+    type: "message" as const,
+    message: { id, role: "user" },
+  });
+  const assistantMessage = (id: string) => ({
+    type: "message" as const,
+    message: { id, role: "assistant" },
+  });
+
+  it("settles a ready empty thread so the first sent message never masks or jumps to openAnchor", () => {
+    const emptyReady = resolveThreadFeedOpenState<string>({
+      contentPresentationKind: "ready",
+      feedThreadKey: "env:thread-1",
+      landedListKey: null,
+      openAnchorMessageId: undefined,
+      feed: [],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    expect(emptyReady).toEqual({
+      landedListKey: "env:thread-1",
+      openAnchorMessageId: null,
+      settling: false,
+    });
+
+    const afterFirstSend = resolveThreadFeedOpenState<string>({
+      contentPresentationKind: "ready",
+      feedThreadKey: "env:thread-1",
+      landedListKey: emptyReady.landedListKey,
+      openAnchorMessageId: emptyReady.openAnchorMessageId,
+      feed: [userMessage("msg-1")],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    expect(afterFirstSend).toEqual({
+      landedListKey: "env:thread-1",
+      openAnchorMessageId: null,
+      settling: false,
+    });
+  });
+
+  it("keeps settling and openAtLastUserMessage intact when a non-empty thread transitions loading -> ready", () => {
+    const loading = resolveThreadFeedOpenState<string>({
+      contentPresentationKind: "loading",
+      feedThreadKey: "env:thread-2",
+      landedListKey: null,
+      openAnchorMessageId: undefined,
+      feed: [],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    expect(loading).toEqual({
+      landedListKey: null,
+      openAnchorMessageId: undefined,
+      settling: false,
+    });
+
+    const readyWithHistory = resolveThreadFeedOpenState<string>({
+      contentPresentationKind: "ready",
+      feedThreadKey: "env:thread-2",
+      landedListKey: loading.landedListKey,
+      openAnchorMessageId: loading.openAnchorMessageId,
+      feed: [userMessage("u1"), assistantMessage("a1"), userMessage("u2"), assistantMessage("a2")],
+      openAtLastUserMessage: true,
+      hasJumpToMessage: false,
+    });
+    expect(readyWithHistory).toEqual({
+      landedListKey: null,
+      openAnchorMessageId: "u2",
+      settling: true,
+    });
+  });
+});
 
 describe("resolveThreadFeedSubmissionAnchor", () => {
   it("anchors the first user message in a thread", () => {
