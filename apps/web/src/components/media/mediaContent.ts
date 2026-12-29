@@ -95,13 +95,12 @@ export async function readMediaBlob(src: string): Promise<Blob> {
   return blob;
 }
 
-export function downloadBlob(blob: Blob, name: string, ownerWindow?: Window): void {
-  // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
+export function downloadBlob(blob: Blob, name: string, view?: Window): void {
   const url = URL.createObjectURL(blob);
   try {
-    // Pop-outs bind createElement to the main document, so adopt the link into the pop-out unless it already closed.
-    const targetDoc = ownerWindow && !ownerWindow.closed ? ownerWindow.document : document;
-    const anchor = targetDoc.adoptNode(document.createElement("a"));
+    // Pop-outs bind createElement to the main document, so adopt the anchor unless the pop-out closed.
+    const doc = view && !view.closed ? view.document : document;
+    const anchor = doc.adoptNode(document.createElement("a"));
     anchor.href = url;
     anchor.download = name;
     anchor.click();
@@ -110,12 +109,8 @@ export function downloadBlob(blob: Blob, name: string, ownerWindow?: Window): vo
   }
 }
 
-export async function downloadMedia(
-  src: string,
-  name: string,
-  ownerWindow?: Window,
-): Promise<void> {
-  downloadBlob(await readMediaBlob(src), name, ownerWindow);
+export async function downloadMedia(src: string, name: string, view?: Window): Promise<void> {
+  downloadBlob(await readMediaBlob(src), name, view);
 }
 
 export async function readMediaPng(src: string): Promise<Blob> {

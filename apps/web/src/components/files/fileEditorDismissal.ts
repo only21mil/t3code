@@ -47,8 +47,8 @@ function dismissFileEditorInteraction({
   editor.setSelections([]);
 
   const file = root.querySelector<HTMLElement>("diffs-container");
-  const activeElement = file?.shadowRoot?.activeElement ?? null;
-  if (isHTMLElementOfAnyWindow(activeElement)) {
+  const activeElement = file?.shadowRoot?.activeElement;
+  if (activeElement && isHTMLElementOfAnyWindow(activeElement)) {
     activeElement.blur();
   }
   // Pierre moves its own caret on Shift+Arrow, so a stale native caret would swallow the next click's selectionchange.
