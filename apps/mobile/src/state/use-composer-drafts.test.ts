@@ -180,6 +180,11 @@ vi.mock("../features/sharing/incoming-share-storage", () => ({
   loadIncomingShareDrafts: incomingShareStorageMocks.load,
 }));
 
+import { dedupeComposerAttachments } from "@t3tools/client-runtime/state/attachments";
+import {
+  formatComposerAttachmentDigest,
+  stripLegacyComposerAttachmentDigest,
+} from "../lib/composer-image-schema";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
@@ -995,6 +1000,39 @@ describe("mobile composer drafts", () => {
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
     ).toEqual(["red", "green", "legacy"]);
     await repeatCleanup.promise;
+
+    const currentDigest = formatComposerAttachmentDigest("raw-bytes-hex");
+    const otherDigest = formatComposerAttachmentDigest("other-raw-bytes-hex");
+    const decoded = decodePersistedComposerState({
+      schemaVersion: 1,
+      drafts: {
+        upgraded: {
+          text: "",
+          attachments: [
+            makeStoredPaste("legacy-base64-digest", "legacy-unprefixed-base64-hex"),
+            makeStoredPaste("current-digest", otherDigest),
+          ],
+        },
+      },
+    });
+    const upgradedAttachments = decoded.drafts.upgraded?.attachments ?? [];
+    expect(upgradedAttachments[0]).not.toHaveProperty("contentDigest");
+    expect(upgradedAttachments[1]?.contentDigest).toBe(otherDigest);
+
+    const hashedIds: string[] = [];
+    const dropped: string[] = [];
+    const keptAfterUpgrade = await dedupeComposerAttachments(
+      () => upgradedAttachments.map(stripLegacyComposerAttachmentDigest),
+      [makeStoredPaste("pasted-again", currentDigest)],
+      async (item) => {
+        hashedIds.push(item.id);
+        return item.id === "legacy-base64-digest" ? currentDigest : undefined;
+      },
+      (item) => dropped.push(item.id),
+    );
+    expect(hashedIds).toEqual(["legacy-base64-digest"]);
+    expect(keptAfterUpgrade).toEqual([]);
+    expect(dropped).toEqual(["pasted-again"]);
   });
 
   it("keeps shared attachment files until every draft releases them", async () => {

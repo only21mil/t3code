@@ -13,6 +13,7 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   addedOrderIndex,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
   insertInAddedOrder,
   previewFileMimeType,
@@ -178,5 +179,62 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("dedupeComposerAttachments", () => {
+  const file = (id: string, fileUri: string, contentDigest?: string) => ({
+    id,
+    name: "report.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 5,
+    fileUri,
+    ...(contentDigest ? { contentDigest } : {}),
+  });
+
+  it("re-admits an incoming file when its matching draft attachment is removed during hashing", async () => {
+    const digestGate = Promise.withResolvers<string>();
+    const existing = file("held", "file:///held.pdf");
+    const incoming = file("incoming", "file:///incoming.pdf");
+    let liveDraft = [existing];
+    const duplicates: string[] = [];
+
+    const pending = dedupeComposerAttachments(
+      () => liveDraft,
+      [incoming],
+      async (item) => (item.id === "held" ? digestGate.promise : "sha256-bytes:same"),
+      (item) => duplicates.push(item.id),
+    );
+    liveDraft = [];
+    digestGate.resolve("sha256-bytes:same");
+
+    const kept = await pending;
+    expect(kept.map((item) => item.id)).toEqual(["incoming"]);
+    expect(duplicates).toEqual([]);
+  });
+
+  it("drops an incoming duplicate added while hashing another file and cleans it up once", async () => {
+    const digestGate = Promise.withResolvers<string>();
+    const first = file("first", "file:///first.pdf");
+    const concurrent = file("concurrent", "file:///concurrent.pdf");
+    const incoming = file("incoming", "file:///incoming.pdf");
+    let liveDraft = [first];
+    const duplicates: string[] = [];
+
+    const pending = dedupeComposerAttachments(
+      () => liveDraft,
+      [incoming],
+      async (item) => {
+        if (item.id === "first") return digestGate.promise;
+        return "sha256-bytes:same";
+      },
+      (item) => duplicates.push(item.id),
+    );
+    liveDraft = [first, concurrent];
+    digestGate.resolve("sha256-bytes:different");
+
+    const kept = await pending;
+    expect(kept).toEqual([]);
+    expect(duplicates).toEqual(["incoming"]);
   });
 });

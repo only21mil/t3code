@@ -36,6 +36,29 @@ export const DraftComposerFileAttachmentSchema = Schema.Struct({
   uploadEnvironmentId: Schema.optional(EnvironmentId),
 });
 
+export const COMPOSER_ATTACHMENT_DIGEST_PREFIX = "sha256-bytes:";
+
+export function formatComposerAttachmentDigest(hex: string): string {
+  return `${COMPOSER_ATTACHMENT_DIGEST_PREFIX}${hex}`;
+}
+
+export function isCurrentComposerAttachmentDigest(digest: string | undefined): digest is string {
+  return digest !== undefined && digest.startsWith(COMPOSER_ATTACHMENT_DIGEST_PREFIX);
+}
+
+export function stripLegacyComposerAttachmentDigest<
+  T extends { readonly contentDigest?: string | undefined },
+>(attachment: T): T {
+  if (
+    attachment.contentDigest === undefined ||
+    isCurrentComposerAttachmentDigest(attachment.contentDigest)
+  ) {
+    return attachment;
+  }
+  const { contentDigest: _legacy, ...rest } = attachment;
+  return rest as T;
+}
+
 export const DraftComposerAttachmentSchema = Schema.Union([
   DraftComposerImageAttachmentSchema,
   DraftComposerFileAttachmentSchema,

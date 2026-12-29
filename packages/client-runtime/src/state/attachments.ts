@@ -411,6 +411,7 @@ export function insertInAddedOrder<T extends { readonly id: string }>(
 }
 
 export interface AttachmentIdentity {
+  readonly id?: string | undefined;
   readonly name: string;
   readonly mimeType: string;
   readonly sizeBytes: number;
@@ -420,34 +421,68 @@ export interface AttachmentIdentity {
 }
 const sameMeta = (a: AttachmentIdentity, b: AttachmentIdentity) =>
   a.sizeBytes === b.sizeBytes && a.mimeType === b.mimeType && a.name === b.name;
+const sameAttachmentSnapshot = (
+  a: ReadonlyArray<AttachmentIdentity>,
+  b: ReadonlyArray<AttachmentIdentity>,
+): boolean =>
+  a.length === b.length &&
+  a.every((item, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      item.id === other.id &&
+      sameMeta(item, other) &&
+      item.fileUri === other.fileUri &&
+      item.dataUrl === other.dataUrl &&
+      item.contentDigest === other.contentDigest
+    );
+  });
 export function isSameComposerAttachment(a: AttachmentIdentity, b: AttachmentIdentity): boolean {
   if (!sameMeta(a, b)) return false;
   if (a.contentDigest && b.contentDigest) return a.contentDigest === b.contentDigest;
   return a.dataUrl === b.dataUrl && Boolean(a.dataUrl || (a.fileUri && a.fileUri === b.fileUri));
 }
 export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
-  existing: ReadonlyArray<T>,
+  existingOrReader: ReadonlyArray<T> | (() => ReadonlyArray<T>),
   incoming: ReadonlyArray<T>,
   readDigest: (item: T) => Promise<string | undefined>,
   onDuplicate?: (item: T) => unknown,
+  isAborted?: () => boolean,
 ): Promise<Array<T>> {
-  const seen = [...existing];
+  if (incoming.length === 0) return [];
+  const readExisting =
+    typeof existingOrReader === "function" ? existingOrReader : () => existingOrReader;
   const stamp = async (item: T): Promise<T> => {
     const contentDigest = item.contentDigest || (await readDigest(item).catch(() => undefined));
     return contentDigest && !item.contentDigest ? { ...item, contentDigest } : item;
   };
-  for (let next of incoming) {
-    let duplicate = false;
-    for (let i = 0; i < seen.length && !duplicate; i += 1) {
-      if (!sameMeta(seen[i]!, next)) continue;
-      if (!isSameComposerAttachment(seen[i]!, next)) {
-        seen[i] = await stamp(seen[i]!);
-        next = await stamp(next);
+  while (!isAborted?.()) {
+    const existing = readExisting();
+    const seen = [...existing];
+    const duplicates: Array<T> = [];
+    for (let next of incoming) {
+      if (isAborted?.()) return [...incoming];
+      let duplicate = false;
+      for (let i = 0; i < seen.length && !duplicate; i += 1) {
+        if (!sameMeta(seen[i]!, next)) continue;
+        if (!isSameComposerAttachment(seen[i]!, next)) {
+          seen[i] = await stamp(seen[i]!);
+          next = await stamp(next);
+          if (isAborted?.()) return [...incoming];
+        }
+        duplicate = isSameComposerAttachment(seen[i]!, next);
       }
-      duplicate = isSameComposerAttachment(seen[i]!, next);
+      if (duplicate) duplicates.push(next);
+      else seen.push(next);
     }
-    if (duplicate) onDuplicate?.(next);
-    else seen.push(next);
+    if (isAborted?.()) return [...incoming];
+    if (
+      typeof existingOrReader !== "function" ||
+      sameAttachmentSnapshot(existing, readExisting())
+    ) {
+      for (const duplicate of duplicates) onDuplicate?.(duplicate);
+      return seen.slice(existing.length);
+    }
   }
-  return seen.slice(existing.length);
+  return [...incoming];
 }

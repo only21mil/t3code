@@ -13,6 +13,10 @@ import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType, isHeicImage } from "@t3tools/shared/image";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
 import {
+  formatComposerAttachmentDigest,
+  stripLegacyComposerAttachmentDigest,
+} from "../lib/composer-image-schema";
+import {
   convertPastedFilesToAttachments,
   convertPastedImagesToAttachments,
   createComposerFileAttachment,
@@ -45,7 +49,8 @@ async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<st
   const cached = cache.get(item.fileUri);
   if (cached) return cached;
   const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
+  const rawDigest = await new File(item.fileUri).digest("SHA-256");
+  const digest = rawDigest ? formatComposerAttachmentDigest(rawDigest) : undefined;
   if (digest) cache.set(item.fileUri, digest);
   return digest;
 }
@@ -76,16 +81,20 @@ export function useComposerAttachmentActions(props: {
     insertion: ComposerDraftInsertion,
   ) => {
     if (!operation.signal.aborted) {
-      const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
+      const readExisting = () => {
+        const currentKey = operation.draftKey();
+        return (
+          currentKey === key
+            ? getComposerDraftAfterSelection(currentKey, insertion).attachments
+            : getComposerDraftSnapshot(currentKey).attachments
+        ).map(stripLegacyComposerAttachmentDigest);
+      };
       attachments = await dedupeComposerAttachments(
-        existing,
+        readExisting,
         attachments,
         (item) => readAttachmentDigest(item, fileDigests.current),
         (item) => scheduleUnusedComposerAttachmentCleanup([item]),
+        () => operation.signal.aborted,
       );
     }
     if (operation.signal.aborted) {

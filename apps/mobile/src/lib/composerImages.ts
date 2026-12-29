@@ -24,6 +24,7 @@ import {
   resolveOwnedComposerAttachmentFileUri,
   isPickerCacheFile,
 } from "./composerAttachmentFiles";
+import { formatComposerAttachmentDigest } from "./composer-image-schema";
 import { imageMimeType, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -879,7 +880,8 @@ export async function convertPastedImagesToAttachments(input: {
         name,
         PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
       );
-      const contentDigest = await new File(fileUri).digest("SHA-256").catch(() => undefined);
+      const rawDigest = await new File(fileUri).digest("SHA-256").catch(() => undefined);
+      const contentDigest = rawDigest ? formatComposerAttachmentDigest(rawDigest) : undefined;
       const attachment = await ownedComposerImageAttachment({ fileUri, name, mimeType });
       attachments.push(contentDigest ? { ...attachment, contentDigest } : attachment);
     } catch (cause) {

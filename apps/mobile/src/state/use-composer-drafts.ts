@@ -76,7 +76,10 @@ import {
 import { imageMimeType } from "@t3tools/shared/image";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
-import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
+import {
+  DraftComposerAttachmentSchema,
+  stripLegacyComposerAttachmentDigest,
+} from "../lib/composer-image-schema";
 import {
   composerAttachmentFileReferenceKey,
   isComposerAttachmentFileRetained,
@@ -628,7 +631,13 @@ const ComposerDraftSchema = Schema.Struct({
   group: Schema.optional(ThreadGroupSchema),
 });
 
-const decodeComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeRawComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+// Pre-upgrade pasted images hashed base64 text instead of raw file bytes; clear legacy values so dedupe recomputes them.
+const decodeComposerDraft = (value: unknown) =>
+  Option.map(decodeRawComposerDraft(value), (draft) => ({
+    ...draft,
+    attachments: draft.attachments.map(stripLegacyComposerAttachmentDigest),
+  }));
 const decodeModelSelection = Schema.decodeUnknownOption(ModelSelectionSchema);
 const decodeModelOptionMemory = Schema.decodeUnknownOption(ModelOptionMemory);
 
