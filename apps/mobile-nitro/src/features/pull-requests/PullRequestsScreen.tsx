@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { sortByEnvironmentId } from "@t3tools/client-runtime/environment";
 import {
   distinctIgnoringCase,
   filterPullRequestList,
@@ -222,9 +223,9 @@ export function PullRequestsScreen() {
   const input = useMemo(() => pullRequestListInput(controls, query), [controls, query]);
   const targets = useMemo(
     () =>
-      serving
-        .map((environment) => ({ environmentId: environment.environmentId, input }))
-        .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId)),
+      sortByEnvironmentId(
+        serving.map((environment) => ({ environmentId: environment.environmentId, input })),
+      ),
     [input, serving],
   );
   const list = usePullRequestList(targets, environments);

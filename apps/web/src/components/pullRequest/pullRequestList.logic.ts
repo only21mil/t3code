@@ -1,3 +1,4 @@
+import { sortEnvironmentIds } from "@t3tools/client-runtime/environment";
 import {
   pullRequestAuthorPriority,
   pullRequestMergeReadinessTier,
@@ -638,7 +639,7 @@ export function pullRequestListAnsweredEmpty(view: {
 }
 
 export const pullRequestEnvironmentSetKey = (environmentIds: ReadonlyArray<string>): string =>
-  [...environmentIds].sort((left, right) => left.localeCompare(right)).join(",");
+  sortEnvironmentIds(environmentIds).join(",");
 
 export interface PullRequestPartitionsSnapshot {
   readonly authored: ReadonlyArray<EnvironmentPullRequestEntry>;

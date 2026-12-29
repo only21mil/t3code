@@ -74,3 +74,24 @@ export function parseScopedThreadKey(key: string): ScopedThreadRef | null {
     threadId: ThreadId.make(parsed.localId),
   };
 }
+
+/** Canonical order for environment-keyed queries so UI order changes do not reset query keys. */
+export function sortEnvironmentIds<Id extends string>(
+  environmentIds: ReadonlyArray<Id>,
+): Array<Id> {
+  return [...environmentIds].sort((left, right) => left.localeCompare(right));
+}
+
+/** Canonical order for items keyed by `environmentId` at query and subscription boundaries. */
+export function sortByEnvironmentId<Item extends { readonly environmentId: string }>(
+  items: ReadonlyArray<Item>,
+): Array<Item> {
+  return [...items].sort((left, right) => left.environmentId.localeCompare(right.environmentId));
+}
+
+/** Canonical JSON key for environment ids so UI presentation order never splits atom families. */
+export function canonicalEnvironmentIdsKey(
+  environmentIds: ReadonlyArray<EnvironmentIdType>,
+): string {
+  return JSON.stringify(sortEnvironmentIds(environmentIds));
+}

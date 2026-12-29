@@ -1,4 +1,5 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import { sortEnvironmentIds } from "@t3tools/client-runtime/environment";
 import {
   applyIssueContinuations,
   groupIssues,
@@ -254,7 +255,7 @@ export function IssuesPage() {
   const eligibleTargets = everyProjectHidden
     ? []
     : issueListTargets(
-        capableEnvironments.map((e) => e.environmentId),
+        sortEnvironmentIds(capableEnvironments.map((e) => e.environmentId)),
         filterProjects,
         search.hideProjects,
         listInput,

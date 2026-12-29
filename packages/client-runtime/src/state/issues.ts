@@ -41,6 +41,7 @@ import {
 import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { sortByEnvironmentId } from "../environment/scoped.ts";
 import type { PullRequestRefreshes } from "./pullRequestRefreshes.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { currentSession, request, requestInSession } from "../rpc/client.ts";
@@ -609,7 +610,7 @@ export interface IssueListTarget {
 }
 
 export interface MergedIssueList {
-  /** One answer per environment that has one, in target order. */
+  /** One answer per environment that has one, in canonical environment-id order. */
   readonly answers: ReadonlyArray<readonly [EnvironmentId, IssueListResult]>;
   /** The first environment that failed outright; the others may still have answered. */
   readonly failure: Cause.Cause<unknown> | null;
@@ -687,8 +688,9 @@ export function createMergedIssueListAtoms<E>({
   return {
     atom: (targets: ReadonlyArray<IssueListTarget>) => {
       if (targets.length === 0) return empty;
-      const atom = family(JSON.stringify(targets));
-      targetsOf.set(atom, targets);
+      const canonical = sortByEnvironmentId(targets);
+      const atom = family(JSON.stringify(canonical));
+      targetsOf.set(atom, canonical);
       return atom;
     },
     refresh,

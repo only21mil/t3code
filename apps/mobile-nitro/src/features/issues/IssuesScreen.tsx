@@ -1,4 +1,5 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import { sortByEnvironmentId } from "@t3tools/client-runtime/environment";
 import {
   continueIssuePage,
   type EnvironmentIssueEntry,
@@ -312,16 +313,16 @@ export function IssuesScreen() {
     ...(assignee === null ? {} : { assignee: assignee.login }),
     ...(sort === "updated" ? {} : { sort }),
   };
-  const capable = environments
-    .filter((environment) => environment.issues)
-    .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
-  const targets = capable
-    .filter(
-      (environment) =>
-        environment.connected &&
-        (project === null || environment.environmentId === project.environmentId),
-    )
-    .map((environment) => ({ environmentId: environment.environmentId, input }));
+  const capable = environments.filter((environment) => environment.issues);
+  const targets = sortByEnvironmentId(
+    capable
+      .filter(
+        (environment) =>
+          environment.connected &&
+          (project === null || environment.environmentId === project.environmentId),
+      )
+      .map((environment) => ({ environmentId: environment.environmentId, input })),
+  );
   const list = useAtomValue(mergedIssueLists.atom(targets));
   const returning = useAtomValue(appReturningAtom);
   // The pull-to-refresh spinner follows the reads it started.
