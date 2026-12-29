@@ -30,6 +30,7 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
 
@@ -213,11 +214,16 @@ export const make = Effect.gen(function* () {
       const electronApp = yield* ElectronApp.ElectronApp;
       const electronDialog = yield* ElectronDialog.ElectronDialog;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
+      const desktopWindow = yield* Effect.serviceOption(DesktopWindow.DesktopWindow);
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
-      const { quitClosedWindows } = yield* DesktopState.DesktopState;
+      const { quitClosedWindows, quitting } = yield* DesktopState.DesktopState;
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
       let channelSwitchPromptOpen = false;
+      const waitForAppReady = Effect.gen(function* () {
+        if (Effect.isEffect(electronApp.whenReady)) yield* electronApp.whenReady;
+        if (options?.awaitLanguageReady) yield* options.awaitLanguageReady;
+      });
 
       const promptChannelSwitch = (additionalData: unknown) => {
         const incoming = decodeLaunchInstanceMetadata(additionalData);
@@ -235,8 +241,7 @@ export const make = Effect.gen(function* () {
         let switching = false;
         void runPromise(
           Effect.gen(function* () {
-            yield* electronApp.whenReady;
-            if (options?.awaitLanguageReady) yield* options.awaitLanguageReady;
+            yield* waitForAppReady;
             const mainWindow = yield* electronWindow.currentMainOrFirst;
             if (Option.isSome(mainWindow)) yield* electronWindow.reveal(mainWindow.value);
             const { response } = yield* electronDialog.showMessageBox(
@@ -312,22 +317,58 @@ export const make = Effect.gen(function* () {
         );
         return true;
       };
+      let pendingProviderAuthDestination: string | null = null;
+      let drainingProviderAuth = false;
+      const isWindowDestroyed = (window: Electron.BrowserWindow) =>
+        typeof window.isDestroyed === "function" && window.isDestroyed();
+      const startProviderAuthDrain = () => {
+        if (drainingProviderAuth) return;
+        drainingProviderAuth = true;
+        void runPromise(
+          Effect.gen(function* () {
+            while (pendingProviderAuthDestination !== null) {
+              const destination = pendingProviderAuthDestination;
+              pendingProviderAuthDestination = null;
+              yield* waitForAppReady;
+              if (yield* Ref.get(quitting)) {
+                pendingProviderAuthDestination = null;
+                return;
+              }
+              if (pendingProviderAuthDestination !== null) continue;
+              const mainWindow = Option.isSome(desktopWindow)
+                ? Option.some(yield* desktopWindow.value.ensureMain)
+                : yield* electronWindow.currentMainOrFirst;
+              if (pendingProviderAuthDestination !== null) continue;
+              if (Option.isNone(mainWindow) || isWindowDestroyed(mainWindow.value)) return;
+              yield* Effect.promise(() => mainWindow.value.loadURL(destination));
+              if (pendingProviderAuthDestination !== null) continue;
+              if (isWindowDestroyed(mainWindow.value)) return;
+              yield* Option.isSome(desktopWindow)
+                ? desktopWindow.value.activate
+                : electronWindow.reveal(mainWindow.value);
+            }
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                if (yield* Ref.get(quitting)) return;
+                yield* Effect.logWarning("Could not return to provider setup", cause);
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                drainingProviderAuth = false;
+                if (pendingProviderAuthDestination !== null) startProviderAuthDrain();
+              }),
+            ),
+          ),
+        );
+      };
       const resumeProviderAuth = (value: string | undefined) => {
         const destination = providerAuthReturnUrl(value);
         const expectedOrigin = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://app`;
         if (!destination?.startsWith(`${expectedOrigin}/`)) return false;
-        void runPromise(
-          Effect.gen(function* () {
-            const mainWindow = yield* electronWindow.currentMainOrFirst;
-            if (Option.isNone(mainWindow)) return;
-            yield* Effect.promise(() => mainWindow.value.loadURL(destination));
-            yield* electronWindow.reveal(mainWindow.value);
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not return to provider setup", cause),
-            ),
-          ),
-        );
+        pendingProviderAuthDestination = destination;
+        startProviderAuthDrain();
         return true;
       };
       const openAppLink = (value: string | undefined) => {
@@ -337,7 +378,10 @@ export const make = Effect.gen(function* () {
         return true;
       };
       const args = yield* HostProcess.Arguments;
-      args.some((value) => startProviderAuthHandoff(value) || openAppLink(value));
+      args.some(
+        (value) =>
+          startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
+      );
       const openWebLink = (url: string) => {
         if (!DesktopWebLinks.isWebLink(url)) return false;
         void runPromise(webLinks.receive(url));
@@ -390,9 +434,18 @@ export const make = Effect.gen(function* () {
         if (!hasAppSchemeUrl && promptChannelSwitch(additionalData)) return;
         void runPromise(
           Effect.gen(function* () {
+            yield* waitForAppReady;
             const mainWindow = yield* electronWindow.currentMainOrFirst;
-            if (Option.isSome(mainWindow)) yield* electronWindow.reveal(mainWindow.value);
-          }),
+            if (Option.isSome(mainWindow)) {
+              yield* electronWindow.reveal(mainWindow.value);
+              return;
+            }
+            if (Option.isSome(desktopWindow)) yield* desktopWindow.value.activate;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not reveal desktop window for second instance", cause),
+            ),
+          ),
         );
       };
       for (const [argv, additionalData] of pendingSecondInstances.splice(0)) {
