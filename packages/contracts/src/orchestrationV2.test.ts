@@ -19,18 +19,27 @@ import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
+  OrchestrationV2Command,
+  OrchestrationV2GetWorktreeThreadIdsInput,
   OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ProviderSessionJson,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadLaunchInput,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+import { OrchestratorMcpThreadImportInput } from "./orchestratorMcp.ts";
+import { ThreadWorkspaceDestination } from "./rpc.ts";
+import { WorkspaceTaskFolderInput } from "./workspaceFolders.ts";
+import { WorktreeMcpHandoffResult, WorktreeMcpStatusResult } from "./worktreeMcp.ts";
+import { WorktreeSetupSnapshot } from "./worktreeSetup.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
@@ -62,6 +71,108 @@ describe("orchestration V2 contracts", () => {
     };
 
     expect(encode(decode(strategy))).toEqual(strategy);
+  });
+
+  it("preserves edge whitespace in worktree and workspace path commands and queries", () => {
+    const worktreePath = " /repo/wt ";
+    const workspaceRoot = " /repo ";
+    const roundTrip = <
+      S extends Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never },
+    >(
+      schema: S,
+      value: unknown,
+    ) => {
+      const codec = Schema.toCodecJson(schema);
+      return Schema.encodeSync(codec)(Schema.decodeUnknownSync(codec)(value));
+    };
+
+    expect(
+      roundTrip(OrchestrationV2ThreadLaunchWorkspaceStrategy, {
+        type: "existing_worktree",
+        worktreePath,
+      }),
+    ).toEqual({ type: "existing_worktree", worktreePath });
+
+    expect(
+      roundTrip(OrchestrationV2ThreadLaunchInput, {
+        commandId: "cmd-launch",
+        projectId: "project-1",
+        title: "Worktree thread",
+        modelSelection: { instanceId: "codex", model: "gpt-5.3-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "existing_worktree", worktreePath },
+      }),
+    ).toMatchObject({ workspaceStrategy: { type: "existing_worktree", worktreePath } });
+
+    expect(
+      roundTrip(OrchestrationV2Command, {
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: "cmd-create",
+        threadId: "thread-1",
+        projectId: "project-1",
+        title: "Worktree thread",
+        modelSelection: { instanceId: "codex", model: "gpt-5.3-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath,
+      }),
+    ).toMatchObject({ worktreePath });
+
+    expect(
+      roundTrip(OrchestrationV2Command, {
+        type: "thread.metadata.update",
+        commandId: "cmd-meta",
+        threadId: "thread-1",
+        worktreePath,
+        expectedWorktreePath: worktreePath,
+      }),
+    ).toMatchObject({ worktreePath, expectedWorktreePath: worktreePath });
+
+    expect(
+      roundTrip(OrchestrationV2Command, {
+        type: "thread.pull-request.sync",
+        commandId: "cmd-pr-sync",
+        threadId: "thread-1",
+        projectId: "project-1",
+        snapshotSequence: 1,
+        expected: {
+          workspaceRoot,
+          branch: "main",
+          worktreePath,
+          linkedPullRequest: null,
+          branchPullRequest: null,
+        },
+        branchPullRequest: null,
+      }),
+    ).toMatchObject({ expected: { workspaceRoot, worktreePath } });
+
+    expect(roundTrip(OrchestrationV2GetWorktreeThreadIdsInput, { worktreePath })).toEqual({
+      worktreePath,
+    });
+    expect(
+      roundTrip(ThreadWorkspaceDestination, { type: "directory", path: worktreePath }),
+    ).toEqual({ type: "directory", path: worktreePath });
+    expect(roundTrip(OrchestrationV2ProviderSessionJson.fields.cwd, worktreePath)).toBe(
+      worktreePath,
+    );
+    expect(roundTrip(OrchestratorMcpThreadImportInput.fields.worktreePath, worktreePath)).toBe(
+      worktreePath,
+    );
+    expect(roundTrip(WorktreeMcpHandoffResult.fields.worktreePath, worktreePath)).toBe(
+      worktreePath,
+    );
+    expect(roundTrip(WorktreeMcpStatusResult.fields.worktreePath, worktreePath)).toBe(worktreePath);
+    expect(roundTrip(WorktreeSetupSnapshot.fields.worktreePath, worktreePath)).toBe(worktreePath);
+    expect(roundTrip(WorkspaceTaskFolderInput, { worktreePath })).toEqual({ worktreePath });
+
+    const decodeGetWorktree = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestrationV2GetWorktreeThreadIdsInput),
+    );
+    expect(() => decodeGetWorktree({ worktreePath: "   " })).toThrow();
   });
 
   it("decodes thread event types from a newer server as skippable items", () => {

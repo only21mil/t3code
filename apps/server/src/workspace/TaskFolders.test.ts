@@ -1945,6 +1945,27 @@ it.effect("findWorktreeThreadIds matches threads that store a symlink alias of t
       worktree,
     );
     assert.deepEqual(matched, [aliasOwnerId]);
+
+    if (!(yield* HostProcess.isWindows)) {
+      const spaced = path.join(tmp, "spaced ");
+      const spacedNested = path.join(spaced, "sub");
+      const trimmedSibling = path.join(tmp, "spaced");
+      yield* fileSystem.makeDirectory(spacedNested, { recursive: true });
+      yield* fileSystem.makeDirectory(trimmedSibling);
+
+      const spacedId = ThreadId.make("thread:worktree-spaced");
+      const nestedId = ThreadId.make("thread:worktree-spaced-nested");
+      const siblingId = ThreadId.make("thread:worktree-trimmed-sibling");
+      const spacedMatched = yield* TaskFolders.findWorktreeThreadIds(
+        [
+          { threadId: spacedId, worktreePath: spaced },
+          { threadId: nestedId, worktreePath: spacedNested },
+          { threadId: siblingId, worktreePath: trimmedSibling },
+        ],
+        spaced,
+      );
+      assert.deepEqual(spacedMatched, [spacedId, nestedId]);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

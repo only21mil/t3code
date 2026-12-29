@@ -20,6 +20,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -829,13 +830,14 @@ it.effect("a launch binds only an existing checkout that is one of the project's
     yield* fileSystem.makeDirectory(outside);
 
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const importedWorktreePaths: Array<string | undefined> = [];
     const { projectId, modelSelection, built, call } = yield* clientLaunchHarness({
       runtimeModeCeiling: "auto",
       launched,
       workspaceRoot: repo,
       linked: true,
       importThread: (input) => {
-        expect(input.worktreePath).toBe(worktree);
+        importedWorktreePaths.push(input.worktreePath);
         return Effect.succeed({
           threadId: ThreadId.make("thread:import:test"),
           projectId: input.projectId,
@@ -894,6 +896,35 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       worktreePath: alias,
     });
     expect(imported.at(-1)?.result).toMatchObject({ projectId, created: true });
+    expect(importedWorktreePaths).toEqual([worktree]);
+
+    if (!(yield* HostProcess.isWindows)) {
+      const spacedWorktree = path.join(root, "spaced ");
+      yield* git.execute({
+        operation: "test.setupRepo",
+        cwd: repo,
+        args: ["worktree", "add", "-b", "spaced", spacedWorktree],
+      });
+      expect((yield* launchInto(spacedWorktree)).at(-1)?.result).toMatchObject({ projectId });
+      expect(launched.at(-1)?.workspaceStrategy).toEqual({
+        type: "existing_worktree",
+        worktreePath: spacedWorktree,
+      });
+      const spacedImport = yield* call("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there-spaced"),
+          handoffId: "handoff-spaced",
+        },
+        projectId,
+        title: "Moved spaced",
+        modelSelection,
+        messages: [],
+        worktreePath: spacedWorktree,
+      });
+      expect(spacedImport.at(-1)?.result).toMatchObject({ projectId, created: true });
+      expect(importedWorktreePaths.at(-1)).toBe(spacedWorktree);
+    }
 
     yield* fileSystem.remove(worktree, { recursive: true });
     yield* fileSystem.makeDirectory(worktree);

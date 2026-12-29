@@ -894,7 +894,7 @@ function TaskForm({
         draft.workspace === "root"
           ? { type: "root" }
           : draft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
+            ? { type: "existing_worktree", worktreePath: draft.checkoutPath }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

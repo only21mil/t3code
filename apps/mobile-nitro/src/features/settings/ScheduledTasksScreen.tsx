@@ -737,7 +737,7 @@ function ScheduledTaskEditor(props: {
         currentDraft.workspace === "root"
           ? { type: "root" }
           : currentDraft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
+            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,
