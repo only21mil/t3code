@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   historyCost,
   renderHistory,
+  sanitizeControlChars,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 
@@ -108,17 +109,17 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       ...(isCompactionCommandMessage(message)
         ? { compactionCommand: message.compactionCommand === true }
         : {}),
-      text: quoteSlashCommands(message.text),
+      text: sanitizeControlChars(quoteSlashCommands(message.text)),
     }));
     const attached = (index: number) => {
       const { attachedComments, attachedExcerpts } = stored[index]!;
       return {
         ...(attachedComments === undefined
           ? {}
-          : { attachedComments: quoteSlashCommands(attachedComments) }),
+          : { attachedComments: sanitizeControlChars(quoteSlashCommands(attachedComments)) }),
         ...(attachedExcerpts === undefined
           ? {}
-          : { attachedExcerpts: quoteSlashCommands(attachedExcerpts) }),
+          : { attachedExcerpts: sanitizeControlChars(quoteSlashCommands(attachedExcerpts)) }),
       };
     };
     const oldContext = quoteSlashCommands(
@@ -138,7 +139,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       )
         ? { attached }
         : {}),
-      coverage: fullCoverage,
+      coverage: sanitizeControlChars(fullCoverage),
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,

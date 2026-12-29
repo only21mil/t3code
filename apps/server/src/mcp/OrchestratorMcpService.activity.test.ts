@@ -199,7 +199,7 @@ function makeTimelineRow(input: {
   readonly title: string | null;
   readonly content:
     | string
-    | { readonly input: string; readonly output: string }
+    | { readonly input: string; readonly output: string; readonly description?: string }
     | { readonly messageId: MessageId; readonly text: string };
 }): OrchestrationV2ThreadProjection["visibleTurnItems"][number] {
   return {
@@ -990,7 +990,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
           });
         const input = "echo /api/hooks/task/token\nprintf '😀'";
-        const output = "😀a".repeat(30_000);
+        const output = "x\x7f\x19y\r\n\t" + "😀a".repeat(30_000);
+        const cleanOutput = "x\uFFFD\uFFFDy\r\n\t" + "😀a".repeat(30_000);
         const rows = Array.from({ length: 60 }, (_, position) =>
           makeTimelineRow({
             position,
@@ -999,8 +1000,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             sourceItemId: TurnItemId.make(`turn-item-mcp-reasoning-${position}`),
             runId: activeRunId,
             // Command titles can carry a whole command.
-            title: position === 1 ? "標".repeat(60_000) : null,
-            content: position === 0 ? { input, output } : `${position} `.padEnd(3_000, "x"),
+            title: position === 1 ? "run\x7f" + "標".repeat(60_000) : "run\x7f",
+            content:
+              position === 0
+                ? { input, output, description: "read\x00" }
+                : `${position} `.padEnd(3_000, "x"),
           }),
         );
 
@@ -1038,6 +1042,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             // Claude Code rejects MCP results over 25k tokens; CJK text is about a token per char.
             expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
             if (page === 0) expect(result.hasMore).toBe(true);
+            for (const item of result.items) {
+              if (item.position === 1) expect(item.title?.startsWith("run\uFFFD")).toBe(true);
+            }
             positions.push(...result.items.map((item) => item.position));
             if (!result.hasMore) break;
             afterPosition = result.nextPosition ?? undefined;
@@ -1066,6 +1073,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(50_000);
               const [item] = result.items;
               expect(item?.commandOutput?.isWellFormed()).toBe(true);
+              expect(item?.title).toBe("run\uFFFD");
+              if (textOffset === 0) {
+                expect(item?.commandOutput?.slice(0, 7)).toBe("x\uFFFD\uFFFDy\r\n\t");
+                expect(item?.commandDescription).toBe("read\uFFFD");
+              }
               texts.push(item!.text);
               inputs.push(item!.commandInput!);
               outputs.push(item!.commandOutput ?? "");
@@ -1073,8 +1085,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             }
             expect(outputs.length).toBeGreaterThan(1);
             expect(inputs.join("")).toBe(redacted);
-            expect(outputs.join("")).toBe(output);
-            if (scope === outsideScope) expect(texts.join("")).toBe(`$ ${redacted}\n${output}`);
+            expect(outputs.join("")).toBe(cleanOutput);
+            if (scope === outsideScope)
+              expect(texts.join("")).toBe(`$ ${redacted}\n${cleanOutput}`);
             else expect(texts.every((text) => text === undefined)).toBe(true);
           }
 

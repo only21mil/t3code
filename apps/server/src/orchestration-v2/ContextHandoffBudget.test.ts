@@ -143,12 +143,13 @@ describe("handoff budget", () => {
       ...base,
       type: "command_execution",
       input: "vp test",
-      output: "Failure near the end: " + "界".repeat(300),
+      output: "x\x7f\x19y\r\n\tFailure near the end: " + "界".repeat(300),
       exitCode: 1,
     });
     assert.equal(command?.role, "assistant");
     assert.equal(command?.kind, "command_execution");
     assert.include(command!.text, "Exit code: 1");
+    assert.include(command!.text, "x\uFFFD\uFFFDy\r\n\tFailure near the end: ");
     assert.include(command!.text, "界".repeat(300));
     assert.equal(
       historicalMessage({
@@ -979,18 +980,28 @@ describe("handoff delivery", () => {
     "uses the same selection on explicit native fallback, marking only accepted input",
     () =>
       Effect.gen(function* () {
+        const reply = message("item:reply", "assistant", "x\x7f\x19y\r\n\tz");
         let durable = handoff;
         const result = yield* deliverContextHandoffs({
-          handoffs: [handoff],
+          handoffs: [
+            {
+              ...handoff,
+              history: { ...handoff.history!, messages: [...messages, reply] },
+            },
+          ],
           providerThread,
           budget: 16_000,
           alreadyDeliveredItemIds: new Set(),
-          inject: () => Effect.succeed(false),
+          inject: (value) => {
+            assert.equal(value.messages.at(-1)?.text, "x\uFFFD\uFFFDy\r\n\tz");
+            return Effect.succeed(false);
+          },
           persist: (value) =>
             Effect.sync(() => {
               durable = value;
             }),
         });
+        assert.include(result.context, "x\uFFFD\uFFFDy\r\n\tz");
         assert.include(result.context, messages[0]!.text);
         assert.include(result.context, messages[1]!.text);
         assert.equal(durable.delivery?.status, "pending");

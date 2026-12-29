@@ -196,6 +196,10 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
   return { ...item, output: `[truncated]\n${tail}` };
 }
 
+// DEL can break Claude requests; 1-to-1 U+FFFD preserves paging offsets.
+export const sanitizeControlChars = (text: string): string =>
+  text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "\uFFFD");
+
 /** A bare /compact only asks the old provider to compact; it carries no user instruction. */
 const isCompactionCommand = (message: OrchestrationV2HistoricalMessage): boolean =>
   message.compactionCommand ?? isCompactionCommandMessage(message);
@@ -250,7 +254,7 @@ export function historicalMessage(
   }
   return {
     role: item.type === "user_message" ? "user" : "assistant",
-    text,
+    text: sanitizeControlChars(text),
     threadId: item.threadId,
     runId: item.runId,
     itemId: item.id,
