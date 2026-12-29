@@ -5,6 +5,7 @@ import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import {
   type AttachmentAddition,
   insertInAddedOrder,
+  isCurrentComposerAttachmentDigest,
   isSameComposerAttachment,
 } from "@t3tools/client-runtime/state/attachments";
 import { useAtomValue } from "@effect/atom-react";
@@ -1001,6 +1002,69 @@ async function getComposerDraftsFile() {
   return new File(directory, COMPOSER_DRAFTS_FILE);
 }
 
+async function migrateLegacyDraftDigests(
+  drafts: Record<string, ComposerDraft>,
+): Promise<Record<string, ComposerDraft>> {
+  const hasLegacyDigest = (draft: ComposerDraft) =>
+    draft.attachments.some(
+      (attachment) =>
+        attachment.contentDigest !== undefined &&
+        !isCurrentComposerAttachmentDigest(attachment.contentDigest),
+    );
+  if (!Object.values(drafts).some(hasLegacyDigest)) return drafts;
+  const { readComposerAttachmentDigest } = await import("../lib/composerImages");
+  const migratedEntries = await Promise.all(
+    Object.entries(drafts).map(async ([key, draft]) => {
+      if (!hasLegacyDigest(draft)) return [key, draft] as const;
+      const attachments = await Promise.all(
+        draft.attachments.map(async (attachment): Promise<DraftComposerAttachment> => {
+          if (
+            attachment.contentDigest === undefined ||
+            isCurrentComposerAttachmentDigest(attachment.contentDigest)
+          ) {
+            return attachment;
+          }
+          const contentDigest = attachment.fileUri
+            ? await readComposerAttachmentDigest(attachment.fileUri)
+            : undefined;
+          if (contentDigest !== undefined) return { ...attachment, contentDigest };
+          if (attachment.type === "image") {
+            const { contentDigest: _legacy, ...withoutDigest } = attachment;
+            return withoutDigest;
+          }
+          const { contentDigest: _legacy, ...withoutDigest } = attachment;
+          return withoutDigest;
+        }),
+      );
+      return [key, { ...draft, attachments }] as const;
+    }),
+  );
+  return Object.fromEntries(migratedEntries);
+}
+
+async function migrateLegacyPersistedStateDigests(
+  state: ReturnType<typeof decodePersistedComposerState>,
+): Promise<ReturnType<typeof decodePersistedComposerState>> {
+  const drafts = await migrateLegacyDraftDigests(state.drafts);
+  const signedOutEntries = await Promise.all(
+    Object.entries(state.cloudDrafts.signedOut).map(
+      async ([id, saved]) =>
+        [id, { ...saved, drafts: await migrateLegacyDraftDigests(saved.drafts) }] as const,
+    ),
+  );
+  const signedOutChanged = signedOutEntries.some(
+    ([id, saved]) => saved.drafts !== state.cloudDrafts.signedOut[id]?.drafts,
+  );
+  if (drafts === state.drafts && !signedOutChanged) return state;
+  return {
+    ...state,
+    drafts,
+    cloudDrafts: signedOutChanged
+      ? { ...state.cloudDrafts, signedOut: Object.fromEntries(signedOutEntries) }
+      : state.cloudDrafts,
+  };
+}
+
 async function loadPersistedComposerState(): Promise<
   ReturnType<typeof decodePersistedComposerState>
 > {
@@ -1019,7 +1083,8 @@ async function loadPersistedComposerState(): Promise<
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerState(JSON.parse(raw) as unknown);
+    const decoded = decodePersistedComposerState(JSON.parse(raw) as unknown);
+    return await migrateLegacyPersistedStateDigests(decoded);
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,

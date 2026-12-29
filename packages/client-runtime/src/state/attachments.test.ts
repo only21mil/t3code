@@ -13,8 +13,12 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   addedOrderIndex,
   beginAttachmentAddition,
+  dedupeComposerAttachments,
   endAttachmentAddition,
+  formatComposerAttachmentDigest,
   insertInAddedOrder,
+  isCurrentComposerAttachmentDigest,
+  isSameComposerAttachment,
   previewFileMimeType,
   runAttachmentUploadCycle,
 } from "./attachments.ts";
@@ -178,5 +182,55 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("dedupeComposerAttachments", () => {
+  it("recomputes legacy digests and keeps distinct or unreadable colliding files", async () => {
+    const currentDigest = formatComposerAttachmentDigest("a".repeat(64));
+    const existing = [
+      {
+        name: "pasted-image.jpeg",
+        mimeType: "image/jpeg",
+        sizeBytes: 5,
+        fileUri: "file:///old.jpeg",
+        contentDigest: "legacy-base64-sha256",
+      },
+      {
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 12,
+        fileUri: "file:///report-1.pdf",
+      },
+    ];
+    const incoming = [
+      {
+        name: "pasted-image.jpeg",
+        mimeType: "image/jpeg",
+        sizeBytes: 5,
+        fileUri: "file:///new.jpeg",
+        contentDigest: currentDigest,
+      },
+      {
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 12,
+        fileUri: "file:///report-2.pdf",
+      },
+    ];
+
+    expect(isSameComposerAttachment(existing[0]!, incoming[0]!)).toBe(false);
+
+    const duplicates: string[] = [];
+    const kept = await dedupeComposerAttachments(
+      existing,
+      incoming,
+      async (item) => (item.fileUri === "file:///old.jpeg" ? currentDigest : undefined),
+      (item) => duplicates.push(item.fileUri),
+      isCurrentComposerAttachmentDigest,
+    );
+
+    expect(duplicates).toEqual(["file:///new.jpeg"]);
+    expect(kept.map((item) => item.fileUri)).toEqual(["file:///report-2.pdf"]);
   });
 });

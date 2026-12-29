@@ -418,11 +418,28 @@ export interface AttachmentIdentity {
   readonly dataUrl?: string | undefined;
   readonly fileUri?: string | undefined;
 }
+const RAW_BYTES_SHA256_DIGEST_PREFIX = "sha256-bytes:";
 const sameMeta = (a: AttachmentIdentity, b: AttachmentIdentity) =>
   a.sizeBytes === b.sizeBytes && a.mimeType === b.mimeType && a.name === b.name;
+const digestScheme = (digest: string) => {
+  const sep = digest.indexOf(":");
+  return sep > 0 ? digest.slice(0, sep) : "";
+};
+export function formatComposerAttachmentDigest(sha256Hex: string): string {
+  return `${RAW_BYTES_SHA256_DIGEST_PREFIX}${sha256Hex}`;
+}
+export function isCurrentComposerAttachmentDigest(digest: string | undefined): digest is string {
+  return typeof digest === "string" && digest.startsWith(RAW_BYTES_SHA256_DIGEST_PREFIX);
+}
 export function isSameComposerAttachment(a: AttachmentIdentity, b: AttachmentIdentity): boolean {
   if (!sameMeta(a, b)) return false;
-  if (a.contentDigest && b.contentDigest) return a.contentDigest === b.contentDigest;
+  if (
+    a.contentDigest &&
+    b.contentDigest &&
+    digestScheme(a.contentDigest) === digestScheme(b.contentDigest)
+  ) {
+    return a.contentDigest === b.contentDigest;
+  }
   return a.dataUrl === b.dataUrl && Boolean(a.dataUrl || (a.fileUri && a.fileUri === b.fileUri));
 }
 export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
@@ -430,11 +447,13 @@ export async function dedupeComposerAttachments<T extends AttachmentIdentity>(
   incoming: ReadonlyArray<T>,
   readDigest: (item: T) => Promise<string | undefined>,
   onDuplicate?: (item: T) => unknown,
+  isCurrentDigest: (digest: string) => boolean = Boolean,
 ): Promise<Array<T>> {
   const seen = [...existing];
   const stamp = async (item: T): Promise<T> => {
-    const contentDigest = item.contentDigest || (await readDigest(item).catch(() => undefined));
-    return contentDigest && !item.contentDigest ? { ...item, contentDigest } : item;
+    if (item.contentDigest && isCurrentDigest(item.contentDigest)) return item;
+    const contentDigest = await readDigest(item).catch(() => undefined);
+    return contentDigest ? { ...item, contentDigest } : item;
   };
   for (let next of incoming) {
     let duplicate = false;

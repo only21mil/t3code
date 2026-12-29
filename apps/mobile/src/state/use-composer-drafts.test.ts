@@ -45,9 +45,13 @@ const composerDraftFileMocks = vi.hoisted(() => {
   let onWrite: (() => void) | null = null;
   const writes: string[] = [];
   const readImage = vi.fn(async () => "YWJj");
+  const readDigest = vi.fn(async (_uri: string): Promise<string> => {
+    throw new Error("no digest mock configured");
+  });
 
   return {
     readImage,
+    readDigest,
     blockRead() {
       readBarrier = new Promise<void>((resolve) => {
         releaseRead = resolve;
@@ -94,6 +98,12 @@ const composerDraftFileMocks = vi.hoisted(() => {
       parentDirectory = null;
       uri = "file:///documents/attachment.png";
 
+      constructor(...args: ReadonlyArray<unknown>) {
+        if (typeof args[0] === "string") {
+          this.uri = args[0];
+        }
+      }
+
       create() {}
 
       async copy() {}
@@ -108,6 +118,10 @@ const composerDraftFileMocks = vi.hoisted(() => {
 
       async base64() {
         return readImage();
+      }
+
+      async digest() {
+        return readDigest(this.uri);
       }
 
       write(value: string) {
@@ -995,6 +1009,87 @@ describe("mobile composer drafts", () => {
       appAtomRegistry.get(composerDraftsAtom)[storedKey]?.attachments.map(({ id }) => id),
     ).toEqual(["red", "green", "legacy"]);
     await repeatCleanup.promise;
+  });
+
+  it("migrates legacy persisted attachment digests to raw-byte digests on load", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => outboxLoad.mockRestore());
+    const rawHex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    const key = "environment-1:thread-legacy-digest";
+    const savedFileUri = "file:///documents/t3-composer-attachments/saved-pasted-image.jpeg";
+    const unreadableFileUri = "file:///documents/t3-composer-attachments/missing-pasted-image.jpeg";
+    const repastedFileUri = "file:///documents/t3-composer-attachments/repasted-pasted-image.jpeg";
+    const repastedCleanup = Promise.withResolvers<void>();
+    composerDraftFileMocks.readDigest.mockImplementation(async (uri: string) => {
+      if (uri === savedFileUri) return rawHex;
+      throw new Error("missing file");
+    });
+    composerAttachmentCleanupMocks.remove.mockImplementation(async (uri) => {
+      if (uri === repastedFileUri) repastedCleanup.resolve();
+      return undefined;
+    });
+    onTestFinished(() => {
+      composerDraftFileMocks.readDigest.mockReset();
+      composerAttachmentCleanupMocks.remove.mockImplementation(async () => undefined);
+    });
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        [key]: {
+          text: "",
+          attachments: [
+            {
+              id: "saved",
+              type: "image",
+              name: "pasted-image.jpeg",
+              mimeType: "image/jpeg",
+              sizeBytes: 5,
+              fileUri: savedFileUri,
+              previewUri: savedFileUri,
+              contentDigest: "legacy-base64-sha256-hex",
+            },
+            {
+              id: "missing",
+              type: "image",
+              name: "pasted-image.jpeg",
+              mimeType: "image/jpeg",
+              sizeBytes: 5,
+              fileUri: unreadableFileUri,
+              previewUri: unreadableFileUri,
+              contentDigest: "legacy-missing-sha256-hex",
+            },
+          ],
+        },
+      },
+    });
+    appAtomRegistry.set(composerDraftsAtom, {});
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+
+    const loaded = getComposerDraftSnapshot(key).attachments;
+    expect(loaded).toEqual([
+      expect.objectContaining({ id: "saved", contentDigest: `sha256-bytes:${rawHex}` }),
+      expect.objectContaining({ id: "missing" }),
+    ]);
+    expect(loaded[1]).not.toHaveProperty("contentDigest");
+
+    appendComposerDraftAttachments(key, [
+      {
+        id: "repasted",
+        type: "image",
+        name: "pasted-image.jpeg",
+        mimeType: "image/jpeg",
+        sizeBytes: 5,
+        fileUri: repastedFileUri,
+        previewUri: repastedFileUri,
+        contentDigest: `sha256-bytes:${rawHex}`,
+      },
+    ]);
+    expect(getComposerDraftSnapshot(key).attachments.map(({ id }) => id)).toEqual([
+      "saved",
+      "missing",
+    ]);
+    await repastedCleanup.promise;
   });
 
   it("keeps shared attachment files until every draft releases them", async () => {

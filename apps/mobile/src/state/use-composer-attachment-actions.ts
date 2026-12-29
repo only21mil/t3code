@@ -8,6 +8,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import {
   clampFileAttachmentUploadBytes,
   dedupeComposerAttachments,
+  isCurrentComposerAttachmentDigest,
 } from "@t3tools/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import { imageMimeType, isHeicImage } from "@t3tools/shared/image";
@@ -20,6 +21,7 @@ import {
   isPastedFileUri,
   pickComposerFiles,
   pickComposerMedia,
+  readComposerAttachmentDigest,
   type ComposerMediaSource,
   removePersistedComposerAttachmentFile,
   type DraftComposerAttachment,
@@ -44,8 +46,7 @@ async function readAttachmentDigest(item: DraftComposerAttachment, cache: Map<st
   if (!item.fileUri) return undefined;
   const cached = cache.get(item.fileUri);
   if (cached) return cached;
-  const { File } = await import("expo-file-system");
-  const digest = await new File(item.fileUri).digest("SHA-256");
+  const digest = await readComposerAttachmentDigest(item.fileUri);
   if (digest) cache.set(item.fileUri, digest);
   return digest;
 }
@@ -75,18 +76,34 @@ export function useComposerAttachmentActions(props: {
     attachments: ReadonlyArray<DraftComposerAttachment>,
     insertion: ComposerDraftInsertion,
   ) => {
-    if (!operation.signal.aborted) {
+    const readExisting = (draftKey: string) =>
+      draftKey === key
+        ? getComposerDraftAfterSelection(draftKey, insertion).attachments
+        : getComposerDraftSnapshot(draftKey).attachments;
+    let kept = attachments;
+    let dropped: DraftComposerAttachment[] = [];
+    while (!operation.signal.aborted && attachments.length > 0) {
       const currentKey = operation.draftKey();
-      const existing =
-        currentKey === key
-          ? getComposerDraftAfterSelection(currentKey, insertion).attachments
-          : getComposerDraftSnapshot(currentKey).attachments;
-      attachments = await dedupeComposerAttachments(
+      const existing = readExisting(currentKey);
+      const passDuplicates: DraftComposerAttachment[] = [];
+      kept = await dedupeComposerAttachments(
         existing,
         attachments,
         (item) => readAttachmentDigest(item, fileDigests.current),
-        (item) => scheduleUnusedComposerAttachmentCleanup([item]),
+        (item) => passDuplicates.push(item),
+        isCurrentComposerAttachmentDigest,
       );
+      if (operation.signal.aborted) break;
+      const nextKey = operation.draftKey();
+      const nextExisting = readExisting(nextKey);
+      if (
+        nextKey === currentKey &&
+        nextExisting.length === existing.length &&
+        nextExisting.every((item, index) => item.id === existing[index]?.id)
+      ) {
+        dropped = passDuplicates;
+        break;
+      }
     }
     if (operation.signal.aborted) {
       await Promise.all(
@@ -96,11 +113,12 @@ export function useComposerAttachmentActions(props: {
       );
       return 0;
     }
+    if (dropped.length > 0) scheduleUnusedComposerAttachmentCleanup(dropped);
     const target = operation.draftKey();
     const moved = target !== key;
     const edit = moved ? null : readEdit();
     const { text } = getComposerDraftSnapshot(target);
-    return appendComposerDraftAttachments(target, attachments, {
+    return appendComposerDraftAttachments(target, kept, {
       appendReference: true,
       skipImageReferencesWithoutText: true,
       addition: operation.addition,
