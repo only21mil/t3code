@@ -13,6 +13,7 @@ import {
   usageLimitDisplayPercent,
   type LimitAccount,
   type LimitPool,
+  type LimitPoolMember,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
 import {
@@ -146,84 +147,74 @@ const FILL = { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 } as c
 const WIDE_WIDTH = 600;
 const WIDE_SUMMARY_WIDTH = 176;
 const WIDE_ROW_GAP = 24;
-const LIST_HORIZONTAL_PADDING = 40;
-const CARD_HORIZONTAL_PADDING = 32;
-const INLINE_OVERLAY_LAYOUT = {
-  ...FILL,
-  flexDirection: "row",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 8,
-  paddingLeft: 8,
-  paddingRight: 8,
-  overflow: "hidden",
-} as const;
-const ACCOUNT_PILL_BASE = {
-  flexDirection: "row",
-  alignItems: "center",
-  gap: 6,
-  paddingLeft: 6,
-  paddingRight: 6,
-  paddingTop: 2,
-  paddingBottom: 2,
-} as const;
-const ACCOUNT_PILL_SHRINK = {
-  ...ACCOUNT_PILL_BASE,
-  minWidth: 0,
-  flexShrink: 1,
-  overflow: "hidden",
-} as const;
-const ACCOUNT_PILL_FIXED = { ...ACCOUNT_PILL_BASE, flexShrink: 0 } as const;
-const RESET_PILL_LAYOUT = {
-  flexDirection: "row",
-  alignItems: "center",
-  gap: 4,
-  paddingLeft: 6,
-  paddingRight: 6,
-  paddingTop: 2,
-  paddingBottom: 2,
-  minWidth: 0,
-  maxWidth: "50%",
-  flexShrink: 1,
-  overflow: "hidden",
-} as const;
-const SHRINK_TEXT_LAYOUT = { minWidth: 0, flexShrink: 1 } as const;
-const FIXED_TEXT_LAYOUT = { flexShrink: 0 } as const;
 
 function InlineSegmentLabels(props: {
-  readonly account: LimitAccount;
+  readonly member: LimitPoolMember;
   readonly displayed: number;
-  readonly resetsIn: string | undefined;
-  readonly credits: number;
-  readonly showName: boolean;
-  readonly showReset: boolean;
+  readonly now: number;
+  readonly segmentWidth: number;
+  readonly inlineName: boolean;
 }) {
+  const { account, window } = props.member;
   const theme = useTheme();
   const m = useMessages();
+  const credits = account.limits.resetCredits?.availableCount ?? 0;
+  const resetsIn = resetLabels(window, props.now, m)?.compact;
+  const showName = !account.email || (Boolean(account.displayName) && props.inlineName);
+  const showReset =
+    props.segmentWidth >= (resetsIn && credits ? 224 : 184) && Boolean(resetsIn || credits);
   const pillStyle = { background: theme.groupedCard, cornerRadius: 4 };
+  const pill = {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  } as const;
+  const shrink = { minWidth: 0, flexShrink: 1 } as const;
   return (
-    <View layout={INLINE_OVERLAY_LAYOUT} isUserInteractionEnabled={false}>
-      <View layout={props.showName ? ACCOUNT_PILL_SHRINK : ACCOUNT_PILL_FIXED} style={pillStyle}>
-        {props.account.email ? <AccountChip email={props.account.email} /> : null}
-        {props.showName ? (
+    <View
+      layout={{
+        ...FILL,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        paddingHorizontal: 8,
+        overflow: "hidden",
+      }}
+      isUserInteractionEnabled={false}
+    >
+      <View
+        layout={
+          showName
+            ? { ...pill, ...shrink, gap: 6, overflow: "hidden" }
+            : { ...pill, gap: 6, flexShrink: 0 }
+        }
+        style={pillStyle}
+      >
+        {account.email ? <AccountChip email={account.email} /> : null}
+        {showName ? (
           <Text
             fontSize={12}
             fontWeight="medium"
             color={theme.foreground}
             numberOfLines={1}
             iosRenderer="label"
-            layout={SHRINK_TEXT_LAYOUT}
+            layout={shrink}
           >
-            {accountName(props.account, m)}
+            {accountName(account, m)}
           </Text>
         ) : null}
-        <Text fontSize={14} fontWeight="bold" color={theme.foreground} layout={FIXED_TEXT_LAYOUT}>
+        <Text fontSize={14} fontWeight="bold" color={theme.foreground} layout={{ flexShrink: 0 }}>
           {`${props.displayed}%`}
         </Text>
       </View>
-      {props.showReset ? (
-        <View layout={RESET_PILL_LAYOUT} style={pillStyle}>
-          {props.resetsIn ? (
+      {showReset ? (
+        <View
+          layout={{ ...pill, ...shrink, gap: 4, maxWidth: "50%", overflow: "hidden" }}
+          style={pillStyle}
+        >
+          {resetsIn ? (
             <>
               <Icon name="arrow.clockwise" size={11} color={theme.secondary} />
               <Text
@@ -231,22 +222,22 @@ function InlineSegmentLabels(props: {
                 color={theme.secondary}
                 numberOfLines={1}
                 iosRenderer="label"
-                layout={SHRINK_TEXT_LAYOUT}
+                layout={shrink}
               >
-                {props.resetsIn}
+                {resetsIn}
               </Text>
             </>
           ) : null}
-          {props.credits ? (
+          {credits ? (
             <>
               <Icon name="ticket" size={12} color={theme.foreground} />
               <Text
                 fontSize={12}
                 fontWeight="medium"
                 color={theme.foreground}
-                layout={FIXED_TEXT_LAYOUT}
+                layout={{ flexShrink: 0 }}
               >
-                {String(props.credits)}
+                {String(credits)}
               </Text>
             </>
           ) : null}
@@ -317,10 +308,9 @@ function PoolWindowRow(props: {
   readonly label?: string | null;
   readonly heading?: ReactNode;
   readonly description?: string;
-  readonly wide: boolean;
-  readonly barWidth: number;
+  readonly wideBarWidth: number | null;
 }) {
-  const { pool, now, wide, barWidth } = props;
+  const { pool, now, wideBarWidth } = props;
   const showUsed = useAtomValue(preferencesAtom, (preferences) => preferences.usageLimitsShowUsed);
   const theme = useTheme();
   const m = useMessages();
@@ -338,8 +328,10 @@ function PoolWindowRow(props: {
     });
 
   const single = pool.columns.length === 1 ? pool.members[0] : undefined;
+  const wide = wideBarWidth !== null;
   const columnCount = Math.max(pool.columns.length, 1);
-  const segmentWidth = Math.max(0, barWidth - 4 * (columnCount - 1)) / columnCount;
+  const segmentWidth =
+    wideBarWidth === null ? 0 : Math.max(0, wideBarWidth - 4 * (columnCount - 1)) / columnCount;
   const inlineLabels = wide && !single && segmentWidth >= 96;
   const inlineName = wide && !single && segmentWidth >= 240;
   const resetDetail = refill ?? (single && resetLabels(single.window, now, m)?.full);
@@ -355,11 +347,6 @@ function PoolWindowRow(props: {
         const color = normalizeProviderAccentColor(account.accentColor) ?? props.color;
         const refillPercent = window.resetsAt ? Math.min(100 - remaining, member.refillPercent) : 0;
         const timeLeft = paceRemainingPercent(window, now);
-        const credits = account.limits.resetCredits?.availableCount ?? 0;
-        const resetsIn = resetLabels(window, now, m)?.compact;
-        const showName = !account.email || (Boolean(account.displayName) && inlineName);
-        const showReset =
-          wide && segmentWidth >= (resetsIn && credits ? 224 : 184) && Boolean(resetsIn || credits);
         const fill = (
           <>
             {displayed > 0 ? (
@@ -422,12 +409,11 @@ function PoolWindowRow(props: {
             {fill}
             {inlineLabels ? (
               <InlineSegmentLabels
-                account={account}
+                member={member}
                 displayed={displayed}
-                resetsIn={resetsIn}
-                credits={credits}
-                showName={showName}
-                showReset={showReset}
+                now={now}
+                segmentWidth={segmentWidth}
+                inlineName={inlineName}
               />
             ) : (
               <View
@@ -518,75 +504,72 @@ function PoolWindowRow(props: {
     );
   }
 
-  const legend = (
-    <View>
-      {pool.columns.map(({ account, window }, index) => {
-        if (!window) return null;
-        const color = normalizeProviderAccentColor(account.accentColor) ?? props.color;
-        const reset = resetLabels(window, now, m);
-        return (
-          <Pressable
-            key={account.key}
-            onPress={() => openAccount(account)}
-            layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
-          >
-            <View
-              layout={{
-                width: 20,
-                height: 20,
-                justifyContent: "center",
-                alignItems: "center",
-                overflow: "hidden",
-              }}
-              style={{ background: theme.subtle, cornerRadius: 6 }}
+  const legend =
+    wide && inlineLabels ? null : (
+      <View>
+        {pool.columns.map(({ account, window }, index) => {
+          if (!window) return null;
+          const color = normalizeProviderAccentColor(account.accentColor) ?? props.color;
+          const reset = resetLabels(window, now, m);
+          return (
+            <Pressable
+              key={account.key}
+              onPress={() => openAccount(account)}
+              layout={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
             >
-              <View layout={FILL} style={{ background: color, opacity: 0.35 }} />
-              <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-                {String(index + 1)}
-              </Text>
-            </View>
-            {account.email ? <AccountChip email={account.email} /> : null}
-            <Text
-              fontSize={14}
-              fontWeight="medium"
-              color={theme.foreground}
-              numberOfLines={1}
-              iosRenderer="label"
-              layout={{ flex: 1 }}
-            >
-              {accountName(account, m)}
-            </Text>
-            <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
-              {`${usageLimitDisplayPercent(remainingPercent(window), showUsed)}%`}
-            </Text>
-            {reset ? (
-              <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <Icon name="arrow.clockwise" size={12} color={theme.secondary} />
-                <Text fontSize={12} color={theme.secondary}>
-                  {reset.compact}
+              <View
+                layout={{
+                  width: 20,
+                  height: 20,
+                  justifyContent: "center",
+                  alignItems: "center",
+                  overflow: "hidden",
+                }}
+                style={{ background: theme.subtle, cornerRadius: 6 }}
+              >
+                <View layout={FILL} style={{ background: color, opacity: 0.35 }} />
+                <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+                  {String(index + 1)}
                 </Text>
               </View>
-            ) : null}
-            <CreditCount account={account} />
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-
-  if (wide) {
-    return (
-      <View layout={{ flexDirection: "row", alignItems: "center", gap: WIDE_ROW_GAP }}>
-        <View layout={{ width: WIDE_SUMMARY_WIDTH, gap: 4 }}>{summary}</View>
-        <View layout={{ flex: 1, minWidth: 0, gap: 4 }}>
-          {bar}
-          {inlineLabels ? null : legend}
-        </View>
+              {account.email ? <AccountChip email={account.email} /> : null}
+              <Text
+                fontSize={14}
+                fontWeight="medium"
+                color={theme.foreground}
+                numberOfLines={1}
+                iosRenderer="label"
+                layout={{ flex: 1 }}
+              >
+                {accountName(account, m)}
+              </Text>
+              <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+                {`${usageLimitDisplayPercent(remainingPercent(window), showUsed)}%`}
+              </Text>
+              {reset ? (
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <Icon name="arrow.clockwise" size={12} color={theme.secondary} />
+                  <Text fontSize={12} color={theme.secondary}>
+                    {reset.compact}
+                  </Text>
+                </View>
+              ) : null}
+              <CreditCount account={account} />
+            </Pressable>
+          );
+        })}
       </View>
     );
-  }
 
-  return (
+  return wide ? (
+    <View layout={{ flexDirection: "row", alignItems: "center", gap: WIDE_ROW_GAP }}>
+      <View layout={{ width: WIDE_SUMMARY_WIDTH }}>{summary}</View>
+      <View layout={{ flex: 1, minWidth: 0, gap: 4 }}>
+        {bar}
+        {legend}
+      </View>
+    </View>
+  ) : (
     <View layout={{ gap: 6 }}>
       {summary}
       {bar}
@@ -604,10 +587,9 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
   readonly pool: LimitPool;
   readonly now: number;
   readonly environmentIds: readonly string[] | null;
-  readonly wide: boolean;
-  readonly barWidth: number;
+  readonly wideBarWidth: number | null;
 }) {
-  const { pool, now, environmentIds, wide, barWidth } = props;
+  const { pool, now, environmentIds, wideBarWidth } = props;
   const theme = useTheme();
   const colors = useProviderColors();
   const m = useMessages();
@@ -652,8 +634,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
             heading={inlineHeading ? heading : null}
             label={details?.label}
             description={details?.description}
-            wide={wide}
-            barWidth={barWidth}
+            wideBarWidth={wideBarWidth}
           />
         ))}
       </View>
@@ -812,19 +793,10 @@ export function useUsageLimitBlocks(props: {
   const { width: screenWidth } = useScreenSize();
   const insets = useSafeArea("left", "right");
   const contentWidth = Math.max(0, screenWidth - insets.left - insets.right);
-  const wide = contentWidth >= WIDE_WIDTH;
-  const barWidth = Math.floor(
-    wide
-      ? Math.max(
-          0,
-          contentWidth -
-            LIST_HORIZONTAL_PADDING -
-            CARD_HORIZONTAL_PADDING -
-            WIDE_SUMMARY_WIDTH -
-            WIDE_ROW_GAP,
-        )
-      : Math.max(0, contentWidth - LIST_HORIZONTAL_PADDING - CARD_HORIZONTAL_PADDING),
-  );
+  const wideBarWidth =
+    contentWidth >= WIDE_WIDTH
+      ? Math.floor(contentWidth - 72 - WIDE_SUMMARY_WIDTH - WIDE_ROW_GAP)
+      : null;
   const presentations = useAtomValue(
     enabled ? environmentPresentations.presentationsWithProvidersAtom : EMPTY_PRESENTATIONS_ATOM,
   );
@@ -881,14 +853,13 @@ export function useUsageLimitBlocks(props: {
     for (const pool of pools) {
       blocks.push({
         key: `limits:pool:${pool.driver}`,
-        signature: JSON.stringify([pool, now, environmentIds, wide, barWidth]),
+        signature: JSON.stringify([pool, now, environmentIds, wideBarWidth]),
         node: (
           <LimitPoolCard
             pool={pool}
             now={now}
             environmentIds={environmentIds}
-            wide={wide}
-            barWidth={barWidth}
+            wideBarWidth={wideBarWidth}
           />
         ),
       });
@@ -917,8 +888,7 @@ export function useUsageLimitBlocks(props: {
     failedLabels,
     theme.secondary,
     environmentIds,
-    wide,
-    barWidth,
+    wideBarWidth,
   ]);
 }
 

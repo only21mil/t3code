@@ -381,11 +381,7 @@ function PoolWindowRow({
                 className="absolute inset-0 flex-row items-center justify-between gap-2 overflow-hidden rounded-md px-2"
               >
                 <View
-                  className={
-                    showName
-                      ? "min-w-0 shrink flex-row items-center gap-1.5 overflow-hidden rounded bg-grouped-card px-1.5 py-0.5"
-                      : "shrink-0 flex-row items-center gap-1.5 rounded bg-grouped-card px-1.5 py-0.5"
-                  }
+                  className={`flex-row items-center gap-1.5 rounded bg-grouped-card px-1.5 py-0.5 ${showName ? "min-w-0 shrink overflow-hidden" : "shrink-0"}`}
                 >
                   {account.email ? <AccountChip email={account.email} /> : null}
                   {showName ? (
