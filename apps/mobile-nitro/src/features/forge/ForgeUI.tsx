@@ -120,7 +120,6 @@ export function TextButton(props: {
 
 const COMPOSER_MIN_HEIGHT = 52;
 const SEND_SIZE = 40;
-const rejectTextEdit = (edit: { readonly text: string }) => edit.text;
 
 /**
  * A glass comment box pinned to the screen's bottom; inside a `KeyboardInset` it rides the
@@ -174,9 +173,10 @@ export function CommentComposer(props: {
 
   const send = () => {
     if (!canSend || inFlight.current) return;
-    const body = draft;
-    inFlight.current = true;
     input.current?.blur();
+    const body = draftRef.current;
+    if (body.trim() === "") return;
+    inFlight.current = true;
     setSending(true);
     setError(null);
     void props
@@ -252,13 +252,12 @@ export function CommentComposer(props: {
           defaultValue={draft}
           placeholder={props.placeholder}
           isUserInteractionEnabled={!busy}
-          {...(busy ? { onBeforeTextChange: rejectTextEdit } : {})}
           onTextChanged={(change) => {
             if (replacing.current) {
               replacing.current = change.markedTextRange !== undefined;
               return;
             }
-            if (busy) return;
+            if (busy || inFlight.current) return;
             draftRef.current = change.text;
             setDraft(change.text);
             props.onDraftChange?.(change.text);
