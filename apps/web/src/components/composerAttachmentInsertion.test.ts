@@ -8,6 +8,8 @@ import {
   ComposerCodeExtension,
   serializeEditorDoc,
 } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   detectComposerTrigger,
   replaceTextRange,
@@ -474,11 +476,137 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
     ["**a****b**", 5],
     ["***a** b*", 5],
     ["hi **bold**", 11],
+    ["``code``", 6],
+    ["``code``", 7],
+    ["``code``", 1],
+    ["``", 1],
+    ["`code **bold**`", 12],
+    ["a `` `code` `` b", 10],
+    ["a `` **bold** `` b", 11],
   ] as const) {
     expect(trailingBoundary(prompt, end), JSON.stringify([prompt, end])).toBe(" ");
   }
   expect(trailingBoundary("`code`", 5, { code: false })).toBe(" ");
   expect(trailingBoundary("**bold**", 6, { code: false })).toBe("");
+});
+
+it("evaluates trailingBoundary against the resulting text for selection replacements", () => {
+  const ref = formatInlineContextReference(image);
+  const replace = (prompt: string, start: number, end: number) => {
+    const edit = inlineContextReferenceReplacement(prompt, { start, end }, [image]);
+    return `${prompt.slice(0, edit.start)}${edit.text}${prompt.slice(edit.end)}`;
+  };
+
+  // CodeRabbit case: replacing the opener leaves the remaining closer unpaired.
+  expect(replace("**bold**", 0, 6)).toBe(`${ref} **`);
+  expect(replace("**bold**", 2, 6)).toBe(`**${ref}**`);
+  expect(replace("`code`", 0, 5)).toBe(`${ref} \``);
+  expect(replace("`code`", 1, 5)).toBe(`\`${ref}\``);
+
+  // Cross-span selection replacements: surviving outer opener pairs with the trailing closer.
+  expect(replace("**alpha** and **beta**", 4, 20)).toBe(`**al ${ref}**`);
+  expect(replace("`a` and `b`", 2, 10)).toBe(`\`a ${ref}\``);
+  expect(replace("**bold\nstill**", 4, 12)).toBe(`**bo ${ref}**`);
+
+  // Nested closers: outer bold still closes on the remaining `***` run, but not on a lone `*` or removed opener.
+  expect(replace("**bold *it***", 4, 10)).toBe(`**bo ${ref}***`);
+  expect(replace("**bold *it***", 4, 12)).toBe(`**bo ${ref} *`);
+  expect(replace("**bold *it***", 0, 10)).toBe(`${ref} ***`);
+
+  // Unclosed inner delimiters block the outer closer on the resulting stack.
+  expect(replace("**~~bold~~**", 4, 10)).toBe(`**~~${ref} **`);
+  expect(replace("**a ~~bold~~**", 4, 12)).toBe(`**a ${ref}**`);
+  // When leadingBoundary inserts a space after `**`, the resulting `**` cannot open either.
+  expect(replace("**~~bold~~**", 2, 10)).toBe(`** ${ref} **`);
+  expect(trailingBoundary("**~~bold~~**", 10, { start: 2, leading: "" })).toBe("");
+
+  // Split `***` runs and leading-space-broken openers do not leave a paired closer.
+  expect(replace("***a** b*", 2, 8)).toBe(`** ${ref} *`);
+  expect(replace("hi***bold***", 5, 10)).toBe(`hi*** ${ref} **`);
+  expect(replace("hi***bold***", 6, 9)).toBe(`hi***b ${ref}***`);
+
+  // Backtick runs and code-fence boundaries.
+  expect(replace("`a``b`", 3, 5)).toBe(`\`a\` ${ref} \``);
+  expect(replace("`a``b`", 2, 3)).toBe(`\`a ${ref}\`b\``);
+  expect(replace("```\ncode\n```\n**bold**", 9, 19)).toBe(`\`\`\`\ncode\n${ref} **`);
+
+  // Explicit replacement text evaluates unmatched delimiters outside chips while shielding chip payloads.
+  const delimiterLabeledRef = formatInlineContextReference({
+    kind: "file",
+    contextId: "file_1",
+    label: "foo~~bar.txt",
+  });
+  const delimiterCitation = serializeAssistantCitation({
+    version: 1,
+    environmentId: EnvironmentId.make("environment-1"),
+    threadId: ThreadId.make("thread-1"),
+    messageId: MessageId.make("message-1"),
+    text: "foo **bar",
+    start: 0,
+    end: 9,
+    prefix: "",
+    suffix: "",
+  });
+  const delimiterFileLink = serializeComposerFileLink("src/foo~~bar/app.ts");
+  expect(
+    trailingBoundary("**prefix**", 8, {
+      start: 2,
+      leading: "",
+      replacement: `~~foo ${ref}`,
+    }),
+  ).toBe(" ");
+  expect(
+    trailingBoundary("**prefix**", 8, {
+      start: 2,
+      leading: "",
+      replacement: `~~foo~~ ${ref}`,
+    }),
+  ).toBe("");
+  expect(
+    trailingBoundary("**prefix**", 8, {
+      start: 2,
+      leading: "",
+      replacement: `line1\n${ref}`,
+    }),
+  ).toBe(" ");
+  expect(
+    trailingBoundary("**prefix**", 8, {
+      start: 2,
+      leading: "",
+      replacement: delimiterLabeledRef,
+    }),
+  ).toBe("");
+  expect(
+    trailingBoundary("**prefix**", 8, {
+      start: 2,
+      leading: "",
+      replacement: delimiterCitation,
+    }),
+  ).toBe("");
+  expect(
+    trailingBoundary("**bold @src**", 11, {
+      code: false,
+      start: 7,
+      leading: "",
+      replacement: delimiterFileLink,
+    }),
+  ).toBe("");
+
+  for (const [prompt, start, end, expected] of [
+    ["**bold**", 0, 6, " "],
+    ["**bold**", 2, 6, ""],
+    ["**alpha** and **beta**", 4, 20, ""],
+    ["**bold *it***", 4, 10, ""],
+    ["**~~bold~~**", 4, 10, " "],
+    ["***a** b*", 2, 8, " "],
+    ["hi***bold***", 5, 10, " "],
+    ["`a``b`", 3, 5, " "],
+    ["`a``b`", 2, 3, ""],
+  ] as const) {
+    expect(trailingBoundary(prompt, end, { start }), JSON.stringify([prompt, start, end])).toBe(
+      expected,
+    );
+  }
 });
 
 it("keeps both file chips and inline styles when completing a file path before closing delimiters", () => {
@@ -491,7 +619,13 @@ it("keeps both file chips and inline styles when completing a file path before c
   ] as const) {
     const trigger = detectComposerTrigger(draft, cursor);
     if (!trigger) throw new Error(`Expected trigger in ${draft}`);
-    const replacement = `${serializeComposerFileLink("src/app.ts")}${trailingBoundary(draft, trigger.rangeEnd, { code: false })}`;
+    const link = serializeComposerFileLink("src/app.ts");
+    const replacement = `${link}${trailingBoundary(draft, trigger.rangeEnd, {
+      code: false,
+      start: trigger.rangeStart,
+      leading: "",
+      replacement: link,
+    })}`;
     const result = replaceTextRange(draft, trigger.rangeStart, trigger.rangeEnd, replacement);
     expect(result.text, draft).toBe(expectedText);
     const [paragraph] = buildTiptapContent(result.text, () => null);

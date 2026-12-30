@@ -496,7 +496,12 @@ function modelItems(
   }));
 }
 
-function replacementFor(item: CommandItem, draft: string, rangeEnd: number): string {
+function replacementFor(
+  item: CommandItem,
+  draft: string,
+  rangeStart: number,
+  rangeEnd: number,
+): string {
   switch (item.type) {
     case "command":
       return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
@@ -504,8 +509,15 @@ function replacementFor(item: CommandItem, draft: string, rangeEnd: number): str
     case "environment":
     case "pull-request":
       return "";
-    case "path":
-      return `${serializeComposerFileLink(item.path)}${trailingBoundary(draft, rangeEnd, { code: false })}`;
+    case "path": {
+      const link = serializeComposerFileLink(item.path);
+      return `${link}${trailingBoundary(draft, rangeEnd, {
+        code: false,
+        start: rangeStart,
+        leading: "",
+        replacement: link,
+      })}`;
+    }
     case "skill":
       return `$${item.skill.name} `;
     case "provider-slash-command":
@@ -1019,8 +1031,13 @@ function MenuPopover(props: {
       );
       return;
     }
-    const suffix = trailingBoundary(readComposerDraft(props.draftKey).text, trigger.rangeEnd);
-    props.onEdit(trigger, `${formatComposerContextReference(record)}${suffix}`);
+    const reference = formatComposerContextReference(record);
+    const suffix = trailingBoundary(readComposerDraft(props.draftKey).text, trigger.rangeEnd, {
+      start: trigger.rangeStart,
+      leading: "",
+      replacement: reference,
+    });
+    props.onEdit(trigger, `${reference}${suffix}`);
   };
   const select = (item: CommandItem) => {
     switch (item.type) {
@@ -1071,7 +1088,7 @@ function MenuPopover(props: {
       return;
     }
     const draft = readComposerDraft(props.draftKey).text;
-    props.onEdit(trigger, replacementFor(item, draft, trigger.rangeEnd));
+    props.onEdit(trigger, replacementFor(item, draft, trigger.rangeStart, trigger.rangeEnd));
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);

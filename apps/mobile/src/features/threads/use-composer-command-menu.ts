@@ -311,7 +311,13 @@ export function resolveComposerCommandSelection(input: {
   const { draftMessage, trigger, item } = input;
   let replacement = "";
   if (item.type === "path") {
-    replacement = `${serializeComposerFileLink(item.path)}${trailingBoundary(draftMessage, trigger.rangeEnd, { code: false })}`;
+    const link = serializeComposerFileLink(item.path);
+    replacement = `${link}${trailingBoundary(draftMessage, trigger.rangeEnd, {
+      code: false,
+      start: trigger.rangeStart,
+      leading: "",
+      replacement: link,
+    })}`;
   } else if (item.type === "skill") {
     replacement = `$${item.skill.name} `;
   } else if (item.type === "slash-command") {
@@ -836,11 +842,16 @@ export function useComposerCommandMenu({
         );
         return;
       }
+      const reference = formatComposerContextReference(record);
       const result = replaceTextRange(
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${reference}${trailingBoundary(text, active.rangeEnd, {
+          start: active.rangeStart,
+          leading: "",
+          replacement: reference,
+        })}`,
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
@@ -871,11 +882,16 @@ export function useComposerCommandMenu({
         );
         return;
       }
+      const reference = formatComposerContextReference(record);
       const result = replaceTextRange(
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${reference}${trailingBoundary(text, active.rangeEnd, {
+          start: active.rangeStart,
+          leading: "",
+          replacement: reference,
+        })}`,
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
@@ -906,11 +922,16 @@ export function useComposerCommandMenu({
         );
         return;
       }
+      const reference = formatComposerContextReference(record);
       const result = replaceTextRange(
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${reference}${trailingBoundary(text, active.rangeEnd, {
+          start: active.rangeStart,
+          leading: "",
+          replacement: reference,
+        })}`,
       );
       onChangeDraftMessage(result.text);
       const draft = getComposerDraftSnapshot(ownerKey);

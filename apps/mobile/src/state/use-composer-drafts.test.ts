@@ -880,6 +880,58 @@ describe("mobile composer drafts", () => {
     rememberComposerDraftSelection(replaceQuoteKey, "**bold**", { start: 2, end: 6 });
     expect(insertComposerCitation(replaceQuoteKey, citation)).toBe(true);
     expect(getComposerDraftSnapshot(replaceQuoteKey).text).toBe(`**${serialized}**`);
+
+    const removeOpenerKey = "environment-1:bold-remove-opener-thread";
+    setComposerDraftText(removeOpenerKey, "**bold**");
+    const removeOpener = captureComposerDraftInsertion(removeOpenerKey, { start: 0, end: 6 });
+    appendComposerDraftAttachments(removeOpenerKey, [file], {
+      appendReference: true,
+      insertion: removeOpener,
+    });
+    expect(getComposerDraftSnapshot(removeOpenerKey).text).toBe(
+      "[notes.txt](t3-context://v1/file/bold-close) **",
+    );
+
+    const removeOpenerQuoteKey = "environment-1:bold-remove-opener-quote-thread";
+    setComposerDraftText(removeOpenerQuoteKey, "**bold**");
+    rememberComposerDraftSelection(removeOpenerQuoteKey, "**bold**", { start: 0, end: 6 });
+    expect(insertComposerCitation(removeOpenerQuoteKey, citation)).toBe(true);
+    expect(getComposerDraftSnapshot(removeOpenerQuoteKey).text).toBe(`${serialized} **`);
+
+    const pastedRecord = {
+      version: 1 as const,
+      kind: "terminal" as const,
+      contextId: ComposerContextId.make("bold-paste-terminal"),
+      label: "Build output",
+      terminalId: "main",
+      terminalLabel: "Terminal",
+      lineStart: 1,
+      lineEnd: 1,
+      text: "Build failed",
+    };
+    const pastedRef = "[Build output](t3-context://v1/terminal/bold-paste-terminal)";
+
+    const unmatchedPasteKey = "environment-1:bold-unmatched-paste-thread";
+    setComposerDraftText(unmatchedPasteKey, "**prefix**");
+    rememberComposerDraftSelection(unmatchedPasteKey, "**prefix**", { start: 2, end: 8 });
+    expect(
+      insertComposerDraftContext(unmatchedPasteKey, {
+        text: `~~foo ${pastedRef}`,
+        context: { version: 1, records: [pastedRecord] },
+      }),
+    ).toBe(true);
+    expect(getComposerDraftSnapshot(unmatchedPasteKey).text).toBe(`**~~foo ${pastedRef} **`);
+
+    const cleanPasteKey = "environment-1:bold-clean-paste-thread";
+    setComposerDraftText(cleanPasteKey, "**prefix**");
+    rememberComposerDraftSelection(cleanPasteKey, "**prefix**", { start: 2, end: 8 });
+    expect(
+      insertComposerDraftContext(cleanPasteKey, {
+        text: pastedRef,
+        context: { version: 1, records: [pastedRecord] },
+      }),
+    ).toBe(true);
+    expect(getComposerDraftSnapshot(cleanPasteKey).text).toBe(`**${pastedRef}**`);
   });
 
   it("inserts context at the saved caret and retains its payload through persistence and restore", () => {

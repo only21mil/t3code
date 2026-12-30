@@ -1,5 +1,8 @@
 import type { ComposerContextId, ComposerContextKind } from "@t3tools/contracts/composerContext";
-import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import {
+  assistantCitationsToPlainText,
+  collectAssistantCitations,
+} from "@t3tools/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
@@ -7,7 +10,10 @@ import {
   replaceComposerContextReferences,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
-import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import {
+  collectComposerInlineTokens,
+  composerFileLinksToPlainText,
+} from "@t3tools/shared/composerInlineTokens";
 import { composerModelMentionsToPlainText } from "../composerModelMentions.ts";
 import {
   flanksPunctuation,
@@ -125,15 +131,66 @@ export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" 
   return " ";
 }
 
-export function trailingBoundary(prompt: string, end: number, options?: { code?: boolean }) {
+// Reference-shaped stand-in (punctuation on both ends, no Markdown delimiters) so closing-delimiter
+// checks see the flanking the inserted reference produces without parsing characters inside its label.
+const TRAILING_BOUNDARY_REFERENCE = "[x](y)";
+
+function maskTrailingBoundaryReplacement(replacement: string): string {
+  let masked = replaceComposerContextReferences(replacement, () => TRAILING_BOUNDARY_REFERENCE);
+  if (masked.includes("](t3-citation:")) {
+    let result = "";
+    let cursor = 0;
+    for (const citation of collectAssistantCitations(masked)) {
+      result += masked.slice(cursor, citation.start) + TRAILING_BOUNDARY_REFERENCE;
+      cursor = citation.end;
+    }
+    masked = result + masked.slice(cursor);
+  }
+  if (masked.includes("](")) {
+    let result = "";
+    let cursor = 0;
+    for (const token of collectComposerInlineTokens(`${masked} `)) {
+      if (token.type !== "mention" || !token.source.startsWith("[") || token.start < cursor) {
+        continue;
+      }
+      result += masked.slice(cursor, token.start) + TRAILING_BOUNDARY_REFERENCE;
+      cursor = token.end;
+    }
+    masked = result + masked.slice(cursor);
+  }
+  return masked;
+}
+
+export function trailingBoundary(
+  prompt: string,
+  endInput: number,
+  options?: { code?: boolean; start?: number; leading?: string; replacement?: string },
+): "" | " " {
+  const end = Math.max(0, Math.min(prompt.length, Math.floor(endInput)));
+  const start =
+    options?.start === undefined ? end : Math.max(0, Math.min(end, Math.floor(options.start)));
   const delimiter = prompt[end] ?? "";
-  if (!STYLED_DELIMITER.test(delimiter) || (delimiter === "`" && options?.code === false))
+  if (
+    !STYLED_DELIMITER.test(delimiter) ||
+    (delimiter === "`" &&
+      (options?.code === false ||
+        prompt[end + 1] === "`" ||
+        (start === end && prompt[end - 1] === "`")))
+  ) {
     return " ";
-  const lineStart = prompt.lastIndexOf("\n", end - 1) + 1;
-  const lineEnd = prompt.indexOf("\n", end);
-  const line = prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  return inlineMarkdownClosingDelimiters(line).has(end - lineStart) &&
-    !isInsideMarkdownCode(prompt, lineStart)
+  }
+  const leading = options?.leading ?? leadingBoundary(prompt, start);
+  const inserted =
+    options?.replacement === undefined
+      ? TRAILING_BOUNDARY_REFERENCE
+      : maskTrailingBoundaryReplacement(options.replacement);
+  const result = `${prompt.slice(0, start)}${leading}${inserted}${prompt.slice(end)}`;
+  const delimiterOffset = start + leading.length + inserted.length;
+  const lineStart = result.lastIndexOf("\n", delimiterOffset - 1) + 1;
+  const lineEnd = result.indexOf("\n", delimiterOffset);
+  const line = result.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  return inlineMarkdownClosingDelimiters(line).has(delimiterOffset - lineStart) &&
+    !isInsideMarkdownCode(result, lineStart)
     ? ""
     : " ";
 }
@@ -145,10 +202,12 @@ export function inlineContextReferenceReplacement(
 ): { start: number; end: number; text: string } {
   const start = Math.max(0, Math.min(prompt.length, Math.floor(selection.start)));
   const end = Math.max(start, Math.min(prompt.length, Math.floor(selection.end)));
+  const leading = leadingBoundary(prompt, start);
+  const replacement = references.map(formatInlineContextReference).join(" ");
   return {
     start,
     end: prompt[end] === " " ? end + 1 : end,
-    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end)}`,
+    text: `${leading}${replacement}${trailingBoundary(prompt, end, { start, leading, replacement })}`,
   };
 }
 
