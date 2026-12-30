@@ -276,6 +276,21 @@ const canBindSecondaryLoopback = await new Promise<boolean>((resolve) => {
   probe.listen(0, "127.0.0.2", () => probe.close(() => resolve(true)));
 });
 
+const canBindIpv6Loopback = await new Promise<boolean>((resolve) => {
+  const probe = NodeNet.createServer();
+  probe.once("error", () => resolve(false));
+  probe.listen(0, "::1", () => probe.close(() => resolve(true)));
+});
+
+const readFirstMessage = (client: NodeWS.WebSocket) =>
+  Effect.promise(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        client.on("error", reject);
+        client.once("message", (data: Buffer) => resolve(data.toString("utf8")));
+      }),
+  );
+
 it.effect("dials an explicit 127/8 loopback host without falling back to 127.0.0.1", () =>
   Effect.gen(function* () {
     if (!canBindSecondaryLoopback) return;
@@ -299,15 +314,60 @@ it.effect("dials an explicit 127/8 loopback host without falling back to 127.0.0
     const client = yield* openTunnel(
       `${tunnel.origin}/api/preview/tunnel?port=${secondary.port}&host=127.0.0.2&wsTicket=${ticket}`,
     );
-    const body = yield* Effect.promise(
-      () =>
-        new Promise<string>((resolve, reject) => {
-          client.on("error", reject);
-          client.once("message", (data: Buffer) => resolve(data.toString("utf8")));
-        }),
-    );
+    const body = yield* readFirstMessage(client);
     expect(body).toBe("secondary");
     expect(primaryDials).toBe(0);
+  }),
+);
+
+it.effect.each([
+  { requestedHost: "127.0.0.1", listenerHost: "::1", label: "ipv6" },
+  { requestedHost: "::1", listenerHost: "127.0.0.1", label: "ipv4" },
+] as const)(
+  "falls back between default loopback aliases when host=$requestedHost targets a $listenerHost-only listener",
+  ({ requestedHost, listenerHost, label }) =>
+    Effect.gen(function* () {
+      if (!canBindIpv6Loopback) return;
+      const upstream = yield* listen((socket) => {
+        socket.write(label);
+        socket.end();
+      }, listenerHost);
+      const tunnel = yield* serveTunnel();
+      const { ticket } = yield* tunnel.ticketFor();
+      const client = yield* openTunnel(
+        `${tunnel.origin}/api/preview/tunnel?port=${upstream.port}&host=${encodeURIComponent(requestedHost)}&wsTicket=${ticket}`,
+      );
+      expect(yield* readFirstMessage(client)).toBe(label);
+    }),
+);
+
+it.effect("prefers the requested default loopback family when both 127.0.0.1 and ::1 listen", () =>
+  Effect.gen(function* () {
+    if (!canBindIpv6Loopback) return;
+    const ipv4 = yield* listen((socket) => {
+      socket.write("ipv4");
+      socket.end();
+    }, "127.0.0.1");
+    yield* listen(
+      (socket) => {
+        socket.write("ipv6");
+        socket.end();
+      },
+      "::1",
+      ipv4.port,
+    );
+    const tunnel = yield* serveTunnel();
+    const { ticket } = yield* tunnel.ticketFor();
+
+    const v4Client = yield* openTunnel(
+      `${tunnel.origin}/api/preview/tunnel?port=${ipv4.port}&host=127.0.0.1&wsTicket=${ticket}`,
+    );
+    expect(yield* readFirstMessage(v4Client)).toBe("ipv4");
+
+    const v6Client = yield* openTunnel(
+      `${tunnel.origin}/api/preview/tunnel?port=${ipv4.port}&host=${encodeURIComponent("::1")}&wsTicket=${ticket}`,
+    );
+    expect(yield* readFirstMessage(v6Client)).toBe("ipv6");
   }),
 );
 

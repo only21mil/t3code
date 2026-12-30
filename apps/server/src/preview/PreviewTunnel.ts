@@ -35,7 +35,7 @@ export const PREVIEW_TUNNEL_DISABLED_HEADER = "x-t3-tunnel-disabled";
 
 const CONNECT_TIMEOUT = "5 seconds";
 
-/** Accepts `"localhost"` (try `127.0.0.1` then `::1`) or an explicit `127/8` / `::1` IP literal. */
+/** Accepts `"localhost"` or an explicit `127/8` / `::1` IP literal. */
 const parseTunnelHost = (raw: string): string | "default" | null => {
   if (raw === "localhost") return "default";
   return Result.match(NetAddress.ipFromString(raw), {
@@ -136,13 +136,19 @@ const make = Effect.gen(function* () {
           cause: new Error(`Refused non-loopback tunnel host "${host}".`),
         });
       }
-      if (parsedHost !== "default") {
-        return yield* dial(parsedHost, port).pipe(
-          Effect.mapError((cause) => new PreviewTunnelConnectError({ port, cause })),
-        );
-      }
-      return yield* dial("127.0.0.1", port).pipe(
-        Effect.catch(() => dial("::1", port)),
+      // 127.0.0.1 and ::1 share the default loopback identity, so try the requested family first
+      // and fall back to the other. Distinct 127/8 hosts stay strict single-target dials.
+      const [primaryHost, fallbackHost] =
+        parsedHost === "default" || parsedHost === "127.0.0.1"
+          ? (["127.0.0.1", "::1"] as const)
+          : parsedHost === "::1"
+            ? (["::1", "127.0.0.1"] as const)
+            : ([parsedHost, undefined] as const);
+      const connection =
+        fallbackHost === undefined
+          ? dial(primaryHost, port)
+          : dial(primaryHost, port).pipe(Effect.catch(() => dial(fallbackHost, port)));
+      return yield* connection.pipe(
         Effect.mapError((cause) => new PreviewTunnelConnectError({ port, cause })),
       );
     },
