@@ -2856,8 +2856,8 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const resolvedAddProjectPath = hasTrailingPathSeparator(query)
-    ? (browseResult?.parentPath ?? query.trim())
-    : (exactBrowseEntry?.fullPath ?? query.trim());
+    ? (browseResult?.parentPath ?? query)
+    : (exactBrowseEntry?.fullPath ?? query);
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 
@@ -3137,14 +3137,13 @@ function OpenCommandPaletteDialog(props: {
       return undefined;
     }
 
-    const trimmedQuery = query.trim();
-    if (trimmedQuery.length === 0) {
+    if (query.trim().length === 0) {
       return undefined;
     }
 
     const initialPath = hasTrailingPathSeparator(query)
-      ? (browseResult?.parentPath ?? trimmedQuery)
-      : browseDirectoryPath || trimmedQuery;
+      ? (browseResult?.parentPath ?? query)
+      : browseDirectoryPath || query;
 
     const resolvedPath = resolveProjectPathForDispatch(
       initialPath,

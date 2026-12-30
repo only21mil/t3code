@@ -2,15 +2,16 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPaletteHost";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
+import { dispatchCommandPalette } from "../commandPaletteStore";
 import { DraftId } from "../composerDraftStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -32,6 +33,9 @@ const scopes = vi.hoisted(() => ({
   remoteProviders: [] as ServerProvider[],
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
+  startProjectClone: vi
+    .fn()
+    .mockResolvedValue({ _tag: "Success", value: { projectId: "project-cloned" } }),
   createNewProject: vi.fn<() => Promise<typeof createdProject>>(),
   openDraft: vi.fn<(projectRef?: ReturnType<typeof scopeProjectRef>) => Promise<void>>(),
   addProject:
@@ -51,6 +55,9 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.remoteProviders = [];
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
+  scopes.startProjectClone
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: { projectId: "project-cloned" } });
   scopes.createNewProject.mockReset().mockResolvedValue(createdProject);
   scopes.openDraft.mockReset().mockResolvedValue(undefined);
   scopes.addProject.mockReset().mockResolvedValue({
@@ -107,7 +114,9 @@ vi.mock("../state/use-atom-command", () => ({
         ? scopes.addProject
         : command === projectEnvironment.moveThreadWorkspace
           ? scopes.moveWorkspace
-          : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+          : command === sourceControlEnvironment.startProjectClone
+            ? scopes.startProjectClone
+            : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -125,7 +134,7 @@ vi.mock("../state/environments", async (original) => ({
         entry: { target: { _tag: "PrimaryConnectionTarget" } },
         serverConfig: {
           environment: { platform: { os: "linux" }, capabilities: { projectCloneTracking: true } },
-          settings: { addProjectBaseDirectory: "/workspace/" },
+          settings: { addProjectBaseDirectory: "/workspace/", sourceControlHosts: {} },
           newProjectsRoot: "/workspace/",
           providers: [],
         },
@@ -253,6 +262,84 @@ it("adds a picked POSIX folder whose name ends in a space instead of opening its
     ),
   );
   expect(toast).not.toHaveBeenCalled();
+});
+
+it("preserves a typed POSIX folder ending in a space across add, move, and clone when no browse entry matches", async () => {
+  setup();
+  scopes.projects = [
+    {
+      id: ProjectId.make("client"),
+      environmentId,
+      title: "client",
+      workspaceRoot: "/workspace/client",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-12-13T00:00:00.000Z",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+  // Add project: typing `/workspace/client ` creates it instead of opening existing `/workspace/client`.
+  await submitProjectAdd("Local folder", "/workspace/client ");
+  await vi.waitFor(() =>
+    expect(scopes.addProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        input: expect.objectContaining({
+          title: "client",
+          workspaceRoot: "/workspace/client ",
+        }),
+      }),
+    ),
+  );
+  expect(scopes.openDraft).not.toHaveBeenCalledWith(
+    scopeProjectRef(environmentId, ProjectId.make("client")),
+  );
+
+  // Use folder: typing `/workspace/client ` moves the thread to the exact spaced path.
+  await act(() =>
+    dispatchCommandPalette({
+      _tag: "OpenWorkspaceFolder",
+      target: {
+        thread: scopeThreadRef(environmentId, ThreadId.make("thread-1")),
+        mode: "directory",
+      },
+    }),
+  );
+  await page.getByRole("combobox").fill("/workspace/client ");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(scopes.moveWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        input: {
+          threadId: ThreadId.make("thread-1"),
+          target: { type: "directory", path: "/workspace/client " },
+        },
+      }),
+    ),
+  );
+
+  // Clone destination: typing `/srv/client ` clones into the exact spaced destination.
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Git URL", { exact: true }).click();
+  await page.getByRole("combobox").fill("https://github.com/acme/client.git");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("combobox")).toHaveValue("/workspace/client");
+  await page.getByRole("combobox").fill("/srv/client ");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(scopes.startProjectClone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        input: expect.objectContaining({
+          title: "client",
+          destinationPath: "/srv/client ",
+        }),
+      }),
+    ),
+  );
 });
 
 it.each([
