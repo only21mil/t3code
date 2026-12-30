@@ -388,22 +388,19 @@ describe("resumeThread", () => {
     expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
   });
 
-  it("saves changed modes before resuming a held queue without a resumable run", async () => {
+  it("saves changed runtime mode without overwriting interaction mode before resuming a held queue without a resumable run", async () => {
     const { calls, base } = setup();
     const result = await resumeThread({
       ...base,
+      thread: { ...base.thread, interactionMode: "plan" },
       runtimeMode: "approval-required",
-      interactionMode: "plan",
+      interactionMode: "default",
       resumableRunId: null,
       queueHeld: true,
     });
 
     expect(result._tag).toBe("Success");
-    expect(calls.map((call) => call.command)).toEqual([
-      "setRuntimeMode",
-      "setInteractionMode",
-      "resumeQueue",
-    ]);
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
   });
 
   it("does not resume the queue when saving runtimeMode fails", async () => {

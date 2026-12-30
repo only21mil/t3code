@@ -173,7 +173,7 @@ export async function resumeThread<E>(input: {
 }): Promise<AtomCommandResult<unknown, E | Error>> {
   const { thread, interactionMode, createdAt } = input;
   const environmentId = thread.environmentId;
-  // A turn or resumed queue on an existing thread runs with the thread's saved modes.
+  // A turn or resumed queue on an existing thread runs with the thread's saved runtime mode.
   const syncedMode = await syncThreadRuntimeMode({
     environmentId,
     threadId: thread.id,
@@ -192,15 +192,15 @@ export async function resumeThread<E>(input: {
   });
   if (syncedMode._tag === "Failure") return syncedMode;
   const runtimeMode = syncedMode.value;
-  if (interactionMode !== thread.interactionMode) {
-    const saved = await input.setInteractionMode({
-      environmentId,
-      input: { threadId: thread.id, interactionMode, createdAt },
-    });
-    if (saved._tag === "Failure") return saved;
-  }
   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
   if (input.resumableRunId !== null) {
+    if (interactionMode !== thread.interactionMode) {
+      const saved = await input.setInteractionMode({
+        environmentId,
+        input: { threadId: thread.id, interactionMode, createdAt },
+      });
+      if (saved._tag === "Failure") return saved;
+    }
     const continued = await input.startTurn({
       environmentId,
       input: {
