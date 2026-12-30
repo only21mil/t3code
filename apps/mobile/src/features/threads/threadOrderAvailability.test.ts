@@ -67,11 +67,12 @@ function referenceAvailability(
   ordered: readonly OrderRow[],
   allThreads: readonly OrderRow[],
   writable: ReadonlySet<EnvironmentId>,
+  section: "pinned" | "active" = "pinned",
 ) {
   const planner = createThreadMovePlanner({
     ordered,
     allThreads,
-    section: "pinned",
+    section,
     reorderableEnvironmentIds: writable,
   });
   const answers = new Map<string, { canMoveUp: boolean; canMoveDown: boolean }>();
@@ -85,7 +86,7 @@ function referenceAvailability(
   return answers;
 }
 
-function randomCase(rng: () => number) {
+function randomCase(rng: () => number, section: "pinned" | "active" = "pinned") {
   const rowCount = 1 + Math.floor(rng() * 9);
   const rows: OrderRow[] = [];
   let group: OrderRow["group"];
@@ -97,7 +98,7 @@ function randomCase(rng: () => number) {
     const roll = rng();
     if (roll < 0.3) group = { id: `g${index}`, name: `Group ${index}` };
     else if (roll < 0.6) group = undefined;
-    const row = makeRow(id, environment, key, true);
+    const row = makeRow(id, environment, key, section === "pinned");
     rows.push(group ? { ...row, group } : row);
   }
   const hidden: OrderRow[] = [];
@@ -105,7 +106,7 @@ function randomCase(rng: () => number) {
   for (let index = 0; index < hiddenCount; index += 1) {
     const key = KEY_POOL[Math.floor(rng() * KEY_POOL.length)] ?? null;
     const id = rng() < 0.4 ? `h:${index}` : `h${index}`;
-    hidden.push(makeRow(id, rng() < 0.75 ? "env-w" : "env-x", key, true));
+    hidden.push(makeRow(id, rng() < 0.75 ? "env-w" : "env-x", key, section === "pinned"));
   }
   return { ordered: rows, allThreads: [...rows, ...hidden] };
 }
@@ -113,27 +114,145 @@ function randomCase(rng: () => number) {
 const WRITABLE = new Set<EnvironmentId>(["env-w" as EnvironmentId]);
 
 describe("computeThreadMoveAvailability matches the reference planner", () => {
-  it("agrees across randomized sections (keys, holes, non-writable rows, hidden keys, groups)", () => {
-    for (let seed = 1; seed <= 4_000; seed += 1) {
-      const rng = makeRng(seed);
-      const { ordered, allThreads } = randomCase(rng);
-      const batch = computeThreadMoveAvailability({
-        ordered,
-        allThreads,
-        section: "pinned",
-        reorderableEnvironmentIds: WRITABLE,
-      });
-      const reference = referenceAvailability(ordered, allThreads, WRITABLE);
-      for (const [id, answer] of reference) {
-        expect(
-          batch.get(id) ?? { canMoveUp: false, canMoveDown: false },
-          `seed ${seed} row ${id} ordered=${ordered
-            .map((row) => `${row.id}:${row.pinOrderKey ?? "-"}:${row.environmentId}`)
-            .join(",")}`,
-        ).toEqual(answer);
+  it.each(["pinned", "active"] as const)(
+    "agrees across randomized %s sections (keys, holes, non-writable rows, hidden keys, groups)",
+    (section) => {
+      for (let seed = 1; seed <= 4_000; seed += 1) {
+        const rng = makeRng(seed);
+        const { ordered, allThreads } = randomCase(rng, section);
+        const batch = computeThreadMoveAvailability({
+          ordered,
+          allThreads,
+          section,
+          reorderableEnvironmentIds: WRITABLE,
+        });
+        const reference = referenceAvailability(ordered, allThreads, WRITABLE, section);
+        for (const [id, answer] of reference) {
+          expect(
+            batch.get(id) ?? { canMoveUp: false, canMoveDown: false },
+            `${section} seed ${seed} row ${id} ordered=${ordered
+              .map(
+                (row) =>
+                  `${row.id}:${(section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? "-"}:${row.environmentId}`,
+              )
+              .join(",")}`,
+          ).toEqual(answer);
+        }
       }
-    }
-  });
+    },
+  );
+
+  it.each(["pinned", "active"] as const)(
+    "splits tied online %s keys without rewriting an unrelated offline environment",
+    (section) => {
+      const pinned = section === "pinned";
+      const writable = new Set<EnvironmentId>(["env-a" as EnvironmentId, "env-b" as EnvironmentId]);
+      const rows = [
+        makeRow("s1", "env-offline", "b", pinned),
+        makeRow("a1", "env-a", "n", pinned),
+        makeRow("b1", "env-b", "n", pinned),
+        makeRow("b2", "env-b", "t", pinned),
+      ];
+      const planner = createThreadMovePlanner({
+        ordered: rows,
+        allThreads: rows,
+        section,
+        reorderableEnvironmentIds: writable,
+      });
+      const availability = computeThreadMoveAvailability({
+        ordered: rows,
+        allThreads: rows,
+        section,
+        reorderableEnvironmentIds: writable,
+      });
+
+      const moveUp = planner("env-b:b2", "up");
+      const dragBetween = planner("env-b:b2", {
+        section,
+        targetId: "env-b:b1",
+        placement: "before",
+      });
+      expect(moveUp).not.toBeNull();
+      expect(dragBetween).toEqual(moveUp);
+      expect(moveUp!.every(({ id }) => !id.startsWith("env-offline:"))).toBe(true);
+      expect(availability.get("env-b:b2")).toEqual({ canMoveUp: true, canMoveDown: false });
+      expect(availability.get("env-offline:s1")).toEqual({
+        canMoveUp: false,
+        canMoveDown: false,
+      });
+
+      // When one side of the tie is offline and the other is online, split only the online side.
+      const mixedTie = [
+        makeRow("s1", "env-offline", "n", pinned),
+        makeRow("a1", "env-a", "n", pinned),
+        makeRow("b1", "env-b", "t", pinned),
+      ];
+      const mixedPlanner = createThreadMovePlanner({
+        ordered: mixedTie,
+        allThreads: mixedTie,
+        section,
+        reorderableEnvironmentIds: writable,
+      });
+      const mixedMove = mixedPlanner("env-b:b1", "up");
+      expect(mixedMove?.map(({ id }) => id)).toEqual(["env-b:b1", "env-a:a1"]);
+      expect(
+        computeThreadMoveAvailability({
+          ordered: mixedTie,
+          allThreads: mixedTie,
+          section,
+          reorderableEnvironmentIds: writable,
+        }).get("env-b:b1")?.canMoveUp,
+      ).toBe(true);
+
+      // When both sides of the tie are offline, the move stays rejected.
+      const frozenTie = [
+        makeRow("s1", "env-offline", "n", pinned),
+        makeRow("s2", "env-offline", "n", pinned),
+        makeRow("b1", "env-b", "t", pinned),
+      ];
+      expect(
+        createThreadMovePlanner({
+          ordered: frozenTie,
+          allThreads: frozenTie,
+          section,
+          reorderableEnvironmentIds: writable,
+        })("env-b:b1", "up"),
+      ).toBeNull();
+      expect(
+        computeThreadMoveAvailability({
+          ordered: frozenTie,
+          allThreads: frozenTie,
+          section,
+          reorderableEnvironmentIds: writable,
+        }).get("env-b:b1")?.canMoveUp,
+      ).toBe(false);
+
+      // Removing the moved row can merge two equal-key runs; an offline row in the merged left run
+      // still lets the writable right side split.
+      const mergedRun = [
+        makeRow("s1", "env-offline", "n", pinned),
+        makeRow("x1", "env-a", "b", pinned),
+        makeRow("a1", "env-a", "n", pinned),
+        makeRow("b1", "env-b", "n", pinned),
+      ];
+      const mergedPlanner = createThreadMovePlanner({
+        ordered: mergedRun,
+        allThreads: mergedRun,
+        section,
+        reorderableEnvironmentIds: writable,
+      });
+      const mergedMove = mergedPlanner("env-a:x1", "down");
+      expect(mergedMove?.map(({ id }) => id)).toEqual(["env-a:x1", "env-b:b1"]);
+      expect(
+        computeThreadMoveAvailability({
+          ordered: mergedRun,
+          allThreads: mergedRun,
+          section,
+          reorderableEnvironmentIds: writable,
+        }).get("env-a:x1")?.canMoveDown,
+      ).toBe(true);
+    },
+  );
 
   it("locks every row while a pending reorder is in flight", () => {
     const rows = [makeRow("t0", "env-w", "a", true), makeRow("t1", "env-w", "c", true)];

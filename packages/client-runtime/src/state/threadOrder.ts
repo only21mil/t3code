@@ -182,6 +182,7 @@ export function createThreadMovePlanner(input: {
       orderedIds: nextIds,
       keysById,
       movedId: step.movedId,
+      writableIds,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
       topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
     });
@@ -249,13 +250,78 @@ export function computeThreadMoveAvailability(input: {
     .slice(0, orderedIds.length);
   const currentKeys = orderedIds.map((id) => keysById.get(id) ?? null);
   const writableRow = orderedIds.map((id) => writableIds.has(id));
+  const rowCount = orderedIds.length;
+  // Prefix sums of non-writable rows and maximal equal-key runs keep tie-splitting O(1) per move.
+  const unwritablePrefix = new Int32Array(rowCount + 1);
+  const runStart = new Int32Array(rowCount);
+  const runEnd = new Int32Array(rowCount);
   let baselineWrites = 0;
   let baselineUnwritableWrites = 0;
-  for (let position = 0; position < orderedIds.length; position += 1) {
+  for (let position = 0; position < rowCount; position += 1) {
+    unwritablePrefix[position + 1] = unwritablePrefix[position]! + (writableRow[position] ? 0 : 1);
+    runStart[position] =
+      position > 0 && currentKeys[position] === currentKeys[position - 1]
+        ? runStart[position - 1]!
+        : position;
     if (currentKeys[position] === spreadKeys[position]) continue;
     baselineWrites += 1;
     if (!writableRow[position]) baselineUnwritableWrites += 1;
   }
+  for (let position = rowCount - 1; position >= 0; position -= 1) {
+    runEnd[position] =
+      position + 1 < rowCount && currentKeys[position] === currentKeys[position + 1]
+        ? runEnd[position + 1]!
+        : position;
+  }
+  const rangeUnwritable = (start: number, end: number): number =>
+    start > end ? 0 : unwritablePrefix[end + 1]! - unwritablePrefix[start]!;
+  const sourceAt = (position: number, from: number, to: number): number => {
+    if (position === to) return from;
+    if (to < from) return position > to && position <= from ? position - 1 : position;
+    return position >= from && position < to ? position + 1 : position;
+  };
+  const tieSplitViable = (from: number, to: number, tieKey: string): boolean => {
+    if (!writableRow[from]) return false;
+    let left: number;
+    let right: number;
+    if (to < from) {
+      left = runStart[to - 1]!;
+      const origEnd = runEnd[to]!;
+      right =
+        origEnd < from - 1
+          ? origEnd + 1
+          : from + 1 < rowCount && currentKeys[from + 1] === tieKey
+            ? runEnd[from + 1]!
+            : from;
+    } else {
+      const origStart = runStart[to]!;
+      left =
+        origStart > from + 1
+          ? origStart - 1
+          : from > 0 && currentKeys[from - 1] === tieKey
+            ? runStart[from - 1]!
+            : from;
+      right = runEnd[to + 1]!;
+    }
+    const leftWritable =
+      to < from
+        ? rangeUnwritable(left, to - 1) === 0
+        : rangeUnwritable(left, from - 1) + rangeUnwritable(Math.max(left, from) + 1, to) === 0;
+    if (leftWritable) {
+      const lower = left === 0 ? null : (currentKeys[sourceAt(left - 1, from, to)] ?? null);
+      if (fastPathKey(lower, tieKey) !== null) return true;
+    }
+    const rightWritable =
+      to > from
+        ? rangeUnwritable(to + 1, right) === 0
+        : rangeUnwritable(to, Math.min(right, from) - 1) + rangeUnwritable(from + 1, right) === 0;
+    if (rightWritable) {
+      const upper =
+        right + 1 === rowCount ? null : (currentKeys[sourceAt(right + 1, from, to)] ?? null);
+      if (fastPathKey(tieKey, upper) !== null) return true;
+    }
+    return false;
+  };
   const rewriteViable = (from: number, to: number): boolean => {
     let writes = baselineWrites;
     let unwritableWrites = baselineUnwritableWrites;
@@ -302,6 +368,9 @@ export function computeThreadMoveAvailability(input: {
         fastPathKey(beforeKey, afterKey) !== null
       ) {
         return writableRow[from]!;
+      }
+      if (beforeKey !== null && beforeKey === afterKey && tieSplitViable(from, to, beforeKey)) {
+        return true;
       }
       return rewriteViable(from, to);
     };

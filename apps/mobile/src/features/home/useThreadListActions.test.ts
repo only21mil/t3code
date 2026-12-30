@@ -364,6 +364,47 @@ describe("thread reorder connection availability", () => {
       expect.objectContaining({ action: "reorderActive", environmentId: primaryEnvironmentId }),
     ]);
   });
+
+  it("splits tied online pin keys without writing an unrelated offline environment", async () => {
+    const secondOnlineId = EnvironmentId.make("secondary");
+    state.scopes.set(secondOnlineId, new Set([AuthOrchestrationOperateScope]));
+    state.scopes.get(otherEnvironmentId)?.add(AuthOrchestrationOperateScope);
+    state.connectedEnvironmentIds = [primaryEnvironmentId, secondOnlineId];
+    const moved = makeThread({
+      id: ThreadId.make("b2"),
+      environmentId: secondOnlineId,
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "t",
+    });
+    state.shells = [
+      makeThread({
+        id: ThreadId.make("s1"),
+        environmentId: otherEnvironmentId,
+        pinnedAt: "2026-09-02T00:00:00.000Z",
+        pinOrderKey: "b",
+      }),
+      makeThread({
+        id: ThreadId.make("a1"),
+        environmentId: primaryEnvironmentId,
+        pinnedAt: "2026-09-02T00:00:00.000Z",
+        pinOrderKey: "n",
+      }),
+      makeThread({
+        id: ThreadId.make("b1"),
+        environmentId: secondOnlineId,
+        pinnedAt: "2026-09-02T00:00:00.000Z",
+        pinOrderKey: "n",
+      }),
+      moved,
+    ];
+
+    expect(await useThreadListActions().moveThread(moved, "up")).toBe(true);
+    expect(state.requests.every(({ action }) => action === "reorderPin")).toBe(true);
+    expect(state.requests.every(({ environmentId }) => environmentId !== otherEnvironmentId)).toBe(
+      true,
+    );
+    expect(state.requests.map(({ input }) => input.threadId)).toEqual(["a1", "b2"]);
+  });
 });
 
 describe("thread action undo", () => {
