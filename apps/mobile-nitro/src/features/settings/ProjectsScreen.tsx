@@ -59,8 +59,8 @@ type Presentations = Atom.Type<typeof environmentPresentations.presentationsAtom
 const isConnected = (presentations: Presentations, project: EnvironmentProject) =>
   presentations.get(project.environmentId)?.connection.phase === "connected";
 
-/** Connected machines where this session may remove projects. */
-const removableEnvironmentIdsAtom = Atom.make(
+/** Connected machines where this session may change or remove projects. */
+const operableEnvironmentIdsAtom = Atom.make(
   (get) =>
     new Set(
       [...get(environmentPresentations.presentationsAtom)].flatMap(([id, { connection }]) =>
@@ -70,7 +70,7 @@ const removableEnvironmentIdsAtom = Atom.make(
           : [],
       ),
     ),
-).pipe(Atom.withLabel("nitro:removable-project-environments"));
+).pipe(Atom.withLabel("nitro:operable-project-environments"));
 
 function planRemoval(
   group: ProjectGroup<EnvironmentProject>,
@@ -183,7 +183,7 @@ export function ProjectsScreen() {
   const m = useMessages();
   const theme = useTheme();
   const groups = useAtomValue(projectGroupsAtom);
-  const removableEnvironmentIds = useAtomValue(removableEnvironmentIdsAtom);
+  const operableEnvironmentIds = useAtomValue(operableEnvironmentIdsAtom);
   const open = pickableProjectGroups(groups);
   const archived = groups.filter((group) => group.archived);
   const row = (group: ProjectGroup<EnvironmentProject>) => {
@@ -197,7 +197,7 @@ export function ProjectsScreen() {
         onPress={() => navigation.push("Project", { groupKey: group.key })}
       />
     );
-    if (!group.members.every(({ project }) => removableEnvironmentIds.has(project.environmentId))) {
+    if (!group.members.every(({ project }) => operableEnvironmentIds.has(project.environmentId))) {
       return content;
     }
     const action = { id: "remove", systemImage: "trash" };
@@ -281,6 +281,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const operableEnvironmentIds = useAtomValue(operableEnvironmentIdsAtom);
   const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const members = props.group.members.map((member) => member.project);
   const displayName = deriveProjectGroupLabel({
@@ -294,9 +295,12 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   const labelOf = (project: EnvironmentProject) =>
     presentations.get(project.environmentId)?.entry.target.label ?? null;
   const connected = (project: EnvironmentProject) => isConnected(presentations, project);
+  const canOperate = (project: EnvironmentProject) =>
+    operableEnvironmentIds.has(project.environmentId);
+  const canOperateGroup = members.every(canOperate);
   const canOrganize = members.every(
     (member) =>
-      connected(member) &&
+      canOperate(member) &&
       presentations.get(member.environmentId)?.serverConfig?.environment.capabilities
         .projectOrganization === true,
   );
@@ -362,19 +366,20 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
         <FieldRow
           placeholder={m(msg("Project name"))}
           defaultValue={displayName}
+          disabled={!canOperateGroup || pending}
           onChange={setName}
         />
         <ActionRow
           icon="checkmark.circle"
           title={m(msg("Save project name"))}
           busy={pending}
-          disabled={trimmed === "" || trimmed === displayName || !members.every(connected)}
+          disabled={trimmed === "" || trimmed === displayName || !canOperateGroup}
           onPress={() => void update({ title: trimmed })}
         />
       </GroupedSection>
       <GroupedSection
         title={m(msg("Organize"))}
-        {...(canOrganize
+        {...(members.every(connected)
           ? {}
           : { footer: m(msg("Connect every machine with this project to change this.")) })}
       >
@@ -407,7 +412,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
                   icon="minus.circle"
                   title={m(msg("Remove checkout"))}
                   destructive
-                  disabled={pending || !connected(member)}
+                  disabled={pending || !canOperate(member)}
                   {...removalRow(`${member.environmentId}:${member.id}`, [member])}
                 />,
               ]
@@ -430,7 +435,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           icon="trash"
           title={m(msg("Remove project"))}
           destructive
-          disabled={pending || !members.every(connected)}
+          disabled={pending || !canOperateGroup}
           {...removalRow("project", members)}
         />
       </GroupedSection>

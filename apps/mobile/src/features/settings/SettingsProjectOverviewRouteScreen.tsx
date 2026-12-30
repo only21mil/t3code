@@ -218,7 +218,7 @@ function ProjectOverviewContent(props: {
     setIsOrganizing(false);
   };
   const nextName = (draftName ?? displayName).trim();
-  const canSave = !isSaving && nextName.length > 0 && nextName !== displayName;
+  const canSave = canRemoveGroup && !isSaving && nextName.length > 0 && nextName !== displayName;
 
   const checkRemovalAccess = (members: readonly EnvironmentProject[]) => {
     const denied = members.find(
@@ -390,7 +390,7 @@ function ProjectOverviewContent(props: {
               onChangeText={setDraftName}
               onSubmitEditing={saveName}
               returnKeyType="done"
-              editable={!isSaving}
+              editable={canRemoveGroup && !isSaving}
             />
             {canSave ? (
               <Button
