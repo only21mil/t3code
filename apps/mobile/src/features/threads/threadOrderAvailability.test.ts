@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
-import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
@@ -101,7 +104,17 @@ function randomCase(rng: () => number, section: "pinned" | "active" = "pinned") 
     if (roll < 0.3) group = { id: `g${index}`, name: `Group ${index}` };
     else if (roll < 0.6) group = undefined;
     const row = makeRow(id, environment, key, section === "pinned");
-    rows.push(group ? { ...row, group } : row);
+    const createdAt = `2026-01-01T00:0${1 + Math.floor(rng() * 5)}:00.000Z`;
+    const activeOrderAt =
+      section === "active" && key !== null && rng() < 0.7
+        ? `2026-01-01T00:0${1 + Math.floor(rng() * 5)}:00.000Z`
+        : null;
+    rows.push({
+      ...row,
+      createdAt,
+      ...(section === "active" ? { activeOrderAt } : {}),
+      ...(group ? { group } : {}),
+    });
   }
   const hidden: OrderRow[] = [];
   const hiddenCount = Math.floor(rng() * 4);
@@ -391,6 +404,167 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
         section: "pinned",
         reorderableEnvironmentIds: oneOnline,
       }).get("env-a:b2")?.canMoveDown,
+    ).toBe(false);
+
+    // An ordinary keyless tail leaves the right edge open for a tie split on pinned moves too.
+    const keylessTailRows = [
+      makeGroupedPin("X", "env-a", "b"),
+      makeGroupedPin("A", "env-offline", "n"),
+      makeGroupedPin("B", "env-a", "n"),
+      makeGroupedPin("K", "env-a", null),
+    ];
+    const keylessTailOrdered = listPinned(keylessTailRows);
+    const keylessTailMove = createThreadMovePlanner({
+      ordered: keylessTailOrdered,
+      allThreads: keylessTailRows,
+      section: "pinned",
+      reorderableEnvironmentIds: oneOnline,
+    })("env-a:X", "down");
+    expect(keylessTailMove?.map(({ id }) => id)).toEqual(["env-a:X", "env-a:B"]);
+    expect(
+      listPinned(applyPinKeys(keylessTailRows, keylessTailMove!)).map((row) => row.id),
+    ).toEqual(["A", "X", "B", "K"]);
+    expect(
+      computeThreadMoveAvailability({
+        ordered: keylessTailOrdered,
+        allThreads: keylessTailRows,
+        section: "pinned",
+        reorderableEnvironmentIds: oneOnline,
+      }).get("env-a:X")?.canMoveDown,
+    ).toBe(true);
+  });
+
+  it("preserves Active group order when tie-splitting beside keyless derived siblings", () => {
+    const makeGroupedActive = (
+      id: string,
+      environmentId: string,
+      activeOrderKey: string | null,
+      options: { createdAt: string; activeOrderAt?: string | null },
+    ): OrderRow => ({
+      ...makeRow(id, environmentId, activeOrderKey, false),
+      createdAt: options.createdAt,
+      unsettledAt: null,
+      activeOrderAt: options.activeOrderAt ?? null,
+      group: { id: "g", name: "Group g" },
+    });
+    const listActive = (rows: readonly OrderRow[]) =>
+      adjacentGroupMembers(sortActiveThreadsByOrderKey(rows), true);
+    const applyActiveKeys = (
+      rows: readonly OrderRow[],
+      assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+    ) => {
+      const updates = new Map(assignments.map(({ id, orderKey }) => [id, orderKey]));
+      return rows.map((row) => {
+        const orderKey = updates.get(`${row.environmentId}:${row.id}`);
+        return orderKey === undefined
+          ? row
+          : { ...row, activeOrderKey: orderKey, activeOrderAt: "2026-12-29T12:00:00.000Z" };
+      });
+    };
+    const online = new Set<EnvironmentId>(["env-a" as EnvironmentId]);
+
+    // All online: rewriting c and f stamps activeOrderAt=now, so keyless d must also be
+    // materialized (or full-rewritten) instead of jumping above c and f.
+    const allOnlineRows = [
+      makeGroupedActive("a", "env-a", "n", {
+        createdAt: "2026-01-01T00:00:01.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("e", "env-a", "n", {
+        createdAt: "2026-01-01T00:00:02.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("f", "env-a", "n", {
+        createdAt: "2026-01-01T00:00:03.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("c", "env-a", "t", {
+        createdAt: "2026-01-01T00:00:04.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("d", "env-a", null, { createdAt: "2026-01-01T00:02:00.000Z" }),
+    ];
+    const allOnlineOrdered = listActive(allOnlineRows);
+    const allOnlineMove = createThreadMovePlanner({
+      ordered: allOnlineOrdered,
+      allThreads: allOnlineRows,
+      section: "active",
+      reorderableEnvironmentIds: online,
+    })("env-a:c", "up");
+    expect(allOnlineMove).not.toBeNull();
+    expect(listActive(applyActiveKeys(allOnlineRows, allOnlineMove!)).map((row) => row.id)).toEqual(
+      ["a", "e", "c", "f", "d"],
+    );
+    expect(
+      computeThreadMoveAvailability({
+        ordered: allOnlineOrdered,
+        allThreads: allOnlineRows,
+        section: "active",
+        reorderableEnvironmentIds: online,
+      }).get("env-a:c")?.canMoveUp,
+    ).toBe(true);
+
+    // Offline tied sibling `a` with online keyless `d`: split includes `d`, leaves `a` untouched,
+    // and persists a, c, f, d.
+    const offlineARows = [
+      makeGroupedActive("a", "env-offline", "n", {
+        createdAt: "2026-01-01T00:00:01.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("f", "env-a", "n", {
+        createdAt: "2026-01-01T00:00:02.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("c", "env-a", "t", {
+        createdAt: "2026-01-01T00:00:03.000Z",
+        activeOrderAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedActive("d", "env-a", null, { createdAt: "2026-01-01T00:02:00.000Z" }),
+    ];
+    const offlineAOrdered = listActive(offlineARows);
+    const offlineAMove = createThreadMovePlanner({
+      ordered: offlineAOrdered,
+      allThreads: offlineARows,
+      section: "active",
+      reorderableEnvironmentIds: online,
+    })("env-a:c", "up");
+    expect(offlineAMove?.map(({ id }) => id)).toEqual(["env-a:c", "env-a:f", "env-a:d"]);
+    expect(listActive(applyActiveKeys(offlineARows, offlineAMove!)).map((row) => row.id)).toEqual([
+      "a",
+      "c",
+      "f",
+      "d",
+    ]);
+    expect(
+      computeThreadMoveAvailability({
+        ordered: offlineAOrdered,
+        allThreads: offlineARows,
+        section: "active",
+        reorderableEnvironmentIds: online,
+      }).get("env-a:c")?.canMoveUp,
+    ).toBe(true);
+
+    // When both `a` and keyless `d` are offline, the move cannot preserve order and is rejected.
+    const offlineDRows = [
+      ...offlineARows.slice(0, 3),
+      makeGroupedActive("d", "env-offline", null, { createdAt: "2026-01-01T00:02:00.000Z" }),
+    ];
+    const offlineDOrdered = listActive(offlineDRows);
+    expect(
+      createThreadMovePlanner({
+        ordered: offlineDOrdered,
+        allThreads: offlineDRows,
+        section: "active",
+        reorderableEnvironmentIds: online,
+      })("env-a:c", "up"),
+    ).toBeNull();
+    expect(
+      computeThreadMoveAvailability({
+        ordered: offlineDOrdered,
+        allThreads: offlineDRows,
+        section: "active",
+        reorderableEnvironmentIds: online,
+      }).get("env-a:c")?.canMoveUp,
     ).toBe(false);
   });
 

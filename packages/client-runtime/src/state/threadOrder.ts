@@ -145,9 +145,10 @@ function sortKeys(
   rows: readonly OrderRow[],
   section: PendingThreadOrder["section"],
   context: readonly OrderRow[] = rows,
+  derived?: Set<OrderRow>,
 ): ReadonlyMap<OrderRow, string | null> {
   return section === "active"
-    ? activeSortKeys(rows, undefined, context)
+    ? activeSortKeys(rows, undefined, context, derived)
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
@@ -158,15 +159,25 @@ export function createThreadMovePlanner(input: {
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
 }) {
   const orderedIds = input.ordered.map(rowId);
+  const derivedRows = new Set<OrderRow>();
   // Hidden rows keep their stored key: only stored keys can collide with a write.
   const keysById = new Map([
     ...(input.allThreads ?? input.ordered).map(
       (row) => [rowId(row), storedKey(row, input.section)] as const,
     ),
-    ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
+    ...[...sortKeys(input.ordered, input.section, input.allThreads, derivedRows)].map(
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
+  const derivedIds = derivedRows.size > 0 ? new Set([...derivedRows].map(rowId)) : undefined;
+  const groupById =
+    derivedIds !== undefined
+      ? new Map(
+          (input.allThreads ?? input.ordered).flatMap((row) =>
+            row.group ? [[rowId(row), row.group.id] as const] : [],
+          ),
+        )
+      : undefined;
   const writableIds = new Set(
     (input.allThreads ?? input.ordered)
       .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
@@ -185,6 +196,8 @@ export function createThreadMovePlanner(input: {
       writableIds,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
       topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
+      groupById,
+      derivedIds,
     });
     return assignments === null ||
       assignments.length === 0 ||
@@ -228,8 +241,15 @@ export function computeThreadMoveAvailability(input: {
     keysById.set(id, storedKey(row, input.section));
     if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
   }
-  for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
+  const derivedRows = new Set<OrderRow>();
+  for (const [row, key] of sortKeys(rows, input.section, input.allThreads, derivedRows)) {
     keysById.set(rowId(row), key);
+  }
+  const groupDerivedCount = new Map<string, number>();
+  for (const row of derivedRows) {
+    if (row.group) {
+      groupDerivedCount.set(row.group.id, (groupDerivedCount.get(row.group.id) ?? 0) + 1);
+    }
   }
   const reservedKeys = new Set<string>();
   keysById.forEach((key, id) => {
@@ -330,11 +350,37 @@ export function computeThreadMoveAvailability(input: {
             : from;
       right = runEnd[to + 1]!;
     }
+    const resolveSideEnd = (start: number, end: number, extendRight: boolean): number | null => {
+      if (groupDerivedCount.size === 0) return end;
+      const touched = new Map<string, number>();
+      for (let position = start; position <= end; position += 1) {
+        const row = rows[sourceAt(position, from, to)]!;
+        const groupId = row.group?.id;
+        if (groupId !== undefined && groupDerivedCount.has(groupId)) {
+          touched.set(groupId, (touched.get(groupId) ?? 0) + (derivedRows.has(row) ? 1 : 0));
+        }
+      }
+      if (touched.size === 0) return end;
+      let sideEnd = end;
+      if (extendRight) {
+        while (sideEnd + 1 < rowCount) {
+          const row = rows[sourceAt(sideEnd + 1, from, to)]!;
+          const groupId = row.group?.id;
+          if (!derivedRows.has(row) || groupId === undefined || !touched.has(groupId)) break;
+          touched.set(groupId, touched.get(groupId)! + 1);
+          sideEnd += 1;
+        }
+      }
+      for (const [groupId, covered] of touched) {
+        if (covered !== groupDerivedCount.get(groupId)) return null;
+      }
+      return sideEnd;
+    };
     const leftWritable =
       to < from
         ? rangeUnwritable(left, to - 1) === 0
         : rangeUnwritable(left, from - 1) + rangeUnwritable(Math.max(left, from) + 1, to) === 0;
-    if (leftWritable) {
+    if (leftWritable && resolveSideEnd(left, to, false) !== null) {
       const lowerNeighbor = left === 0 ? null : (currentKeys[sourceAt(left - 1, from, to)] ?? null);
       if (left === 0 || lowerNeighbor !== null) {
         const lower = left === 0 ? null : maxBefore(left, from, to);
@@ -342,17 +388,24 @@ export function computeThreadMoveAvailability(input: {
         if (fastPathKey(lower, upper) !== null) return true;
       }
     }
-    const rightWritable =
-      to > from
-        ? rangeUnwritable(to + 1, right) === 0
-        : rangeUnwritable(to, Math.min(right, from) - 1) + rangeUnwritable(from + 1, right) === 0;
-    if (rightWritable) {
-      const upperNeighbor =
-        right + 1 === rowCount ? null : (currentKeys[sourceAt(right + 1, from, to)] ?? null);
-      if (right + 1 === rowCount || upperNeighbor !== null) {
-        const lower = maxBefore(to, from, to);
-        const upper = right + 1 === rowCount ? null : minAfter(right, from, to);
-        if (fastPathKey(lower, upper) !== null) return true;
+    const rightEnd = resolveSideEnd(to, right, true);
+    if (rightEnd !== null) {
+      const rightWritable =
+        to > from
+          ? rangeUnwritable(to + 1, rightEnd) === 0
+          : rangeUnwritable(to, Math.min(rightEnd, from) - 1) +
+              rangeUnwritable(from + 1, rightEnd) ===
+            0;
+      if (rightWritable) {
+        const upperNeighbor =
+          rightEnd + 1 === rowCount
+            ? null
+            : (currentKeys[sourceAt(rightEnd + 1, from, to)] ?? null);
+        const upper = rightEnd + 1 === rowCount ? null : minAfter(rightEnd, from, to);
+        if (upperNeighbor !== null || upper === null) {
+          const lower = maxBefore(to, from, to);
+          if (fastPathKey(lower, upper) !== null) return true;
+        }
       }
     }
     return false;

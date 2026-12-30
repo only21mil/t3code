@@ -184,6 +184,23 @@ describe("planPinnedReorder with hidden rows", () => {
       writableIds: new Set(["b2", "m2"]),
     });
     expect(keylessRight.some(({ id }) => id === "a1" || id === "m1" || id === "c1")).toBe(true);
+
+    // An ordinary keyless tail has no keyed rows after it, so the right edge stays open and
+    // splits only the writable side without touching an offline tied neighbor.
+    const keylessTail = planPinnedReorder({
+      orderedIds: ["a", "x", "b", "k"],
+      keysById: new Map<string, string | null>([
+        ["a", "n"],
+        ["x", "b"],
+        ["b", "n"],
+        ["k", null],
+      ]),
+      movedId: "x",
+      writableIds: new Set(["x", "b", "k"]),
+    });
+    expect(keylessTail.map(({ id }) => id)).toEqual(["x", "b"]);
+    expect(keylessTail[0]!.orderKey > "n").toBe(true);
+    expect(keylessTail[0]!.orderKey < keylessTail[1]!.orderKey).toBe(true);
   });
 });
 

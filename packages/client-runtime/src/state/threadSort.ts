@@ -227,8 +227,10 @@ export function planPinnedReorder(input: {
   readonly movedId: string;
   readonly writableIds?: ReadonlySet<string>;
   readonly topKey?: string | null;
+  readonly groupById?: ReadonlyMap<string, string> | undefined;
+  readonly derivedIds?: ReadonlySet<string> | undefined;
 }): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> {
-  const { orderedIds, keysById, movedId, writableIds, topKey } = input;
+  const { orderedIds, keysById, movedId, writableIds, topKey, groupById, derivedIds } = input;
   const visibleIds = new Set(orderedIds);
   const reservedKeys = new Set(
     [...keysById].flatMap(([id, key]) => (!visibleIds.has(id) && key != null ? [key] : [])),
@@ -264,12 +266,31 @@ export function planPinnedReorder(input: {
       { start: movedIndex, end: right },
     ];
     if (right - movedIndex < movedIndex - left) sides.reverse();
-    for (const { start, end } of sides) {
-      let lower = start === 0 ? null : at(start - 1);
-      let upper = end + 1 === orderedIds.length ? null : at(end + 1);
-      if ((start > 0 && lower === null) || (end + 1 < orderedIds.length && upper === null)) {
-        continue;
+    for (const side of sides) {
+      const { start } = side;
+      let { end } = side;
+      if (derivedIds?.size && groupById) {
+        const touched = new Set<string>();
+        for (let i = start; i <= end; i++) {
+          const groupId = groupById.get(orderedIds[i]!);
+          if (groupId !== undefined) touched.add(groupId);
+        }
+        if (touched.size > 0) {
+          const isTouchedDerived = (id: string) => {
+            const groupId = groupById.get(id);
+            return groupId !== undefined && derivedIds.has(id) && touched.has(groupId);
+          };
+          // Materialize trailing derived siblings on the right side so stamping activeOrderAt=now
+          // cannot pull them above the split; skip if any rewritten group keeps an unwritten one.
+          if (start === movedIndex) {
+            while (end + 1 < orderedIds.length && isTouchedDerived(orderedIds[end + 1]!)) end++;
+          }
+          if (orderedIds.some((id, i) => (i < start || i > end) && isTouchedDerived(id))) continue;
+        }
       }
+      let lower = start === 0 ? null : at(start - 1);
+      if (start > 0 && lower === null) continue;
+      let upper = end + 1 === orderedIds.length ? null : at(end + 1);
       // Grouped rows can place larger keys before or smaller keys after the tied run; tighten
       // both bounds across the outside ranges so split keys never cross another row.
       if (lower !== null) {
@@ -278,11 +299,17 @@ export function planPinnedReorder(input: {
           if (key !== null && key > lower) lower = key;
         }
       }
-      if (upper !== null) {
-        for (let i = end + 2; i < orderedIds.length; i++) {
-          const key = at(i);
-          if (key !== null && key < upper) upper = key;
-        }
+      let trailingKey: string | null = null;
+      for (let i = end + 2; i < orderedIds.length; i++) {
+        const key = at(i);
+        if (key !== null && (trailingKey === null || key < trailingKey)) trailingKey = key;
+      }
+      // A keyless tail has no keyed rows after it, so the right edge stays open;
+      // a mid-list null before a keyed row is not an open end.
+      if (upper === null) {
+        if (trailingKey !== null) continue;
+      } else if (trailingKey !== null && trailingKey < upper) {
+        upper = trailingKey;
       }
       const assignments = [];
       for (let i = start; i <= end; i++) {
@@ -383,6 +410,7 @@ function groupMemberKeys<T extends GroupedOrderRow>(
   ownKey: (thread: T, formedAt?: number) => string | null,
   firstKey: (thread: T, formedAt: number) => string | null = ownKey,
   ownKeyAt: (thread: T) => number = () => -Infinity,
+  derived?: Set<T>,
 ): Map<T, string | null> {
   const keys = new Map<T, string | null>();
   if (!threads.some((thread) => thread.group)) return keys;
@@ -460,6 +488,7 @@ function groupMemberKeys<T extends GroupedOrderRow>(
         }
         // "n" sorts the key just after `base`, with room on both sides for a later drop.
         key = floor = base === null ? null : `${base}n`;
+        if (listed.has(thread)) derived?.add(thread);
       }
       if (listed.has(thread)) keys.set(thread, key);
     }
@@ -540,6 +569,7 @@ export function activeSortKeys<T extends ActiveOrderRow>(
   threads: readonly T[],
   order: ActiveOrder<T> = ACTIVE_ORDER,
   context: readonly T[] = threads,
+  derived?: Set<T>,
 ): Map<T, string> {
   // A first thread's return before its group formed supersedes a move saved before that return.
   const placedAt = (thread: T, formedAt?: number) =>
@@ -557,6 +587,7 @@ export function activeSortKeys<T extends ActiveOrderRow>(
       arranged(thread, formedAt) ?? activeOrderKeyAt(placedAt(thread, formedAt)),
     // A key saved without a time came from before stamps; treat it as older than every member.
     (thread) => toSortableTimestamp(thread.activeOrderAt ?? undefined) ?? -Infinity,
+    derived,
   );
   const result = new Map<T, string>();
   for (const thread of threads) {

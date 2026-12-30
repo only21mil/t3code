@@ -941,6 +941,19 @@ describe("Working shelf (beta)", () => {
         });
         expect(result.assignments.map(({ id }) => id)).toEqual([keyOf(moved), keyOf(online)]);
         expect(result.actualOrder).toEqual(result.targetOrder);
+
+        // An ungrouped keyless pin at the tail keeps the right edge open for the tie split.
+        const dragged = thread("x", onlineEnvironmentId, "b");
+        const keylessTail = thread("k", onlineEnvironmentId, null);
+        const tailResult = planDrop({
+          section: "pinned",
+          rows: [dragged, offline, online, keylessTail],
+          moved: dragged,
+          order: [offline, dragged, online, keylessTail],
+        });
+        expect(tailResult.plan.kind).toBe("reorder-pinned");
+        expect(tailResult.assignments.map(({ id }) => id)).toEqual([keyOf(dragged), keyOf(online)]);
+        expect(tailResult.actualOrder).toEqual(tailResult.targetOrder);
       });
     });
   });
