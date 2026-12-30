@@ -21,6 +21,7 @@ import {
 } from "@t3tools/shared/markdownNativeAutolinks";
 import { markdownWithProseFileLinks } from "@t3tools/shared/markdownProseFileLinks";
 import { createMarkdownBlockFold } from "@t3tools/shared/markdownStreamBlocks";
+import { markdownWithWindowsPathDestinations } from "@t3tools/shared/markdownWindowsPaths";
 
 // apps/mobile's useEnrichedLinkVariants pill geometry.
 const PILL = { radius: 6, paddingHorizontal: 5, paddingVertical: 2 };
@@ -1120,15 +1121,16 @@ const HTML_IMAGE = /<img\b/i;
 export const markdownWithWholeMath = cached((text) => markdownWithWholeDisplayMath(text, true));
 
 export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean) {
-  const markdown = markdownWithHtmlImages(text);
+  const markdown = markdownWithWindowsPathDestinations(markdownWithHtmlImages(text));
   return nativeAutolinks ? markdownWithNativeAutolinks(markdown) : markdown;
 }
 
 function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: boolean) {
   const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
   const prepared = (block: string) => {
+    const withWindowsDestinations = markdownWithWindowsPathDestinations(block);
     const { markdown, closed } = multilineFileLinks(
-      nativeAutolinks ? wrapNativeAutolinks(block) : block,
+      nativeAutolinks ? wrapNativeAutolinks(withWindowsDestinations) : withWindowsDestinations,
       fileLink,
     );
     return { markdown: markdownWithProseFileLinks(markdown, windowsDrivePaths), closed };

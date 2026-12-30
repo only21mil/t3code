@@ -1,4 +1,6 @@
-import type { Processor } from "unified";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified, type Processor } from "unified";
 import { decodeString } from "micromark-util-decode-string";
 import { UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
@@ -77,4 +79,59 @@ export function remarkKeepWindowsPaths(this: Processor) {
       characterEscape: keepWindowsPathEscape,
     },
   });
+}
+
+// `>` covers a destination continued on a blockquote line.
+const WINDOWS_DESTINATION = /\](?:\(|:)[\s>]*<?(?:[A-Za-z]:[\\/]|\\\\)/;
+
+interface DestinationToken {
+  readonly start: { readonly offset: number };
+  readonly end: { readonly offset: number };
+}
+
+/**
+ * Markdown reads `C:\work\.t3` as `C:\work.t3`. Web keeps authored Windows destinations
+ * literally (`remarkKeepWindowsPaths`), so escape their backslashes for native parsers.
+ * Expects authored Markdown: already escaped output would be escaped twice.
+ */
+export function markdownWithWindowsPathDestinations(markdown: string): string {
+  // Skips the extra parse for the common message that has no Windows destination.
+  if (!WINDOWS_DESTINATION.test(markdown)) return markdown;
+  const bom = markdown.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = bom ? markdown.slice(1) : markdown;
+  const edits: Array<{ readonly start: number; readonly end: number; readonly content: string }> =
+    [];
+  function record(
+    this: { resume(): string; sliceSerialize(token: DestinationToken): string },
+    token: DestinationToken,
+  ) {
+    this.resume();
+    const authored = this.sliceSerialize(token);
+    if (!isWindowsAbsolutePath(authored) || !authored.includes("\\") || /[<>]/.test(authored))
+      return;
+    const start = token.start.offset;
+    const end = token.end.offset;
+    const escaped = authored.replaceAll("\\", "\\\\");
+    // A bare destination ends at an unescaped `)`, so wrap it to keep `\)` inside.
+    const angled = source[start - 1] === "<";
+    edits.push({ start, end, content: angled ? escaped : `<${escaped}>` });
+  }
+  unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(function (this: Processor) {
+      (this.data().fromMarkdownExtensions ??= []).push({
+        exit: { resourceDestinationString: record, definitionDestinationString: record },
+      });
+    })
+    .parse(markdown);
+  if (edits.length === 0) return markdown;
+  const parts: string[] = [bom];
+  let offset = 0;
+  for (const edit of edits) {
+    parts.push(source.slice(offset, edit.start), edit.content);
+    offset = edit.end;
+  }
+  parts.push(source.slice(offset));
+  return parts.join("");
 }

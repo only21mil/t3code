@@ -17,6 +17,7 @@ import {
   markdownCitationRange,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
+  markdownWithoutFileLinks,
   markdownWithReadOnlyTasks,
   markdownWithHtmlImages,
   preparedMarkdown,
@@ -342,20 +343,31 @@ describe("markdownLinksJson", () => {
     expect(markdownWithMultilineFileLinks(split)).toContain("](<C:");
 
     const markdown =
-      "See C:\\repo\\src\\index.ts, C:\\repo\\[id].tsx, C:\\repo\\R&D.md, `C:/repo/app.ts:42`, `C:\\repo\\[id].tsx`, `C:\\repo\\_app.ts`, [notes](D:\\docs\\notes.md), [escaped](C\\:/repo/a.ts) and [bad](a:b).";
+      "See C:\\repo\\src\\index.ts, C:\\repo\\[id].tsx, C:\\repo\\R&D.md, `C:/repo/app.ts:42`, `C:\\repo\\[id].tsx`, `C:\\repo\\_app.ts`, [notes](D:\\docs\\notes.md), [_app.tsx](C:\\repo\\pages\\_app.tsx), [route](C:\\repo\\app\\[id].tsx), [env](C:\\repo\\.env), [l](<C:\\my repo\\_layout.tsx:12>), [escaped](C\\:/repo/a.ts) and [bad](a:b).";
     expect(markdownLinksJson(preparedMarkdown(markdown, false, false), "#0096af", false)).toBe("");
     expect(markdownLinksJson("Open `C:/src/app.ts` and `C:\\src\\app.ts`", "#0096af", false)).toBe(
       "",
     );
 
-    const entries = JSON.parse(
-      markdownLinksJson(preparedMarkdown(markdown, true, true), "#0096af", true),
-    ) as Array<{ url: string; pattern?: string; icon: string; pill: { label: string } }>;
+    const prepared = preparedMarkdown(markdown, true, true);
+    expect(markdownLinksJson(prepared, "#0096af")).toBe(
+      markdownLinksJson(prepared, "#0096af", true),
+    );
+    const entries = JSON.parse(markdownLinksJson(prepared, "#0096af", true)) as Array<{
+      url: string;
+      pattern?: string;
+      icon: string;
+      pill: { label: string };
+    }>;
     expect(entries.map((entry) => entry.pill.label)).toEqual([
       "index.ts",
       "[id].tsx",
       "R&D.md",
       "notes.md",
+      "_app.tsx",
+      "[id].tsx",
+      ".env",
+      "_layout.tsx · L12",
       "a.ts",
       "app.ts · L42",
       "[id].tsx",
@@ -366,20 +378,29 @@ describe("markdownLinksJson", () => {
       "file-icons/pierre_react.png",
       "file-icons/pierre_markdown.png",
       "file-icons/pierre_markdown.png",
+      "file-icons/pierre_react.png",
+      "file-icons/pierre_react.png",
+      "file-icons/pierre_text.png",
+      "file-icons/pierre_react.png",
       "file-icons/pierre_typescript.png",
       "file-icons/pierre_typescript.png",
       "file-icons/pierre_react.png",
       "file-icons/pierre_typescript.png",
     ]);
-    // Prepared prose links escape punctuation for md4c, so iOS matches the decoded URL via `pattern`.
+    // Prepared links escape backslashes for md4c, so iOS matches the decoded URL via `pattern`.
     expect(new RegExp(entries[0]!.pattern!).test("C:\\repo\\src\\index.ts")).toBe(true);
     expect(new RegExp(entries[1]!.pattern!).test("C:\\repo\\[id].tsx")).toBe(true);
     expect(new RegExp(entries[2]!.pattern!).test("C:\\repo\\R&D.md")).toBe(true);
+    expect(entries[4]!.url).toBe("C:\\\\repo\\\\pages\\\\_app.tsx");
+    expect(new RegExp(entries[4]!.pattern!).test("C:\\repo\\pages\\_app.tsx")).toBe(true);
+    expect(new RegExp(entries[5]!.pattern!).test("C:\\repo\\app\\[id].tsx")).toBe(true);
+    expect(new RegExp(entries[6]!.pattern!).test("C:\\repo\\.env")).toBe(true);
+    expect(new RegExp(entries[7]!.pattern!).test("C:\\my repo\\_layout.tsx:12")).toBe(true);
     // Inline code spans are not Markdown-decoded, so they keep their raw URL and no `pattern`.
-    expect(entries[6]!.url).toBe("C:\\repo\\[id].tsx");
-    expect(entries[6]!.pattern).toBeUndefined();
-    expect(entries[7]!.url).toBe("C:\\repo\\_app.ts");
-    expect(entries[7]!.pattern).toBeUndefined();
+    expect(entries[10]!.url).toBe("C:\\repo\\[id].tsx");
+    expect(entries[10]!.pattern).toBeUndefined();
+    expect(entries[11]!.url).toBe("C:\\repo\\_app.ts");
+    expect(entries[11]!.pattern).toBeUndefined();
   });
 
   it("decodes Markdown-escaped link destinations while keeping inline code spans raw", () => {
@@ -534,6 +555,10 @@ describe("a streaming reply", () => {
       "- then /tmp/out.json:3\n- and `/tmp/code.ts`",
       "Done with [a link](/tmp/linked.ts) and /tmp/last.md",
     ].join("\n\n"),
+    "authored Windows destinations": [
+      "Open [_app.tsx](C:\\repo\\pages\\_app.tsx) and [l](<C:\\my repo\\_layout.tsx:12>).",
+      "Then check C:\\repo\\src\\index.ts and `C:\\repo\\_app.ts`.",
+    ].join("\n\n"),
   };
   const cases = Object.entries(replies).flatMap(([name, reply]) =>
     [true, false].map((nativeAutolinks) => ({ name, reply, nativeAutolinks })),
@@ -544,11 +569,8 @@ describe("a streaming reply", () => {
     ({ reply, nativeAutolinks }) => {
       for (let end = 0; end <= reply.length; end += 1) {
         const text = reply.slice(0, end);
-        const images = markdownWithHtmlImages(text);
         const whole = markdownWithProseFileLinks(
-          markdownWithMultilineFileLinks(
-            nativeAutolinks ? markdownWithNativeAutolinks(images) : images,
-          ),
+          markdownWithMultilineFileLinks(markdownWithoutFileLinks(text, nativeAutolinks)),
         );
         expect(preparedMarkdown(text, nativeAutolinks)).toBe(whole);
         expect([...markdownLinkUrls(whole)]).toEqual([
