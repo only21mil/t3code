@@ -9,6 +9,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { composerModelMentionsToPlainText } from "../composerModelMentions.ts";
+import { collectComposerPromptInlineTokens } from "./mentions.ts";
 import {
   flanksPunctuation,
   inlineMarkdownClosingDelimiters,
@@ -125,15 +126,51 @@ export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" 
   return " ";
 }
 
-export function trailingBoundary(prompt: string, end: number, options?: { code?: boolean }) {
+const CHIP_PLACEHOLDER = "\uFFFC";
+
+function maskInlineChips(text: string): string {
+  if (!text) return text;
+  // Trailing space lets end-of-slice file links, mentions, skills, and models match without shifting offsets.
+  const tokens = collectComposerPromptInlineTokens(`${text} `);
+  if (tokens.length === 0) return text;
+  let masked = "";
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.start < cursor || token.end > text.length) continue;
+    masked += text.slice(cursor, token.start) + CHIP_PLACEHOLDER;
+    cursor = token.end;
+  }
+  return masked + text.slice(cursor);
+}
+
+export interface TrailingBoundaryOptions {
+  readonly code?: boolean;
+  readonly start?: number;
+  readonly leading?: string;
+  readonly replacement?: string;
+}
+
+export function trailingBoundary(
+  prompt: string,
+  end: number,
+  options?: TrailingBoundaryOptions,
+): "" | " " {
   const delimiter = prompt[end] ?? "";
   if (!STYLED_DELIMITER.test(delimiter) || (delimiter === "`" && options?.code === false))
     return " ";
-  const lineStart = prompt.lastIndexOf("\n", end - 1) + 1;
-  const lineEnd = prompt.indexOf("\n", end);
-  const line = prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  return inlineMarkdownClosingDelimiters(line).has(end - lineStart) &&
-    !isInsideMarkdownCode(prompt, lineStart)
+  const start = Math.max(0, Math.min(end, Math.floor(options?.start ?? end)));
+  const leading = options?.leading ?? leadingBoundary(prompt, start);
+  const inserted =
+    options?.replacement === undefined ? CHIP_PLACEHOLDER : maskInlineChips(options.replacement);
+  const maskedBefore = maskInlineChips(prompt.slice(0, start));
+  const maskedAfter = maskInlineChips(prompt.slice(end));
+  const result = `${maskedBefore}${leading}${inserted}${maskedAfter}`;
+  const delimiterOffset = maskedBefore.length + leading.length + inserted.length;
+  const lineStart = result.lastIndexOf("\n", delimiterOffset - 1) + 1;
+  const lineEnd = result.indexOf("\n", delimiterOffset);
+  const line = result.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  return inlineMarkdownClosingDelimiters(line).has(delimiterOffset - lineStart) &&
+    !isInsideMarkdownCode(result, lineStart)
     ? ""
     : " ";
 }
@@ -145,10 +182,12 @@ export function inlineContextReferenceReplacement(
 ): { start: number; end: number; text: string } {
   const start = Math.max(0, Math.min(prompt.length, Math.floor(selection.start)));
   const end = Math.max(start, Math.min(prompt.length, Math.floor(selection.end)));
+  const leading = leadingBoundary(prompt, start);
+  const replacement = references.map(formatInlineContextReference).join(" ");
   return {
     start,
     end: prompt[end] === " " ? end + 1 : end,
-    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end)}`,
+    text: `${leading}${replacement}${trailingBoundary(prompt, end, { start, leading, replacement })}`,
   };
 }
 

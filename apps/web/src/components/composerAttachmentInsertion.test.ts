@@ -3,6 +3,8 @@ import StarterKit from "@tiptap/starter-kit";
 import { TextSelection } from "@tiptap/pm/state";
 import { expect, it, vi } from "vite-plus/test";
 
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   buildTiptapContent,
   ComposerCodeExtension,
@@ -409,6 +411,31 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
   expect(insertInlineContextReference("~~strike~~", 8, image).prompt).toBe(`~~strike ${ref}~~`);
   expect(insertInlineContextReference("`code`", 5, image).prompt).toBe(`\`code ${ref}\``);
   expect(insertInlineContextReference("hi\n**bold**", 9, image).prompt).toBe(`hi\n**bold ${ref}**`);
+  expect(inlineContextReferenceReplacement("**bold**", { start: 0, end: 6 }, [image])).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 1, end: 6 }, [image])).toEqual({
+    start: 1,
+    end: 6,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 2, end: 6 }, [image])).toEqual({
+    start: 2,
+    end: 6,
+    text: ref,
+  });
+  expect(inlineContextReferenceReplacement("`code`", { start: 0, end: 5 }, [image])).toEqual({
+    start: 0,
+    end: 5,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("`code`", { start: 1, end: 5 }, [image])).toEqual({
+    start: 1,
+    end: 5,
+    text: ref,
+  });
   expect(inlineContextReferenceReplacement("hi **bold**", { start: 5, end: 9 }, [image])).toEqual({
     start: 5,
     end: 9,
@@ -508,4 +535,54 @@ it("keeps both file chips and inline styles when completing a file path before c
       }),
     );
   }
+});
+
+it("ignores Markdown delimiters inside existing chips and citations when checking trailing boundaries", () => {
+  const ref = formatInlineContextReference(image);
+  const boldChip = { kind: "file", contextId: "file_bold", label: "a**b.txt" } as const;
+  const italicChip = { kind: "file", contextId: "file_italic", label: "a*b.txt" } as const;
+  const strikeChip = { kind: "file", contextId: "file_strike", label: "a~~b.txt" } as const;
+  const boldRef = formatInlineContextReference(boldChip);
+  const italicRef = formatInlineContextReference(italicChip);
+  const strikeRef = formatInlineContextReference(strikeChip);
+  const citation = serializeAssistantCitation({
+    version: 1,
+    environmentId: EnvironmentId.make("env-1"),
+    threadId: ThreadId.make("thread-1"),
+    messageId: MessageId.make("msg-1"),
+    text: "a**b",
+    start: 0,
+    end: 4,
+    prefix: "",
+    suffix: "",
+  });
+
+  // Second insertion inside emphasis keeps the closing delimiter attached.
+  for (const [chip, delim] of [
+    [boldRef, "**"],
+    [italicRef, "*"],
+    [strikeRef, "~~"],
+    [citation, "**"],
+  ] as const) {
+    const styled = `${delim}${chip}${delim}`;
+    expect(insertInlineContextReference(styled, styled.length - delim.length, image).prompt).toBe(
+      `${delim}${chip} ${ref}${delim}`,
+    );
+
+    // Outside emphasis, delimiters inside an existing chip must not pair with a literal trailer.
+    const literal = `${chip} hi${delim}`;
+    expect(insertInlineContextReference(literal, literal.length - delim.length, image).prompt).toBe(
+      `${chip} hi ${ref} ${delim}`,
+    );
+  }
+
+  // Delimiters inside the newly inserted chip or a chip after the closer also stay ignored.
+  expect(inlineContextReferenceReplacement("**bold**", { start: 2, end: 6 }, [boldChip])).toEqual({
+    start: 2,
+    end: 6,
+    text: boldRef,
+  });
+  expect(insertInlineContextReference(`**bold** ${boldRef}`, 6, image).prompt).toBe(
+    `**bold ${ref}** ${boldRef}`,
+  );
 });

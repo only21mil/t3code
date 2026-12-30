@@ -503,7 +503,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     const target = addingSecret?.target;
     if (!target) return;
     const prefix = leadingBoundary(target.text, target.start);
-    const suffix = trailingBoundary(target.text, target.end);
+    const suffix = trailingBoundary(target.text, target.end, {
+      start: target.start,
+      leading: prefix,
+      replacement: reference,
+    });
     insertComposerDraftText(composerDraftKey, `${prefix}${reference}${suffix}`, target);
   };
   const composerMenu = useComposerCommandMenu({
