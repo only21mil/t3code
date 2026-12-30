@@ -177,13 +177,17 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     label: "set runtime mode",
     reportFailure: false,
   });
-  const readRuntimeModeContext = () => ({
+  const runtimeModeSync = () => ({
+    environmentId: target.environmentId,
+    threadId: target.threadId,
     currentRuntimeMode:
       appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target))?.projection.thread
         .runtimeMode ?? threadShell?.runtimeMode,
     pickedRuntimeMode: getComposerDraftSnapshot(threadKey).runtimeMode,
     managedPolicy: appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
       ?.managedPolicy,
+    resolveMessage: m,
+    setRuntimeMode,
   });
   const [resuming, setResuming] = useState(false);
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
@@ -256,28 +260,14 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         : action === "remove"
           ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
           : workflow?.canSendNow
-            ? await (async () => {
-                const { currentRuntimeMode, pickedRuntimeMode, managedPolicy } =
-                  readRuntimeModeContext();
-                if (currentRuntimeMode === undefined) {
-                  return resume({ ...target, input: { threadId: target.threadId, runId } });
-                }
-                return startQueuedRun({
-                  environmentId: target.environmentId,
-                  threadId: target.threadId,
-                  runId,
-                  firstQueuedRunId: queuedRuns[0]?.run.id,
-                  queueHeld: workflow.isHeld,
-                  currentRuntimeMode,
-                  pickedRuntimeMode,
-                  managedPolicy,
-                  resolveMessage: m,
-                  createdAt: new Date().toISOString(),
-                  setRuntimeMode,
-                  reorderQueuedRun: reorder,
-                  resumeQueue: resume,
-                });
-              })()
+            ? await startQueuedRun({
+                ...runtimeModeSync(),
+                runId,
+                firstQueuedRunId: queuedRuns[0]?.run.id,
+                queueHeld: workflow.isHeld,
+                reorderQueuedRun: reorder,
+                resumeQueue: resume,
+              })
             : workflow?.activeRun && workflow.canPromoteToSteer
               ? await promote({
                   ...target,
@@ -322,20 +312,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               if (workspaceMissing || busyRef.current) return;
               busyRef.current = true;
               setResuming(true);
-              const { currentRuntimeMode, pickedRuntimeMode, managedPolicy } =
-                readRuntimeModeContext();
+              const sync = runtimeModeSync();
               const synced =
-                currentRuntimeMode === undefined
+                sync.currentRuntimeMode === undefined
                   ? null
                   : await syncThreadRuntimeMode({
-                      environmentId: target.environmentId,
-                      threadId: target.threadId,
-                      currentRuntimeMode,
-                      pickedRuntimeMode,
-                      managedPolicy,
-                      resolveMessage: m,
-                      createdAt: new Date().toISOString(),
-                      setRuntimeMode,
+                      ...sync,
+                      currentRuntimeMode: sync.currentRuntimeMode,
                     });
               const result =
                 synced?._tag === "Failure"

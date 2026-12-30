@@ -1,4 +1,3 @@
-import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -393,44 +392,31 @@ export function releaseSavedRuntimeMode(ref: ThreadRef, saved: RuntimeMode) {
   updateComposerSettings(ref, (current) => releaseRuntimeModePick(current, saved));
 }
 
-/** Returns the environment's managed policy summary when loaded. */
-export function readEnvironmentManagedPolicy(environmentId: EnvironmentId) {
-  return appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.managedPolicy;
+export function composerRuntimeModeContext(ref: ThreadRef) {
+  return {
+    pickedRuntimeMode: appAtomRegistry.get(composerSettingsAtom(ref)).runtimeMode,
+    managedPolicy: appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId))
+      ?.managedPolicy,
+    resolveMessage: mNow,
+    onRuntimeModeSaved: (saved: RuntimeMode) => releaseSavedRuntimeMode(ref, saved),
+  };
 }
 
-/** Returns the localized managed-policy denial for `runtimeMode` on `environmentId`, or undefined. */
-export function composerRuntimeModeDenial(
-  environmentId: EnvironmentId,
-  runtimeMode: RuntimeMode,
-): string | undefined {
-  return managedRuntimeModeDenial(readEnvironmentManagedPolicy(environmentId), runtimeMode, mNow);
-}
-
-/**
- * Enforces managed policy and persists any pending composer runtime mode change on an existing
- * thread before a turn or resumed queue runs. Releases the local pick once saved so later changes
- * from other clients are not shadowed.
- */
 export function syncComposerRuntimeMode(
   ref: ThreadRef,
   currentRuntimeMode: RuntimeMode,
   options?: { readonly forceSync?: boolean; readonly waitForSession?: boolean },
 ) {
-  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId));
+  const { onRuntimeModeSaved, ...context } = composerRuntimeModeContext(ref);
   return syncThreadRuntimeMode({
+    ...context,
     environmentId: ref.environmentId,
     threadId: ref.threadId,
     currentRuntimeMode,
-    pickedRuntimeMode: settings.runtimeMode,
-    managedPolicy: config?.managedPolicy,
-    resolveMessage: mNow,
-    createdAt: new Date().toISOString(),
-    ...(options?.forceSync === undefined ? {} : { forceSync: options.forceSync }),
-    ...(options?.waitForSession === undefined ? {} : { waitForSession: options.waitForSession }),
     setRuntimeMode: (request) =>
       runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
-    onSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
+    onSaved: onRuntimeModeSaved,
+    ...options,
   });
 }
 

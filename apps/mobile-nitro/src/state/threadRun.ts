@@ -82,13 +82,11 @@ import {
   waitForReviewCommentsLoaded,
 } from "./reviewComments.ts";
 import {
-  composerSettingsAtom,
+  composerRuntimeModeContext,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
-  readEnvironmentManagedPolicy,
   releaseSavedModelPick,
-  releaseSavedRuntimeMode,
   setComposerModelSelection,
   selectThreadModel,
   syncComposerRuntimeMode,
@@ -197,14 +195,14 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
   const { projection } = thread;
   const runtime = deriveThreadRuntime(projection);
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
-  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
-  const runtimeMode = settings.runtimeMode ?? projection.thread.runtimeMode;
+  const modeContext = composerRuntimeModeContext(ref);
   const resumableRunId = deriveResumableRunId(projection, runtime);
   const command =
     <W, A, E>(atom: Parameters<typeof runAtomCommand<W, A, E>>[1]) =>
     (request: W) =>
       runAtomCommand(appAtomRegistry, atom, request);
   const result = await resumeThread({
+    ...modeContext,
     thread: {
       environmentId: ref.environmentId,
       id: ref.threadId,
@@ -213,11 +211,7 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     },
     resumableRunId,
     queueHeld: workflow?.isHeld === true,
-    runtimeMode,
-    pickedRuntimeMode: settings.runtimeMode,
-    managedPolicy: readEnvironmentManagedPolicy(ref.environmentId),
-    resolveMessage: mNow,
-    onRuntimeModeSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
+    runtimeMode: modeContext.pickedRuntimeMode ?? projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     modelSelection,
     messageId: MessageId.make(randomUUID()),
@@ -258,31 +252,19 @@ export async function resumeQueue(ref: ThreadRef) {
 }
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */
-export async function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
+export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
   if (workflow?.canSendNow) {
-    const currentRuntimeMode = readThreadRuntimeMode(ref);
-    if (currentRuntimeMode === undefined) {
-      return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
-        environmentId: ref.environmentId,
-        input: { threadId: ref.threadId, runId },
-      });
-    }
-    const settings = appAtomRegistry.get(composerSettingsAtom(ref));
     return startQueuedRun({
+      ...composerRuntimeModeContext(ref),
       environmentId: ref.environmentId,
       threadId: ref.threadId,
       runId,
       firstQueuedRunId: workflow.queuedRuns[0]?.run.id,
       queueHeld: workflow.isHeld,
-      currentRuntimeMode,
-      pickedRuntimeMode: settings.runtimeMode,
-      managedPolicy: readEnvironmentManagedPolicy(ref.environmentId),
-      resolveMessage: mNow,
-      createdAt: new Date().toISOString(),
+      currentRuntimeMode: readThreadRuntimeMode(ref),
       setRuntimeMode: (request) =>
         runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
-      onRuntimeModeSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
       reorderQueuedRun: (request) =>
         runAtomCommand(appAtomRegistry, threadEnvironment.reorderQueuedRun, request),
       resumeQueue: (request) =>
@@ -295,7 +277,7 @@ export async function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
       input: { threadId: ref.threadId, queuedRunId: runId, targetRunId: workflow.activeRun.id },
     });
   }
-  return null;
+  return Promise.resolve(null);
 }
 
 export function removeQueuedRun(ref: ThreadRef, runId: RunId) {

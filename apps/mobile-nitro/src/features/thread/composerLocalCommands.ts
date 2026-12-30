@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -43,14 +44,13 @@ import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import {
   armLiveActivityForThread,
   isCurrentQueuedRunEdit,
   useQueuedRunEdit,
 } from "../../state/threadRun.ts";
 import {
-  composerRuntimeModeDenial,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -207,10 +207,12 @@ export async function startSideChat(
   | { readonly _tag: "Failed"; readonly message: string | null }
 > {
   const { environmentId } = input.source;
-  const runtimeModeDenial = composerRuntimeModeDenial(environmentId, input.runtimeMode);
-  if (runtimeModeDenial !== undefined) {
-    return { _tag: "Failed", message: runtimeModeDenial };
-  }
+  const runtimeModeDenial = managedRuntimeModeDenial(
+    appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.managedPolicy,
+    input.runtimeMode,
+    mNow,
+  );
+  if (runtimeModeDenial !== undefined) return { _tag: "Failed", message: runtimeModeDenial };
   const readShell = (threadId: ThreadId) =>
     appAtomRegistry.get(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
   const turnKey = sideChatTurnKey({ ...input, text: input.prompt });
