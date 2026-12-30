@@ -5,10 +5,10 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
-  trimLeadingWhitespaceForRootedPath,
+  normalizeProjectPathInput,
 } from "@t3tools/shared/path";
 
-export { normalizeProjectPathForComparison };
+export { normalizeProjectPathForComparison, normalizeProjectPathInput };
 
 export const isWindowsPlatform = (platform: string): boolean => {
   return /^win(dows)?/i.test(platform);
@@ -111,13 +111,7 @@ function resolveProjectPath(
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  if (value.trim().length === 0) {
-    return "";
-  }
-  const normalizedValue = isWindowsPlatform(platform)
-    ? value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "")
-    : trimLeadingWhitespaceForRootedPath(value);
-  const trimmedValue = collapsePosixRoot(normalizedValue, platform);
+  const trimmedValue = collapsePosixRoot(normalizeProjectPathInput(value, platform), platform);
   const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
   const base =
@@ -181,25 +175,19 @@ export function isScratchProject(
 
 export function inferProjectTitleFromPath(value: string): string {
   const normalized = normalizeProjectPathForDispatch(value);
+  const lastTitle = (segments: ReadonlyArray<string>) =>
+    segments.findLast((segment) => segment.trim().length > 0)?.trim();
   const absolutePath = splitAbsolutePath(normalized);
   if (absolutePath) {
     // A `//server/share` or `\\server\share` root has no segments of its own but is still named after its share.
     const rootName =
       absolutePath.separator === "/" || isUncPath(normalized)
-        ? splitPathSegments(absolutePath.root, absolutePath.separator)
-            .findLast((segment) => segment.trim().length > 0)
-            ?.trim()
+        ? lastTitle(splitPathSegments(absolutePath.root, absolutePath.separator))
         : undefined;
-    const segmentName = absolutePath.segments
-      .findLast((segment) => segment.trim().length > 0)
-      ?.trim();
-    return segmentName ?? rootName ?? (normalized.trim() || "project");
+    return lastTitle(absolutePath.segments) ?? rootName ?? (normalized.trim() || "project");
   }
   const segments = normalized.split(/[/\\]/);
-  return (
-    segments.findLast((segment) => segment.trim().length > 0)?.trim() ??
-    (normalized.trim() || "project")
-  );
+  return lastTitle(segments) ?? (normalized.trim() || "project");
 }
 
 export function appendBrowsePathSegment(currentPath: string, segment: string): string {
@@ -221,18 +209,11 @@ export function getBrowseDirectoryPath(currentPath: string): string {
 }
 
 export function ensureBrowseDirectoryPath(currentPath: string): string {
-  if (currentPath.trim().length === 0) {
-    return "";
+  const trimmed = normalizeProjectPathInput(currentPath);
+  if (trimmed.length === 0 || hasTrailingPathSeparator(trimmed)) {
+    return trimmed;
   }
-  const asciiTrimmed = currentPath.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
-  const normalized =
-    isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)
-      ? asciiTrimmed
-      : trimLeadingWhitespaceForRootedPath(currentPath);
-  if (hasTrailingPathSeparator(normalized)) {
-    return normalized;
-  }
-  return `${normalized}${preferredPathSeparator(normalized)}`;
+  return `${trimmed}${preferredPathSeparator(trimmed)}`;
 }
 
 export function getBrowseParentPath(currentPath: string): string | null {

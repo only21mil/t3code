@@ -181,6 +181,7 @@ import {
   isFilesystemBrowseQuery,
   isScratchProject,
   isUnsupportedWindowsProjectPath,
+  normalizeProjectPathInput,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
@@ -2704,7 +2705,10 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    const rawDestination = destinationPathInput ?? query;
+    const rawDestination = normalizeProjectPathInput(
+      destinationPathInput ?? query,
+      browseEnvironmentPlatform,
+    );
     if (
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthSourceControlWriteScope) ||
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthOrchestrationOperateScope)
@@ -2718,9 +2722,9 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
-    if (rawDestination.trim().length === 0 || isRemoteProjectCloning) return;
+    if (rawDestination.length === 0 || isRemoteProjectCloning) return;
 
-    if (isUnsupportedWindowsProjectPath(rawDestination.trim(), browseEnvironmentPlatform)) {
+    if (isUnsupportedWindowsProjectPath(rawDestination, browseEnvironmentPlatform)) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -2731,7 +2735,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (isExplicitRelativeProjectPath(rawDestination.trim()) && !currentProjectCwdForBrowse) {
+    if (isExplicitRelativeProjectPath(rawDestination) && !currentProjectCwdForBrowse) {
       toastManager.add(
         stackedThreadToast({
           type: "error",

@@ -53,34 +53,20 @@ function trimTrailingPathSeparators(value: string): string {
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
 }
 
-function trimAsciiEdgeWhitespace(value: string): string {
-  return value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
-}
+const ASCII_EDGE_WHITESPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
 
-/**
- * Drops leading whitespace when the remainder is an absolute, home-relative, or explicit relative
- * path, while preserving trailing whitespace (which can be part of a real POSIX directory name).
- */
-export function trimLeadingWhitespaceForRootedPath(value: string): string {
+export function normalizeProjectPathInput(value: string, platform = ""): string {
+  if (value.trim().length === 0) return "";
+  const trimmed = value.replace(ASCII_EDGE_WHITESPACE, "");
+  if (/^win(dows)?/i.test(platform) || isWindowsAbsolutePath(trimmed)) return trimmed;
   const trimmedStart = value.trimStart();
-  if (
-    trimmedStart !== value &&
-    (isHostPath(trimmedStart) || isExplicitRelativePath(trimmedStart) || trimmedStart === "~")
-  ) {
-    return trimmedStart;
-  }
-  return value;
+  return isHostPath(trimmedStart) || isExplicitRelativePath(trimmedStart) || trimmedStart === "~"
+    ? trimmedStart
+    : value;
 }
 
 export function normalizeProjectPathForDispatch(value: string): string {
-  if (value.trim().length === 0) {
-    return "";
-  }
-  const asciiTrimmed = trimAsciiEdgeWhitespace(value);
-  if (isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)) {
-    return trimTrailingPathSeparators(asciiTrimmed);
-  }
-  return trimTrailingPathSeparators(trimLeadingWhitespaceForRootedPath(value));
+  return trimTrailingPathSeparators(normalizeProjectPathInput(value));
 }
 
 export function normalizeProjectPathForComparison(value: string): string {
@@ -101,9 +87,9 @@ export function isSameOrInsideProjectPath(root: string, target: string): boolean
 }
 
 export function normalizeFileMetadataPath(value: string): string {
-  const asciiTrimmed = trimAsciiEdgeWhitespace(value);
-  return isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)
-    ? normalizeProjectPathForComparison(asciiTrimmed)
+  const trimmed = value.replace(ASCII_EDGE_WHITESPACE, "");
+  return isWindowsDrivePath(trimmed) || isUncPath(trimmed)
+    ? normalizeProjectPathForComparison(trimmed)
     : trimTrailingPathSeparators(value);
 }
 
@@ -286,8 +272,7 @@ export function resolvePastedPath(previous: string, next: string): string {
 
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
-  const rawPath = afterFolder ? next.slice(previous.length) : next;
-  const path = rawPath.trimStart();
+  const path = (afterFolder ? next.slice(previous.length) : next).trimStart();
   if (!isPastedFolderPath(path)) return next;
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;

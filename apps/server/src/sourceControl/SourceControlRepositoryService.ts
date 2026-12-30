@@ -313,10 +313,8 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      const normalizedInput = yield* normalizeWorkspaceInputPath(destinationPath).pipe(
-        Effect.provideService(Path.Path, path),
-      );
-      return path.resolve(expandHomePath(normalizedInput, yield* HostProcess.HomeDirectory));
+      const trimmed = yield* normalizeWorkspaceInputPath(destinationPath);
+      return path.resolve(expandHomePath(trimmed, yield* HostProcess.HomeDirectory));
     },
   );
 

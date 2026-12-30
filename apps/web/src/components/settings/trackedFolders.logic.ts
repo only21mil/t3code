@@ -1,16 +1,11 @@
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
   hasTrailingPathSeparator,
-  isWindowsPlatform,
+  normalizeProjectPathInput,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import {
-  fileBasename,
-  isAbsolutePath,
-  trimLeadingWhitespaceForRootedPath,
-  workspaceRelativeFilePath,
-} from "@t3tools/shared/path";
+import { fileBasename, isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 
 /** Relative to the project folder when inside it, absolute otherwise. */
 export function trackedFolderDisplayPath(path: string, workspaceRoot: string): string {
@@ -30,10 +25,8 @@ export function resolveTrackedFolderInput(input: {
   /** What the listing resolves a relative path against. */
   readonly workspaceRoot: string;
 }): ProjectTrackedFolder | null {
-  if (input.query.trim().length === 0) return null;
-  const query = isWindowsPlatform(input.platform)
-    ? input.query.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "")
-    : trimLeadingWhitespaceForRootedPath(input.query);
+  const query = normalizeProjectPathInput(input.query, input.platform);
+  if (query.length === 0) return null;
   const rawPath =
     input.exactEntryPath ??
     (hasTrailingPathSeparator(query) && input.listedDirectoryPath !== null

@@ -2563,10 +2563,9 @@ export const make = Effect.gen(function* () {
         importedProjectsByRoot.get(normalizeProjectPathForComparison(entry.path)) ??
         importedProjectsByRoot.get(key);
       const candidatePath = importedProject?.workspaceRoot ?? entry.path;
-      const candidateBasename = path.basename(candidatePath).trim();
       candidates.push({
         path: candidatePath,
-        title: candidateBasename.length > 0 ? candidateBasename : candidatePath.trim() || "project",
+        title: path.basename(candidatePath).trim() || candidatePath.trim() || "project",
         ...(importedProject === undefined ? {} : { projectId: importedProject.id }),
         sources: entry.sources,
         threadCount: entry.threadCount,
