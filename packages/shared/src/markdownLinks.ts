@@ -348,11 +348,13 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
       splitMarkdownLinkSearchAndHash(withoutPosition).path,
     );
     if (/[&',!#%?]/.test(decodedPath)) return null;
-    const hasSlash = withoutPosition.includes("/");
-    const rawFirstSegment = hasSlash
-      ? withoutPosition.slice(0, withoutPosition.indexOf("/"))
-      : withoutPosition;
-    const firstSegment = hasSlash ? rawFirstSegment.replace(/:\d+$/, "") : rawFirstSegment;
+    // Inline code carries at most one position suffix, so `example.de:8080#L10` stays plain code.
+    if (hasPosition && POSITION_SUFFIX_PATTERN.test(withoutPosition)) return null;
+    const slashIndex = withoutPosition.indexOf("/");
+    const hasSlash = slashIndex !== -1;
+    const firstSegment = (
+      hasSlash ? withoutPosition.slice(0, slashIndex) : withoutPosition
+    ).replace(/:\d+$/, "");
     if (looksLikeHostname(firstSegment, hasPosition && !hasSlash)) return null;
     const path = withoutPosition.replace(/[/\\]+$/, "");
     const basename = path.slice(nameStart(path, true));

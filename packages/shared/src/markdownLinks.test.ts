@@ -30,13 +30,20 @@ describe("inlineCodeFilePathCandidate", () => {
   it.each([
     ["src\\main.ts", "src/main.ts"],
     ["allocator.cc:217", "allocator.cc:217"],
+    ["allocator.cc#L10", "allocator.cc#L10"],
     ["script.pl:42", "script.pl:42"],
     ["config.ru:12", "config.ru:12"],
     ["example.de:8080", null],
+    ["example.de:8080#L10", null],
+    ["localhost:3000#L10", null],
+    ["127.0.0.1:3000#L10", null],
+    ["example.com:8080#L10", null],
+    ["example.cc:8080#L10", null],
     ["api.example.uk:443", null],
     ["example.co.uk:8080", null],
     ["example.de/index.html:10", null],
     ["example.de:8080/index.html", null],
+    ["example.de:8080/index.html#L10", null],
     ["example.cc/index.html:10", null],
     ["src/http.ts:42-64", "src/http.ts:42-64"],
     ["origin/main", null],
@@ -371,11 +378,16 @@ describe("INLINE_CODE_FILE_LINK_REGEX", () => {
     "example.com:8080",
     "api.example.dev:443",
     "example.de:8080",
+    "example.de:8080#L10",
+    "localhost:3000#L10",
+    "127.0.0.1:3000#L10",
+    "example.com:8080#L10",
     "api.example.uk:443",
     "example.co.uk:8080",
     "example.DE:8080",
     "example.de/index.html",
     "example.de/index.html:10",
+    "example.de:8080/index.html",
     "example.com/index.html",
     "example.cc/index.html:10",
     "localhost/index.html",
@@ -384,7 +396,7 @@ describe("INLINE_CODE_FILE_LINK_REGEX", () => {
     expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(false);
   });
 
-  it.each(["allocator.cc:217", "script.pl:42", "config.ru:12"])(
+  it.each(["allocator.cc:217", "allocator.cc#L10", "script.pl:42", "config.ru:12"])(
     "keeps file extension %s with a line number linkable",
     (text) => {
       expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(true);

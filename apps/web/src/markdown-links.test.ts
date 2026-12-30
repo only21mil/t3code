@@ -83,6 +83,11 @@ describe("resolveInlineCodeFileLinkMeta", () => {
     ).toBeNull();
     expect(resolveInlineCodeFileLinkMeta("example.de:8080", "/Users/julius/project")).toBeNull();
     expect(
+      resolveInlineCodeFileLinkMeta("example.de:8080#L10", "/Users/julius/project"),
+    ).toBeNull();
+    expect(resolveInlineCodeFileLinkMeta("localhost:3000#L10", "/Users/julius/project")).toBeNull();
+    expect(resolveInlineCodeFileLinkMeta("127.0.0.1:3000#L10", "/Users/julius/project")).toBeNull();
+    expect(
       resolveInlineCodeFileLinkMeta("example.de/index.html:10", "/Users/julius/project"),
     ).toBeNull();
   });
