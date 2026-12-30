@@ -1973,6 +1973,11 @@ describe("ChatMarkdown file chip disambiguation", () => {
       labels: ["index.ts · project/src", "index.ts · project/lib"],
     },
     {
+      name: "nested inline code inside raw HTML pre",
+      text: "<pre><b><code>src/index.ts</code></b></pre>\n\n<code>lib/index.ts</code>",
+      labels: ["index.ts · project/src", "index.ts · project/lib"],
+    },
+    {
       name: "raw HTML anchor chips",
       text: 'See <a href="/repo/web/index.ts">index.ts</a> and <a href="/repo/server/index.ts">index.ts</a>',
       labels: ["index.ts · repo/web", "index.ts · repo/server"],
@@ -2045,6 +2050,43 @@ describe("ChatMarkdown file chip disambiguation", () => {
       </MarkdownFindContext>,
     );
     expect(parsedSources).toEqual([]);
+  });
+
+  it("reuses parsed oversized finished blocks when later streamed blocks close", async () => {
+    setup();
+    const oversizedBlock = "Oversized single paragraph sentence. ".repeat(3600).trimEnd();
+    expect(oversizedBlock.length).toBeGreaterThan(130_000);
+
+    await using screen = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}\n\nTail one`}
+        isStreaming
+        streamingId="stream-oversized-finished-block"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(parsedSources.some((source) => source.length > 100_000)).toBe(true),
+    );
+    parsedSources.length = 0;
+
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}\n\nBlock two\n\nTail two`}
+        isStreaming
+        streamingId="stream-oversized-finished-block"
+      />,
+    );
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}\n\nBlock two\n\nBlock three\n\nTail three`}
+        isStreaming
+        streamingId="stream-oversized-finished-block"
+      />,
+    );
+    expect(parsedSources.filter((source) => source.length > 100_000)).toEqual([]);
   });
 
   it("indexes offscreen picture file chips in ChunkedMarkdown find using the active theme", async () => {

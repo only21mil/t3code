@@ -2523,12 +2523,14 @@ const MarkdownSource = memo(function MarkdownSource({
 });
 
 interface FinishedMarkdownBlocks {
+  readonly sources: ReadonlyArray<string>;
   readonly trees: ReadonlyArray<HastRoot>;
   readonly elements: ReadonlyArray<React.ReactElement>;
 }
 
 const EMPTY_MARKDOWN_ELEMENTS: ReadonlyArray<React.ReactElement> = [];
 const EMPTY_FINISHED_MARKDOWN_BLOCKS: FinishedMarkdownBlocks = {
+  sources: EMPTY_STRINGS,
   trees: EMPTY_TREES,
   elements: EMPTY_MARKDOWN_ELEMENTS,
 };
@@ -2536,6 +2538,21 @@ const finishedMarkdownBlocksCache = new WeakMap<
   ReadonlyArray<string>,
   WeakMap<MarkdownParseOptions, FinishedMarkdownBlocks>
 >();
+const MAX_RECENT_FINISHED_BLOCK_STREAMS = 8;
+const recentFinishedMarkdownBlocks: Array<{
+  readonly markdown: MarkdownParseOptions;
+  readonly blocks: FinishedMarkdownBlocks;
+}> = [];
+
+function sharedFinishedBlockPrefixLength(
+  previous: ReadonlyArray<string>,
+  next: ReadonlyArray<string>,
+): number {
+  const limit = Math.min(previous.length, next.length);
+  let index = 0;
+  while (index < limit && previous[index] === next[index]) index += 1;
+  return index;
+}
 
 function getFinishedMarkdownBlocks(
   finishedBlocks: ReadonlyArray<string>,
@@ -2545,28 +2562,67 @@ function getFinishedMarkdownBlocks(
   let byOptions = finishedMarkdownBlocksCache.get(finishedBlocks);
   const cached = byOptions?.get(markdown);
   if (cached !== undefined) return cached;
-  const render = markdownRenderer(markdown);
-  const trees: Array<HastRoot> = [];
-  const elements: Array<React.ReactElement> = [];
-  let offset = 0;
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
-    const source = finishedBlocks[index]!;
-    const entry = render.parse(source, offset);
-    trees.push(entry.tree);
-    elements.push(
-      <MarkdownSource
-        // Blocks only change at the end, so the index keeps every finished block mounted.
-        key={index}
-        text={source}
-        offset={offset}
-        markdown={markdown}
-        entry={entry}
-        cache
-      />,
-    );
-    offset += source.length;
+
+  let bestIndex = -1;
+  let bestPrefix = 0;
+  for (let index = recentFinishedMarkdownBlocks.length - 1; index >= 0; index -= 1) {
+    const candidate = recentFinishedMarkdownBlocks[index]!;
+    if (candidate.markdown !== markdown) continue;
+    const prefix = sharedFinishedBlockPrefixLength(candidate.blocks.sources, finishedBlocks);
+    const exactMatch =
+      prefix === finishedBlocks.length && candidate.blocks.sources.length === finishedBlocks.length;
+    if (prefix > bestPrefix || exactMatch) {
+      bestPrefix = prefix;
+      bestIndex = index;
+      if (exactMatch) break;
+    }
   }
-  const result: FinishedMarkdownBlocks = { trees, elements };
+
+  let result: FinishedMarkdownBlocks;
+  const best = bestIndex === -1 ? undefined : recentFinishedMarkdownBlocks[bestIndex]!;
+  if (
+    best !== undefined &&
+    bestPrefix === finishedBlocks.length &&
+    best.blocks.sources.length === finishedBlocks.length
+  ) {
+    recentFinishedMarkdownBlocks.splice(bestIndex, 1);
+    recentFinishedMarkdownBlocks.push(best);
+    result = best.blocks;
+  } else {
+    const render = markdownRenderer(markdown);
+    const trees: Array<HastRoot> = best !== undefined ? best.blocks.trees.slice(0, bestPrefix) : [];
+    const elements: Array<React.ReactElement> =
+      best !== undefined ? best.blocks.elements.slice(0, bestPrefix) : [];
+    let offset = 0;
+    for (let index = 0; index < bestPrefix; index += 1) {
+      offset += finishedBlocks[index]!.length;
+    }
+    for (let index = bestPrefix; index < finishedBlocks.length; index += 1) {
+      const source = finishedBlocks[index]!;
+      const entry = render.parse(source, offset);
+      trees.push(entry.tree);
+      elements.push(
+        <MarkdownSource
+          // Blocks only change at the end, so the index keeps every finished block mounted.
+          key={index}
+          text={source}
+          offset={offset}
+          markdown={markdown}
+          entry={entry}
+          cache
+        />,
+      );
+      offset += source.length;
+    }
+    result = { sources: finishedBlocks, trees, elements };
+    if (best !== undefined && bestPrefix === best.blocks.sources.length) {
+      recentFinishedMarkdownBlocks.splice(bestIndex, 1);
+    } else if (recentFinishedMarkdownBlocks.length >= MAX_RECENT_FINISHED_BLOCK_STREAMS) {
+      recentFinishedMarkdownBlocks.shift();
+    }
+    recentFinishedMarkdownBlocks.push({ markdown, blocks: result });
+  }
+
   if (byOptions === undefined) {
     byOptions = new WeakMap();
     finishedMarkdownBlocksCache.set(finishedBlocks, byOptions);
