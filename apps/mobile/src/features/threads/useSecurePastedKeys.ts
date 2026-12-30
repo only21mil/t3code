@@ -87,7 +87,7 @@ export function useSecurePastedKeys(input: {
     if (operation.signal.aborted) return;
     if (references.length > 0) {
       const prefix = leadingBoundary(removed, caret);
-      const suffix = trailingBoundary(removed, caret);
+      const suffix = trailingBoundary(removed, caret, { leading: prefix });
       insertComposerDraftText(draftKey, `${prefix}${references.join(" ")}${suffix}`, {
         text: removed,
         start: caret,

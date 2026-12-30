@@ -880,6 +880,23 @@ describe("mobile composer drafts", () => {
     rememberComposerDraftSelection(replaceQuoteKey, "**bold**", { start: 2, end: 6 });
     expect(insertComposerCitation(replaceQuoteKey, citation)).toBe(true);
     expect(getComposerDraftSnapshot(replaceQuoteKey).text).toBe(`**${serialized}**`);
+
+    const removeOpenerKey = "environment-1:bold-remove-opener-thread";
+    setComposerDraftText(removeOpenerKey, "**bold**");
+    const removeOpener = captureComposerDraftInsertion(removeOpenerKey, { start: 0, end: 6 });
+    appendComposerDraftAttachments(removeOpenerKey, [file], {
+      appendReference: true,
+      insertion: removeOpener,
+    });
+    expect(getComposerDraftSnapshot(removeOpenerKey).text).toBe(
+      "[notes.txt](t3-context://v1/file/bold-close) **",
+    );
+
+    const removeOpenerQuoteKey = "environment-1:bold-remove-opener-quote-thread";
+    setComposerDraftText(removeOpenerQuoteKey, "**bold**");
+    rememberComposerDraftSelection(removeOpenerQuoteKey, "**bold**", { start: 0, end: 6 });
+    expect(insertComposerCitation(removeOpenerQuoteKey, citation)).toBe(true);
+    expect(getComposerDraftSnapshot(removeOpenerQuoteKey).text).toBe(`${serialized} **`);
   });
 
   it("inserts context at the saved caret and retains its payload through persistence and restore", () => {

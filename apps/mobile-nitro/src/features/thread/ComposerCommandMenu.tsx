@@ -496,7 +496,12 @@ function modelItems(
   }));
 }
 
-function replacementFor(item: CommandItem, draft: string, rangeEnd: number): string {
+function replacementFor(
+  item: CommandItem,
+  draft: string,
+  rangeStart: number,
+  rangeEnd: number,
+): string {
   switch (item.type) {
     case "command":
       return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
@@ -505,7 +510,7 @@ function replacementFor(item: CommandItem, draft: string, rangeEnd: number): str
     case "pull-request":
       return "";
     case "path":
-      return `${serializeComposerFileLink(item.path)}${trailingBoundary(draft, rangeEnd, { code: false })}`;
+      return `${serializeComposerFileLink(item.path)}${trailingBoundary(draft, rangeEnd, { code: false, start: rangeStart, leading: "" })}`;
     case "skill":
       return `$${item.skill.name} `;
     case "provider-slash-command":
@@ -1019,7 +1024,10 @@ function MenuPopover(props: {
       );
       return;
     }
-    const suffix = trailingBoundary(readComposerDraft(props.draftKey).text, trigger.rangeEnd);
+    const suffix = trailingBoundary(readComposerDraft(props.draftKey).text, trigger.rangeEnd, {
+      start: trigger.rangeStart,
+      leading: "",
+    });
     props.onEdit(trigger, `${formatComposerContextReference(record)}${suffix}`);
   };
   const select = (item: CommandItem) => {
@@ -1071,7 +1079,7 @@ function MenuPopover(props: {
       return;
     }
     const draft = readComposerDraft(props.draftKey).text;
-    props.onEdit(trigger, replacementFor(item, draft, trigger.rangeEnd));
+    props.onEdit(trigger, replacementFor(item, draft, trigger.rangeStart, trigger.rangeEnd));
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);

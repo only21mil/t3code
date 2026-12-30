@@ -311,7 +311,7 @@ export function resolveComposerCommandSelection(input: {
   const { draftMessage, trigger, item } = input;
   let replacement = "";
   if (item.type === "path") {
-    replacement = `${serializeComposerFileLink(item.path)}${trailingBoundary(draftMessage, trigger.rangeEnd, { code: false })}`;
+    replacement = `${serializeComposerFileLink(item.path)}${trailingBoundary(draftMessage, trigger.rangeEnd, { code: false, start: trigger.rangeStart, leading: "" })}`;
   } else if (item.type === "skill") {
     replacement = `$${item.skill.name} `;
   } else if (item.type === "slash-command") {
@@ -840,7 +840,7 @@ export function useComposerCommandMenu({
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd, { start: active.rangeStart, leading: "" })}`,
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
@@ -875,7 +875,7 @@ export function useComposerCommandMenu({
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd, { start: active.rangeStart, leading: "" })}`,
       );
       onChangeDraftMessage(result.text);
       if (!alreadyAttached) {
@@ -910,7 +910,7 @@ export function useComposerCommandMenu({
         text,
         active.rangeStart,
         active.rangeEnd,
-        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd)}`,
+        `${formatComposerContextReference(record)}${trailingBoundary(text, active.rangeEnd, { start: active.rangeStart, leading: "" })}`,
       );
       onChangeDraftMessage(result.text);
       const draft = getComposerDraftSnapshot(ownerKey);

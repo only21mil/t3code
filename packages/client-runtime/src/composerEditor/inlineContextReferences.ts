@@ -125,15 +125,36 @@ export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" 
   return " ";
 }
 
-export function trailingBoundary(prompt: string, end: number, options?: { code?: boolean }) {
+// Reference-shaped stand-in (punctuation on both ends, no Markdown delimiters) so closing-delimiter
+// checks see the flanking the inserted reference produces without parsing characters inside its label.
+const TRAILING_BOUNDARY_REFERENCE = "[x](y)";
+
+export function trailingBoundary(
+  prompt: string,
+  endInput: number,
+  options?: { code?: boolean; start?: number; leading?: string },
+): "" | " " {
+  const end = Math.max(0, Math.min(prompt.length, Math.floor(endInput)));
+  const start =
+    options?.start === undefined ? end : Math.max(0, Math.min(end, Math.floor(options.start)));
   const delimiter = prompt[end] ?? "";
-  if (!STYLED_DELIMITER.test(delimiter) || (delimiter === "`" && options?.code === false))
+  if (
+    !STYLED_DELIMITER.test(delimiter) ||
+    (delimiter === "`" &&
+      (options?.code === false ||
+        prompt[end + 1] === "`" ||
+        (start === end && prompt[end - 1] === "`")))
+  ) {
     return " ";
-  const lineStart = prompt.lastIndexOf("\n", end - 1) + 1;
-  const lineEnd = prompt.indexOf("\n", end);
-  const line = prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  return inlineMarkdownClosingDelimiters(line).has(end - lineStart) &&
-    !isInsideMarkdownCode(prompt, lineStart)
+  }
+  const leading = options?.leading ?? leadingBoundary(prompt, start);
+  const result = `${prompt.slice(0, start)}${leading}${TRAILING_BOUNDARY_REFERENCE}${prompt.slice(end)}`;
+  const delimiterOffset = start + leading.length + TRAILING_BOUNDARY_REFERENCE.length;
+  const lineStart = result.lastIndexOf("\n", delimiterOffset - 1) + 1;
+  const lineEnd = result.indexOf("\n", delimiterOffset);
+  const line = result.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  return inlineMarkdownClosingDelimiters(line).has(delimiterOffset - lineStart) &&
+    !isInsideMarkdownCode(result, lineStart)
     ? ""
     : " ";
 }
@@ -145,10 +166,11 @@ export function inlineContextReferenceReplacement(
 ): { start: number; end: number; text: string } {
   const start = Math.max(0, Math.min(prompt.length, Math.floor(selection.start)));
   const end = Math.max(start, Math.min(prompt.length, Math.floor(selection.end)));
+  const leading = leadingBoundary(prompt, start);
   return {
     start,
     end: prompt[end] === " " ? end + 1 : end,
-    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end)}`,
+    text: `${leading}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end, { start, leading })}`,
   };
 }
 
