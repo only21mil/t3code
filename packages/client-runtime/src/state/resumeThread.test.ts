@@ -1,12 +1,19 @@
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resumeThread } from "./resumeThread.ts";
+import { releaseRuntimeModePick, resumeThread, syncThreadRuntimeMode } from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
 const failure = AsyncResult.failure(Cause.fail(new Error("not connected")));
+const supervisedPolicy: ManagedPolicySummary = {
+  organization: "Acme",
+  lockedSettings: [],
+  limits: { maxRuntimeMode: "approval-required" },
+};
 
 function setup(options: { readonly startTurnFails?: boolean } = {}) {
   const calls: Array<{ readonly command: string; readonly input: unknown }> = [];
@@ -36,6 +43,134 @@ function setup(options: { readonly startTurnFails?: boolean } = {}) {
   return { calls, base };
 }
 
+describe("syncThreadRuntimeMode", () => {
+  it("persists a changed runtime mode and releases the local pick once saved", async () => {
+    const { calls, base } = setup();
+    let settings: { readonly runtimeMode?: RuntimeMode; readonly other: number } = {
+      runtimeMode: "approval-required",
+      other: 1,
+    };
+
+    const result = await syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: settings.runtimeMode,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      onSaved: (saved) => {
+        settings = releaseRuntimeModePick(settings, saved);
+      },
+    });
+
+    expect(result).toEqual(AsyncResult.success("approval-required"));
+    expect(calls).toEqual([
+      {
+        command: "setRuntimeMode",
+        input: {
+          threadId: base.thread.id,
+          runtimeMode: "approval-required",
+          createdAt: base.createdAt,
+        },
+      },
+    ]);
+    expect(settings).toEqual({ other: 1 });
+  });
+
+  it("preserves a newer local pick made while setRuntimeMode is in flight", async () => {
+    const { base } = setup();
+    const pending = Promise.withResolvers<AsyncResult.Success<undefined>>();
+    let settings: { readonly runtimeMode?: RuntimeMode } = { runtimeMode: "approval-required" };
+
+    const syncing = syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: settings.runtimeMode,
+      createdAt: base.createdAt,
+      setRuntimeMode: () => pending.promise,
+      onSaved: (saved) => {
+        settings = releaseRuntimeModePick(settings, saved);
+      },
+    });
+    settings = { runtimeMode: "auto" };
+    pending.resolve(AsyncResult.success(undefined));
+
+    expect(await syncing).toEqual(AsyncResult.success("approval-required"));
+    expect(settings).toEqual({ runtimeMode: "auto" });
+  });
+
+  it("enforces managed policy before dispatching setRuntimeMode", async () => {
+    const { calls, base } = setup();
+    let savedCalls = 0;
+
+    const result = await syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: undefined,
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      onSaved: () => {
+        savedCalls += 1;
+      },
+    });
+
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") {
+      expect((Cause.squash(result.cause) as Error).message).toBe(
+        "Acme limits threads to Supervised.",
+      );
+    }
+    expect(calls).toEqual([]);
+    expect(savedCalls).toBe(0);
+  });
+
+  it("clears a redundant pick matching the thread without dispatching setRuntimeMode", async () => {
+    const { calls, base } = setup();
+    let settings: { readonly runtimeMode?: RuntimeMode } = { runtimeMode: "full-access" };
+
+    const result = await syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: settings.runtimeMode,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      onSaved: (saved) => {
+        settings = releaseRuntimeModePick(settings, saved);
+      },
+    });
+
+    expect(result).toEqual(AsyncResult.success("full-access"));
+    expect(calls).toEqual([]);
+    expect(settings).toEqual({});
+  });
+
+  it("forces setRuntimeMode when an explicit pick races an in-flight send", async () => {
+    const { calls, base } = setup();
+    let settings: { readonly runtimeMode?: RuntimeMode } = { runtimeMode: "full-access" };
+
+    const result = await syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: settings.runtimeMode,
+      forceSync: true,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      onSaved: (saved) => {
+        settings = releaseRuntimeModePick(settings, saved);
+      },
+    });
+
+    expect(result).toEqual(AsyncResult.success("full-access"));
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode"]);
+    expect(settings).toEqual({});
+  });
+});
+
 describe("resumeThread", () => {
   it("continues the limited run before resuming its held queue", async () => {
     const { calls, base } = setup();
@@ -57,11 +192,14 @@ describe("resumeThread", () => {
     expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
   });
 
-  it("saves changed modes to the thread before continuing", async () => {
+  it("saves changed modes to the thread before continuing and notifies onRuntimeModeSaved", async () => {
     const { calls, base } = setup();
+    const savedModes: Array<RuntimeMode> = [];
     await resumeThread({
       ...base,
       runtimeMode: "approval-required",
+      pickedRuntimeMode: "approval-required",
+      onRuntimeModeSaved: (mode) => savedModes.push(mode),
       interactionMode: "plan",
       resumableRunId: runId,
       queueHeld: false,
@@ -72,6 +210,7 @@ describe("resumeThread", () => {
       "setInteractionMode",
       "startTurn",
     ]);
+    expect(savedModes).toEqual(["approval-required"]);
   });
 
   it("resumes a held queue directly when no run needs continuing", async () => {
@@ -79,5 +218,53 @@ describe("resumeThread", () => {
     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });
 
     expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
+  });
+
+  it("saves changed modes before resuming a held queue without a resumable run", async () => {
+    const { calls, base } = setup();
+    const result = await resumeThread({
+      ...base,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      resumableRunId: null,
+      queueHeld: true,
+    });
+
+    expect(result._tag).toBe("Success");
+    expect(calls.map((call) => call.command)).toEqual([
+      "setRuntimeMode",
+      "setInteractionMode",
+      "resumeQueue",
+    ]);
+  });
+
+  it("does not resume the queue when saving runtimeMode fails", async () => {
+    const { calls, base } = setup();
+    const result = await resumeThread({
+      ...base,
+      runtimeMode: "approval-required",
+      resumableRunId: null,
+      queueHeld: true,
+      setRuntimeMode: async (request) => {
+        calls.push({ command: "setRuntimeMode", input: request.input });
+        return failure;
+      },
+    });
+
+    expect(result._tag).toBe("Failure");
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode"]);
+  });
+
+  it("enforces managed policy before resuming", async () => {
+    const { calls, base } = setup();
+    const result = await resumeThread({
+      ...base,
+      managedPolicy: supervisedPolicy,
+      resumableRunId: runId,
+      queueHeld: true,
+    });
+
+    expect(result._tag).toBe("Failure");
+    expect(calls).toEqual([]);
   });
 });

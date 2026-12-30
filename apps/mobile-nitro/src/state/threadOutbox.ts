@@ -52,6 +52,7 @@ import { workspaceConnections } from "./threadList.ts";
 import {
   environmentThreadShells,
   releaseSavedModelPick,
+  releaseSavedRuntimeMode,
   threadEnvironment,
   undeliveredThreadKeysAtom,
 } from "./threads.ts";
@@ -338,6 +339,7 @@ function pruneDelivered() {
 
 function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] = chat.attachments) {
   releaseSavedModelPick(chat, chat.modelSelection);
+  releaseSavedRuntimeMode(chat, chat.runtimeMode);
   const { environmentId, threadId, messageId, text, createdAt } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),

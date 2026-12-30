@@ -82,11 +82,16 @@ import {
   waitForReviewCommentsLoaded,
 } from "./reviewComments.ts";
 import {
+  composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  readEnvironmentManagedPolicy,
+  releaseSavedModelPick,
+  releaseSavedRuntimeMode,
   setComposerModelSelection,
   selectThreadModel,
+  syncComposerRuntimeMode,
   threadEnvironment,
 } from "./threads.ts";
 
@@ -192,6 +197,9 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
   const { projection } = thread;
   const runtime = deriveThreadRuntime(projection);
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
+  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
+  const runtimeMode = settings.runtimeMode ?? projection.thread.runtimeMode;
+  const resumableRunId = deriveResumableRunId(projection, runtime);
   const command =
     <W, A, E>(atom: Parameters<typeof runAtomCommand<W, A, E>>[1]) =>
     (request: W) =>
@@ -203,9 +211,13 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
       runtimeMode: projection.thread.runtimeMode,
       interactionMode: projection.thread.interactionMode,
     },
-    resumableRunId: deriveResumableRunId(projection, runtime),
+    resumableRunId,
     queueHeld: workflow?.isHeld === true,
-    runtimeMode: projection.thread.runtimeMode,
+    runtimeMode,
+    pickedRuntimeMode: settings.runtimeMode,
+    managedPolicy: readEnvironmentManagedPolicy(ref.environmentId),
+    resolveMessage: mNow,
+    onRuntimeModeSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
     interactionMode: projection.thread.interactionMode,
     modelSelection,
     messageId: MessageId.make(randomUUID()),
@@ -215,11 +227,28 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     startTurn: command(threadEnvironment.startTurn),
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
+  if (result._tag === "Success") {
+    if (resumableRunId !== null && modelSelection !== null) {
+      releaseSavedModelPick(ref, modelSelection);
+    }
+    armLiveActivityForThread(ref);
+  }
   return result;
 }
 
+function readThreadRuntimeMode(ref: ThreadRef) {
+  return (
+    appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection.thread.runtimeMode ??
+    appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.runtimeMode
+  );
+}
+
 export async function resumeQueue(ref: ThreadRef) {
+  const currentRuntimeMode = readThreadRuntimeMode(ref);
+  if (currentRuntimeMode !== undefined) {
+    const synced = await syncComposerRuntimeMode(ref, currentRuntimeMode);
+    if (synced._tag === "Failure") return synced;
+  }
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
     environmentId: ref.environmentId,
     input: { threadId: ref.threadId },
@@ -229,9 +258,14 @@ export async function resumeQueue(ref: ThreadRef) {
 }
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */
-export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
+export async function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
   if (workflow?.canSendNow) {
+    const currentRuntimeMode = readThreadRuntimeMode(ref);
+    if (currentRuntimeMode !== undefined) {
+      const synced = await syncComposerRuntimeMode(ref, currentRuntimeMode);
+      if (synced._tag === "Failure") return synced;
+    }
     return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
       environmentId: ref.environmentId,
       input: { threadId: ref.threadId, runId },
@@ -243,7 +277,7 @@ export function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
       input: { threadId: ref.threadId, queuedRunId: runId, targetRunId: workflow.activeRun.id },
     });
   }
-  return Promise.resolve(null);
+  return null;
 }
 
 export function removeQueuedRun(ref: ThreadRef, runId: RunId) {

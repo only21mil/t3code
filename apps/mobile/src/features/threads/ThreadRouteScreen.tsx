@@ -1155,6 +1155,8 @@ function ThreadRouteContent(
       resumableRunId: composer.resumableRunId,
       queueHeld: composer.queueHeld,
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
+      managedPolicy: routeEnvironmentRuntime?.serverConfig?.managedPolicy,
+      resolveMessage: m,
       interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
       modelSelection: composer.modelSelection,
       messageId: MessageId.make(uuidv4()),

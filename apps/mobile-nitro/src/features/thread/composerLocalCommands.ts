@@ -50,6 +50,7 @@ import {
   useQueuedRunEdit,
 } from "../../state/threadRun.ts";
 import {
+  composerRuntimeModeDenial,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -206,6 +207,10 @@ export async function startSideChat(
   | { readonly _tag: "Failed"; readonly message: string | null }
 > {
   const { environmentId } = input.source;
+  const runtimeModeDenial = composerRuntimeModeDenial(environmentId, input.runtimeMode);
+  if (runtimeModeDenial !== undefined) {
+    return { _tag: "Failed", message: runtimeModeDenial };
+  }
   const readShell = (threadId: ThreadId) =>
     appAtomRegistry.get(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
   const turnKey = sideChatTurnKey({ ...input, text: input.prompt });

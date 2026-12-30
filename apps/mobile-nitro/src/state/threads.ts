@@ -1,3 +1,4 @@
+import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -25,6 +26,10 @@ import {
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  releaseRuntimeModePick,
+  syncThreadRuntimeMode,
+} from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
@@ -44,6 +49,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
+import { m as mNow } from "../i18n/messages.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
@@ -377,9 +383,54 @@ export function reconcileAnswerModel(ref: ThreadRef, pick: ModelSelection, seque
   reconcile();
 }
 
-/** The permissions the next message runs with; the server records them on the turn. */
+/** Stores a composer permission pick; persisted via `thread.runtime-mode.set` before the next send or resume. */
 export function setComposerRuntimeMode(ref: ThreadRef, runtimeMode: RuntimeMode) {
   updateComposerSettings(ref, (current) => ({ ...current, runtimeMode }));
+}
+
+/** Drops the composer's runtime mode pick once saved, so other clients' later changes show. */
+export function releaseSavedRuntimeMode(ref: ThreadRef, saved: RuntimeMode) {
+  updateComposerSettings(ref, (current) => releaseRuntimeModePick(current, saved));
+}
+
+/** Returns the environment's managed policy summary when loaded. */
+export function readEnvironmentManagedPolicy(environmentId: EnvironmentId) {
+  return appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.managedPolicy;
+}
+
+/** Returns the localized managed-policy denial for `runtimeMode` on `environmentId`, or undefined. */
+export function composerRuntimeModeDenial(
+  environmentId: EnvironmentId,
+  runtimeMode: RuntimeMode,
+): string | undefined {
+  return managedRuntimeModeDenial(readEnvironmentManagedPolicy(environmentId), runtimeMode, mNow);
+}
+
+/**
+ * Enforces managed policy and persists any pending composer runtime mode change on an existing
+ * thread before a turn or resumed queue runs. Releases the local pick once saved so later changes
+ * from other clients are not shadowed.
+ */
+export function syncComposerRuntimeMode(
+  ref: ThreadRef,
+  currentRuntimeMode: RuntimeMode,
+  options?: { readonly forceSync?: boolean },
+) {
+  const settings = appAtomRegistry.get(composerSettingsAtom(ref));
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId));
+  return syncThreadRuntimeMode({
+    environmentId: ref.environmentId,
+    threadId: ref.threadId,
+    currentRuntimeMode,
+    pickedRuntimeMode: settings.runtimeMode,
+    managedPolicy: config?.managedPolicy,
+    resolveMessage: mNow,
+    createdAt: new Date().toISOString(),
+    ...(options?.forceSync === undefined ? {} : { forceSync: options.forceSync }),
+    setRuntimeMode: (request) =>
+      runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
+    onSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
+  });
 }
 
 const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
@@ -399,7 +450,7 @@ export const threadSendsInFlightAtom = Atom.family((_key: string) =>
  * Sends `text` into an existing thread with the composer's picks, else the thread's own; a busy
  * thread gets the follow-up setting (queue or steer).
  */
-export function sendMessage(
+export async function sendMessage(
   input: ThreadRef & {
     readonly text: string;
     /** Uploaded attachment references, in composer order. */
@@ -420,7 +471,7 @@ export function sendMessage(
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
-  if (thread === null) return Promise.resolve(null);
+  if (thread === null) return null;
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
   const pick = input.modelSelection ?? settings.modelSelection;
   const modelSelection =
@@ -437,10 +488,18 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
-  const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
-  const compaction = input.compactFirst
-    ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+  const inFlight = threadSendsInFlightAtom(scopedThreadKey(input));
+  const hadInFlight = appAtomRegistry.get(inFlight) > 0;
+  appAtomRegistry.update(inFlight, (count) => count + 1);
+  try {
+    const modeResult = await syncComposerRuntimeMode(input, thread.projection.thread.runtimeMode, {
+      forceSync: hadInFlight,
+    });
+    if (modeResult._tag === "Failure") return modeResult;
+    const runtimeMode = modeResult.value;
+    if (input.compactFirst) {
+      const compaction = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
         input: {
           threadId: input.threadId,
@@ -457,10 +516,10 @@ export function sendMessage(
           dispatchMode: "queue",
           waitForSession: input.onSent !== undefined,
         },
-      })
-    : null;
-  const send = () =>
-    runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+      });
+      if (compaction._tag === "Failure") return compaction;
+    }
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
       environmentId: input.environmentId,
       input: {
         threadId: input.threadId,
@@ -482,22 +541,15 @@ export function sendMessage(
         ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
       },
     });
-  const inFlight = threadSendsInFlightAtom(scopedThreadKey(input));
-  appAtomRegistry.update(inFlight, (count) => count + 1);
-  return (
-    compaction === null
-      ? send()
-      : compaction.then((result) => (result._tag === "Success" ? send() : result))
-  )
-    .then((result) => {
-      if (result._tag === "Success" && pick !== undefined) {
-        updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
-          current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
-        );
-      }
-      return result;
-    })
-    .finally(() => appAtomRegistry.update(inFlight, (count) => count - 1));
+    if (result._tag === "Success" && pick !== undefined) {
+      updateComposerSettings(input, ({ modelSelection: current, ...rest }) =>
+        current === pick ? rest : { ...rest, ...(current ? { modelSelection: current } : {}) },
+      );
+    }
+    return result;
+  } finally {
+    appAtomRegistry.update(inFlight, (count) => count - 1);
+  }
 }
 
 /** Marks the thread seen so its row stops showing an unseen completion. */
