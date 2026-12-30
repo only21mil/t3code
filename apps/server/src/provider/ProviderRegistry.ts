@@ -1301,6 +1301,7 @@ export const layer = Layer.effect(
         if (unhydratedNewlyAdded.length > 0) {
           const hydratedAwaitingSeeds: Array<readonly [ProviderInstance, ServerProvider]> = [];
           const hydratedCompletedSeeds: Array<readonly [ProviderInstance, ServerProvider]> = [];
+          const unseededCompletedInstances: Array<ProviderInstance> = [];
           yield* Effect.forEach(
             unhydratedNewlyAdded,
             ([, instance]) =>
@@ -1319,46 +1320,65 @@ export const layer = Layer.effect(
                   awaitingFirstCheck,
                 });
                 if (!(yield* isCurrentInstance(instance))) return;
-                hydratedInstances.add(instance);
                 if (awaitingFirstCheck) {
-                  awaitingInitialCheckInstances.add(instance);
                   if (hydrated !== undefined) {
                     hydratedAwaitingSeeds.push([instance, hydrated] as const);
                   }
                 } else if (hydrated !== undefined) {
                   hydratedCompletedSeeds.push([instance, hydrated] as const);
+                } else {
+                  unseededCompletedInstances.push(instance);
                 }
               }).pipe(Effect.ignoreCause({ log: true })),
             { concurrency: "unbounded", discard: true },
           );
-          const currentAwaitingSeeds = (yield* Effect.filter(hydratedAwaitingSeeds, ([instance]) =>
+          const currentAwaitingSeeds = yield* Effect.filter(hydratedAwaitingSeeds, ([instance]) =>
             isCurrentInstance(instance),
-          )).map(([, provider]) => provider);
+          );
           if (currentAwaitingSeeds.length > 0) {
-            yield* upsertProviders(currentAwaitingSeeds, {
-              persist: false,
-              replace: true,
-              publish: true,
-              hydratedSeed: true,
-            });
+            yield* upsertProviders(
+              currentAwaitingSeeds.map(([, provider]) => provider),
+              {
+                persist: false,
+                replace: true,
+                publish: true,
+                hydratedSeed: true,
+              },
+            );
+            for (const [instance] of currentAwaitingSeeds) {
+              hydratedInstances.add(instance);
+              awaitingInitialCheckInstances.add(instance);
+            }
           }
-          const currentCompletedSeeds = (yield* Effect.filter(
-            hydratedCompletedSeeds,
-            ([instance]) => isCurrentInstance(instance),
-          )).map(([, provider]) => provider);
+          const currentCompletedSeeds = yield* Effect.filter(hydratedCompletedSeeds, ([instance]) =>
+            isCurrentInstance(instance),
+          );
           if (currentCompletedSeeds.length > 0) {
-            const seededProviders = yield* upsertProviders(currentCompletedSeeds, {
-              persist: false,
-              replace: true,
-              publish: false,
-              hydratedSeed: true,
-            });
-            const completedSeedIds = new Set(currentCompletedSeeds.map(snapshotInstanceKey));
+            const seededProviders = yield* upsertProviders(
+              currentCompletedSeeds.map(([, provider]) => provider),
+              {
+                persist: false,
+                replace: true,
+                publish: false,
+                hydratedSeed: true,
+              },
+            );
+            for (const [instance] of currentCompletedSeeds) {
+              hydratedInstances.add(instance);
+            }
+            const completedSeedIds = new Set(
+              currentCompletedSeeds.map(([, provider]) => snapshotInstanceKey(provider)),
+            );
             unpublishedSeededByInstance = new Map(
               seededProviders
                 .filter((provider) => completedSeedIds.has(snapshotInstanceKey(provider)))
                 .map((provider) => [snapshotInstanceKey(provider), provider] as const),
             );
+          }
+          for (const instance of unseededCompletedInstances) {
+            if (yield* isCurrentInstance(instance)) {
+              hydratedInstances.add(instance);
+            }
           }
         }
 

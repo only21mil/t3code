@@ -2636,6 +2636,180 @@ it.layer(
             ),
           ),
       );
+
+      it.effect(
+        "retries cache hydration when a concurrent refreshInstance is interrupted before committing seeds",
+        () =>
+          Effect.gen(function* () {
+            const config = yield* ServerConfig.ServerConfig;
+            const agyCachePath = yield* resolveProviderStatusCachePath({
+              cacheDir: config.providerStatusCacheDir,
+              instanceId: antigravityInstanceId,
+            });
+            yield* writeProviderStatusCache({
+              filePath: agyCachePath,
+              provider: cachedAntigravity,
+            });
+
+            const codexInstanceId = cachedCodexSeed.instanceId;
+            const codexDriverKind = cachedCodexSeed.driver;
+            const unavailableAntigravity = {
+              ...preCheckAntigravity,
+              enabled: false,
+              status: "error",
+              auth: { status: "unknown" },
+              availability: "unavailable",
+              unavailableReason: "Reading secrets…",
+              message: "Reading secrets…",
+            } satisfies ServerProvider;
+            const unavailableCodex = {
+              ...cachedCodexSeed,
+              enabled: false,
+              status: "error",
+              installed: false,
+              auth: { status: "unknown" },
+              models: [],
+              availability: "unavailable",
+              unavailableReason: "Reading secrets…",
+              message: "Reading secrets…",
+            } satisfies ServerProvider;
+
+            const aCheckedCurrent = yield* Deferred.make<void>();
+            const bHydrating = yield* Deferred.make<void>();
+            const blockFirstBRead = yield* Ref.make(true);
+            const instancesRef = yield* Ref.make<ReadonlyArray<ProviderInstance>>([]);
+            const unavailableRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([
+              unavailableAntigravity,
+              unavailableCodex,
+            ]);
+            const changes = yield* PubSub.unbounded<void>();
+
+            const instanceA: ProviderInstance = {
+              instanceId: antigravityInstanceId,
+              driverKind: antigravityDriverKind,
+              continuationIdentity: {
+                driverKind: antigravityDriverKind,
+                continuationKey: `antigravity:instance:${antigravityInstanceId}`,
+              },
+              displayName: undefined,
+              enabled: true,
+              snapshot: {
+                resolveMaintenance: () =>
+                  Effect.succeed(
+                    makeManualOnlyProviderMaintenanceCapabilities({
+                      provider: antigravityDriverKind,
+                      packageName: null,
+                    }),
+                  ),
+                getSnapshot: Effect.succeed(preCheckAntigravity),
+                isAwaitingFirstCheck: Effect.succeed(true),
+                refresh: Effect.succeed(preCheckAntigravity),
+                streamChanges: Stream.empty,
+                applyUsageLimits: () => Effect.void,
+              },
+              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+              textGeneration: {} as ProviderInstance["textGeneration"],
+            };
+            const instanceB: ProviderInstance = {
+              instanceId: codexInstanceId,
+              driverKind: codexDriverKind,
+              continuationIdentity: {
+                driverKind: codexDriverKind,
+                continuationKey: `codex:instance:${codexInstanceId}`,
+              },
+              displayName: undefined,
+              enabled: true,
+              snapshot: {
+                resolveMaintenance: () =>
+                  Effect.succeed(
+                    makeManualOnlyProviderMaintenanceCapabilities({
+                      provider: codexDriverKind,
+                      packageName: null,
+                    }),
+                  ),
+                getSnapshot: Effect.gen(function* () {
+                  if (yield* Ref.get(blockFirstBRead)) {
+                    yield* Deferred.succeed(bHydrating, undefined);
+                    return yield* Effect.never;
+                  }
+                  return cachedCodexSeed;
+                }),
+                isAwaitingFirstCheck: Effect.succeed(false),
+                refresh: Effect.succeed(cachedCodexSeed),
+                streamChanges: Stream.empty,
+                applyUsageLimits: () => Effect.void,
+              },
+              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+              textGeneration: {} as ProviderInstance["textGeneration"],
+            };
+
+            yield* Effect.gen(function* () {
+              const registry = yield* ProviderRegistry.ProviderRegistry;
+              const initial = (yield* registry.getProviders).find(
+                (provider) => provider.instanceId === antigravityInstanceId,
+              );
+              assert.strictEqual(initial?.availability, "unavailable");
+
+              yield* Ref.set(instancesRef, [instanceA, instanceB]);
+              yield* Ref.set(unavailableRef, []);
+
+              // Cancel refreshInstance after A finishes its cache read while B still holds the batch open.
+              const refreshFiber = yield* Effect.forkChild(
+                registry.refreshInstance(ProviderInstanceId.make("sync-barrier")),
+              );
+              yield* Deferred.await(aCheckedCurrent);
+              yield* Deferred.await(bHydrating);
+              yield* Effect.yieldNow;
+              yield* Fiber.interrupt(refreshFiber);
+
+              // Allow B's next read to complete, then run a passive sync retry.
+              yield* Ref.set(blockFirstBRead, false);
+              const afterRetry = (yield* registry.refreshInstance(
+                ProviderInstanceId.make("sync-barrier"),
+              )).find((provider) => provider.instanceId === antigravityInstanceId);
+
+              assert.strictEqual(afterRetry?.availability, undefined);
+              assert.strictEqual(afterRetry?.status, "ready");
+              assert.strictEqual(afterRetry?.installed, true);
+              assert.deepStrictEqual(afterRetry?.auth, cachedAntigravity.auth);
+              assert.deepStrictEqual(afterRetry?.models, cachedAntigravity.models);
+            }).pipe(
+              Effect.provide(
+                ProviderRegistry.layer.pipe(
+                  Layer.provide(
+                    Layer.mergeAll(
+                      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                        getInstance: (id) =>
+                          Ref.get(instancesRef).pipe(
+                            Effect.tap(() =>
+                              id === antigravityInstanceId
+                                ? Deferred.succeed(aCheckedCurrent, undefined)
+                                : Effect.void,
+                            ),
+                            Effect.map((list) =>
+                              list.find((instance) => instance.instanceId === id),
+                            ),
+                          ),
+                        listInstances: Ref.get(instancesRef),
+                        listUnavailable: Ref.get(unavailableRef),
+                        streamChanges: Stream.fromPubSub(changes),
+                        subscribeChanges: PubSub.subscribe(changes),
+                      }),
+                      layerUnusedMutator,
+                    ),
+                  ),
+                ),
+              ),
+              Effect.scoped,
+            );
+          }).pipe(
+            Effect.provide(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-interrupted-cache-hydration-",
+              }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+            ),
+          ),
+      );
     });
 
     describe("Antigravity model inventories", () => {
