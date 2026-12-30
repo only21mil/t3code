@@ -55,9 +55,20 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
   }, [draft.ownerKey, isFocused]);
 
   const isOwner = global.ownerKey === draft.ownerKey;
-  const state = isOwner ? global.state : IDLE_STATE;
-  const isAvailable = global.isBusy ? isOwner : global.isAvailable || !!draft.recordingHandler;
-  const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
+  const hasRecordingHandler = Boolean(draft.recordingHandler);
+  const staleDisconnectedError =
+    isOwner && hasRecordingHandler && global.state.errorCode === "destination-disconnected";
+  useEffect(() => {
+    if (
+      staleDisconnectedError &&
+      globalVoiceSession.getSnapshot().state.errorCode === "destination-disconnected"
+    ) {
+      globalVoiceSession.cancel(draft.ownerKey);
+    }
+  }, [staleDisconnectedError, draft.ownerKey]);
+  const state = isOwner && !staleDisconnectedError ? global.state : IDLE_STATE;
+  const isAvailable = global.isBusy ? isOwner : global.isAvailable || hasRecordingHandler;
+  const micVisible = global.isAvailable && isFocused && !hasRecordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useEffect(() => {
     if (micVisible && prewarmConnection) prewarmVoiceDestination(prewarmConnection);
@@ -67,7 +78,7 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
   return {
     state,
     isAvailable,
-    destinationDisconnected: !draft.recordingHandler && global.destinationDisconnected,
+    destinationDisconnected: !hasRecordingHandler && global.destinationDisconnected,
     rawAudio: isOwner && global.rawAudio,
     levels: isOwner ? global.levels : EMPTY_LEVELS,
     start: () => {

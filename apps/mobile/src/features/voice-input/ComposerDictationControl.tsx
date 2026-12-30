@@ -344,7 +344,10 @@ export function ComposerDictationButton(props: {
     );
   }
 
-  const openSettings = phase === "error" && props.state.errorAction === "settings";
+  const staleDisconnected =
+    props.rawAudio === true && props.state.errorCode === "destination-disconnected";
+  const openSettings =
+    phase === "error" && props.state.errorAction === "settings" && !staleDisconnected;
   const openVoiceSettings = openSettings && props.state.errorCode === "destination-disconnected";
   const busy = phase === "preparing" || phase === "transcribing" || phase === "post-processing";
   const recording = phase === "recording";

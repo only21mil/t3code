@@ -124,14 +124,25 @@ export function useVoiceInputController(input: {
   }, [input.ownerKey, route.key, route.name, route.params, session]);
   const owns = global.ownerKey === input.ownerKey;
   const globalNote = !global.ownerFocused && global.state.errorCode === "no-speech";
-  const state = owns && !globalNote ? global.state : IDLE_STATE;
+  const hasRecordingHandler = Boolean(input.recordingHandler);
+  const staleDisconnectedError =
+    owns && hasRecordingHandler && global.state.errorCode === "destination-disconnected";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears a retained disconnected-destination error once this draft switches to raw audio
+  useEffect(() => {
+    if (
+      staleDisconnectedError &&
+      session.getSnapshot().state.errorCode === "destination-disconnected"
+    ) {
+      session.cancel(input.ownerKey);
+    }
+  }, [staleDisconnectedError, input.ownerKey, session]);
+  const state = owns && !globalNote && !staleDisconnectedError ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
   const sendPending =
     global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
-  const isAvailable =
-    isBusy || ((global.isAvailable || !!input.recordingHandler) && !global.isBusy);
+  const isAvailable = isBusy || ((global.isAvailable || hasRecordingHandler) && !global.isBusy);
   const micVisible =
-    isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;
+    isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !hasRecordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useFocusEffect(
     useCallback(() => {
@@ -145,7 +156,7 @@ export function useVoiceInputController(input: {
   return {
     dictationEdit: session.dictationEditFor(input.ownerKey),
     isAvailable,
-    destinationDisconnected: !input.recordingHandler && global.destinationDisconnected,
+    destinationDisconnected: !hasRecordingHandler && global.destinationDisconnected,
     state,
     audioLevels: global.audioLevels,
     elapsedSeconds: global.elapsedSeconds,
