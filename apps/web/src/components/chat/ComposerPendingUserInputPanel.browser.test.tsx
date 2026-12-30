@@ -268,3 +268,69 @@ it("shows the next question from the top after the previous one was scrolled", a
 
   expect(optionsViewport().scrollTop).toBe(0);
 });
+
+it.each<{
+  reason: string;
+  disabled: boolean;
+  responseCapability: PendingUserInput["responseCapability"];
+}>([
+  { reason: "read-only connection", disabled: true, responseCapability: "message" },
+  { reason: "not_resumable request", disabled: false, responseCapability: "not_resumable" },
+])("disables dismiss without answering on $reason", async ({ disabled, responseCapability }) => {
+  const onDismiss = vi.fn();
+  const dismissiblePrompt: PendingUserInput = {
+    ...prompt,
+    dismissible: true,
+    responseCapability,
+  };
+  await using screen = await render(
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[dismissiblePrompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      disabled={disabled}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={vi.fn(() => true)}
+      onAdvance={vi.fn()}
+      onDismiss={onDismiss}
+    />,
+  );
+  const dismissButton = screen.getByRole("button", { name: "Dismiss question without answering" });
+  await expect.element(dismissButton).toHaveAttribute("aria-disabled", "true");
+  expect(dismissButton.element().getAttribute("tabindex")).toBe("-1");
+
+  await userEvent.click(dismissButton, { force: true });
+  dismissButton
+    .element()
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(onDismiss).not.toHaveBeenCalled();
+});
+
+it("dispatches dismiss without answering when enabled and resumable", async () => {
+  const onDismiss = vi.fn();
+  const dismissiblePrompt: PendingUserInput = {
+    ...prompt,
+    dismissible: true,
+    responseCapability: "message",
+  };
+  await using screen = await render(
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[dismissiblePrompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      disabled={false}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={vi.fn(() => true)}
+      onAdvance={vi.fn()}
+      onDismiss={onDismiss}
+    />,
+  );
+  const dismissButton = screen.getByRole("button", { name: "Dismiss question without answering" });
+  await expect.element(dismissButton).not.toHaveAttribute("aria-disabled");
+  await userEvent.click(dismissButton);
+  expect(onDismiss).toHaveBeenCalledWith(dismissiblePrompt.requestId);
+});

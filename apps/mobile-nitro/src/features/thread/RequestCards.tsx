@@ -613,7 +613,7 @@ export function PendingUserInputCard(props: {
             label={m(msg("Dismiss without answering"))}
             tone="text"
             fullWidth
-            disabled={responding}
+            disabled={!props.canOperate || disabled}
             onPress={() => void dismissUserInput(props.threadRef, request)}
           />
         ) : null}

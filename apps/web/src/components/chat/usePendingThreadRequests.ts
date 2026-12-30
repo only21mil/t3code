@@ -64,7 +64,6 @@ import {
 } from "../../session-logic";
 import { readEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { toastManager } from "../ui/toast";
 
@@ -309,7 +308,7 @@ export function usePendingThreadRequests(input: {
   const respondToThreadUserInput = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
-  const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
+  const dismissThreadUserInput = useOrchestrationCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
   const userInputResponsesInFlight = useRef(new Set<string>());
@@ -524,7 +523,10 @@ export function usePendingThreadRequests(input: {
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
-    if (!activeThreadId) return;
+    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+      return;
+    const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
+    if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
 
     setRespondingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],

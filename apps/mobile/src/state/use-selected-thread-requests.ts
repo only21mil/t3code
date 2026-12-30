@@ -496,6 +496,7 @@ export function useSelectedThreadRequests() {
     if (
       !selectedThreadShell ||
       !activePendingUserInput ||
+      activePendingUserInput.responseCapability === "not_resumable" ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;

@@ -20,6 +20,7 @@ import {
   unsentCustomAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as Atom from "effect/reactivity/Atom";
@@ -27,6 +28,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { queueComposerDraft } from "../features/thread/Composer.tsx";
 import { readComposerDraft, waitForComposerDraftsLoaded } from "./composerDrafts.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { readEnvironmentScope } from "./server.ts";
 import {
   composerSettingsAtom,
   environmentThreadDetails,
@@ -210,6 +212,11 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
 }
 
 export function dismissUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
+  if (
+    request.responseCapability === "not_resumable" ||
+    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
+  )
+    return Promise.resolve(undefined);
   return whileResponding(request.requestId, () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.dismissUserInput, {
       environmentId: ref.environmentId,

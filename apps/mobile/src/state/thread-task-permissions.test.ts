@@ -842,6 +842,44 @@ describe("mobile task permissions", () => {
       input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },
     });
   });
+
+  it("blocks dismissing a pending user-input request without operate permission or when not resumable", async () => {
+    const requestId = RuntimeRequestId.make("dismiss-gated");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId,
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "message",
+          dismissible: true,
+          responseMode: "message",
+          questions: [state.question],
+        },
+      ],
+    };
+
+    await useSelectedThreadRequests().onDismissUserInput();
+    expect(state.dismiss).not.toHaveBeenCalled();
+
+    state.grantedEnvironments.add("secondary");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId,
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "not_resumable",
+          dismissible: true,
+          responseMode: "message",
+          questions: [state.question],
+        },
+      ],
+    };
+
+    await useSelectedThreadRequests().onDismissUserInput();
+    expect(state.dismiss).not.toHaveBeenCalled();
+  });
 });
 
 describe("mobile handoff submission", () => {
