@@ -51,6 +51,11 @@ type InstalledBundle =
 
 const UNRESOLVED_PATH_CODES = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EISDIR"]);
 
+function ignoreEnoent(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
 function ignoreUnresolvedPath(error: NodeJS.ErrnoException): undefined {
   if (!error.code || !UNRESOLVED_PATH_CODES.has(error.code)) throw error;
   return undefined;
@@ -77,7 +82,7 @@ async function inspectInstalledBundle(
   target: string,
   metadata: InstalledMetadata,
 ): Promise<InstalledBundle> {
-  const entry = await NodeFSP.lstat(target).catch(ignoreUnresolvedPath);
+  const entry = await NodeFSP.lstat(target).catch(ignoreEnoent);
   if (!entry) return { kind: "missing" };
   const linked = entry.isSymbolicLink();
   const directory = linked ? await NodeFSP.stat(target).catch(ignoreUnresolvedPath) : entry;
@@ -99,7 +104,7 @@ export async function installGnomeCaptureBundle({ bundle, dataHome }: SetupPaths
   const parent = NodePath.join(dataHome, "gnome-shell", "extensions");
   const target = gnomeCaptureTarget(dataHome);
   await NodeFSP.mkdir(parent, { recursive: true });
-  const existing = await NodeFSP.lstat(target).catch(ignoreUnresolvedPath);
+  const existing = await NodeFSP.lstat(target).catch(ignoreEnoent);
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink()))
     throw new Error(NON_DIRECTORY_MESSAGE);
   if (existing) {
@@ -212,13 +217,13 @@ export class GnomeCaptureSetup {
       const installedVersion = metadata.version ?? info.version?.value ?? 0;
       const outdated = installedVersion < bundled.version;
       const running = info.state?.value === 1;
-      const failed = info.state?.value === 3 || info.state?.value === 4;
-      // Settings refreshes on every window focus, so check files only on a sign of damage. A running
-      // extension stays enabled, which keeps the option to disable it.
+      const pendingReload = info.version !== undefined && installedVersion > info.version.value;
+      // Settings refreshes on every window focus, so a running extension at its installed version
+      // skips file checks and stays enabled, keeping the option to disable it.
       const installed: InstalledBundle =
-        outdated || failed || (!running && !metadata.complete)
-          ? await inspectInstalledBundle(target, metadata)
-          : { kind: "valid", linked: false };
+        running && !outdated && !pendingReload
+          ? { kind: "valid", linked: false }
+          : await inspectInstalledBundle(target, metadata);
       if (installed.kind === "non-directory")
         return { status: "error", message: NON_DIRECTORY_MESSAGE };
       const damaged = installed.kind === "damaged";
@@ -245,10 +250,7 @@ export class GnomeCaptureSetup {
           message:
             "A newer extension is bundled with this app. Install it, then sign out and back in to load the update.",
         };
-      if (
-        installed.kind === "valid" &&
-        (!info.state || (info.version && installedVersion > info.version.value))
-      )
+      if (installed.kind === "valid" && (!info.state || pendingReload))
         return {
           status: "restart-required",
           message:
@@ -265,7 +267,7 @@ export class GnomeCaptureSetup {
           status: "enabled",
           message: "The T3 Code extension is running. Active-window snapshots are available.",
         };
-      if (failed)
+      if (info.state?.value === 3 || info.state?.value === 4)
         return {
           status: "error",
           message:

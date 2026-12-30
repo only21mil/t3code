@@ -96,11 +96,25 @@ it("requires login for local installs and updates until the new version is loade
 });
 
 it.each([
-  ["corrupt metadata", "metadata.json", "{broken", 2],
-  ["missing payload", "extension.js", undefined, 3],
+  ["corrupt metadata", "metadata.json", "{broken", { state: 2, version: 3 }, "update-required"],
+  [
+    "missing payload when disabled",
+    "extension.js",
+    undefined,
+    { state: 2, version: 3 },
+    "update-required",
+  ],
+  [
+    "missing payload on pending update",
+    "extension.js",
+    undefined,
+    { state: 1, version: 1 },
+    "update-required",
+  ],
+  ["missing payload before login", "extension.js", undefined, {}, "not-installed"],
 ] as const)(
-  "backs up and reinstalls a damaged extension once it stops (%s)",
-  async (_label, file, content, state) => {
+  "backs up and reinstalls a damaged extension (%s)",
+  async (_label, file, content, options, expectedStatus) => {
     await installGnomeCaptureBundle({ bundle, dataHome });
     const damagedFile = NodePath.join(installedPath(), file);
     if (content === undefined) await NodeFSP.rm(damagedFile);
@@ -109,8 +123,8 @@ it.each([
     const running = fixture({ state: 1, version: 3 });
     expect((await running.setup.state()).status).toBe("enabled");
     running.setup.close();
-    const { setup } = fixture({ state, version: 3 });
-    expect((await setup.state()).status).toBe("update-required");
+    const { setup } = fixture(options);
+    expect((await setup.state()).status).toBe(expectedStatus);
 
     await setup.perform("install-extension");
 
@@ -144,9 +158,19 @@ it("uses a linked extension but never replaces it when damaged", async () => {
   setup.close();
 });
 
+it("reports an error when the extensions parent path is not a directory", async () => {
+  const parent = NodePath.dirname(installedPath());
+  await NodeFSP.mkdir(NodePath.dirname(parent), { recursive: true });
+  await NodeFSP.writeFile(parent, "blocked");
+  const { setup } = fixture();
+  expect((await setup.state()).status).toBe("error");
+  await expect(setup.perform("install-extension")).rejects.toThrow();
+  setup.close();
+});
+
 it.each([
   ["unreadable metadata, newer in GNOME", "metadata.json", "{broken", { state: 2, version: 4 }],
-  ["missing payload, newer in GNOME", "extension.js", undefined, { state: 3, version: 4 }],
+  ["missing payload, newer in GNOME", "extension.js", undefined, { state: 2, version: 4 }],
   [
     "incomplete metadata naming a newer version",
     "metadata.json",
