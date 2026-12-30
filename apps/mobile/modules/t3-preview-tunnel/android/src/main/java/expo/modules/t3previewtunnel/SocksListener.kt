@@ -2,6 +2,7 @@ package expo.modules.t3previewtunnel
 
 import java.io.DataInputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -86,23 +87,55 @@ private fun parseIpv6Hextets(literal: String): List<Int>? {
   return hextets.takeIf { validCompression && it.size == 8 }
 }
 
-private fun isLoopbackIpv6(literal: String): Boolean {
-  val hextets = parseIpv6Hextets(literal) ?: return false
-  val isV6Loopback = hextets.take(7).all { it == 0 } && hextets[7] == 1
-  val isMappedV4Loopback =
-    hextets.take(5).all { it == 0 } && hextets[5] == 0xffff && (hextets[6] ushr 8) == 127
-  return isV6Loopback || isMappedV4Loopback
+private sealed interface LoopbackTarget {
+  val queryHost: String?
+
+  data object Default : LoopbackTarget {
+    override val queryHost: String? = null
+  }
+
+  data class Explicit(override val queryHost: String) : LoopbackTarget
+}
+
+private fun formatIpv4Bytes(bytes: ByteArray): String =
+  bytes.joinToString(".") { (it.toInt() and 0xff).toString() }
+
+private fun resolveLoopbackIpv6(literal: String): LoopbackTarget? {
+  val hextets = parseIpv6Hextets(literal) ?: return null
+  return when {
+    hextets.take(7).all { it == 0 } && hextets[7] == 1 -> LoopbackTarget.Explicit("::1")
+    hextets.take(5).all { it == 0 } &&
+      hextets[5] == 0xffff &&
+      (hextets[6] ushr 8) == 127 -> {
+      val host = listOf(
+        hextets[6] ushr 8,
+        hextets[6] and 0xff,
+        hextets[7] ushr 8,
+        hextets[7] and 0xff
+      ).joinToString(".")
+      LoopbackTarget.Explicit(host)
+    }
+    else -> null
+  }
 }
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
-private fun isLoopbackName(name: String): Boolean {
+private fun resolveLoopbackName(name: String): LoopbackTarget? {
   val lower = name.lowercase()
   val bracketed = lower.startsWith("[") && lower.endsWith("]")
   val unbracketed = if (bracketed) lower.substring(1, lower.length - 1) else lower
   val host = unbracketed.trimEnd('.')
-  val isLoopbackHost = !bracketed && (host == "localhost" || host.endsWith(".localhost"))
-  val isLoopbackIpv4 = !bracketed && parseIpv4Octets(host)?.firstOrNull() == 127
-  return host.isNotEmpty() && (isLoopbackHost || isLoopbackIpv4 || isLoopbackIpv6(host))
+  val ipv4Host = if (bracketed) {
+    null
+  } else {
+    parseIpv4Octets(host)?.takeIf { it[0] == 127 }?.joinToString(".")
+  }
+  return when {
+    host.isEmpty() -> null
+    !bracketed && (host == "localhost" || host.endsWith(".localhost")) -> LoopbackTarget.Default
+    ipv4Host != null -> LoopbackTarget.Explicit(ipv4Host)
+    else -> resolveLoopbackIpv6(host)
+  }
 }
 
 /**
@@ -149,7 +182,8 @@ internal class SocksListener(private val requestAccess: () -> String?) {
   }
 
   private sealed interface Handshake {
-    data class Connect(val port: Int, val reply: (Boolean) -> ByteArray) : Handshake
+    data class Connect(val port: Int, val host: String?, val reply: (Boolean) -> ByteArray) :
+      Handshake
 
     data class Refuse(val reply: ByteArray) : Handshake
   }
@@ -203,16 +237,26 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     val version = input.readUnsignedByte()
     val command = input.readUnsignedByte()
     input.readUnsignedByte()
-    val loopback = when (input.readUnsignedByte()) {
-      1 -> ByteArray(4).also { input.readFully(it) }[0] == 127.toByte()
-      4 -> InetAddress.getByAddress(ByteArray(16).also { input.readFully(it) }).isLoopbackAddress
-      3 -> isLoopbackName(String(ByteArray(input.readUnsignedByte()).also { input.readFully(it) }))
+    val target = when (input.readUnsignedByte()) {
+      1 -> ByteArray(4).also { input.readFully(it) }.takeIf { it[0] == 127.toByte() }?.let {
+        LoopbackTarget.Explicit(formatIpv4Bytes(it))
+      }
+      4 -> InetAddress.getByAddress(ByteArray(16).also { input.readFully(it) })
+        .takeIf { it.isLoopbackAddress }
+        ?.let { addr ->
+          LoopbackTarget.Explicit(
+            if (addr is Inet4Address) addr.hostAddress ?: "127.0.0.1" else "::1"
+          )
+        }
+      3 -> resolveLoopbackName(
+        String(ByteArray(input.readUnsignedByte()).also { input.readFully(it) })
+      )
       else -> return Handshake.Refuse(socks5Reply(8))
     }
     val port = input.readUnsignedShort()
     if (version != 5 || command != 1) return Handshake.Refuse(socks5Reply(7))
-    if (!loopback) return Handshake.Refuse(socks5Reply(2))
-    return Handshake.Connect(port) { ok -> socks5Reply(if (ok) 0 else 1) }
+    if (target == null) return Handshake.Refuse(socks5Reply(2))
+    return Handshake.Connect(port, target.queryHost) { ok -> socks5Reply(if (ok) 0 else 1) }
   }
 
   private fun readSocks4(input: DataInputStream): Handshake {
@@ -222,15 +266,17 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     readCString(input)
     // SOCKS4a: 0.0.0.x means a host name follows the user id.
     val isSocks4a = address.take(3).all { it == 0.toByte() } && address[3] != 0.toByte()
-    val loopback = if (isSocks4a) {
-      isLoopbackName(readCString(input))
+    val target = if (isSocks4a) {
+      resolveLoopbackName(readCString(input))
+    } else if (address[0] == 127.toByte()) {
+      LoopbackTarget.Explicit(formatIpv4Bytes(address))
     } else {
-      address[0] == 127.toByte()
+      null
     }
     val refused = byteArrayOf(0, 0x5b, 0, 0, 0, 0, 0, 0)
-    if (command != 1 || !loopback) return Handshake.Refuse(refused)
+    if (command != 1 || target == null) return Handshake.Refuse(refused)
     val granted = byteArrayOf(0, 0x5a, 0, 0, 0, 0, 0, 0)
-    return Handshake.Connect(port) { ok -> if (ok) granted else refused }
+    return Handshake.Connect(port, target.queryHost) { ok -> if (ok) granted else refused }
   }
 
   private fun readCString(input: DataInputStream): String {
@@ -254,7 +300,10 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     handshake: Handshake.Connect
   ) {
     val url = base.replaceFirst(Regex("^ws"), "http").toHttpUrlOrNull()
-      ?.newBuilder()?.addQueryParameter("port", handshake.port.toString())?.build()
+      ?.newBuilder()
+      ?.addQueryParameter("port", handshake.port.toString())
+      ?.apply { handshake.host?.let { addQueryParameter("host", it) } }
+      ?.build()
     if (url == null) {
       output.write(handshake.reply(false))
       return

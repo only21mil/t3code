@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPortForward } from "@t3tools/contracts/ipc";
 import { allowsPreviewTunnel } from "@t3tools/contracts/managedPolicy";
+import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -138,27 +139,46 @@ export const forwardLocalitiesAtom = environmentAtomList(
   localityAtom,
 );
 
+const forwardHost = (host: string | undefined): string | undefined => {
+  if (host === undefined) return undefined;
+  const normalized = normalizeHostname(host);
+  return normalized.length === 0 || normalized === "localhost" || normalized.endsWith(".localhost")
+    ? undefined
+    : normalized;
+};
+
 export const findPortForward = (
   forwards: ReadonlyArray<DesktopPortForward>,
   environmentId: EnvironmentId,
   remotePort: number,
-) =>
-  forwards.find(
-    (forward) => forward.environmentId === environmentId && forward.remotePort === remotePort,
+  remoteHost?: string,
+) => {
+  const targetHost = forwardHost(remoteHost);
+  return forwards.find(
+    (forward) =>
+      forward.environmentId === environmentId &&
+      forward.remotePort === remotePort &&
+      forwardHost(forward.remoteHost) === targetHost,
   );
+};
 
-export function forwardPort(environmentId: EnvironmentId, remotePort: number, m: M) {
+export function forwardPort(
+  environmentId: EnvironmentId,
+  remotePort: number,
+  m: M,
+  remoteHost?: string,
+) {
   const bridge = previewBridge();
   if (!bridge)
     return Promise.reject(translatableError(msg("Port forwarding needs the desktop app.")));
-  return bridge.forwardPort(environmentId, remotePort).catch((error: unknown) => {
+  const targetHost = forwardHost(remoteHost);
+  const address = `${targetHost ?? "localhost"}:${remotePort}`;
+  return bridge.forwardPort(environmentId, remotePort, targetHost).catch((error: unknown) => {
     // Electron flattens main-process errors into "Error invoking remote method '…': Tag: text".
     const raw = error instanceof Error ? error.message : String(error);
     throw new Error(
       raw.includes("LoopbackTunnelSameMachineError")
-        ? m(
-            msg`This environment runs on this computer, so localhost:${{ port: remotePort }} already reaches it.`,
-          )
+        ? m(msg`This environment runs on this computer, so ${{ address }} already reaches it.`)
         : raw.includes("LoopbackTunnelUnavailableError")
           ? m(msg("This environment can't be reached right now. Try again once it reconnects."))
           : raw.replace(/^Error invoking remote method '[^']*':\s*(\w+Error:\s*)?/u, ""),
@@ -167,8 +187,15 @@ export function forwardPort(environmentId: EnvironmentId, remotePort: number, m:
   });
 }
 
-export function stopPortForward(environmentId: EnvironmentId, remotePort: number) {
-  return previewBridge()?.stopPortForward(environmentId, remotePort) ?? Promise.resolve();
+export function stopPortForward(
+  environmentId: EnvironmentId,
+  remotePort: number,
+  remoteHost?: string,
+) {
+  return (
+    previewBridge()?.stopPortForward(environmentId, remotePort, forwardHost(remoteHost)) ??
+    Promise.resolve()
+  );
 }
 
 /** `url` with its host and port moved to the forward's end on this machine. */

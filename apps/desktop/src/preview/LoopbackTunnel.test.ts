@@ -220,9 +220,16 @@ const socksConnect = (proxyPort: number, host: string, port: number) =>
     ({ socket }) => Effect.sync(() => socket.destroy()),
   );
 
-it.effect.each(["localhost", "localhost.", "localhost..", "127.0.0.2"])(
-  "carries a loopback CONNECT for %s over the tunnel WebSocket, not to local listeners",
-  (host) =>
+it.effect.each([
+  { host: "localhost", expectedHostParam: "" },
+  { host: "localhost.", expectedHostParam: "" },
+  { host: "localhost..", expectedHostParam: "" },
+  { host: "127.0.0.1", expectedHostParam: "&host=127.0.0.1" },
+  { host: "127.0.0.2", expectedHostParam: "&host=127.0.0.2" },
+  { host: "[::1]", expectedHostParam: "&host=%3A%3A1" },
+] as const)(
+  "carries a loopback CONNECT for $host over the tunnel WebSocket, not to local listeners",
+  ({ host, expectedHostParam }) =>
     Effect.gen(function* () {
       const decoy = yield* listenDecoy;
       const endpoint = yield* listenEndpoint;
@@ -240,7 +247,7 @@ it.effect.each(["localhost", "localhost.", "localhost..", "127.0.0.2"])(
       );
       expect(echoed).toEqual([0xee, 1, 2, 3]);
       expect(endpoint.requests).toEqual([
-        `/api/preview/tunnel?wsTicket=t&port=${addressPort(decoy.server)}`,
+        `/api/preview/tunnel?wsTicket=t&port=${addressPort(decoy.server)}${expectedHostParam}`,
       ]);
       expect(decoy.connections()).toBe(0);
     }),
@@ -466,6 +473,59 @@ it.effect("forwards a port over the tunnel on the same local port until stopped"
     expect(yield* refusesConnections(remotePort)).toBe(true);
     expect(yield* tunnel.forwards).toEqual([]);
     expect(announced).toEqual([[remotePort], []]);
+  }),
+);
+
+it.effect("forwards localhost and a 127/8 loopback host on the same port independently", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    const remotePort = yield* unusedPort;
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel?wsTicket=t`,
+    );
+    const environmentId = EnvironmentId.make("remote");
+    const defaultForward = yield* tunnel.forward({ environmentId, remotePort });
+    const secondaryForward = yield* tunnel.forward({
+      environmentId,
+      remoteHost: "127.0.0.2",
+      remotePort,
+    });
+    expect(defaultForward).toEqual({ environmentId, remotePort, localPort: remotePort });
+    expect(secondaryForward.remoteHost).toBe("127.0.0.2");
+    expect(secondaryForward.remotePort).toBe(remotePort);
+    expect(secondaryForward.localPort).not.toBe(defaultForward.localPort);
+
+    expect(yield* exchange(defaultForward.localPort, Uint8Array.of(1))).toEqual([0xee, 1]);
+    expect(endpoint.requests.at(-1)).toBe(`/api/preview/tunnel?wsTicket=t&port=${remotePort}`);
+
+    expect(yield* exchange(secondaryForward.localPort, Uint8Array.of(2))).toEqual([0xee, 2]);
+    expect(endpoint.requests.at(-1)).toBe(
+      `/api/preview/tunnel?wsTicket=t&port=${remotePort}&host=127.0.0.2`,
+    );
+
+    yield* tunnel.stopForward({ environmentId, remoteHost: "127.0.0.2", remotePort });
+    expect(yield* refusesConnections(secondaryForward.localPort)).toBe(true);
+    expect(yield* exchange(defaultForward.localPort, Uint8Array.of(3))).toEqual([0xee, 3]);
+    expect(yield* tunnel.forwards).toEqual([defaultForward]);
+  }),
+);
+
+it.effect("refuses to forward a non-loopback remote host", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    const remotePort = yield* unusedPort;
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`,
+    );
+    const error = yield* tunnel
+      .forward({
+        environmentId: EnvironmentId.make("remote"),
+        remoteHost: "192.168.1.1",
+        remotePort,
+      })
+      .pipe(Effect.flip);
+    expect(error._tag).toBe("LoopbackTunnelForwardError");
+    expect(yield* tunnel.forwards).toEqual([]);
   }),
 );
 

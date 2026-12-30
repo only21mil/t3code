@@ -46,7 +46,8 @@ import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
 
 const SERVER_PAGE_COUNT = 4;
 
-const serverKey = (server: DiscoveredLocalServer) => `${server.pid}:${server.port}`;
+const serverKey = (server: DiscoveredLocalServer) => `${server.pid}:${server.host}:${server.port}`;
+const serverAddress = (server: DiscoveredLocalServer) => `${server.host}:${server.port}`;
 
 interface ThreadServersPanelProps {
   readonly environmentId: EnvironmentId;
@@ -94,7 +95,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
     label: "thread server stop",
   });
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
-  const [forwardingPort, setForwardingPort] = useState<number | null>(null);
+  const [forwardingKey, setForwardingKey] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(SERVER_PAGE_COUNT);
 
   if (servers.length === 0) return null;
@@ -117,14 +118,15 @@ function ThreadServersList(props: ThreadServersPanelProps) {
     // Like links: modified and middle clicks go to the system browser.
     if (event.metaKey || event.ctrlKey || event.button === 1) {
       event.preventDefault();
+      const address = serverAddress(server);
       // This machine's browser reaches another environment's loopback only through a forward.
       // Starting a forward runs the probe; only a confirmed local environment opens directly.
       const forwarding = forwardable && locality !== "local";
       const url = forwarding
-        ? await forwardPort(props.environmentId, server.port, m).then(
+        ? await forwardPort(props.environmentId, server.port, m, server.host).then(
             (forward) => forwardedUrl(forward, server.url),
             (error: unknown) => {
-              reportFailure(gt`Could not forward port ${{ port: server.port }}`, error);
+              reportFailure(gt`Could not forward ${{ address }}`, error);
               return null;
             },
           )
@@ -140,7 +142,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
         reportFailure(
           gt`Unable to open in browser`,
           new Error(
-            gt`localhost:${{ port: server.port }} runs on another machine, and port forwarding isn't available for it right now.`,
+            gt`${{ address }} runs on another machine, and port forwarding isn't available for it right now.`,
           ),
         );
         return;
@@ -170,16 +172,15 @@ function ThreadServersList(props: ThreadServersPanelProps) {
   };
 
   const toggleForward = async (server: DiscoveredLocalServer, forwarded: boolean) => {
-    if (forwardingPort !== null) return;
-    setForwardingPort(server.port);
+    if (forwardingKey !== null) return;
+    const address = serverAddress(server);
+    setForwardingKey(serverKey(server));
     await (
       forwarded
-        ? stopPortForward(props.environmentId, server.port)
-        : forwardPort(props.environmentId, server.port, m)
-    ).catch((error: unknown) =>
-      reportFailure(gt`Could not forward port ${{ port: server.port }}`, error),
-    );
-    setForwardingPort(null);
+        ? stopPortForward(props.environmentId, server.port, server.host)
+        : forwardPort(props.environmentId, server.port, m, server.host)
+    ).catch((error: unknown) => reportFailure(gt`Could not forward ${{ address }}`, error));
+    setForwardingKey(null);
   };
 
   return (
@@ -190,8 +191,9 @@ function ThreadServersList(props: ThreadServersPanelProps) {
       <ul className="m-0 list-none p-0">
         {servers.slice(0, visibleCount).map((server, index) => {
           const key = serverKey(server);
+          const address = serverAddress(server);
           const stoppable = canStop && supportsStop && server.pid !== null;
-          const forward = findPortForward(forwards, props.environmentId, server.port);
+          const forward = findPortForward(forwards, props.environmentId, server.port, server.host);
           const actionCount = Number(stoppable) + Number(canForward);
           return (
             <li
@@ -224,7 +226,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                     )}
                   >
                     <span className="truncate text-sm font-medium leading-4 text-foreground/85">
-                      localhost:{server.port}
+                      {address}
                     </span>
                     <span className="truncate text-2xs font-normal leading-4 text-muted-foreground">
                       {[
@@ -269,10 +271,10 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                           aria-pressed={forward !== undefined}
                           aria-label={
                             forward
-                              ? gt`Stop forwarding localhost:${{ port: server.port }}`
-                              : gt`Forward localhost:${{ port: server.port }} to this machine`
+                              ? gt`Stop forwarding ${{ address }}`
+                              : gt`Forward ${{ address }} to this machine`
                           }
-                          disabled={forwardingPort !== null}
+                          disabled={forwardingKey !== null}
                           onClick={() => void toggleForward(server, forward !== undefined)}
                         />
                       }
@@ -288,7 +290,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                       }
                       side="left"
                     >
-                      {forwardingPort === server.port ? (
+                      {forwardingKey === key ? (
                         <Spinner aria-hidden size="xs" />
                       ) : (
                         <CableIcon
@@ -306,7 +308,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                           variant="ghost"
                           part="icon"
                           tone="destructive"
-                          aria-label={gt`Stop localhost:${{ port: server.port }}`}
+                          aria-label={gt`Stop ${{ address }}`}
                           disabled={stoppingKey !== null}
                           onClick={() => void stop(server)}
                         />

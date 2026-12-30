@@ -76,24 +76,41 @@ export function useCommandPalettePortForwardItem(input: {
     environments.find((environment) => environment.environmentId === environmentId)?.label ??
     environmentId;
 
-  const start = async (environmentId: EnvironmentId, remotePort: number) => {
-    const forward = await forwardPort(environmentId, remotePort, m);
+  const start = async (environmentId: EnvironmentId, remotePort: number, remoteHost?: string) => {
+    const forward = await forwardPort(environmentId, remotePort, m, remoteHost);
+    const remoteAddress =
+      forward.remoteHost !== undefined ? `${forward.remoteHost}:${forward.remotePort}` : null;
     toastManager.add({
       type: "success",
-      title: gt`Forwarded port ${{ port: remotePort }}`,
+      title:
+        remoteAddress !== null
+          ? gt`Forwarded ${{ address: remoteAddress }}`
+          : gt`Forwarded port ${{ port: remotePort }}`,
       description: gt`Apps on this machine reach it at localhost:${{ port: forward.localPort }}.`,
     });
   };
 
   const forwardedItem = (forward: DesktopPortForward): CommandPaletteSubmenuItem => {
     const address = `localhost:${forward.localPort}`;
+    const remoteHost = forward.remoteHost ?? "localhost";
+    const remoteAddress = `${remoteHost}:${forward.remotePort}`;
     const environment = labelOf(forward.environmentId);
     return {
       kind: "submenu",
-      value: `port-forward:${forward.environmentId}:${forward.remotePort}`,
+      value: `port-forward:${forward.environmentId}:${remoteHost}:${forward.remotePort}`,
       title: address,
-      description: gt`Port ${{ port: forward.remotePort }} on ${{ environment }}`,
-      searchTerms: [address, String(forward.remotePort), environment, "forwarded port"],
+      description:
+        forward.remoteHost !== undefined
+          ? gt`${{ address: remoteAddress }} on ${{ environment }}`
+          : gt`Port ${{ port: forward.remotePort }} on ${{ environment }}`,
+      searchTerms: [
+        address,
+        remoteHost,
+        remoteAddress,
+        String(forward.remotePort),
+        environment,
+        "forwarded port",
+      ],
       icon: <CableIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <CableIcon className={ADDON_ICON_CLASS} />,
       groups: [
@@ -127,7 +144,8 @@ export function useCommandPalettePortForwardItem(input: {
               title: gt`Stop forwarding`,
               searchTerms: ["stop", "remove", "close"],
               icon: <SquareIcon className={ITEM_ICON_CLASS} />,
-              run: () => stopPortForward(forward.environmentId, forward.remotePort),
+              run: () =>
+                stopPortForward(forward.environmentId, forward.remotePort, forward.remoteHost),
             },
           ],
         },
@@ -139,15 +157,16 @@ export function useCommandPalettePortForwardItem(input: {
   for (const server of threadServers) {
     const environmentId = threadEnvironmentId;
     if (environmentId === null) break;
-    if (findPortForward(forwards, environmentId, server.port)) continue;
+    if (findPortForward(forwards, environmentId, server.port, server.host)) continue;
+    const address = `${server.host}:${server.port}`;
     startItems.push({
       kind: "action",
-      value: `port-forward:start:${environmentId}:${server.port}`,
-      title: gt`Forward localhost:${{ port: server.port }}`,
+      value: `port-forward:start:${environmentId}:${server.host}:${server.port}`,
+      title: gt`Forward ${{ address }}`,
       description: [labelOf(environmentId), server.processName].filter(Boolean).join(" · "),
-      searchTerms: [String(server.port), server.processName ?? "", "forward"],
+      searchTerms: [server.host, address, String(server.port), server.processName ?? "", "forward"],
       icon: <CableIcon className={ITEM_ICON_CLASS} />,
-      run: () => start(environmentId, server.port),
+      run: () => start(environmentId, server.port, server.host),
     });
   }
   const typedPort = parsePort(input.query);
@@ -155,12 +174,15 @@ export function useCommandPalettePortForwardItem(input: {
     for (const environment of sources) {
       if (findPortForward(forwards, environment.environmentId, typedPort)) continue;
       if (
-        startItems.some((item) => item.value.endsWith(`:${environment.environmentId}:${typedPort}`))
+        startItems.some(
+          (item) =>
+            item.value === `port-forward:start:${environment.environmentId}:localhost:${typedPort}`,
+        )
       )
         continue;
       startItems.push({
         kind: "action",
-        value: `port-forward:start:${environment.environmentId}:${typedPort}`,
+        value: `port-forward:start:${environment.environmentId}:localhost:${typedPort}`,
         title: gt`Forward port ${{ port: typedPort }} from ${{ environment: environment.label }}`,
         searchTerms: [String(typedPort), "forward"],
         icon: <CableIcon className={ITEM_ICON_CLASS} />,

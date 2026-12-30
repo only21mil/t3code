@@ -8,7 +8,9 @@ import type * as NodeNet from "node:net";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -32,6 +34,15 @@ export const PREVIEW_TUNNEL_PORT_REFUSED_HEADER = "x-t3-tunnel-port-refused";
 export const PREVIEW_TUNNEL_DISABLED_HEADER = "x-t3-tunnel-disabled";
 
 const CONNECT_TIMEOUT = "5 seconds";
+
+/** Accepts `"localhost"` (try `127.0.0.1` then `::1`) or an explicit `127/8` / `::1` IP literal. */
+const parseTunnelHost = (raw: string): string | "default" | null => {
+  if (raw === "localhost") return "default";
+  return Result.match(NetAddress.ipFromString(raw), {
+    onSuccess: (ip) => (NetAddress.isLoopback(ip) ? NetAddress.formatIp(ip) : null),
+    onFailure: () => null,
+  });
+};
 
 export class PreviewTunnelPortRefusedError extends Schema.TaggedError<PreviewTunnelPortRefusedError>()(
   "PreviewTunnelPortRefusedError",
@@ -65,6 +76,7 @@ export class PreviewTunnel extends Context.Service<
   {
     /** Connects to a loopback port. `servedPort` is the port the request arrived on. */
     readonly connect: (input: {
+      readonly host?: string | undefined;
       readonly port: number;
       readonly servedPort: number | undefined;
     }) => Effect.Effect<
@@ -107,12 +119,27 @@ const make = Effect.gen(function* () {
   });
 
   const connect: PreviewTunnel["Service"]["connect"] = Effect.fn("PreviewTunnel.connect")(
-    function* ({ port, servedPort }) {
-      yield* Effect.annotateCurrentSpan({ port });
+    function* ({ host, port, servedPort }) {
+      const parsedHost = host === undefined ? "default" : parseTunnelHost(host);
+      yield* Effect.annotateCurrentSpan({
+        port,
+        ...(parsedHost !== null && parsedHost !== "default" ? { host: parsedHost } : {}),
+      });
       if (!(yield* enabled)) return yield* new PreviewTunnelDisabledError();
       // Tunnelling to this server would hand the page an unauthenticated loopback client.
       if (port === servedPort) {
         return yield* new PreviewTunnelPortRefusedError({ port });
+      }
+      if (parsedHost === null) {
+        return yield* new PreviewTunnelConnectError({
+          port,
+          cause: new Error(`Refused non-loopback tunnel host "${host}".`),
+        });
+      }
+      if (parsedHost !== "default") {
+        return yield* dial(parsedHost, port).pipe(
+          Effect.mapError((cause) => new PreviewTunnelConnectError({ port, cause })),
+        );
       }
       return yield* dial("127.0.0.1", port).pipe(
         Effect.catch(() => dial("::1", port)),
@@ -160,12 +187,16 @@ const pump =
 const handler = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
-  const port = Number(Option.getOrUndefined(url)?.searchParams.get("port") ?? Number.NaN);
+  const searchParams = Option.getOrUndefined(url)?.searchParams;
+  const port = Number(searchParams?.get("port") ?? Number.NaN);
+  const rawHost = searchParams?.get("host") ?? null;
+  const parsedHost = rawHost === null ? "default" : parseTunnelHost(rawHost);
   if (
     request.headers.upgrade?.toLowerCase() !== "websocket" ||
     !Number.isInteger(port) ||
     port < 1 ||
-    port > 65_535
+    port > 65_535 ||
+    parsedHost === null
   ) {
     return HttpServerResponse.text("Bad Request", { status: 400 });
   }
@@ -177,7 +208,11 @@ const handler = Effect.gen(function* () {
   return yield* Effect.gen(function* () {
     const turnedOff = yield* tunnel.watchTurnedOff;
     // Dialled before the upgrade so a dead port fails the handshake instead of an open socket.
-    const upstream = yield* tunnel.connect({ port, servedPort });
+    const upstream = yield* tunnel.connect({
+      host: parsedHost === "default" ? undefined : parsedHost,
+      port,
+      servedPort,
+    });
     const client = yield* request.upgrade;
     const clientReader = yield* client.reader;
     const clientWriter = yield* client.writer;

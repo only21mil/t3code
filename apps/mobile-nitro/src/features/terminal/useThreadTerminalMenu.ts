@@ -216,14 +216,17 @@ export function useThreadTerminalMenu(input: {
       disabled: !canOperate,
       onPress: () => runScript(script),
     })),
-    ...servers.map((server) => ({
-      id: `stop-server-${server.pid}:${server.port}`,
-      title: m(msg`Stop localhost:${{ port: server.port }}`),
-      icon: "stop.fill",
-      ...(server.processName ? { subtitle: server.processName } : {}),
-      destructive: true,
-      disabled: !canStop || server.pid === null || stopping,
-      onPress: () => void stop(server),
-    })),
+    ...servers.map((server) => {
+      const address = `${server.host}:${server.port}`;
+      return {
+        id: `stop-server-${server.pid}:${server.host}:${server.port}`,
+        title: m(msg`Stop ${{ address }}`),
+        icon: "stop.fill",
+        ...(server.processName ? { subtitle: server.processName } : {}),
+        destructive: true,
+        disabled: !canStop || server.pid === null || stopping,
+        onPress: () => void stop(server),
+      };
+    }),
   ];
 }

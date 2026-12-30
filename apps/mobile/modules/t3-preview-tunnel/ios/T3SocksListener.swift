@@ -107,19 +107,39 @@ private let replyAddressNotSupported: UInt8 = 8
 
 private func socksReply(_ code: UInt8) -> Data { Data([5, code, 0, 1, 0, 0, 0, 0, 0, 0]) }
 
+private enum LoopbackTarget {
+  case defaultLoopback
+  case explicit(String)
+
+  var queryHost: String? {
+    switch self {
+    case .defaultLoopback: return nil
+    case .explicit(let host): return host
+    }
+  }
+}
+
 // The webview names the host as typed, so IP literals can also arrive as domain names.
-private func isLoopbackName(_ name: String) -> Bool {
+private func parseLoopbackName(_ name: String) -> LoopbackTarget? {
   var name = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
   while name.last == "." { name.removeLast() }
-  if name == "localhost" || name.hasSuffix(".localhost") { return true }
-  if name == T3Loopback.standInHost { return true }
-  if let address = IPv4Address(name) { return address.rawValue.first == 127 }
-  if let address = IPv6Address(name) { return address.isLoopback }
-  return false
+  if name == "localhost" || name.hasSuffix(".localhost") || name == T3Loopback.standInHost {
+    return .defaultLoopback
+  }
+  if let address = IPv4Address(name) {
+    let bytes = Array(address.rawValue)
+    return bytes.first == 127
+      ? .explicit("\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])")
+      : nil
+  }
+  if let address = IPv6Address(name) {
+    return address.isLoopback ? .explicit("::1") : nil
+  }
+  return nil
 }
 
 private enum SocksRequest {
-  case connect(port: UInt16, consumed: Int)
+  case connect(host: String?, port: UInt16, consumed: Int)
   case refuse(UInt8)
 }
 
@@ -137,15 +157,20 @@ private func parseConnect(_ data: [UInt8]) -> SocksRequest? {
   guard data.count >= end else { return nil }
   guard data[0] == 5, data[1] == 1 else { return .refuse(replyCommandNotSupported) }
   let host = Array(data[4..<(4 + hostLength)])
-  let loopback: Bool
+  let target: LoopbackTarget?
   switch data[3] {
-  case 1: loopback = host[0] == 127
-  case 4: loopback = IPv6Address(Data(host))?.isLoopback ?? false
-  default: loopback = isLoopbackName(String(decoding: host.dropFirst(), as: UTF8.self))
+  case 1:
+    target = host[0] == 127
+      ? .explicit("\(host[0]).\(host[1]).\(host[2]).\(host[3])")
+      : nil
+  case 4:
+    target = (IPv6Address(Data(host))?.isLoopback ?? false) ? .explicit("::1") : nil
+  default:
+    target = parseLoopbackName(String(decoding: host.dropFirst(), as: UTF8.self))
   }
-  guard loopback else { return .refuse(replyNotAllowed) }
+  guard let target else { return .refuse(replyNotAllowed) }
   let port = UInt16(data[end - 2]) << 8 | UInt16(data[end - 1])
-  return .connect(port: port, consumed: end)
+  return .connect(host: target.queryHost, port: port, consumed: end)
 }
 
 private final class T3SocksConnection {
@@ -224,26 +249,30 @@ private final class T3SocksConnection {
       case .refuse(let code):
         T3TunnelDiagnostics.shared.note { $0.refused = "\(code)" }
         finish(socksReply(code))
-      case .connect(let port, let consumed):
+      case .connect(let host, let port, let consumed):
         received.removeFirst(consumed)
         T3TunnelDiagnostics.shared.note { $0.asked += 1 }
         requestAccess { [weak self] url in
           T3TunnelDiagnostics.shared.note { url == nil ? ($0.denied += 1) : ($0.granted += 1) }
-          self?.queue.async { self?.openTunnel(base: url, port: port) }
+          self?.queue.async { self?.openTunnel(base: url, host: host, port: port) }
         }
       }
     }
   }
 
-  private func openTunnel(base: String?, port: UInt16) {
+  private func openTunnel(base: String?, host: String?, port: UInt16) {
     guard !closed else { return }
     guard let base, var components = URLComponents(string: base) else {
       onOutcome(.environment)
       return finish(socksReply(replyFailure))
     }
-    components.queryItems = (components.queryItems ?? []) + [
+    var items = (components.queryItems ?? []) + [
       URLQueryItem(name: "port", value: String(port))
     ]
+    if let host {
+      items.append(URLQueryItem(name: "host", value: host))
+    }
+    components.queryItems = items
     guard let url = components.url else { return finish(socksReply(replyFailure)) }
     // The same budget as the access request, so a stalled upgrade refuses the page promptly.
     let tunnel = URLSession.shared.webSocketTask(with: URLRequest(url: url, timeoutInterval: 15))

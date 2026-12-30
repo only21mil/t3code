@@ -721,8 +721,8 @@ effectIt.effect(
       const listeners = yield* WindowsTcpListeners.queryWindowsTcpListeners(runner, "netstat.exe");
       expect(spawnCalls).toBe(0);
       expect(listeners).not.toBeNull();
-      expect(listeners).toContainEqual({ port: v4.port, pid: process.pid });
-      expect(listeners).toContainEqual({ port: v6.port, pid: process.pid });
+      expect(listeners).toContainEqual({ host: "localhost", port: v4.port, pid: process.pid });
+      expect(listeners).toContainEqual({ host: "localhost", port: v6.port, pid: process.pid });
     }).pipe(Effect.scoped),
 );
 

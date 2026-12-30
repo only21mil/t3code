@@ -993,6 +993,8 @@ export const DesktopPreviewTunnelAccessResolutionInputSchema = Schema.Struct({
 /** A loopback port of another environment, reachable on this machine's 127.0.0.1. */
 export const DesktopPortForwardSchema = Schema.Struct({
   environmentId: EnvironmentId,
+  /** Explicit remote loopback IP (e.g. `127.0.0.2`); omitted for default `localhost`. */
+  remoteHost: Schema.optional(TrimmedNonEmptyString),
   remotePort: PortSchema,
   /** The same as `remotePort` unless that port was taken here. */
   localPort: PortSchema,
@@ -1003,6 +1005,7 @@ export const DesktopSharesLoopbackInputSchema = Schema.Struct({ environmentId: E
 
 export const DesktopPortForwardInputSchema = Schema.Struct({
   environmentId: EnvironmentId,
+  remoteHost: Schema.optional(TrimmedNonEmptyString),
   remotePort: PortSchema,
 });
 
@@ -1449,8 +1452,16 @@ export interface DesktopPreviewBridge {
   ) => () => void;
   resolveTunnelAccess: (requestId: string, url: string | null) => Promise<void>;
   /** Forwards an environment's loopback port to this machine until stopped or the app quits. */
-  forwardPort: (environmentId: EnvironmentId, remotePort: number) => Promise<DesktopPortForward>;
-  stopPortForward: (environmentId: EnvironmentId, remotePort: number) => Promise<void>;
+  forwardPort: (
+    environmentId: EnvironmentId,
+    remotePort: number,
+    remoteHost?: string,
+  ) => Promise<DesktopPortForward>;
+  stopPortForward: (
+    environmentId: EnvironmentId,
+    remotePort: number,
+    remoteHost?: string,
+  ) => Promise<void>;
   listPortForwards: () => Promise<ReadonlyArray<DesktopPortForward>>;
   /** Whether the environment runs on this machine, where its ports need no forward. */
   sharesLoopback: (environmentId: EnvironmentId) => Promise<boolean>;

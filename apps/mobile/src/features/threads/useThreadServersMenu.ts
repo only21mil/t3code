@@ -47,9 +47,12 @@ export function useThreadServersMenu(
       server.terminal?.threadId === target.threadId || server.agent?.threadId === target.threadId,
   );
 
+  const serverKey = (server: DiscoveredLocalServer) =>
+    `${server.pid}:${server.host}:${server.port}`;
+
   const stop = async (server: DiscoveredLocalServer) => {
     if (!available || !canStop || server.pid === null || stoppingKey !== null) return;
-    setStoppingKey(`${server.pid}:${server.port}`);
+    setStoppingKey(serverKey(server));
     const result = await stopServer({
       environmentId: target.environmentId,
       input: { pid: server.pid, port: server.port },
@@ -65,14 +68,17 @@ export function useThreadServersMenu(
   return {
     id: "thread-servers",
     inline: true,
-    items: servers.map((server) => ({
-      id: `stop-server-${server.pid}:${server.port}`,
-      title: gt`Stop localhost:${{ port: server.port }}`,
-      subtitle: server.processName ?? undefined,
-      icon: "stop.fill",
-      destructive: true,
-      disabled: !canStop || server.pid === null || stoppingKey !== null,
-      onPress: () => void stop(server),
-    })),
+    items: servers.map((server) => {
+      const address = `${server.host}:${server.port}`;
+      return {
+        id: `stop-server-${serverKey(server)}`,
+        title: gt`Stop ${{ address }}`,
+        subtitle: server.processName ?? undefined,
+        icon: "stop.fill",
+        destructive: true,
+        disabled: !canStop || server.pid === null || stoppingKey !== null,
+        onPress: () => void stop(server),
+      };
+    }),
   };
 }

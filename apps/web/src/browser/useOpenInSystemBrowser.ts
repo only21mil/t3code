@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isWildcardHost } from "@t3tools/shared/hostClassification";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { isLoopbackHost, localListenerHost } from "@t3tools/shared/preview";
 import { msg, useMessages } from "gt-react";
 
 import { isElectron } from "~/env";
@@ -22,16 +22,22 @@ import {
   tunnelsEnvironmentLoopback,
 } from "./browserTargetResolver";
 
-/** The port of an http(s) URL on a loopback or wildcard host; null for any other URL. */
-export function loopbackWebPort(url: string): number | null {
+function loopbackWebTarget(url: string): { readonly host: string; readonly port: number } | null {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     if (!isLoopbackHost(parsed.hostname) && !isWildcardHost(parsed.hostname)) return null;
-    return Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    const host = localListenerHost(parsed.hostname) ?? "localhost";
+    return { host, port };
   } catch {
     return null;
   }
+}
+
+/** The port of an http(s) URL on a loopback or wildcard host; null for any other URL. */
+export function loopbackWebPort(url: string): number | null {
+  return loopbackWebTarget(url)?.port ?? null;
 }
 
 /**
@@ -59,15 +65,16 @@ export function useOpenInSystemBrowser(
   return async (url) => {
     const api = readLocalApi();
     if (!api) throw new Error(m(msg("Link opening is unavailable.")));
-    const port = loopbackWebPort(url);
-    if (environmentId === null || port === null) {
+    const target = loopbackWebTarget(url);
+    if (environmentId === null || target === null) {
       await api.shell.openExternal(url);
       return;
     }
+    const address = `${target.host}:${target.port}`;
     const unreachable = () =>
       new Error(
         m(
-          msg`localhost:${{ port }} runs on another machine, and port forwarding isn't available for it right now.`,
+          msg`${{ address }} runs on another machine, and port forwarding isn't available for it right now.`,
         ),
       );
     if (!isElectron) {
@@ -87,7 +94,7 @@ export function useOpenInSystemBrowser(
     }
     if (!forwardable) throw unreachable();
     // Starting a forward runs the probe; only a confirmed local environment opens directly.
-    const forward = await forwardPort(environmentId, port, m);
+    const forward = await forwardPort(environmentId, target.port, m, target.host);
     await api.shell.openExternal(forwardedUrl(forward, url));
   };
 }

@@ -26,17 +26,18 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewTunnel from "./PreviewTunnel.ts";
 
-const listen = (onConnection: (socket: NodeNet.Socket) => void) =>
+const listen = (onConnection: (socket: NodeNet.Socket) => void, host = "127.0.0.1", port = 0) =>
   Effect.acquireRelease(
     Effect.promise(
       () =>
-        new Promise<{ server: NodeNet.Server; sockets: Set<NodeNet.Socket> }>((resolve) => {
+        new Promise<{ server: NodeNet.Server; sockets: Set<NodeNet.Socket> }>((resolve, reject) => {
           const sockets = new Set<NodeNet.Socket>();
           const server = NodeNet.createServer((socket) => {
             sockets.add(socket);
             onConnection(socket);
           });
-          server.listen(0, "127.0.0.1", () => resolve({ server, sockets }));
+          server.once("error", reject);
+          server.listen(port, host, () => resolve({ server, sockets }));
         }),
     ),
     ({ server, sockets }) =>
@@ -267,4 +268,86 @@ it.effect("closes an open tunnel when the setting turns it off", () =>
     yield* tunnel.settings.updateSettings({ enablePreviewTunnel: false });
     yield* Effect.promise(() => Promise.all([clientClosed, upstreamClosed.promise]));
   }),
+);
+
+const canBindSecondaryLoopback = await new Promise<boolean>((resolve) => {
+  const probe = NodeNet.createServer();
+  probe.once("error", () => resolve(false));
+  probe.listen(0, "127.0.0.2", () => probe.close(() => resolve(true)));
+});
+
+it.effect("dials an explicit 127/8 loopback host without falling back to 127.0.0.1", () =>
+  Effect.gen(function* () {
+    if (!canBindSecondaryLoopback) return;
+    let primaryDials = 0;
+    const primary = yield* listen((socket) => {
+      primaryDials++;
+      socket.write("primary");
+      socket.end();
+    }, "127.0.0.1");
+    const secondary = yield* listen(
+      (socket) => {
+        socket.write("secondary");
+        socket.end();
+      },
+      "127.0.0.2",
+      primary.port,
+    );
+    const tunnel = yield* serveTunnel();
+    const { ticket } = yield* tunnel.ticketFor();
+
+    const client = yield* openTunnel(
+      `${tunnel.origin}/api/preview/tunnel?port=${secondary.port}&host=127.0.0.2&wsTicket=${ticket}`,
+    );
+    const body = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          client.on("error", reject);
+          client.once("message", (data: Buffer) => resolve(data.toString("utf8")));
+        }),
+    );
+    expect(body).toBe("secondary");
+    expect(primaryDials).toBe(0);
+  }),
+);
+
+it.effect(
+  "refuses with 404 when nothing listens on the requested 127/8 host even if 127.0.0.1 listens on the same port",
+  () =>
+    Effect.gen(function* () {
+      if (!canBindSecondaryLoopback) return;
+      let primaryDials = 0;
+      const primary = yield* listen((socket) => {
+        primaryDials++;
+        socket.destroy();
+      }, "127.0.0.1");
+      const tunnel = yield* serveTunnel();
+      const { ticket } = yield* tunnel.ticketFor();
+      const client = yield* openTunnel(
+        `${tunnel.origin}/api/preview/tunnel?port=${primary.port}&host=127.0.0.2&wsTicket=${ticket}`,
+      );
+      const response = yield* refusal(client);
+      expect(response).toEqual({ status: 404, portRefused: true });
+      expect(primaryDials).toBe(0);
+    }),
+);
+
+it.effect.each(["", "0.0.0.0", "::", "192.168.1.1", "example.com", "foo.localhost", "[::1]"])(
+  "rejects invalid tunnel host %j with 400 before dialling",
+  (host) =>
+    Effect.gen(function* () {
+      let dialled = 0;
+      const listed = yield* listen((socket) => {
+        dialled++;
+        socket.destroy();
+      });
+      const tunnel = yield* serveTunnel();
+      const { ticket } = yield* tunnel.ticketFor();
+      const client = yield* openTunnel(
+        `${tunnel.origin}/api/preview/tunnel?port=${listed.port}&host=${encodeURIComponent(host)}&wsTicket=${ticket}`,
+      );
+      const response = yield* refusal(client);
+      expect(response).toEqual({ status: 400, portRefused: false });
+      expect(dialled).toBe(0);
+    }),
 );
