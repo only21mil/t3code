@@ -167,12 +167,15 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly expectedEmpty?: boolean;
 }
 
-export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
-  readonly runtimeMode: RuntimeMode;
+interface ReconnectCommandOptions {
   /** Wait for the host's next socket when the caller is holding a send across a reconnect. */
   readonly waitForSession?: boolean;
   /** Resend with the same commandId if the socket drops before the reply arrives. */
   readonly resendAfterSocketLoss?: boolean;
+}
+
+export interface SetThreadRuntimeModeInput extends ThreadCommandInput, ReconnectCommandOptions {
+  readonly runtimeMode: RuntimeMode;
 }
 
 export interface SetThreadInteractionModeInput extends ThreadCommandInput {
@@ -317,7 +320,7 @@ export interface CancelQueuedRunInput extends ThreadCommandInput {
   readonly runId: RunId;
 }
 
-export interface ReorderQueuedRunInput extends ThreadCommandInput {
+export interface ReorderQueuedRunInput extends ThreadCommandInput, ReconnectCommandOptions {
   readonly runId: RunId;
   readonly beforeRunId: RunId | null;
 }
@@ -893,16 +896,23 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
   },
 );
 
+const dispatchWithReconnect = Effect.fnUntraced(function* (
+  input: CommandMetadata & ReconnectCommandOptions,
+  makeCommand: (commandId: CommandId) => OrchestrationV2Command,
+) {
+  if (input.waitForSession) yield* awaitSession();
+  const send = dispatch(makeCommand(yield* allocateCommandId(input)));
+  return yield* input.resendAfterSocketLoss ? resendAfterSocketLoss(send) : send;
+});
+
 export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRuntimeMode")(
   function* (input: SetThreadRuntimeModeInput) {
-    if (input.waitForSession) yield* awaitSession();
-    const send = dispatch({
+    return yield* dispatchWithReconnect(input, (commandId) => ({
       type: "thread.runtime-mode.set",
-      commandId: yield* allocateCommandId(input),
+      commandId,
       threadId: input.threadId,
       runtimeMode: input.runtimeMode,
-    });
-    return yield* input.resendAfterSocketLoss ? resendAfterSocketLoss(send) : send;
+    }));
   },
 );
 
@@ -1387,13 +1397,13 @@ export const cancelQueuedRun = Effect.fn("EnvironmentCommands.cancelQueuedRun")(
 export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
   input: ReorderQueuedRunInput,
 ) {
-  return yield* dispatch({
+  return yield* dispatchWithReconnect(input, (commandId) => ({
     type: "queued-run.reorder",
-    commandId: yield* allocateCommandId(input),
+    commandId,
     threadId: input.threadId,
     runId: input.runId,
     beforeRunId: input.beforeRunId,
-  });
+  }));
 });
 
 export const retryWorkspacePreparation = Effect.fn("EnvironmentCommands.retryWorkspacePreparation")(

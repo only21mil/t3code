@@ -293,7 +293,13 @@ describe("startQueuedRun", () => {
     expect(calls).toEqual([
       {
         command: "reorderQueuedRun",
-        input: { threadId: base.thread.id, runId: secondRunId, beforeRunId: firstRunId },
+        input: {
+          threadId: base.thread.id,
+          runId: secondRunId,
+          beforeRunId: firstRunId,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
+        },
       },
       {
         command: "setRuntimeMode",

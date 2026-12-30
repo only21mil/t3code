@@ -69,6 +69,7 @@ import {
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
+  reorderQueuedRun,
   revertThreadCheckpoint,
   resumeThreadQueue,
   setThreadRuntimeMode,
@@ -935,6 +936,37 @@ describe("V2 environment commands", () => {
         ]);
 
         yield* SubscriptionRef.set(supervisor.session, Option.none());
+        const reorderThenLower = yield* Effect.gen(function* () {
+          yield* reorderQueuedRun({
+            commandId: CommandId.make("reorder-before-lower"),
+            threadId: v2ThreadId,
+            runId: RunId.make("queued-2"),
+            beforeRunId: RunId.make("queued-1"),
+            waitForSession: true,
+            resendAfterSocketLoss: true,
+          });
+          yield* setThreadRuntimeMode({
+            commandId: CommandId.make("mode-after-reorder"),
+            threadId: v2ThreadId,
+            runtimeMode: "approval-required",
+            waitForSession: true,
+            resendAfterSocketLoss: true,
+          });
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        expect(reorderThenLower.pollUnsafe()).toBeUndefined();
+        yield* SubscriptionRef.set(supervisor.session, nextSession);
+        expect(Exit.isSuccess(yield* Fiber.join(reorderThenLower))).toBe(true);
+        expect(commands.slice(4).map((command) => [command.type, command.commandId])).toEqual([
+          ["queued-run.reorder", "reorder-before-lower"],
+          ["thread.runtime-mode.set", "mode-after-reorder"],
+        ]);
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
         const timedOut = yield* setThreadRuntimeMode({
           commandId: CommandId.make("mode-timeout"),
           threadId: v2ThreadId,
@@ -1017,6 +1049,18 @@ describe("V2 environment commands", () => {
           commandId,
           threadId: v2ThreadId,
           runtimeMode: "approval-required",
+          resendAfterSocketLoss: true,
+        }),
+    },
+    {
+      name: "queued run reordered with resend",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        reorderQueuedRun({
+          commandId,
+          threadId: v2ThreadId,
+          runId: RunId.make("queued-2"),
+          beforeRunId: RunId.make("queued-1"),
           resendAfterSocketLoss: true,
         }),
     },

@@ -108,7 +108,13 @@ export async function startQueuedRun<E>(
     if (loweringUnheldCeiling && firstQueuedRunId !== undefined && firstQueuedRunId !== runId) {
       const moved = await input.reorderQueuedRun({
         environmentId,
-        input: { threadId, runId, beforeRunId: firstQueuedRunId },
+        input: {
+          threadId,
+          runId,
+          beforeRunId: firstQueuedRunId,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
+        },
       });
       if (moved._tag === "Failure") return moved;
     }
