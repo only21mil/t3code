@@ -17,7 +17,12 @@ import {
   insertInAddedOrder,
   previewFileMimeType,
   runAttachmentUploadCycle,
+  validateAttachmentForEnvironment,
 } from "./attachments.ts";
+import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
 
 const environmentId = EnvironmentId.make("environment-1");
 const registry = {} as AtomRegistry.AtomRegistry;
@@ -178,5 +183,78 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("validateAttachmentForEnvironment", () => {
+  const noFilesConfig = { environment: { capabilities: {} } };
+  const smallCapConfig = {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
+  };
+  const overProtocolCapConfig = {
+    environment: {
+      capabilities: {
+        fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 100 },
+      },
+    },
+  };
+
+  it("allows images up to the image ceiling regardless of file-attachment support", () => {
+    expect(
+      validateAttachmentForEnvironment(
+        { kind: "image", sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES },
+        noFilesConfig,
+      ),
+    ).toBeNull();
+    expect(
+      validateAttachmentForEnvironment(
+        { kind: "image", sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 },
+        noFilesConfig,
+      ),
+    ).toEqual({ _tag: "TooLarge", maxBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES });
+  });
+
+  it("rejects files and videos on servers without file-attachment support", () => {
+    expect(validateAttachmentForEnvironment({ kind: "file", sizeBytes: 5 }, noFilesConfig)).toEqual(
+      { _tag: "UnsupportedFile" },
+    );
+    expect(
+      validateAttachmentForEnvironment({ kind: "video", sizeBytes: 5 }, noFilesConfig),
+    ).toEqual({ _tag: "UnsupportedVideo" });
+  });
+
+  it("enforces the destination environment's clamped file upload cap", () => {
+    expect(
+      validateAttachmentForEnvironment({ kind: "file", sizeBytes: 10 }, smallCapConfig),
+    ).toBeNull();
+    expect(
+      validateAttachmentForEnvironment({ kind: "file", sizeBytes: 11 }, smallCapConfig),
+    ).toEqual({ _tag: "TooLarge", maxBytes: 10 });
+    expect(
+      validateAttachmentForEnvironment(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1 },
+        overProtocolCapConfig,
+      ),
+    ).toEqual({ _tag: "TooLarge", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES });
+  });
+
+  it("falls back to the protocol ceiling for unknown config unless requireKnownConfig is set", () => {
+    expect(
+      validateAttachmentForEnvironment(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      validateAttachmentForEnvironment(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1 },
+        null,
+      ),
+    ).toEqual({ _tag: "TooLarge", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES });
+    expect(
+      validateAttachmentForEnvironment({ kind: "file", sizeBytes: 5 }, null, {
+        requireKnownConfig: true,
+      }),
+    ).toEqual({ _tag: "UnsupportedFile" });
   });
 });

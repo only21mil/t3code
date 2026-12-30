@@ -7,6 +7,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
@@ -224,6 +225,52 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
  */
 export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number): number {
   return Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+}
+
+export type FileAttachmentCapabilitiesConfig = {
+  readonly environment: {
+    readonly capabilities: {
+      readonly fileAttachments?: { readonly maxUploadBytes: number };
+    };
+  };
+};
+
+export type AttachmentEnvironmentRejection =
+  | { readonly _tag: "UnsupportedFile" }
+  | { readonly _tag: "UnsupportedVideo" }
+  | { readonly _tag: "TooLarge"; readonly maxBytes: number };
+
+/**
+ * Checks whether an imported attachment fits the destination environment's current capabilities
+ * and upload-size caps. When `config` is null or undefined (for example while reconnecting),
+ * unknown server capabilities fall back to the protocol ceiling unless `requireKnownConfig` is set.
+ */
+export function validateAttachmentForEnvironment(
+  attachment: {
+    readonly kind: "image" | "video" | "file";
+    readonly sizeBytes: number;
+  },
+  config: FileAttachmentCapabilitiesConfig | null | undefined,
+  options?: { readonly requireKnownConfig?: boolean },
+): AttachmentEnvironmentRejection | null {
+  if (attachment.kind === "image") {
+    return attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+      ? { _tag: "TooLarge", maxBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES }
+      : null;
+  }
+  const advertised = config?.environment.capabilities.fileAttachments?.maxUploadBytes;
+  if (advertised === undefined) {
+    if (config != null || options?.requireKnownConfig === true) {
+      return attachment.kind === "video"
+        ? { _tag: "UnsupportedVideo" }
+        : { _tag: "UnsupportedFile" };
+    }
+    return attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES
+      ? { _tag: "TooLarge", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES }
+      : null;
+  }
+  const maxBytes = clampFileAttachmentUploadBytes(advertised);
+  return attachment.sizeBytes > maxBytes ? { _tag: "TooLarge", maxBytes } : null;
 }
 
 /**

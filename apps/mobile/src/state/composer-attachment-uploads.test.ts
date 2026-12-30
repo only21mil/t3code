@@ -13,6 +13,8 @@ type DraftFault = "decode" | "read" | "write" | null;
 const native = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
   server: new Map<string, Uint8Array | null>(),
+  serverConfigs: new Map<string, unknown>(),
+  catalogEntries: new Map<string, unknown>(),
   deleted: [] as string[],
   fault: null as DraftFault,
   canOperate: true,
@@ -115,9 +117,24 @@ vi.mock("./workspace", async () => {
 });
 vi.mock("./server", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
+  return {
+    serverEnvironment: {
+      configValueAtom: Atom.family((id: string) =>
+        Atom.make(() => native.serverConfigs.get(id) ?? null),
+      ),
+    },
+  };
+});
+vi.mock("../connection/catalog", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentCatalog: {
+      catalogValueAtom: Atom.make(() => ({ entries: native.catalogEntries })),
+    },
+  };
 });
 vi.mock("./git", () => ({ gitEnvironment: {} }));
+vi.mock("./preferences", () => ({ loadResizeImageAttachments: async () => true }));
 vi.mock("./threads", () => ({ threadEnvironment: {} }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
@@ -212,6 +229,11 @@ import {
 } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 import * as drafts from "./use-composer-drafts";
+import {
+  moveComposerAttachmentImports,
+  startComposerDraftOperation,
+} from "./composerDraftOperations";
+import { appendImportedDraftAttachments } from "./use-composer-attachment-actions";
 import { prepareQueuedMessageAttachments } from "./threadOutboxDelivery";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -426,4 +448,110 @@ it("uploads draft attachments for threads whose ids contain colons", () => {
   expect(requests.map((request) => [request.attachment.id, request.environmentId])).toEqual(
     keys.map((key) => [key, environmentId]),
   );
+});
+
+it("validates imported attachments against the destination environment after a draft moves", async () => {
+  const sourceEnv = EnvironmentId.make("env-source");
+  const noFilesEnv = EnvironmentId.make("env-no-files");
+  const smallCapEnv = EnvironmentId.make("env-small-cap");
+  native.catalogEntries.set(sourceEnv, {});
+  native.catalogEntries.set(noFilesEnv, {});
+  native.catalogEntries.set(smallCapEnv, {});
+  const sourceConfig = {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
+  } as Parameters<typeof appendImportedDraftAttachments>[0]["fallbackServerConfig"];
+  native.serverConfigs.set(sourceEnv, sourceConfig);
+  native.serverConfigs.set(noFilesEnv, { environment: { capabilities: {} } });
+  native.serverConfigs.set(smallCapEnv, {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
+  });
+
+  const photoUri = "file:///documents/t3-composer-attachments/photo.png";
+  const pdfUri = "file:///documents/t3-composer-attachments/report.pdf";
+  const smallUri = "file:///documents/t3-composer-attachments/small.txt";
+  const largeUri = "file:///documents/t3-composer-attachments/large.txt";
+  native.files.set(photoUri, new Uint8Array([1]));
+  native.files.set(pdfUri, new Uint8Array([1]));
+  native.files.set(smallUri, new Uint8Array([1]));
+  native.files.set(largeUri, new Uint8Array([1]));
+
+  // Case 1: moved to an environment that does not support files.
+  const noFilesOp = startComposerDraftOperation(`${sourceEnv}:thread-1`);
+  noFilesOp.startAttachmentImport();
+  moveComposerAttachmentImports(`${sourceEnv}:thread-1`, `${noFilesEnv}:thread-1`);
+  const noFilesResult = await appendImportedDraftAttachments({
+    key: `${sourceEnv}:thread-1`,
+    operation: noFilesOp,
+    attachments: [
+      {
+        id: "img-1",
+        type: "image",
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 12,
+        previewUri: photoUri,
+        fileUri: photoUri,
+      },
+      {
+        id: "file-1",
+        type: "file",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 8,
+        fileUri: pdfUri,
+      },
+    ],
+    insertion: { text: "", start: 0, end: 0 },
+    source: "files",
+    fallbackServerConfig: sourceConfig,
+  });
+  noFilesOp.finish();
+
+  expect(noFilesResult.problems).toEqual(["This server does not support file attachments."]);
+  expect(
+    drafts.getComposerDraftSnapshot(`${noFilesEnv}:thread-1`).attachments.map(({ name }) => name),
+  ).toEqual(["photo.png"]);
+  expect(native.files.has(pdfUri)).toBe(false);
+  expect(native.files.has(photoUri)).toBe(true);
+
+  // Case 2: moved to an environment with a tighter file cap.
+  const smallCapOp = startComposerDraftOperation(`${sourceEnv}:thread-2`);
+  smallCapOp.startAttachmentImport();
+  moveComposerAttachmentImports(`${sourceEnv}:thread-2`, `${smallCapEnv}:thread-2`);
+  const smallCapResult = await appendImportedDraftAttachments({
+    key: `${sourceEnv}:thread-2`,
+    operation: smallCapOp,
+    attachments: [
+      {
+        id: "file-small",
+        type: "file",
+        name: "small.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        fileUri: smallUri,
+      },
+      {
+        id: "file-large",
+        type: "file",
+        name: "large.txt",
+        mimeType: "text/plain",
+        sizeBytes: 11,
+        fileUri: largeUri,
+      },
+    ],
+    insertion: { text: "", start: 0, end: 0 },
+    source: "files",
+    fallbackServerConfig: sourceConfig,
+  });
+  smallCapOp.finish();
+
+  expect(smallCapResult.problems).toEqual(["'large.txt' exceeds the 10 bytes attachment limit."]);
+  expect(
+    drafts.getComposerDraftSnapshot(`${smallCapEnv}:thread-2`).attachments.map(({ name }) => name),
+  ).toEqual(["small.txt"]);
+  expect(native.files.has(largeUri)).toBe(false);
+  expect(native.files.has(smallUri)).toBe(true);
+
+  native.catalogEntries.clear();
+  native.serverConfigs.clear();
 });

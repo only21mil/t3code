@@ -1,7 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
-  clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
+  validateAttachmentForEnvironment,
 } from "@t3tools/client-runtime/state/attachments";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -139,25 +139,34 @@ export function selectIncomingShareAttachments(
   const attachments: DraftComposerAttachment[] = [];
   const warnings: string[] = [];
 
+  const config = {
+    environment: {
+      capabilities:
+        input.maxFileAttachmentBytes === null
+          ? {}
+          : { fileAttachments: { maxUploadBytes: input.maxFileAttachmentBytes } },
+    },
+  };
   for (const attachment of input.attachments) {
     if (attachment.type === "image") {
       attachments.push(attachment);
       continue;
     }
-    if (input.maxFileAttachmentBytes === null) {
-      warnings.push(
-        m(
-          msg`'${{ name: attachment.name }}' was skipped because this server does not support files.`,
-        ),
-      );
+    const rejection = validateAttachmentForEnvironment(
+      { kind: "file", sizeBytes: attachment.sizeBytes },
+      config,
+    );
+    if (rejection === null) {
+      attachments.push(attachment);
       continue;
     }
-    const maxFileAttachmentBytes = clampFileAttachmentUploadBytes(input.maxFileAttachmentBytes);
-    if (attachment.sizeBytes > maxFileAttachmentBytes) {
-      warnings.push(fileAttachmentTooLargeMessage(attachment.name, maxFileAttachmentBytes, m));
-      continue;
-    }
-    attachments.push(attachment);
+    warnings.push(
+      rejection._tag === "TooLarge"
+        ? fileAttachmentTooLargeMessage(attachment.name, rejection.maxBytes, m)
+        : m(
+            msg`'${{ name: attachment.name }}' was skipped because this server does not support files.`,
+          ),
+    );
   }
 
   return { attachments, warnings };

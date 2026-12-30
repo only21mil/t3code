@@ -773,6 +773,45 @@ describe("composer file attachments", () => {
       [`${mocks.documentUri}/t3-composer-attachments/${fileName}`],
     ]);
   });
+
+  it("reads the live target cap after selection when readMaxBytes is provided", async () => {
+    sizeOtherFilesAs(50);
+    let currentCap = 10;
+    mocks.pickFile.mockImplementationOnce(async () => {
+      currentCap = 100;
+      return {
+        canceled: false,
+        assets: [
+          {
+            uri: "file:///cache/DocumentPicker/document.txt",
+            name: "document.txt",
+            mimeType: "text/plain",
+            size: 50,
+          },
+        ],
+      };
+    });
+
+    const result = await pickComposerFiles({
+      existingCount: 0,
+      maxBytes: 10,
+      readMaxBytes: () => currentCap,
+    });
+
+    expect(result).toEqual({
+      files: [
+        {
+          id: "attachment-id",
+          type: "file",
+          name: "document.txt",
+          mimeType: "text/plain",
+          sizeBytes: 50,
+          fileUri: "file:///documents/t3-composer-attachments/attachment-id-document.txt",
+        },
+      ],
+      error: null,
+    });
+  });
 });
 
 describe("pasted files", () => {

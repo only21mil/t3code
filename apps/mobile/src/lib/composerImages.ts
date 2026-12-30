@@ -358,6 +358,7 @@ export async function removePickerCacheFiles(uris: ReadonlyArray<string>): Promi
 export async function pickComposerFiles(input: {
   readonly existingCount: number;
   readonly maxBytes?: number;
+  readonly readMaxBytes?: () => number | undefined;
   readonly acceptSelection?: () => boolean;
   readonly resizeImages?: boolean;
 }): Promise<{
@@ -403,7 +404,8 @@ export async function pickComposerFiles(input: {
     }
 
     const maxBytes = clampFileAttachmentUploadBytes(
-      input.maxBytes ?? PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      (input.readMaxBytes ? input.readMaxBytes() : input.maxBytes) ??
+        PROVIDER_SEND_TURN_MAX_FILE_BYTES,
     );
     const attachments: DraftComposerAttachment[] = [];
     let error: string | null = null;
@@ -517,6 +519,7 @@ export async function pickComposerMedia(input: {
   readonly source?: ComposerMediaSource;
   readonly existingCount: number;
   readonly maxVideoBytes?: number;
+  readonly readMaxVideoBytes?: () => number | undefined;
   readonly acceptSelection?: () => boolean;
   readonly resizeImages?: boolean;
 }): Promise<{
@@ -571,7 +574,7 @@ export async function pickComposerMedia(input: {
     return await prepareComposerMedia(
       result.assets,
       remainingSlots,
-      input.maxVideoBytes,
+      input.readMaxVideoBytes ? input.readMaxVideoBytes() : input.maxVideoBytes,
       input.resizeImages,
     );
   } finally {
