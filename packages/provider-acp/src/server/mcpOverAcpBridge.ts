@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as AcpSchema from "effect-acp/compat";
+import * as EffectAcpErrors from "effect-acp/errors";
 
 import { readJsonRpcErrorResponse, responsePayloads } from "@t3tools/shared/mcpResponsePayloads";
 import {
@@ -33,10 +34,37 @@ interface Connection {
   nextRequestId: number;
 }
 
+const JsonRpcError = Schema.Struct({
+  code: Schema.Int,
+  message: Schema.String,
+  data: Schema.optional(Schema.Unknown),
+});
+
 export class AcpMcpOverAcpError extends Schema.TaggedError<AcpMcpOverAcpError>()(
   "AcpMcpOverAcpError",
-  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    message: Schema.String,
+    /** The JSON-RPC error the MCP server returned, when it returned one. */
+    rpcError: Schema.optional(JsonRpcError),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {}
+
+export function toAcpMcpRequestError(error: AcpMcpOverAcpError): EffectAcpErrors.AcpRequestError {
+  if (error.rpcError !== undefined && Number.isInteger(error.rpcError.code)) {
+    return new EffectAcpErrors.AcpRequestError({
+      code: error.rpcError.code,
+      errorMessage: error.rpcError.message,
+      ...(error.rpcError.data !== undefined ? { data: error.rpcError.data } : {}),
+      cause: error,
+    });
+  }
+  return new EffectAcpErrors.AcpRequestError({
+    code: -32603,
+    errorMessage: error.message,
+    cause: error,
+  });
+}
 
 const isAcpMcpOverAcpError = Schema.is(AcpMcpOverAcpError);
 
@@ -68,6 +96,19 @@ function errorMessage(error: unknown): string {
   return typeof message === "string" && message.length > 0
     ? message
     : "The MCP server returned an error.";
+}
+
+function toJsonRpcError(error: unknown): typeof JsonRpcError.Type | undefined {
+  if (typeof error !== "object" || error === null || Array.isArray(error)) return undefined;
+  const { code, message, data } = error as Record<string, unknown>;
+  if (typeof code !== "number" || !Number.isInteger(code) || typeof message !== "string") {
+    return undefined;
+  }
+  return {
+    code,
+    message: errorMessage(error),
+    ...(data !== undefined ? { data } : {}),
+  };
 }
 
 export interface AcpMcpOverAcpBridgeOptions {
@@ -170,11 +211,14 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
           }
           if (!response.ok) {
             const errorEnvelope = yield* readJsonRpcErrorResponse(response);
+            const rpcError =
+              errorEnvelope === null ? undefined : toJsonRpcError(errorEnvelope.error);
             return yield* new AcpMcpOverAcpError({
               message:
                 errorEnvelope !== null
                   ? errorMessage(errorEnvelope.error)
                   : `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
+              ...(rpcError === undefined ? {} : { rpcError }),
               ...(errorEnvelope === null ? {} : { cause: errorEnvelope }),
             });
           }
@@ -290,7 +334,12 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
         });
       }
       if (envelope.error !== undefined) {
-        return yield* new AcpMcpOverAcpError({ message: errorMessage(envelope.error) });
+        const rpcError = toJsonRpcError(envelope.error);
+        return yield* new AcpMcpOverAcpError({
+          message: errorMessage(envelope.error),
+          ...(rpcError === undefined ? {} : { rpcError }),
+          cause: envelope,
+        });
       }
       return (envelope.result ?? null) as AcpSchema.MessageMcpResponse;
     }),
