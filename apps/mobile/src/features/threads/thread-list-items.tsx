@@ -48,7 +48,12 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldMuteThreadListRowTitle,
+  shouldRecedeThreadListRow,
+  SYNC_DIM_TRANSITION_MS,
+  SYNC_DIMMED_OPACITY,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -83,6 +88,7 @@ import {
   type TextLayoutEvent,
 } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
+import Animated from "react-native-reanimated";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -105,6 +111,7 @@ import {
   ProviderInstanceIcon,
   providerInstanceNameLabel,
 } from "../../components/ProviderIcon";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
@@ -272,8 +279,27 @@ const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListStatus, StatusLabel>> = {
 const STATUS_ICON_SIZE = Platform.OS === "android" ? (13 * 24) / 20 : 13;
 const WOKE_ICON_SIZE = Platform.OS === "android" ? (13 * 24) / 18 : 13;
 /** A row whose environment is checking in, so its content can be out of date. */
-const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
+const FULL_OPACITY_STYLE = { opacity: 1 } as const;
+const SYNC_DIMMED_STYLE = { opacity: SYNC_DIMMED_OPACITY } as const;
 const FADED_CARD_STYLE = { opacity: 0.55 } as const;
+const FULL_OPACITY_EASED_STYLE = {
+  opacity: 1,
+  transitionProperty: "opacity",
+  transitionDuration: SYNC_DIM_TRANSITION_MS,
+  transitionTimingFunction: "ease-out",
+} as const;
+const SYNC_DIMMED_EASED_STYLE = {
+  opacity: SYNC_DIMMED_OPACITY,
+  transitionProperty: "opacity",
+  transitionDuration: SYNC_DIM_TRANSITION_MS,
+  transitionTimingFunction: "ease-out",
+} as const;
+const FADED_CARD_EASED_STYLE = {
+  opacity: 0.55,
+  transitionProperty: "opacity",
+  transitionDuration: SYNC_DIM_TRANSITION_MS,
+  transitionTimingFunction: "ease-out",
+} as const;
 const DONE_STATUS_LABEL: StatusLabel = {
   label: msg({ context: "thread status, turn finished" })`Done`,
   icon: "checkmark.circle.fill",
@@ -1648,6 +1674,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     isSelected: selected,
   });
   const fadeCard = shouldFadeThreadRow({ status, selected });
+  const reduceMotion = useReduceMotionEnabled();
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -2366,13 +2393,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
-  const muteTitle =
-    status === "ready" &&
-    recede &&
-    !multiSelected &&
-    !syncing &&
-    !pendingSync &&
-    !isRegeneratingTitle;
+  const muteTitle = shouldMuteThreadListRowTitle({
+    status,
+    recede,
+    multiSelected,
+    pendingSync,
+    isRegeneratingTitle,
+  });
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
     : muteTitle
@@ -2556,16 +2583,28 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     />
   );
 
-  // Keep one View around ThreadRowLines so sync/busy opacity changes do not remount its subtree mid-tap.
-  // Not collapsable: without an opacity Android drops the native view, and a quick change back can
-  // leave the row's old status text on screen under the new one.
+  // Keep one Animated.View around ThreadRowLines so sync/busy opacity changes ease smoothly
+  // without remounting the subtree mid-tap. Not collapsable: without a stable layer Android drops
+  // the native view, and a quick change back can leave old status text on screen under the new one.
   const dimmedCardContent = (
-    <View
+    <Animated.View
       collapsable={false}
-      style={fadeCard ? FADED_CARD_STYLE : syncDimmed ? SYNC_DIMMED_STYLE : undefined}
+      style={
+        fadeCard
+          ? reduceMotion
+            ? FADED_CARD_STYLE
+            : FADED_CARD_EASED_STYLE
+          : syncDimmed
+            ? reduceMotion
+              ? SYNC_DIMMED_STYLE
+              : SYNC_DIMMED_EASED_STYLE
+            : reduceMotion
+              ? FULL_OPACITY_STYLE
+              : FULL_OPACITY_EASED_STYLE
+      }
     >
       {cardContent}
-    </View>
+    </Animated.View>
   );
 
   const fadedCardContent = props.outline ? (
@@ -2719,9 +2758,17 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         {...rowPress(close)}
         style={slimStyle}
       >
-        <View
+        <Animated.View
           collapsable={false}
-          style={syncDimmed ? SYNC_DIMMED_STYLE : undefined}
+          style={
+            syncDimmed
+              ? reduceMotion
+                ? SYNC_DIMMED_STYLE
+                : SYNC_DIMMED_EASED_STYLE
+              : reduceMotion
+                ? FULL_OPACITY_STYLE
+                : FULL_OPACITY_EASED_STYLE
+          }
           className={cn(
             "flex-row items-center gap-2",
             inFolder
@@ -2855,7 +2902,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               {timeLabel}
             </Text>
           )}
-        </View>
+        </Animated.View>
       </RowPressable>
     );
 

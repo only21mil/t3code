@@ -123,6 +123,12 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   return hasUnseenRunFailure(thread) ? status : "ready";
 }
 
+/** Opacity applied to stale mobile thread rows and cached messages while syncing. */
+export const SYNC_DIMMED_OPACITY = 0.76;
+
+/** Duration (ms) to ease sync dimming transitions on mobile rows and messages. */
+export const SYNC_DIM_TRANSITION_MS = 150;
+
 /** Whether a row steps back visually: it is busy, or it is read and has nothing new. */
 export function shouldRecedeThreadListRow(input: {
   readonly status: ThreadListStatus;
@@ -147,4 +153,24 @@ export function shouldRecedeThreadListRow(input: {
     return !input.isUnread && !input.isWoke;
   }
   return false;
+}
+
+/**
+ * Whether a mobile thread row's title uses the muted color.
+ * Read titles stay muted while syncing so sync dimming moves the whole row in one direction.
+ */
+export function shouldMuteThreadListRowTitle(input: {
+  readonly status: ThreadListStatus;
+  readonly recede: boolean;
+  readonly multiSelected: boolean;
+  readonly pendingSync?: boolean;
+  readonly isRegeneratingTitle: boolean;
+}): boolean {
+  return (
+    input.status === "ready" &&
+    input.recede &&
+    !input.multiSelected &&
+    input.pendingSync !== true &&
+    !input.isRegeneratingTitle
+  );
 }

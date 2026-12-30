@@ -84,7 +84,8 @@ import {
 } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { SYNC_DIMMED_OPACITY } from "@t3tools/client-runtime/state/thread-status";
+import { Text, View, type ViewRef } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -105,6 +106,7 @@ import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { Shimmer } from "../../ui/Shimmer.tsx";
 import { colorWithAlpha, type Theme, useTheme } from "../../ui/theme.ts";
+import { useAnimatedOpacity } from "../../ui/useAnimatedOpacity.ts";
 import { alert, prompt } from "../../ui/uikit.ts";
 import { AgentRequestCard, isAgentRequestActivityGroup } from "./AgentRequestCards.tsx";
 import { VoiceMessage } from "./AttachmentStrip.tsx";
@@ -2195,14 +2197,13 @@ const ActivityGroup = memo(function ActivityGroup(props: {
   );
 });
 
-const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
-const UNDIMMED_STYLE = { opacity: 1 } as const;
-
 /** One timeline cell, as apps/mobile's renderFeedEntry draws each entry kind. */
 export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: TimelineRow }) {
+  const viewRef = useRef<ViewRef | null>(null);
+  useAnimatedOpacity(viewRef, props.row.entry.id, props.row.dimmed ? SYNC_DIMMED_OPACITY : 1);
   // Always wrapped, so a sync that starts or ends does not rebuild the cell.
   return (
-    <View style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}>
+    <View ref={viewRef}>
       <TimelineEntryContent row={props.row} />
     </View>
   );

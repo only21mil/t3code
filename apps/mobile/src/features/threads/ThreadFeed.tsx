@@ -194,6 +194,10 @@ import {
 } from "react-native";
 import { Image as ExpoImage } from "expo-image";
 import { useResolveClassNames } from "uniwind";
+import {
+  SYNC_DIM_TRANSITION_MS,
+  SYNC_DIMMED_OPACITY,
+} from "@t3tools/client-runtime/state/thread-status";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useFilePreviewGallery, FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { assetImageSource } from "../../lib/assetImageSource";
@@ -3608,13 +3612,27 @@ function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | 
   return position === undefined ? undefined : position + state.sizeAtIndex(last);
 }
 
-const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
+const SYNC_UNDIMMED_STYLE = { opacity: 1 } as const;
+const SYNC_DIMMED_STYLE = { opacity: SYNC_DIMMED_OPACITY } as const;
+const SYNC_UNDIMMED_EASED_STYLE = {
+  opacity: 1,
+  transitionProperty: "opacity",
+  transitionDuration: SYNC_DIM_TRANSITION_MS,
+  transitionTimingFunction: "ease-out",
+} as const;
+const SYNC_DIMMED_EASED_STYLE = {
+  opacity: SYNC_DIMMED_OPACITY,
+  transitionProperty: "opacity",
+  transitionDuration: SYNC_DIM_TRANSITION_MS,
+  transitionTimingFunction: "ease-out",
+} as const;
 
 function DisclosureRow(props: {
   itemKey: string;
   index: number;
   layout: DisclosureLayout | null;
   dimmed: boolean;
+  reduceMotion: boolean;
   children: ReactNode;
 }) {
   const { itemKey, layout } = props;
@@ -3659,9 +3677,13 @@ function DisclosureRow(props: {
       style={
         layout
           ? {
-              opacity: entering && !layout.playing ? 0 : props.dimmed ? 0.76 : 1,
+              opacity: entering && !layout.playing ? 0 : props.dimmed ? SYNC_DIMMED_OPACITY : 1,
               transform: [{ translateY: offset }],
-              transitionProperty: layout?.playing ? (entering ? "opacity" : "transform") : "none",
+              transitionProperty: layout?.playing
+                ? entering
+                  ? "opacity"
+                  : ["transform", "opacity"]
+                : "none",
               transitionDuration: entering
                 ? DISCLOSURE_DETAIL_FADE_MS
                 : THREAD_DISCLOSURE_TRANSITION_MS,
@@ -3669,8 +3691,12 @@ function DisclosureRow(props: {
               transitionTimingFunction: "ease-out",
             }
           : props.dimmed
-            ? SYNC_DIMMED_STYLE
-            : undefined
+            ? props.reduceMotion
+              ? SYNC_DIMMED_STYLE
+              : SYNC_DIMMED_EASED_STYLE
+            : props.reduceMotion
+              ? SYNC_UNDIMMED_STYLE
+              : SYNC_UNDIMMED_EASED_STYLE
       }
     >
       {props.children}
@@ -4548,6 +4574,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // Rows hold translated text, so a language switch has to invalidate them.
     locale,
     syncing: props.syncing,
+    reduceMotion,
     setupDetailsOpen,
     disclosureLayout,
     canCiteInThread: props.canCiteInThread,
@@ -5418,6 +5445,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       itemKey={info.item.id}
       index={info.index}
       layout={disclosureLayout}
+      reduceMotion={reduceMotion}
       // Messages waiting to send are this device's own, so they stay clear.
       dimmed={
         props.syncing === true &&

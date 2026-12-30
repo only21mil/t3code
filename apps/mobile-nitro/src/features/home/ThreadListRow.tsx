@@ -49,7 +49,11 @@ import {
 } from "@t3tools/client-runtime/state/thread-provider-instance";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldMuteThreadListRowTitle,
+  shouldRecedeThreadListRow,
+  SYNC_DIMMED_OPACITY,
+} from "@t3tools/client-runtime/state/thread-status";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
@@ -69,7 +73,7 @@ import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Platform } from "nitro-ui-core";
-import { Text, View } from "nitro-ui-renderer";
+import { Text, View, type ViewRef } from "nitro-ui-renderer";
 
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge.tsx";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
@@ -91,6 +95,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
+import { useAnimatedOpacity } from "../../ui/useAnimatedOpacity.ts";
 import { alert, chooseOption, copyText } from "../../ui/uikit.ts";
 import { ProviderIcon, ProviderInstanceIcon } from "../modelPicker/ProviderIcon.tsx";
 import {
@@ -305,8 +310,6 @@ const SELECTION_ICON_CHECKBOX_LAYOUT = {
 };
 const OPACITY_FULL_STYLE = { opacity: 1 } as const;
 const OPACITY_DIM_STYLE = { opacity: 0.55 } as const;
-/** A row whose environment is checking in. */
-const OPACITY_SYNC_STYLE = { opacity: 0.76 } as const;
 const FADE_OPACITY = 0.55;
 const SLIM_ICON_OPACITY = 0.4;
 const SLIM_WAKE_LAYOUT = {
@@ -613,12 +616,12 @@ function threadCardStatus(
         ? (thread.latestRun?.completedAt ?? null)
         : resolveThreadWorkingStartedAt(thread),
     showsTimer: busy,
-    muteTitle:
-      status === "ready" &&
-      recede &&
-      !multiSelected &&
-      !syncing &&
-      thread.titleRegeneration == null,
+    muteTitle: shouldMuteThreadListRowTitle({
+      status,
+      recede,
+      multiSelected: multiSelected === true,
+      isRegeneratingTitle: thread.titleRegeneration != null,
+    }),
     // The card dims while its thread is busy.
     fade: busy && !selected,
     // Busy rows already fade, and rows that ask for something stay clear.
@@ -1677,7 +1680,12 @@ function ThreadListRowView(props: ThreadRowData) {
   const syncDimmed =
     context.syncing === true &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
-  const syncStyle = syncDimmed ? OPACITY_SYNC_STYLE : OPACITY_FULL_STYLE;
+  const syncViewRef = useRef<ViewRef | null>(null);
+  useAnimatedOpacity(
+    syncViewRef,
+    `${thread.environmentId}:${thread.id}`,
+    syncDimmed ? SYNC_DIMMED_OPACITY : 1,
+  );
   const usesCustomLayout =
     variant === "card" &&
     !isDefaultSidebarRowLayout(context.rowLayout, MOBILE_DEFAULT_STORED_LAYOUT);
@@ -1753,6 +1761,7 @@ function ThreadListRowView(props: ThreadRowData) {
       )
     ) : (
       <View
+        ref={syncViewRef}
         layout={
           inFolder
             ? sidebarPane
@@ -1762,7 +1771,6 @@ function ThreadListRowView(props: ThreadRowData) {
               ? SIDEBAR_SLIM_CONTAINER_LAYOUT
               : SLIM_CONTAINER_LAYOUT
         }
-        style={syncStyle}
       >
         {replacesProjectIcon ? (
           selectionCheckbox
@@ -1864,14 +1872,14 @@ function ThreadListRowView(props: ThreadRowData) {
 
   const bodyWithSelection =
     selectionMode && cardLayout && !replacesProjectIcon ? (
-      <View layout={cardLayout} style={syncStyle}>
+      <View ref={syncViewRef} layout={cardLayout}>
         <View layout={SELECTION_WRAP_LAYOUT}>
           <View layout={SELECTION_CHECKBOX_WRAP_LAYOUT}>{selectionCheckbox}</View>
           <View layout={FLEX_ONE_LAYOUT}>{body}</View>
         </View>
       </View>
     ) : cardLayout ? (
-      <View layout={cardLayout} style={syncStyle}>
+      <View ref={syncViewRef} layout={cardLayout}>
         {body}
       </View>
     ) : (

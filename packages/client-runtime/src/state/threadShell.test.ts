@@ -26,7 +26,12 @@ import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
-import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
+import {
+  resolveThreadListRowStatus,
+  resolveThreadListStatus,
+  shouldMuteThreadListRowTitle,
+  shouldRecedeThreadListRow,
+} from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -1556,5 +1561,80 @@ describe("runningSubagentCount", () => {
     disposeQuiet();
     disposeLive();
     registry.dispose();
+  });
+
+  it("keeps read thread titles muted regardless of sync state while leaving unread, selected, pending, and regenerating titles clear", () => {
+    const readRecede = shouldRecedeThreadListRow({
+      status: "ready",
+      isUnread: false,
+      isWoke: false,
+      isActive: false,
+      isSelected: false,
+    });
+    expect(readRecede).toBe(true);
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "ready",
+        recede: readRecede,
+        multiSelected: false,
+        pendingSync: false,
+        isRegeneratingTitle: false,
+      }),
+    ).toBe(true);
+
+    // Multi-selected, locally pending, regenerating, unread, and busy rows do not mute the title.
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "ready",
+        recede: readRecede,
+        multiSelected: true,
+        isRegeneratingTitle: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "ready",
+        recede: readRecede,
+        multiSelected: false,
+        pendingSync: true,
+        isRegeneratingTitle: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "ready",
+        recede: readRecede,
+        multiSelected: false,
+        isRegeneratingTitle: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "ready",
+        recede: shouldRecedeThreadListRow({
+          status: "ready",
+          isUnread: true,
+          isWoke: false,
+          isActive: false,
+          isSelected: false,
+        }),
+        multiSelected: false,
+        isRegeneratingTitle: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldMuteThreadListRowTitle({
+        status: "working",
+        recede: shouldRecedeThreadListRow({
+          status: "working",
+          isUnread: false,
+          isWoke: false,
+          isActive: false,
+          isSelected: false,
+        }),
+        multiSelected: false,
+        isRegeneratingTitle: false,
+      }),
+    ).toBe(false);
   });
 });
