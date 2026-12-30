@@ -256,7 +256,8 @@ const foldLinkTargets = createMarkdownBlockFold(
   },
   (blocks) => {
     const hrefs = new Set(blocks.flatMap((block) => block.hrefs));
-    return { hrefs, urls: new Set([...hrefs, ...blocks.flatMap((block) => block.codeSpans)]) };
+    const codeSpans = new Set(blocks.flatMap((block) => block.codeSpans));
+    return { hrefs, codeSpans, urls: new Set([...hrefs, ...codeSpans]) };
   },
 );
 
@@ -264,35 +265,58 @@ const foldLinkTargets = createMarkdownBlockFold(
  * A reply's finished blocks keep their URLs, so while it streams each update scans only the
  * block still being written, and the set stays the same object until that block adds a URL.
  */
-function linkUrls(markdown: string): ReadonlySet<string> {
+function linkTargetSets(markdown: string) {
   const blocks = foldLinkTargets(markdown);
   const tail = linkTargets(
     multilineFileLinks(blocks?.tail ?? markdown, INLINE_CODE_FILE_LINK_REGEX).markdown,
   );
-  if (blocks === null) return new Set([...tail.hrefs, ...tail.codeSpans]);
-  const { hrefs, urls } = blocks.finished;
-  if (tail.hrefs.every((href) => hrefs.has(href)) && tail.codeSpans.every((span) => urls.has(span)))
-    return urls;
-  return new Set([...hrefs, ...tail.hrefs, ...urls, ...tail.codeSpans]);
+  if (blocks === null) {
+    const hrefs = new Set(tail.hrefs);
+    const codeSpans = new Set(tail.codeSpans);
+    return { hrefs, codeSpans, urls: new Set([...hrefs, ...codeSpans]) };
+  }
+  const { finished } = blocks;
+  const newHref = tail.hrefs.some((href) => !finished.hrefs.has(href));
+  const newCodeSpan = tail.codeSpans.some((span) => !finished.codeSpans.has(span));
+  if (!newHref && !newCodeSpan) return finished;
+  const hrefs = newHref ? new Set([...finished.hrefs, ...tail.hrefs]) : finished.hrefs;
+  const codeSpans = newCodeSpan
+    ? new Set([...finished.codeSpans, ...tail.codeSpans])
+    : finished.codeSpans;
+  const urls =
+    newHref || tail.codeSpans.some((span) => !finished.urls.has(span))
+      ? new Set([...hrefs, ...codeSpans])
+      : finished.urls;
+  return { hrefs, codeSpans, urls };
 }
 
+const documentLinkTargets = cached(linkTargetSets);
+
 /** The URLs of the document's markdown links, linked inline code spans and bare file paths. */
-export const markdownLinkUrls = cached(linkUrls);
+export function markdownLinkUrls(markdown: string): ReadonlySet<string> {
+  return documentLinkTargets(markdown).urls;
+}
 
 const MAX_CACHED_LINK_ENTRIES = 2048;
 const fileLinksByColor = new Map<string, (markdown: string) => string>();
 const escapeIcu = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** One `linksJson` entry, or "" when `url` is not a file link. */
-function fileLinkEntryJson(url: string, fileColor: string, windowsDrivePaths?: boolean): string {
-  const href = normalizeMarkdownLinkDestination(url);
+function fileLinkEntryJson(
+  url: string,
+  fileColor: string,
+  windowsDrivePaths: boolean | undefined,
+  decode: boolean,
+): string {
+  const decoded = decode ? decodeMarkdownString(url) : url;
+  const href = normalizeMarkdownLinkDestination(decoded);
   if (windowsDrivePaths === false && isWindowsDrivePathHref(href)) return "";
   const target = parseMarkdownFileLink(href);
   if (target === null) return "";
-  const decoded = decodeMarkdownString(url);
   const entry: MarkdownLinkEntry = {
     url,
-    ...(decoded !== url ? { pattern: `^(?:${escapeIcu(url)}|${escapeIcu(decoded)})$` } : {}),
+    // Android matches raw link destinations in `url`; iOS md4c decodes escapes and matches `pattern`.
+    ...(decoded !== url ? { pattern: `^${escapeIcu(decoded)}$` } : {}),
     color: fileColor,
     icon: `file-icons/pierre_${resolveMarkdownFileIcon(target.path)}.png`,
     pill: markdownLinkPill(fileLinkLabel(target, new Map())),
@@ -313,25 +337,35 @@ export function markdownLinksJson(
   const key = `${fileColor}:${windowsDrivePaths !== false}`;
   let compute = fileLinksByColor.get(key);
   if (compute === undefined) {
-    const entryByUrl = new Map<string, string>();
-    const entryJson = (url: string) => {
-      let entry = entryByUrl.get(url);
+    const hrefEntries = new Map<string, string>();
+    const codeSpanEntries = new Map<string, string>();
+    const cachedEntry = (cache: Map<string, string>, url: string, decode: boolean) => {
+      let entry = cache.get(url);
       if (entry === undefined) {
-        if (entryByUrl.size >= MAX_CACHED_LINK_ENTRIES) entryByUrl.clear();
-        entry = fileLinkEntryJson(url, fileColor, windowsDrivePaths);
-        entryByUrl.set(url, entry);
+        if (cache.size >= MAX_CACHED_LINK_ENTRIES) cache.clear();
+        entry = fileLinkEntryJson(url, fileColor, windowsDrivePaths, decode);
+        cache.set(url, entry);
       }
       return entry;
     };
-    // A streaming reply's URLs are one set until its open block adds one.
-    const jsonByUrls = new WeakMap<ReadonlySet<string>, string>();
+    // A streaming reply's targets stay one object until its open block adds one.
+    const jsonByTargets = new WeakMap<ReturnType<typeof linkTargetSets>, string>();
     compute = cached((text) => {
-      const urls = markdownLinkUrls(text);
-      let json = jsonByUrls.get(urls);
+      const targets = documentLinkTargets(text);
+      let json = jsonByTargets.get(targets);
       if (json === undefined) {
-        const entries = Array.from(urls, entryJson).filter((entry) => entry !== "");
+        const entries: string[] = [];
+        for (const url of targets.hrefs) {
+          const entry = cachedEntry(hrefEntries, url, true);
+          if (entry !== "") entries.push(entry);
+        }
+        for (const span of targets.codeSpans) {
+          if (targets.hrefs.has(span) && decodeMarkdownString(span) === span) continue;
+          const entry = cachedEntry(codeSpanEntries, span, false);
+          if (entry !== "") entries.push(entry);
+        }
         json = entries.length === 0 ? "" : `[${entries.join(",")}]`;
-        jsonByUrls.set(urls, json);
+        jsonByTargets.set(targets, json);
       }
       return json;
     });

@@ -342,7 +342,7 @@ describe("markdownLinksJson", () => {
     expect(markdownWithMultilineFileLinks(split)).toContain("](<C:");
 
     const markdown =
-      "See C:\\repo\\src\\index.ts, `C:/repo/app.ts:42`, [notes](D:\\docs\\notes.md) and [bad](a:b).";
+      "See C:\\repo\\src\\index.ts, C:\\repo\\[id].tsx, C:\\repo\\R&D.md, `C:/repo/app.ts:42`, `C:\\repo\\[id].tsx`, `C:\\repo\\_app.ts`, [notes](D:\\docs\\notes.md), [escaped](C\\:/repo/a.ts) and [bad](a:b).";
     expect(markdownLinksJson(preparedMarkdown(markdown, false, false), "#0096af", false)).toBe("");
     expect(markdownLinksJson("Open `C:/src/app.ts` and `C:\\src\\app.ts`", "#0096af", false)).toBe(
       "",
@@ -353,17 +353,82 @@ describe("markdownLinksJson", () => {
     ) as Array<{ url: string; pattern?: string; icon: string; pill: { label: string } }>;
     expect(entries.map((entry) => entry.pill.label)).toEqual([
       "index.ts",
+      "[id].tsx",
+      "R&D.md",
       "notes.md",
+      "a.ts",
       "app.ts · L42",
+      "[id].tsx",
+      "_app.ts",
     ]);
     expect(entries.map((entry) => entry.icon)).toEqual([
       "file-icons/pierre_typescript.png",
+      "file-icons/pierre_react.png",
+      "file-icons/pierre_markdown.png",
       "file-icons/pierre_markdown.png",
       "file-icons/pierre_typescript.png",
+      "file-icons/pierre_typescript.png",
+      "file-icons/pierre_react.png",
+      "file-icons/pierre_typescript.png",
     ]);
-    // Prepared prose links escape backslashes for md4c, so iOS matches the unescaped path too.
+    // Prepared prose links escape punctuation for md4c, so iOS matches the decoded URL via `pattern`.
     expect(new RegExp(entries[0]!.pattern!).test("C:\\repo\\src\\index.ts")).toBe(true);
-    expect(new RegExp(entries[0]!.pattern!).test(entries[0]!.url)).toBe(true);
+    expect(new RegExp(entries[1]!.pattern!).test("C:\\repo\\[id].tsx")).toBe(true);
+    expect(new RegExp(entries[2]!.pattern!).test("C:\\repo\\R&D.md")).toBe(true);
+    // Inline code spans are not Markdown-decoded, so they keep their raw URL and no `pattern`.
+    expect(entries[6]!.url).toBe("C:\\repo\\[id].tsx");
+    expect(entries[6]!.pattern).toBeUndefined();
+    expect(entries[7]!.url).toBe("C:\\repo\\_app.ts");
+    expect(entries[7]!.pattern).toBeUndefined();
+  });
+
+  it("decodes Markdown-escaped link destinations while keeping inline code spans raw", () => {
+    const prose = preparedMarkdown(
+      "See /Users/me/app/[id].tsx, /tmp/R&D.md, [my_file](docs/my\\_file.md) and `/tmp/my\\_file.md` now.",
+      true,
+      false,
+    );
+    const entries = JSON.parse(markdownLinksJson(prose, "#0096af", false)) as Array<{
+      url: string;
+      pattern?: string;
+      icon: string;
+      pill: { label: string };
+    }>;
+    expect(entries.map((entry) => entry.pill.label)).toEqual([
+      "[id].tsx",
+      "R&D.md",
+      "my_file.md",
+      "my\\_file.md",
+    ]);
+    expect(entries.map((entry) => entry.icon)).toEqual([
+      "file-icons/pierre_react.png",
+      "file-icons/pierre_markdown.png",
+      "file-icons/pierre_markdown.png",
+      "file-icons/pierre_markdown.png",
+    ]);
+    expect(new RegExp(entries[0]!.pattern!).test("/Users/me/app/[id].tsx")).toBe(true);
+    expect(new RegExp(entries[1]!.pattern!).test("/tmp/R&D.md")).toBe(true);
+    expect(new RegExp(entries[2]!.pattern!).test("docs/my_file.md")).toBe(true);
+    expect(new RegExp(entries[2]!.pattern!).test("docs/my\\_file.md")).toBe(false);
+    expect(entries[3]!.url).toBe("/tmp/my\\_file.md");
+    expect(entries[3]!.pattern).toBeUndefined();
+
+    // When the same raw text appears as both a Markdown link and an inline code span, keep both.
+    const mixed = JSON.parse(
+      markdownLinksJson("See [my_file](docs/my\\_file.md) and `docs/my\\_file.md`.", "#0096af"),
+    ) as Array<{ url: string; pattern?: string; pill: { label: string } }>;
+    expect(mixed).toEqual([
+      expect.objectContaining({
+        url: "docs/my\\_file.md",
+        pattern: "^docs/my_file\\.md$",
+        pill: expect.objectContaining({ label: "my_file.md" }),
+      }),
+      expect.objectContaining({
+        url: "docs/my\\_file.md",
+        pill: expect.objectContaining({ label: "_file.md" }),
+      }),
+    ]);
+    expect(mixed[1]!.pattern).toBeUndefined();
   });
 
   it("links file paths split across lines inside inline code spans and blockquotes", () => {
