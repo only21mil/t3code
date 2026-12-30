@@ -41,14 +41,12 @@ export function newPreviewTabId(): string {
   return `${TAB_ID_PREFIX}${nextPreviewTabSequence.toString(36)}`;
 }
 
-export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
+const DEFAULT_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
   "localhost",
   "127.0.0.1",
-  "0.0.0.0",
   "::1",
-  "*",
-  "[::]",
-  "[::1]",
+  "0.0.0.0",
+  "::",
 ]);
 
 const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
@@ -56,6 +54,35 @@ const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])
 export function isLoopbackHost(host: string): boolean {
   const normalized = normalizeHostname(host);
   return isLocalLoopbackHost(normalized) || isWildcardHost(normalized);
+}
+
+/**
+ * Canonical key for matching a discovered listener to a configured preview URL.
+ * `localhost`, `127.0.0.1`, `::1`, and wildcard binds share one identity (`loopback`), while
+ * other 127/8 addresses (such as `127.0.0.2`) remain distinct bind targets.
+ */
+export function localServerKey(host: string, port: number): string {
+  const normalized = normalizeHostname(host);
+  return `${DEFAULT_LOOPBACK_HOSTS.has(normalized) ? "loopback" : normalized}:${port}`;
+}
+
+/**
+ * Normalizes a local TCP listener bind address (from `lsof` or `netstat`) to `"localhost"` for
+ * default loopback/wildcard binds, its dotted IPv4 address for non-`127.0.0.1` `127/8` binds, or
+ * `null` for non-local addresses.
+ */
+export function localListenerHost(host: string): string | null {
+  if (host === "*") return "localhost";
+  const normalized = normalizeHostname(host);
+  if (DEFAULT_LOOPBACK_HOSTS.has(normalized)) return "localhost";
+  if (normalized.startsWith("::ffff:")) {
+    const mapped = normalized.slice("::ffff:".length);
+    if (mapped === "127.0.0.1" || mapped === "0.0.0.0") return "localhost";
+    return mapped !== "localhost" && mapped !== "::1" && isLocalLoopbackHost(mapped)
+      ? mapped
+      : null;
+  }
+  return isLocalLoopbackHost(normalized) ? normalized : null;
 }
 
 export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlNormalizationError>()(

@@ -400,10 +400,35 @@ effectIt.effect(
       const scanner = yield* ownedScanner([4242]);
       const first = yield* scanner.scan();
       expect(
-        first.map(({ port, pid, processName, url }) => ({ port, pid, processName, url })),
+        first.map(({ host, port, pid, processName, url }) => ({
+          host,
+          port,
+          pid,
+          processName,
+          url,
+        })),
       ).toEqual([
-        { port: 3001, pid: 4242, processName: "python3", url: "http://localhost:3001" },
-        { port: 8765, pid: 4242, processName: "python3", url: "http://localhost:8765" },
+        {
+          host: "localhost",
+          port: 3001,
+          pid: 4242,
+          processName: "python3",
+          url: "http://localhost:3001",
+        },
+        {
+          host: "127.0.1.1",
+          port: 5000,
+          pid: 4242,
+          processName: "python3",
+          url: "http://127.0.1.1:5000",
+        },
+        {
+          host: "localhost",
+          port: 8765,
+          pid: 4242,
+          processName: "python3",
+          url: "http://localhost:8765",
+        },
       ]);
       yield* scanner.scan();
       expect(lsofSpawns).toBe(0);
@@ -414,7 +439,7 @@ effectIt.effect(
       procFds["77"]!["6"] = "socket:[5006]";
       procFiles["/proc/net/tcp6"] =
         PROC_NET_TCP6 + PROC_NET_TCP.split("\n")[1]!.replace("5001", "5006");
-      expect((yield* scanner.scan()).map(({ port }) => port)).toEqual([3001]);
+      expect((yield* scanner.scan()).map(({ port }) => port)).toEqual([3001, 5000]);
       const walksAfterCollision = fdWalks.length;
       procFiles["/proc/net/tcp"] = PROC_NET_TCP.split("\n")[0]!;
       procFiles["/proc/net/tcp6"] = PROC_NET_TCP6.split("\n")[0]!;
@@ -1609,5 +1634,108 @@ effectIt.effect(
         "http://localhost:4103/",
       ]);
     }).pipe(Effect.provide(layer));
+  },
+);
+
+effectIt.effect(
+  "keeps 127.0.0.1 and 127.0.0.2 listeners distinct on the same port and discovers 127/8 listeners across lsof and Windows",
+  () => {
+    const port = 4150;
+    const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
+      const url = String(input);
+      if (url === `http://127.0.0.2:${port}/unreached`) {
+        return Promise.reject(new Error("ECONNREFUSED"));
+      }
+      return Promise.resolve(
+        new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }),
+      );
+    }) as typeof globalThis.fetch;
+
+    let lsofStdout = `p4100\ncnode\nn127.0.0.1:${port}\n`;
+    const lsofLayer = layerProbeFailure(() => Effect.succeed(processOutput(lsofStdout)), fetchFn);
+
+    const winNetstatLayer = layerScanner.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerNoProc,
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === String.raw`C:\Windows\System32\tasklist.exe`) {
+                return Effect.succeed(
+                  processOutput('"node.exe","4200","Console","1","50,000 K"\r\n'),
+                );
+              }
+              return Effect.succeed(
+                processOutput(
+                  input.args.includes("tcpv6")
+                    ? ""
+                    : `  TCP    127.0.0.2:${port}         0.0.0.0:0              LISTENING       4200\r\n`,
+                ),
+              );
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "win32"),
+          Layer.succeed(HostProcess.Environment, { SystemRoot: String.raw`C:\Windows` }),
+          FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn))),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      // Trigger 1: terminal-owned server on 127.0.0.1:P must not inherit an unreachable 127.0.0.2:P URL.
+      yield* Effect.gen(function* () {
+        const scanner = yield* PortScanner.PortDiscovery;
+        yield* scanner.registerTerminalProcesses({
+          threadId: "t-distinct",
+          terminalId: "term-a",
+          processIds: [4100],
+        });
+        const onlyA = yield* scanner.scan([`http://127.0.0.2:${port}/unreached`]);
+        expect(onlyA).toMatchObject([
+          { host: "localhost", port, url: `http://localhost:${port}`, pid: 4100 },
+        ]);
+
+        // Trigger 2: server A on 127.0.0.1:P and server B on 127.0.0.2:P stay distinct when both are configured.
+        lsofStdout = `p4100\ncnode\nn127.0.0.1:${port}\np4200\ncvite\nn127.0.0.2:${port}\n`;
+        const both = yield* scanner.scan([
+          `http://127.0.0.2:${port}/`,
+          `http://127.0.0.1:${port}/`,
+        ]);
+        expect(both).toMatchObject([
+          { host: "127.0.0.2", port, url: `http://127.0.0.2:${port}/`, pid: 4200 },
+          { host: "localhost", port, url: `http://127.0.0.1:${port}/`, pid: 4100 },
+        ]);
+
+        // Unconfigured owned listener on 127.0.0.2 is discovered with its own bind address.
+        yield* scanner.registerTerminalProcesses({
+          threadId: "t-distinct",
+          terminalId: "term-b",
+          processIds: [4200],
+        });
+        const unconfigured = yield* scanner.scan();
+        expect(unconfigured).toMatchObject([
+          { host: "127.0.0.2", port, url: `http://127.0.0.2:${port}`, pid: 4200 },
+          { host: "localhost", port, url: `http://localhost:${port}`, pid: 4100 },
+        ]);
+      }).pipe(Effect.provide(lsofLayer));
+
+      // Windows netstat discovers 127.0.0.2 listeners with their own bind host.
+      yield* Effect.gen(function* () {
+        const scanner = yield* PortScanner.PortDiscovery;
+        yield* scanner.registerTerminalProcesses({
+          threadId: "t-win",
+          terminalId: "term-win",
+          processIds: [4200],
+        });
+        const discovered = yield* scanner.scan();
+        expect(discovered).toMatchObject([
+          { host: "127.0.0.2", port, url: `http://127.0.0.2:${port}`, pid: 4200 },
+        ]);
+      }).pipe(
+        Effect.provide(winNetstatLayer),
+        Effect.provideService(WindowsProcessNames.NativeBinding, null),
+        Effect.provideService(WindowsTcpListeners.NativeBinding, null),
+      );
+    });
   },
 );

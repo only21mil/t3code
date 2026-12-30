@@ -1,7 +1,7 @@
 import * as NodeModule from "node:module";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { LSOF_LOCAL_HOST_TOKENS } from "@t3tools/shared/preview";
+import { localListenerHost } from "@t3tools/shared/preview";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,6 +23,7 @@ const MIB_TCP6ROW_OWNER_PID_BYTES = 56;
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
 export interface WindowsTcpListener {
+  readonly host: string;
   readonly port: number;
   readonly pid: number | null;
 }
@@ -43,12 +44,15 @@ export const NativeBinding = Context.Reference<typeof import("ffi-rs") | null>(
   },
 );
 
-const isLocalIpv4 = (buf: Buffer, offset: number): boolean => {
-  const a = buf[offset];
-  const b = buf[offset + 1];
-  const c = buf[offset + 2];
-  const d = buf[offset + 3];
-  return (a === 0 && b === 0 && c === 0 && d === 0) || (a === 127 && b === 0 && c === 0 && d === 1);
+const localIpv4Host = (buf: Buffer, offset: number): string | null => {
+  const a = buf[offset]!;
+  const b = buf[offset + 1]!;
+  const c = buf[offset + 2]!;
+  const d = buf[offset + 3]!;
+  if ((a === 0 && b === 0 && c === 0 && d === 0) || (a === 127 && b === 0 && c === 0 && d === 1)) {
+    return "localhost";
+  }
+  return a === 127 ? `${a}.${b}.${c}.${d}` : null;
 };
 
 const isLocalIpv6 = (buf: Buffer, offset: number): boolean => {
@@ -99,11 +103,12 @@ const readNativeWindowsTcpListeners = (
     if (4 + v4Count * MIB_TCPROW_OWNER_PID_BYTES > v4.length) return null;
     for (let i = 0; i < v4Count; i += 1) {
       const offset = 4 + i * MIB_TCPROW_OWNER_PID_BYTES;
-      if (!isLocalIpv4(v4, offset + 4)) continue;
+      const host = localIpv4Host(v4, offset + 4);
+      if (host === null) continue;
       const port = v4.readUInt16BE(offset + 8);
       if (port <= 0 || port >= 65536) continue;
       const pid = v4.readUInt32LE(offset + 20);
-      listeners.push({ port, pid: pid > 0 ? pid : null });
+      listeners.push({ host, port, pid: pid > 0 ? pid : null });
     }
 
     const v6 = queryTable(AF_INET6);
@@ -116,7 +121,7 @@ const readNativeWindowsTcpListeners = (
       const port = v6.readUInt16BE(offset + 20);
       if (port <= 0 || port >= 65536) continue;
       const pid = v6.readUInt32LE(offset + 52);
-      listeners.push({ port, pid: pid > 0 ? pid : null });
+      listeners.push({ host: "localhost", port, pid: pid > 0 ? pid : null });
     }
     return listeners;
   } catch {
@@ -133,12 +138,12 @@ const parseWindowsTcpListenerLine = (line: string): WindowsTcpListener | null =>
   if (!foreignEndpoint.endsWith(":0")) return null;
   const lastColon = localEndpoint.lastIndexOf(":");
   if (lastColon <= 0) return null;
-  const host = localEndpoint.slice(0, lastColon);
-  if (!LSOF_LOCAL_HOST_TOKENS.has(host) && host !== "::") return null;
+  const host = localListenerHost(localEndpoint.slice(0, lastColon));
+  if (host === null) return null;
   const port = Number(localEndpoint.slice(lastColon + 1));
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) return null;
   const pid = Number(fields.at(-1));
-  return { port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
+  return { host, port, pid: Number.isInteger(pid) && pid > 0 ? pid : null };
 };
 
 const parseWindowsTcpListeners = (raw: string): ReadonlyArray<WindowsTcpListener> =>

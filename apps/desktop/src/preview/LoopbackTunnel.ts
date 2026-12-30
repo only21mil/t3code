@@ -8,6 +8,7 @@ import * as NodeWS from "@effect/platform-node/NodeWS";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPortForward, DesktopPreviewTunnelAccessRequest } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as NetService from "@t3tools/shared/Net";
 import type * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -45,10 +46,10 @@ const REPLY_ADDRESS_NOT_SUPPORTED = 8;
 
 const socksReply = (code: number) => Uint8Array.of(5, code, 0, 1, 0, 0, 0, 0, 0, 0);
 
-// Chromium names the host as typed, so IP literals also arrive as domain names, and a fully
-// qualified `localhost.` keeps its trailing dot.
+// Chromium names the host as typed, so IP literals also arrive as domain names, and trailing
+// dots on names such as `localhost.` or `localhost..` normalize alongside the shared classifier.
 const isLoopbackName = (typed: string) => {
-  const name = typed.replace(/\.$/, "");
+  const name = normalizeHostname(typed);
   return (
     name === "localhost" ||
     name.endsWith(".localhost") ||

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   isLoopbackHost,
+  localListenerHost,
+  localServerKey,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
   resolveAddressBarInput,
@@ -43,6 +45,48 @@ describe("isLoopbackHost", () => {
       "",
     ]) {
       expect(isLoopbackHost(host), host).toBe(false);
+    }
+  });
+});
+
+describe("localServerKey and localListenerHost", () => {
+  it("collapses default loopback and wildcard hosts while keeping other 127/8 addresses distinct", () => {
+    for (const host of [
+      "localhost",
+      "LOCALHOST",
+      "localhost.",
+      "127.0.0.1",
+      "::1",
+      "[::1]",
+      "0.0.0.0",
+      "::",
+      "[::]",
+    ]) {
+      expect(localServerKey(host, 5173), host).toBe("loopback:5173");
+    }
+    expect(localServerKey("127.0.0.2", 5173)).toBe("127.0.0.2:5173");
+    expect(localServerKey("127.0.0.2.", 5173)).toBe("127.0.0.2:5173");
+    expect(localServerKey("127.0.1.1", 5173)).toBe("127.0.1.1:5173");
+  });
+
+  it("normalizes listener bind hosts across wildcard, default loopback, and 127/8 addresses", () => {
+    for (const host of [
+      "*",
+      "localhost",
+      "127.0.0.1",
+      "0.0.0.0",
+      "::1",
+      "[::1]",
+      "::",
+      "[::]",
+      "[::ffff:127.0.0.1]",
+    ]) {
+      expect(localListenerHost(host), host).toBe("localhost");
+    }
+    expect(localListenerHost("127.0.0.2")).toBe("127.0.0.2");
+    expect(localListenerHost("[::ffff:127.0.0.2]")).toBe("127.0.0.2");
+    for (const host of ["192.168.1.5", "10.0.0.1", "[::ffff:10.0.0.1]", "[::ffff:localhost]", ""]) {
+      expect(localListenerHost(host), host).toBeNull();
     }
   });
 });

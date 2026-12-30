@@ -220,7 +220,7 @@ const socksConnect = (proxyPort: number, host: string, port: number) =>
     ({ socket }) => Effect.sync(() => socket.destroy()),
   );
 
-it.effect.each(["localhost"])(
+it.effect.each(["localhost", "localhost.", "localhost..", "127.0.0.2"])(
   "carries a loopback CONNECT for %s over the tunnel WebSocket, not to local listeners",
   (host) =>
     Effect.gen(function* () {
@@ -248,6 +248,8 @@ it.effect.each(["localhost"])(
 
 it.effect.each([
   { case: "a non-loopback destination", host: "192.168.1.20", tunnel: "endpoint" },
+  { case: "a dots-only destination", host: "..", tunnel: "endpoint" },
+  { case: "an empty destination", host: "", tunnel: "endpoint" },
   { case: "no tunnel URL", host: "127.0.0.1", tunnel: "none" },
   { case: "an unreachable tunnel endpoint", host: "localhost", tunnel: "unreachable" },
   { case: "another OS user's client", host: "localhost", tunnel: "other-user" },

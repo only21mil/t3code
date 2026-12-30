@@ -192,6 +192,84 @@ describe("t3 pair", () => {
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect(
+    "preserves non-127.0.0.1 loopback devUrl hosts when publishing through Tailscale Serve",
+    () =>
+      withDescriptorServer(
+        (origin) =>
+          Effect.gen(function* () {
+            const fetch = yield* FetchHttpClient.Fetch;
+            const serveTargets: Array<string> = [];
+            const spawner = ChildProcessSpawner.make((command) =>
+              Effect.gen(function* () {
+                if (!ChildProcess.isStandardCommand(command))
+                  return yield* Effect.die("Unexpected pipeline");
+                if (command.args[0] === "serve" && command.args[1] === "--bg") {
+                  serveTargets.push(String(command.args.at(-1)));
+                }
+                const stdout =
+                  command.args[0] === "serve" && command.args[1] === "status"
+                    ? JSON.stringify({
+                        TCP: { "443": { HTTPS: true } },
+                        Web: {
+                          "pair-test.tail.ts.net:443": {
+                            Handlers: { "/": { Proxy: origin } },
+                          },
+                        },
+                      })
+                    : '{"Self":{"DNSName":"pair-test.tail.ts.net."}}';
+                return ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(1),
+                  exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(0),
+                  }),
+                  isRunning: Effect.succeed(false),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.drain,
+                  stdout: Stream.make(new TextEncoder().encode(stdout)),
+                  stderr: Stream.empty,
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                });
+              }),
+            );
+
+            const baseDir = yield* makeFixtureDir("t3-pair-127-2-devurl-test-");
+            yield* persistServerRuntimeState({
+              path: NodePath.join(baseDir, "dev", "server-runtime.json"),
+              state: yield* makePersistedServerRuntimeState({
+                config: { host: "127.0.0.2", devUrl: new URL(origin) },
+                port: Number(new URL(origin).port),
+              }),
+            });
+            const output = yield* captureStdout(
+              runCli(["pair", "--base-dir", baseDir, "--tailscale"]).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.provideService(HostProcess.Platform, "linux"),
+                Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+                  if (String(input).startsWith(origin)) return fetch(input, init);
+                  assert.equal(
+                    String(input),
+                    "https://pair-test.tail.ts.net/.well-known/t3/environment",
+                  );
+                  return serveTargets.length > 0
+                    ? Response.json(testDescriptor)
+                    : new Response(null, { status: 503 });
+                }),
+              ),
+            );
+
+            expect(serveTargets).toEqual([origin]);
+            assert.include(output, "Pairing URL: https://pair-test.tail.ts.net/pair#token=");
+          }),
+        "127.0.0.2",
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   // The MagicDNS probe fails whenever the host cannot reach its own *.ts.net name,
   // so it cannot be what decides that the port is free.
   it.effect(

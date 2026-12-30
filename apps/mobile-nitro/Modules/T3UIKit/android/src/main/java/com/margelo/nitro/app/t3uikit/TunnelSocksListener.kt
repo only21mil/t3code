@@ -69,13 +69,65 @@ internal class TunnelAccessBroker {
 
 private val tunnelHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
+private fun parseIpv4Octets(literal: String): List<Int>? {
+  val parts = literal.split('.')
+  val octets = parts.mapNotNull { segment ->
+    if (segment.length in 1..3 && segment.all { it in '0'..'9' }) {
+      segment.toIntOrNull()?.takeIf { it in 0..255 }
+    } else {
+      null
+    }
+  }
+  return octets.takeIf { parts.size == 4 && it.size == 4 }
+}
+
+private fun expandIpv6Literal(literal: String): String? =
+  if (!literal.contains('.')) {
+    literal
+  } else {
+    val lastColon = literal.lastIndexOf(':')
+    parseIpv4Octets(literal.substring(lastColon + 1))?.let { ipv4 ->
+      val high = ((ipv4[0] shl 8) or ipv4[1]).toString(16)
+      val low = ((ipv4[2] shl 8) or ipv4[3]).toString(16)
+      "${literal.substring(0, lastColon + 1)}$high:$low"
+    }
+  }
+
+private fun parseIpv6Hextets(literal: String): List<Int>? {
+  val expanded = literal.takeIf { it.contains(':') }?.let(::expandIpv6Literal) ?: return null
+  val halves = expanded.split("::")
+  val head = if (halves[0].isEmpty()) emptyList() else halves[0].split(':')
+  val tail = if (halves.size == 2 && halves[1].isNotEmpty()) halves[1].split(':') else emptyList()
+  val missing = 8 - head.size - tail.size
+  val validCompression =
+    (halves.size == 1 && missing == 0) || (halves.size == 2 && missing >= 1)
+  val groups = if (validCompression) head + List(missing) { "0" } + tail else emptyList()
+  val hextets = groups.mapNotNull { group ->
+    if (group.length in 1..4 && group.all { it in '0'..'9' || it in 'a'..'f' }) {
+      group.toIntOrNull(16)
+    } else {
+      null
+    }
+  }
+  return hextets.takeIf { validCompression && it.size == 8 }
+}
+
+private fun isLoopbackIpv6(literal: String): Boolean {
+  val hextets = parseIpv6Hextets(literal) ?: return false
+  val isV6Loopback = hextets.take(7).all { it == 0 } && hextets[7] == 1
+  val isMappedV4Loopback =
+    hextets.take(5).all { it == 0 } && hextets[5] == 0xffff && (hextets[6] ushr 8) == 127
+  return isV6Loopback || isMappedV4Loopback
+}
+
 private fun isLoopbackName(name: String): Boolean {
-  val host = name.lowercase().trimEnd('.')
-  val literal = host.removePrefix("[").removeSuffix("]")
-  val isIpLiteral = literal.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' }
-  val isLoopbackIp = isIpLiteral &&
-    runCatching { InetAddress.getByName(literal).isLoopbackAddress }.getOrDefault(false)
-  return host == "localhost" || host.endsWith(".localhost") || isLoopbackIp
+  val lower = name.lowercase()
+  val bracketed = lower.startsWith("[") && lower.endsWith("]")
+  val unbracketed = if (bracketed) lower.substring(1, lower.length - 1) else lower
+  val host = unbracketed.trimEnd('.')
+  val isLoopbackHost = !bracketed && (host == "localhost" || host.endsWith(".localhost"))
+  val isLoopbackIpv4 = !bracketed && parseIpv4Octets(host)?.firstOrNull() == 127
+  return host.isNotEmpty() && (isLoopbackHost || isLoopbackIpv4 || isLoopbackIpv6(host))
 }
 
 internal class TunnelSocksListener(private val requestAccess: () -> String?) {

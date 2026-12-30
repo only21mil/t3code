@@ -232,6 +232,9 @@ it.effect("registers loopback and https clients and never redirects for an unver
     Effect.gen(function* () {
       for (const refused of [
         "http://bot.example/callback",
+        "http://0.0.0.0:5733/callback",
+        "http://[::]:5733/callback",
+        "http://127.0.0.2.example.com:5733/callback",
         "https://user:pass@bot.example/callback",
         "https://bot.example/callback#",
         "http://localhost/callback#",
@@ -240,6 +243,14 @@ it.effect("registers loopback and https clients and never redirects for an unver
         const response = yield* register(handler, refused);
         expect(response.status).toBe(400);
         expect(yield* json<unknown>(response)).toMatchObject({ error: "invalid_redirect_uri" });
+      }
+      for (const accepted of [
+        "http://127.0.0.2:5733/callback",
+        "http://localhost.:5733/callback",
+        "http://[::1]:5733/callback",
+      ]) {
+        const response = yield* register(handler, accepted);
+        expect(response.status, accepted).toBe(201);
       }
       // JSON escaping can inflate the signed client_id past what an authorize URL can carry.
       const oversized = yield* handler(
@@ -897,7 +908,10 @@ it.effect("one-click approves only access the browser session holds the scopes f
 it("matches loopback redirects on everything but the port, and https redirects exactly", () => {
   const matches = McpOAuth.redirectMatches;
   expect(matches("http://localhost/callback", "http://localhost:9/callback")).toBe(true);
+  expect(matches("http://localhost./callback", "http://localhost.:9/callback")).toBe(true);
   expect(matches("http://127.0.0.1:1/callback", "http://127.0.0.1:2/callback")).toBe(true);
+  expect(matches("http://127.0.0.2:1/callback", "http://127.0.0.2:2/callback")).toBe(true);
+  expect(matches("http://127.0.0.1/callback", "http://127.0.0.2/callback")).toBe(false);
   expect(matches("http://localhost/callback", "http://127.0.0.1/callback")).toBe(false);
   expect(matches("http://localhost/callback", "https://localhost/callback")).toBe(false);
   expect(matches("https://bot.example/cb", "https://bot.example/cb")).toBe(true);

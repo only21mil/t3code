@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { isLoopbackHost, localServerKey } from "@t3tools/shared/preview";
 
 import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
 import { useDiscoveredPortsState } from "~/portDiscoveryState";
@@ -42,13 +42,13 @@ export function mergeServers(input: {
   for (const url of input.configuredUrls) {
     const parsed = parseLocalUrl(url);
     if (!parsed) continue;
-    const key = canonicalKey(parsed.host, parsed.port);
+    const key = localServerKey(parsed.host, parsed.port);
     if (!configuredByServer.has(key)) configuredByServer.set(key, parsed);
   }
 
   const live: PreviewableServer[] = [];
   for (const server of input.scanner) {
-    const key = canonicalKey(server.host, server.port);
+    const key = localServerKey(server.host, server.port);
     const configured = configuredByServer.get(key);
     live.push({
       ...server,
@@ -66,13 +66,8 @@ export function mergeServers(input: {
     if (sourceOrder[a.source] !== sourceOrder[b.source]) {
       return sourceOrder[a.source] - sourceOrder[b.source];
     }
-    return a.port - b.port;
+    return a.port - b.port || a.host.localeCompare(b.host);
   });
-}
-
-function canonicalKey(host: string, port: number): string {
-  const normalizedHost = host.toLowerCase();
-  return `${isLoopbackHost(normalizedHost) ? "loopback" : normalizedHost}:${port}`;
 }
 
 function parseLocalUrl(raw: string): { host: string; port: number; url: string } | null {

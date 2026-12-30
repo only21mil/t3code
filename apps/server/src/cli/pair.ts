@@ -6,7 +6,11 @@ import {
 } from "@t3tools/contracts/environment";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
+import {
+  formatHostForUrl,
+  isWildcardHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import { buildPairingAppLink } from "@t3tools/shared/remote";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -255,9 +259,12 @@ const resolveTailscaleLocalTarget = (
       return new DevServerNotProxiableError({ devUrl: state.devUrl });
     }
     const localPort = devUrl.port.length > 0 ? Number.parseInt(devUrl.port, 10) : 80;
-    return devUrl.hostname !== "[::1]" && isLoopbackHost(devUrl.hostname)
+    const normalizedHost = normalizeHostname(devUrl.hostname);
+    return normalizedHost === "localhost" ||
+      normalizedHost === "127.0.0.1" ||
+      isWildcardHost(normalizedHost)
       ? { localPort }
-      : { localPort, localHost: devUrl.hostname };
+      : { localPort, localHost: formatHostForUrl(normalizedHost) };
   }
   if (state.host !== undefined && !isWildcardHost(state.host)) {
     return { localPort: state.port, localHost: formatHostForUrl(state.host) };

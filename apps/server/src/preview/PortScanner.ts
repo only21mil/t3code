@@ -13,7 +13,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWildcardHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
-import { isLoopbackHost, LSOF_LOCAL_HOST_TOKENS } from "@t3tools/shared/preview";
+import { isLoopbackHost, localListenerHost, localServerKey } from "@t3tools/shared/preview";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -267,8 +267,10 @@ const parseConfiguredUrl = (raw: string): URL | null => {
   }
 };
 
-const localServerKey = (host: string, port: number): string =>
-  `${isLoopbackHost(host) ? "loopback" : host.toLowerCase()}:${port}`;
+const compareDiscoveredLocalServers = (
+  left: DiscoveredLocalServer,
+  right: DiscoveredLocalServer,
+): number => left.port - right.port || left.host.localeCompare(right.host);
 
 const urlPort = (url: URL): number =>
   url.port.length > 0 ? Number.parseInt(url.port, 10) : url.protocol === "http:" ? 80 : 443;
@@ -316,7 +318,7 @@ const projectWebProbeSnapshot = (
     const configuredUrl = firstConfiguredByServer.get(key);
     visibleByServer.set(key, configuredUrl ? { ...server, url: configuredUrl } : server);
   }
-  return [...visibleByServer.values()].toSorted((left, right) => left.port - right.port);
+  return [...visibleByServer.values()].toSorted(compareDiscoveredLocalServers);
 };
 
 const parseLsofOutput = (
@@ -342,10 +344,10 @@ const parseLsofOutput = (
       continue;
     }
     if (tag === "n") {
-      const portMatch = parsePortFromLsofName(value);
-      if (portMatch == null) continue;
-      const url = `http://localhost:${portMatch}`;
-      const key = `localhost:${portMatch}`;
+      const endpoint = parseLsofEndpoint(value);
+      if (endpoint === null) continue;
+      const { host, port } = endpoint;
+      const key = localServerKey(host, port);
       const owner = pid === null ? undefined : owners.get(pid);
       const existing = seen.get(key);
       if (existing) {
@@ -353,9 +355,9 @@ const parseLsofOutput = (
         continue;
       }
       seen.set(key, {
-        host: "localhost",
-        port: portMatch,
-        url,
+        host,
+        port,
+        url: `http://${host}:${port}`,
         processName,
         pid,
         ...(owner ?? UNOWNED),
@@ -363,20 +365,21 @@ const parseLsofOutput = (
     }
   }
 
-  return Array.from(seen.values()).toSorted((a, b) => a.port - b.port);
+  return Array.from(seen.values()).toSorted(compareDiscoveredLocalServers);
 };
 
-const parsePortFromLsofName = (name: string): number | null => {
+const parseLsofEndpoint = (
+  name: string,
+): { readonly host: string; readonly port: number } | null => {
   const trimmed = name.split(" ", 1)[0]?.trim() ?? "";
   if (trimmed.length === 0) return null;
   const lastColon = trimmed.lastIndexOf(":");
   if (lastColon < 0) return null;
-  const hostPart = trimmed.slice(0, lastColon);
-  const portPart = trimmed.slice(lastColon + 1);
-  if (!LSOF_LOCAL_HOST_TOKENS.has(hostPart)) return null;
-  const port = Number.parseInt(portPart, 10);
+  const host = localListenerHost(trimmed.slice(0, lastColon));
+  if (host === null) return null;
+  const port = Number.parseInt(trimmed.slice(lastColon + 1), 10);
   if (!Number.isFinite(port) || port <= 0 || port >= 65536) return null;
-  return port;
+  return { host, port };
 };
 
 const exitedWithError = (result: ProcessRunner.ProcessRunOutput): boolean =>
@@ -394,51 +397,60 @@ const discoveredWindowsListeners = (
   listeners: ReadonlyArray<WindowsTcpListeners.WindowsTcpListener>,
   owners: ReadonlyMap<number, ServerOwner>,
 ): ReadonlyArray<DiscoveredLocalServer> => {
-  const seen = new Map<number, DiscoveredLocalServer>();
-  for (const { port, pid } of listeners) {
+  const seen = new Map<string, DiscoveredLocalServer>();
+  for (const { host, port, pid } of listeners) {
+    const key = localServerKey(host, port);
     const owner = pid === null ? undefined : owners.get(pid);
-    const existing = seen.get(port);
+    const existing = seen.get(key);
     if (existing) {
-      if (owner === undefined) seen.set(port, { ...existing, ...UNOWNED });
+      if (owner === undefined) seen.set(key, { ...existing, ...UNOWNED });
       continue;
     }
-    seen.set(port, {
-      host: "localhost",
+    seen.set(key, {
+      host,
       port,
-      url: `http://localhost:${port}`,
+      url: `http://${host}:${port}`,
       processName: null,
       pid,
       ...(owner ?? UNOWNED),
     });
   }
-  return [...seen.values()].toSorted((left, right) => left.port - right.port);
+  return [...seen.values()].toSorted(compareDiscoveredLocalServers);
 };
 
 const PROC_TCP_LISTEN = "0A";
 
 /** Each 32-bit word of the hex address is little-endian. */
-const procLocalAddress = (hex: string): boolean => {
+const procLocalHost = (hex: string): string | null => {
   if (hex.length === 8) {
-    return hex === "00000000" || hex === "0100007F";
+    if (!/^[\dA-F]{8}$/u.test(hex)) return null;
+    if (hex === "00000000" || hex === "0100007F") return "localhost";
+    const a = Number.parseInt(hex.slice(6, 8), 16);
+    if (a !== 127) return null;
+    const b = Number.parseInt(hex.slice(4, 6), 16);
+    const c = Number.parseInt(hex.slice(2, 4), 16);
+    const d = Number.parseInt(hex.slice(0, 2), 16);
+    return `${a}.${b}.${c}.${d}`;
   }
-  if (hex.length !== 32) return false;
-  if (hex === "0".repeat(32) || hex === `${"0".repeat(24)}01000000`) return true;
-  return hex.startsWith(`${"0".repeat(16)}FFFF0000`) && procLocalAddress(hex.slice(24));
+  if (hex.length !== 32) return null;
+  if (hex === "0".repeat(32) || hex === `${"0".repeat(24)}01000000`) return "localhost";
+  return hex.startsWith(`${"0".repeat(16)}FFFF0000`) ? procLocalHost(hex.slice(24)) : null;
 };
 
 const parseProcNetTcp = (
   raw: string,
-): ReadonlyArray<{ readonly port: number; readonly inode: string }> => {
-  const listeners: Array<{ port: number; inode: string }> = [];
+): ReadonlyArray<{ readonly host: string; readonly port: number; readonly inode: string }> => {
+  const listeners: Array<{ host: string; port: number; inode: string }> = [];
   for (const line of raw.split("\n").slice(1)) {
     const fields = line.trim().split(/\s+/);
     const [address, portHex] = fields[1]?.split(":") ?? [];
     if (fields[3] !== PROC_TCP_LISTEN || !address || !portHex) continue;
-    if (!procLocalAddress(address.toUpperCase())) continue;
+    const host = procLocalHost(address.toUpperCase());
+    if (host === null) continue;
     const port = Number.parseInt(portHex, 16);
     const inode = fields[9];
     if (!Number.isInteger(port) || port <= 0 || port >= 65536 || !inode) continue;
-    listeners.push({ port, inode });
+    listeners.push({ host, port, inode });
   }
   return listeners;
 };
@@ -451,11 +463,7 @@ const lsofProcessIds = (raw: string): ReadonlyArray<number> => {
     if (line.startsWith("p")) {
       const parsed = Number.parseInt(line.slice(1), 10);
       pid = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-    } else if (
-      line.startsWith("n") &&
-      pid !== null &&
-      parsePortFromLsofName(line.slice(1)) !== null
-    ) {
+    } else if (line.startsWith("n") && pid !== null && parseLsofEndpoint(line.slice(1)) !== null) {
       pids.add(pid);
     }
   }
@@ -1177,26 +1185,27 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     const serverOwners = yield* resolveOwners([
       ...new Set([...owners.values()].map(({ pid }) => pid)),
     ]);
-    const seen = new Map<number, DiscoveredLocalServer>();
-    for (const { port, inode } of listeners) {
+    const seen = new Map<string, DiscoveredLocalServer>();
+    for (const { host, port, inode } of listeners) {
       const socketOwner = owners.get(inode) ?? null;
       const owner = socketOwner === null ? undefined : serverOwners.get(socketOwner.pid);
-      const existing = seen.get(port);
+      const key = localServerKey(host, port);
+      const existing = seen.get(key);
       if (existing && (existing.pid !== null || socketOwner === null)) {
-        if (owner === undefined) seen.set(port, { ...existing, ...UNOWNED });
+        if (owner === undefined) seen.set(key, { ...existing, ...UNOWNED });
         continue;
       }
-      seen.set(port, {
-        host: "localhost",
+      seen.set(key, {
+        host,
         port,
-        url: `http://localhost:${port}`,
+        url: `http://${host}:${port}`,
         processName: socketOwner?.processName ?? null,
         pid: socketOwner?.pid ?? null,
         ...(existing ? UNOWNED : (owner ?? UNOWNED)),
       });
     }
     return {
-      listeners: [...seen.values()].toSorted((left, right) => left.port - right.port),
+      listeners: [...seen.values()].toSorted(compareDiscoveredLocalServers),
       owners: serverOwners,
     };
   });

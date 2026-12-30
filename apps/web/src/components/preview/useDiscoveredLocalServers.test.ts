@@ -31,7 +31,7 @@ describe("mergeServers", () => {
     });
   });
 
-  it.each(["127.0.0.1", "127.0.0.2", "localhost.", "LOCALHOST", "[::]"])(
+  it.each(["127.0.0.1", "localhost.", "LOCALHOST", "[::]", "[::1]", "0.0.0.0"])(
     "matches configured loopback alias %s to a live localhost server",
     (host) => {
       const result = mergeServers({
@@ -45,4 +45,46 @@ describe("mergeServers", () => {
       expect(result[0]?.requestedUrl).toBe("http://localhost:5173/dashboard?mode=test#results");
     },
   );
+
+  it("keeps non-127.0.0.1 127/8 bind addresses distinct from localhost on the same port", () => {
+    const mismatched = mergeServers({
+      scanner: [scannerServer({ host: "localhost", port: 5173, pid: 1001 })],
+      configuredUrls: ["http://127.0.0.2:5173/app"],
+      configuredUrlProbing: false,
+    });
+    expect(mismatched).toMatchObject([
+      {
+        host: "localhost",
+        port: 5173,
+        pid: 1001,
+        source: "scanner",
+        requestedUrl: "http://localhost:5173",
+      },
+    ]);
+
+    const both = mergeServers({
+      scanner: [
+        scannerServer({ host: "localhost", port: 5173, pid: 1001, url: "http://localhost:5173" }),
+        scannerServer({ host: "127.0.0.2", port: 5173, pid: 1002, url: "http://127.0.0.2:5173" }),
+      ],
+      configuredUrls: ["http://127.0.0.2:5173/app"],
+      configuredUrlProbing: false,
+    });
+    expect(both).toMatchObject([
+      {
+        host: "127.0.0.2",
+        port: 5173,
+        pid: 1002,
+        source: "configured",
+        requestedUrl: "http://127.0.0.2:5173/app",
+      },
+      {
+        host: "localhost",
+        port: 5173,
+        pid: 1001,
+        source: "scanner",
+        requestedUrl: "http://localhost:5173",
+      },
+    ]);
+  });
 });
