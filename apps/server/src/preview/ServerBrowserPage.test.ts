@@ -562,13 +562,16 @@ describe("server browser element refs", () => {
     await page.setContent(`
       <status-badge></status-badge>
       <div id="direct"></div>
+      <div id="pre-block"></div>
+      <div id="pre-host" style="white-space: pre"></div>
+      <div id="blocks"></div>
       <div id="nested"></div>
       <div id="contents" style="display: contents"></div>
       <div id="vis-override" style="visibility: hidden"></div>
       <div id="hidden-host" style="display: none"></div>
       <div id="hidden-child"></div>
       <div id="vis-hidden" style="visibility: hidden"></div>
-      <div id="no-slot"><div id="unslotted"></div></div>
+      <div id="no-slot"><div id="unslotted"></div><div id="unslotted-contents" style="display: contents"></div></div>
       <details><summary>Toggle</summary><div id="in-details" style="display: contents"></div></details>
       <iframe srcdoc="<div id='framed'></div><script>framed.attachShadow({mode:'open'}).innerHTML='<span>FramedShadow</span>'</script>"></iframe>
       <script>
@@ -583,6 +586,9 @@ describe("server browser element refs", () => {
         }
         customElements.define("status-badge", StatusBadge);
         direct.attachShadow({ mode: "open" }).textContent = "DirectLabel";
+        document.getElementById("pre-block").attachShadow({ mode: "open" }).innerHTML = "<pre>A \\n B</pre>";
+        document.getElementById("pre-host").attachShadow({ mode: "open" }).textContent = "Pre \\n Host";
+        document.getElementById("blocks").attachShadow({ mode: "open" }).innerHTML = "<div>LineOne</div>\\n  <div>LineTwo</div>";
         const nestedRoot = nested.attachShadow({ mode: "open" });
         nestedRoot.innerHTML = "<div id='inner'></div>";
         nestedRoot.getElementById("inner").attachShadow({ mode: "open" }).innerHTML = "<span>NestedLabel</span>";
@@ -595,6 +601,8 @@ describe("server browser element refs", () => {
         document.getElementById("vis-hidden").attachShadow({ mode: "open" }).innerHTML = "<span>HiddenVis</span>";
         document.getElementById("no-slot").attachShadow({ mode: "open" }).innerHTML = "<span>OuterOnly</span>";
         document.getElementById("unslotted").attachShadow({ mode: "open" }).innerHTML = "<span>UnslottedShadow</span>";
+        document.getElementById("unslotted-contents").attachShadow({ mode: "open" }).innerHTML =
+          "<span>UnslottedContents</span>";
         document.getElementById("in-details").attachShadow({ mode: "open" }).innerHTML = "<span>ClosedDetailsShadow</span>";
       </script>
     `);
@@ -605,6 +613,9 @@ describe("server browser element refs", () => {
     for (const visible of [
       "Ready",
       "DirectLabel",
+      "A \n B",
+      "Pre \n Host",
+      "LineOne\nLineTwo",
       "NestedLabel",
       "ContentsLabel",
       "OverrideLabel",
@@ -619,6 +630,7 @@ describe("server browser element refs", () => {
         "StyleSecret",
         "HiddenVis",
         "UnslottedShadow",
+        "UnslottedContents",
         "ClosedDetailsShadow",
       ].map((hidden) =>
         expect(
