@@ -5,6 +5,10 @@ import type {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -17,6 +21,7 @@ import {
   insertInAddedOrder,
   previewFileMimeType,
   runAttachmentUploadCycle,
+  validateAttachmentForTarget,
 } from "./attachments.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -178,5 +183,70 @@ describe("insertInAddedOrder", () => {
       "second",
     ]);
     endAttachmentAddition(second);
+  });
+});
+
+describe("validateAttachmentForTarget", () => {
+  it("enforces image limits, destination file support, and clamped file caps", () => {
+    expect(validateAttachmentForTarget({ kind: "file", sizeBytes: 0 }, {})).toEqual({
+      reason: "empty",
+    });
+    expect(
+      validateAttachmentForTarget(
+        { kind: "image", sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES },
+        {},
+      ),
+    ).toBeNull();
+    expect(
+      validateAttachmentForTarget(
+        { kind: "image", sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 },
+        {},
+      ),
+    ).toEqual({ reason: "too-large", maxBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES });
+
+    // Unknown capabilities reject non-images unless explicitly allowed while config loads.
+    expect(validateAttachmentForTarget({ kind: "file", sizeBytes: 10 }, null)).toEqual({
+      reason: "unsupported-file",
+    });
+    expect(validateAttachmentForTarget({ kind: "video", sizeBytes: 10 }, {})).toEqual({
+      reason: "unsupported-video",
+    });
+    expect(
+      validateAttachmentForTarget(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+        null,
+        {
+          allowUnknownCapabilities: true,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      validateAttachmentForTarget(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1 },
+        null,
+        { allowUnknownCapabilities: true },
+      ),
+    ).toEqual({ reason: "too-large", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES });
+    expect(
+      validateAttachmentForTarget(
+        { kind: "file", sizeBytes: 10 },
+        {},
+        { allowUnknownCapabilities: true },
+      ),
+    ).toEqual({ reason: "unsupported-file" });
+
+    // Advertised caps above the protocol ceiling are clamped.
+    expect(
+      validateAttachmentForTarget(
+        { kind: "file", sizeBytes: 11 },
+        { fileAttachments: { maxUploadBytes: 10 } },
+      ),
+    ).toEqual({ reason: "too-large", maxBytes: 10 });
+    expect(
+      validateAttachmentForTarget(
+        { kind: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1 },
+        { fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES * 2 } },
+      ),
+    ).toEqual({ reason: "too-large", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES });
   });
 });

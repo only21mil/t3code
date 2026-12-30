@@ -7,6 +7,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
@@ -224,6 +225,53 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
  */
 export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number): number {
   return Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+}
+
+export interface AttachmentTargetCapabilities {
+  readonly fileAttachments?: { readonly maxUploadBytes: number } | undefined;
+}
+
+export type AttachmentValidationFailure =
+  | { readonly reason: "empty" }
+  | { readonly reason: "unsupported-file" }
+  | { readonly reason: "unsupported-video" }
+  | { readonly reason: "too-large"; readonly maxBytes: number };
+
+/**
+ * Validates an imported attachment against its destination environment's capabilities.
+ * Callers that accept files while server config is still loading pass `allowUnknownCapabilities: true`
+ * to fall back to the protocol file ceiling until config arrives; all other callers require explicit
+ * `fileAttachments` support for non-image attachments.
+ */
+export function validateAttachmentForTarget(
+  attachment: {
+    readonly kind: "image" | "video" | "file";
+    readonly sizeBytes: number;
+  },
+  capabilities: AttachmentTargetCapabilities | null | undefined,
+  options?: { readonly allowUnknownCapabilities?: boolean },
+): AttachmentValidationFailure | null {
+  if (attachment.sizeBytes <= 0) {
+    return { reason: "empty" };
+  }
+  if (attachment.kind === "image") {
+    return attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+      ? { reason: "too-large", maxBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES }
+      : null;
+  }
+  const maxUploadBytes = capabilities?.fileAttachments?.maxUploadBytes;
+  if (maxUploadBytes === undefined) {
+    if (capabilities == null && options?.allowUnknownCapabilities === true) {
+      return attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES
+        ? { reason: "too-large", maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES }
+        : null;
+    }
+    return {
+      reason: attachment.kind === "video" ? "unsupported-video" : "unsupported-file",
+    };
+  }
+  const fileLimit = clampFileAttachmentUploadBytes(maxUploadBytes);
+  return attachment.sizeBytes > fileLimit ? { reason: "too-large", maxBytes: fileLimit } : null;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -41,6 +42,7 @@ import {
   composerDraftUploadSourcesAtom,
   ensureComposerDraftsLoaded,
   flushComposerDrafts,
+  getComposerDraftSnapshot,
   setComposerDraftAttachmentUpload,
 } from "./use-composer-drafts";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
@@ -73,6 +75,22 @@ export function useComposerAttachmentUploadState(
 export function retryComposerAttachmentUpload(environmentId: EnvironmentId, attachmentId: string) {
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
   uploadQueue?.retry(composerAttachmentUploadKey(environmentId, attachmentId));
+}
+
+export function getComposerDraftServerConfig(draftKey: string): ServerConfig | null {
+  const environments = appAtomRegistry.get(workspaceConnections.environmentsAtom);
+  const queued = flattenQueuedThreadMessages(
+    appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+  );
+  const environmentId = composerDraftEnvironmentId(
+    draftKey,
+    environments.map((environment) => environment.environmentId),
+    queued,
+    getComposerDraftSnapshot(draftKey),
+  );
+  return environmentId === null
+    ? null
+    : (appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId) ?? null);
 }
 
 type ComposerAttachmentUploadRequest = {

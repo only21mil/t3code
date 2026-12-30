@@ -39,6 +39,7 @@ const state = vi.hoisted(() => ({
     runtimeMode: undefined as RuntimeMode | undefined,
   },
   serverConfig: null as ServerConfig | null,
+  draftServerConfigs: {} as Record<string, ServerConfig | null>,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
   enqueue: vi.fn(async () => undefined),
@@ -149,7 +150,10 @@ vi.mock("./queued-run-edit", async () => ({
 }));
 vi.mock("./preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
-  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    loadResizeImageAttachments: async () => true,
+  };
 });
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("@effect/atom-react", async () => {
@@ -215,6 +219,10 @@ vi.mock("./composer-attachment-uploads", async () => {
     composerAttachmentUploadsAtom: Atom.make({}),
     composerAttachmentUploadBlockReason: () => null,
     composerAttachmentsStillUploading: () => false,
+    getComposerDraftServerConfig: (draftKey: string) =>
+      draftKey in state.draftServerConfigs
+        ? state.draftServerConfigs[draftKey]
+        : state.serverConfig,
     uploadComposerAttachmentShared: vi.fn(),
   };
 });
@@ -236,6 +244,9 @@ vi.mock("./use-composer-drafts", async () => {
     ensureComposerDraftsLoaded: () => {},
     scheduleUnusedComposerAttachmentCleanup: () => {},
     appendComposerDraftAttachments: state.appendAttachments,
+    captureComposerDraftInsertion: () => ({ text: state.draft.text, start: 0, end: 0 }),
+    countComposerDraftAttachmentsAfterSelection: () => state.draft.attachments.length,
+    getComposerDraftAfterSelection: () => state.draft,
     appendComposerDraftText: vi.fn(),
     mergeComposerDraftContent: state.mergeDraft,
     removeComposerDraftAttachment: vi.fn(),
@@ -250,6 +261,7 @@ vi.mock("../lib/composerImages", () => ({
   convertPastedImagesToAttachments: vi.fn(),
   pickComposerFiles: vi.fn(),
   pickComposerMedia: vi.fn(),
+  removePersistedComposerAttachmentFile: vi.fn(async () => {}),
 }));
 vi.mock("../lib/commandMetadata", () => ({
   makeQueuedMessageMetadata: () => ({
@@ -262,6 +274,8 @@ vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError: vi.fn() }));
 
 import { Alert } from "react-native";
+import { pickComposerFiles, removePersistedComposerAttachmentFile } from "../lib/composerImages";
+import { moveComposerAttachmentImports } from "./composerDraftOperations";
 import { useThreadComposerState } from "./use-thread-composer-state";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
@@ -295,6 +309,7 @@ beforeEach(() => {
     providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
     environment: { capabilities: {} },
   } as unknown as ServerConfig;
+  state.draftServerConfigs = {};
   state.pendingRequests = {
     approvals: [
       {
@@ -944,5 +959,57 @@ describe("mobile handoff submission", () => {
       }),
     );
     expect(state.clearDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-validates picked files against the destination environment after a draft moves mid-import", async () => {
+    state.serverConfig = {
+      providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
+      environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
+    } as unknown as ServerConfig;
+    state.draftServerConfigs["dest-env:thread"] = {
+      providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
+      environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
+    } as unknown as ServerConfig;
+    state.appendAttachments.mockReturnValue(0);
+
+    vi.mocked(pickComposerFiles).mockImplementationOnce(async ({ acceptSelection }) => {
+      acceptSelection?.();
+      moveComposerAttachmentImports("secondary:thread", "dest-env:thread");
+      return {
+        files: [
+          {
+            id: "small",
+            type: "file",
+            name: "small.txt",
+            mimeType: "text/plain",
+            sizeBytes: 5,
+            fileUri: "file:///docs/small.txt",
+          },
+          {
+            id: "large",
+            type: "file",
+            name: "large.txt",
+            mimeType: "text/plain",
+            sizeBytes: 25,
+            fileUri: "file:///docs/large.txt",
+          },
+        ],
+        error: null,
+      };
+    });
+
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    await composer.onPickDraftFiles();
+
+    expect(state.appendAttachments).toHaveBeenCalledWith(
+      "dest-env:thread",
+      [expect.objectContaining({ id: "small", name: "small.txt" })],
+      expect.anything(),
+    );
+    expect(removePersistedComposerAttachmentFile).toHaveBeenCalledWith("file:///docs/large.txt");
+    expect(Alert.alert).toHaveBeenCalledWith(
+      "Could not attach file",
+      expect.stringContaining("large.txt"),
+    );
   });
 });

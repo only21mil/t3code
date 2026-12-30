@@ -31,6 +31,7 @@ import {
   clearDraftAttachments,
   draftImportsPending,
   moveDraftAttachments,
+  pickDraftAttachments,
   readDraftAttachments,
   restoreDraftAttachments,
   takeDraftAttachments,
@@ -50,7 +51,10 @@ const {
   runAttachmentUploadCycle,
   uploadCacheFile,
   importAttachmentFiles,
+  pickDocuments,
+  pickMedia,
   removeCacheFiles,
+  showAlert,
 } = vi.hoisted(() => ({
   registry: { current: undefined as unknown },
   phaseAtoms: new Map<string, unknown>(),
@@ -58,12 +62,15 @@ const {
   runAttachmentUploadCycle: vi.fn(),
   uploadCacheFile: vi.fn(),
   importAttachmentFiles: vi.fn(),
+  pickDocuments: vi.fn(),
+  pickMedia: vi.fn(),
   removeCacheFiles: vi.fn(async () => {}),
+  showAlert: vi.fn(async () => {}),
 }));
 
 vi.mock("app-t3uikit", () => ({
   T3UIKit: vi.fn(function () {
-    return { importAttachmentFiles };
+    return { importAttachmentFiles, pickDocuments, pickMedia };
   }),
 }));
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
@@ -82,7 +89,7 @@ vi.mock("../platform/native.ts", () => ({
     removeCacheFiles,
   }),
 }));
-vi.mock("../ui/uikit.ts", () => ({ showAlert: async () => {} }));
+vi.mock("../ui/uikit.ts", () => ({ showAlert }));
 vi.mock("../i18n/messages.ts", () => ({ m: String }));
 vi.mock("../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
 vi.mock("./assets.ts", () => ({ assetEnvironment: {} }));
@@ -655,6 +662,114 @@ it("validates shared files against the target environment after a draft moves mi
   expect(readDraftAttachments("share-move-3:moved")).toMatchObject([
     { kind: "file", name: "document.txt", sizeBytes: 50 },
   ]);
+});
+
+it("validates picked files and pasted text against the target environment after a draft moves mid-import", async () => {
+  const { environmentId: sourceEnv } = environment("pick-env-source", "reconnecting", {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 1_000_000 } } },
+  });
+  const { environmentId: noFilesEnv } = environment("pick-env-no-files", "reconnecting", {
+    environment: { capabilities: {} },
+  });
+  const { environmentId: smallCapEnv } = environment("pick-env-small-cap", "reconnecting", {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: 10 } } },
+  });
+
+  // Case 1: file pick moves to an environment without file support.
+  const toNoFiles = Promise.withResolvers<unknown>();
+  pickDocuments.mockReturnValueOnce(toNoFiles.promise);
+  removeCacheFiles.mockClear();
+  showAlert.mockClear();
+
+  const pickingNoFiles = pickDraftAttachments({
+    key: "pick-move-1:draft",
+    environmentId: sourceEnv,
+    source: "files",
+    readExistingCount: () => 0,
+  });
+  moveDraftAttachments("pick-move-1:draft", "pick-move-1:moved", noFilesEnv);
+  toNoFiles.resolve({
+    attachments: [
+      {
+        path: "composer-attachments/photo.png",
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 12,
+        kind: "image",
+        width: 1,
+        height: 1,
+        thumbnailPath: "",
+      },
+      {
+        path: "composer-attachments/report.pdf",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 8,
+        kind: "file",
+        width: 0,
+        height: 0,
+        thumbnailPath: "",
+      },
+    ],
+    failedNames: [],
+  });
+  await pickingNoFiles;
+
+  expect(readDraftAttachments("pick-move-1:moved").map(({ name }) => name)).toEqual(["photo.png"]);
+  expect(removeCacheFiles).toHaveBeenCalledWith("composer-attachments/report.pdf");
+  expect(showAlert).toHaveBeenCalledTimes(1);
+
+  // Case 2: file pick moves from a smaller-cap environment to a larger-cap environment.
+  const toLargerCap = Promise.withResolvers<unknown>();
+  pickDocuments.mockReturnValueOnce(toLargerCap.promise);
+  showAlert.mockClear();
+
+  const pickingLargerCap = pickDraftAttachments({
+    key: "pick-move-2:draft",
+    environmentId: smallCapEnv,
+    source: "files",
+    readExistingCount: () => 0,
+  });
+  expect(pickDocuments).toHaveBeenLastCalledWith(
+    expect.objectContaining({ maxVideoBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES }),
+  );
+  moveDraftAttachments("pick-move-2:draft", "pick-move-2:moved", sourceEnv);
+  toLargerCap.resolve({
+    attachments: [
+      {
+        path: "composer-attachments/doc.txt",
+        name: "doc.txt",
+        mimeType: "text/plain",
+        sizeBytes: 50,
+        kind: "file",
+        width: 0,
+        height: 0,
+        thumbnailPath: "",
+      },
+    ],
+    failedNames: [],
+  });
+  await pickingLargerCap;
+
+  expect(readDraftAttachments("pick-move-2:moved")).toMatchObject([
+    { kind: "file", name: "doc.txt", sizeBytes: 50 },
+  ]);
+  expect(showAlert).not.toHaveBeenCalled();
+
+  // Case 3: pasted text moves to a smaller-cap environment mid-write.
+  removeCacheFiles.mockClear();
+  showAlert.mockClear();
+  const pasting = addPastedTextAttachment({
+    key: "paste-move:draft",
+    environmentId: sourceEnv,
+    text: "longer than ten bytes",
+  });
+  moveDraftAttachments("paste-move:draft", "paste-move:moved", smallCapEnv);
+  await pasting;
+
+  expect(readDraftAttachments("paste-move:moved")).toEqual([]);
+  expect(removeCacheFiles).toHaveBeenCalledTimes(1);
+  expect(showAlert).toHaveBeenCalledTimes(1);
 });
 
 vi.mock("../features/notifications/pushRegistration.ts", () => ({}));
