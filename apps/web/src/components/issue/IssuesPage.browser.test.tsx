@@ -1,3 +1,4 @@
+import "~/index.css";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -388,5 +389,56 @@ describe("IssuesPage selection", () => {
         settled,
       ]);
     }
+  });
+
+  it("opts size containers inside content-visibility:auto issue rows out of skipped recalc", async () => {
+    using setupState = setup();
+    const page = issuePage("7", "Selected issue", "next");
+    const entry = page.entries[0]!;
+    const withLabels: IssueListResult = {
+      ...page,
+      entries: [
+        {
+          ...entry,
+          labels: [{ name: "bug", color: "d73a4a", description: null }],
+        },
+      ],
+    };
+    setupState.registry.set(answers, [[environmentId, withLabels]]);
+    state.search = { who: "all", status: "open" };
+    await using screen = await render(
+      <div className="flex h-[400px] w-[800px]">
+        <RegistryContext value={setupState.registry}>
+          <IssuesPage />
+        </RegistryContext>
+      </div>,
+    );
+
+    const row = screen.getByRole("button", { name: /Selected issue/ }).element() as HTMLElement;
+    const wrapper = row.parentElement;
+    expect(wrapper).not.toBeNull();
+    expect(getComputedStyle(wrapper!).contentVisibility).toBe("auto");
+
+    const sizeContainers = [row, ...row.querySelectorAll<HTMLElement>("*")].filter(
+      (element) => getComputedStyle(element).containerType !== "normal",
+    );
+    expect(sizeContainers).toHaveLength(1);
+    for (const container of sizeContainers) {
+      const style = getComputedStyle(container);
+      expect(style.containerName).toBe("issue-row-meta");
+      expect(style.getPropertyValue("scroll-marker-group")).toMatch(/^after\b/);
+      expect(getComputedStyle(container, "::scroll-marker-group").display).toBe("none");
+    }
+    await expect.element(screen.getByText("bug")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(row.getBoundingClientRect().width).toBeCloseTo(
+        wrapper!.getBoundingClientRect().width,
+        0,
+      );
+      expect(row.getBoundingClientRect().height).toBeCloseTo(
+        wrapper!.getBoundingClientRect().height,
+        0,
+      );
+    });
   });
 });
