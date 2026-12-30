@@ -2572,6 +2572,8 @@ export default function ChatView(props: ChatViewProps) {
             threadId: input.threadId,
             runtimeMode: input.runtimeMode,
             createdAt: input.createdAt,
+            waitForSession: true,
+            resendAfterSocketLoss: true,
           },
         }),
         () => undefined,

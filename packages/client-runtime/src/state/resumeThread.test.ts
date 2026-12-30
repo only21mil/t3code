@@ -77,6 +77,8 @@ describe("syncThreadRuntimeMode", () => {
           threadId: base.thread.id,
           runtimeMode: "approval-required",
           createdAt: base.createdAt,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
         },
       },
     ]);
@@ -176,14 +178,14 @@ describe("syncThreadRuntimeMode", () => {
     expect(settings).toEqual({});
   });
 
-  it("forwards waitForSession and resendAfterSocketLoss when holding a send across reconnect", async () => {
+  it("omits waitForSession when opted out while still resending after socket loss", async () => {
     const { calls, base } = setup();
     const result = await syncThreadRuntimeMode({
       environmentId: base.thread.environmentId,
       threadId: base.thread.id,
       currentRuntimeMode: "full-access",
       pickedRuntimeMode: "approval-required",
-      waitForSession: true,
+      waitForSession: false,
       createdAt: base.createdAt,
       setRuntimeMode: base.setRuntimeMode,
     });
@@ -196,7 +198,6 @@ describe("syncThreadRuntimeMode", () => {
           threadId: base.thread.id,
           runtimeMode: "approval-required",
           createdAt: base.createdAt,
-          waitForSession: true,
           resendAfterSocketLoss: true,
         },
       },
@@ -229,8 +230,22 @@ describe("startQueuedRun", () => {
     });
 
     expect(result._tag).toBe("Success");
-    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
-    expect(calls[1]?.input).toEqual({ threadId: base.thread.id, runId: secondRunId });
+    expect(calls).toEqual([
+      {
+        command: "setRuntimeMode",
+        input: {
+          threadId: base.thread.id,
+          runtimeMode: "approval-required",
+          createdAt: base.createdAt,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
+        },
+      },
+      {
+        command: "resumeQueue",
+        input: { threadId: base.thread.id, runId: secondRunId },
+      },
+    ]);
     expect(savedModes).toEqual(["approval-required"]);
   });
 
@@ -286,6 +301,8 @@ describe("startQueuedRun", () => {
           threadId: base.thread.id,
           runtimeMode: "approval-required",
           createdAt: base.createdAt,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
         },
       },
     ]);
@@ -400,7 +417,22 @@ describe("resumeThread", () => {
     });
 
     expect(result._tag).toBe("Success");
-    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
+    expect(calls).toEqual([
+      {
+        command: "setRuntimeMode",
+        input: {
+          threadId: base.thread.id,
+          runtimeMode: "approval-required",
+          createdAt: base.createdAt,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
+        },
+      },
+      {
+        command: "resumeQueue",
+        input: { threadId: base.thread.id },
+      },
+    ]);
   });
 
   it("does not resume the queue when saving runtimeMode fails", async () => {

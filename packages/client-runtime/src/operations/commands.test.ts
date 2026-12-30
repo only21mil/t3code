@@ -907,6 +907,34 @@ describe("V2 environment commands", () => {
         ]);
 
         yield* SubscriptionRef.set(supervisor.session, Option.none());
+        const resume = yield* Effect.gen(function* () {
+          yield* setThreadRuntimeMode({
+            commandId: CommandId.make("mode-before-resume"),
+            threadId: v2ThreadId,
+            runtimeMode: "auto",
+            waitForSession: true,
+            resendAfterSocketLoss: true,
+          });
+          yield* resumeThreadQueue({
+            commandId: CommandId.make("queued-start"),
+            threadId: v2ThreadId,
+            runId: RunId.make("queued-1"),
+          });
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        expect(resume.pollUnsafe()).toBeUndefined();
+        yield* SubscriptionRef.set(supervisor.session, nextSession);
+        expect(Exit.isSuccess(yield* Fiber.join(resume))).toBe(true);
+        expect(commands.slice(2).map((command) => [command.type, command.commandId])).toEqual([
+          ["thread.runtime-mode.set", "mode-before-resume"],
+          ["queued-run.start", "queued-start"],
+        ]);
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
         const timedOut = yield* setThreadRuntimeMode({
           commandId: CommandId.make("mode-timeout"),
           threadId: v2ThreadId,

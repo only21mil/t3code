@@ -67,7 +67,8 @@ export async function syncThreadRuntimeMode<E>(
         threadId: input.threadId,
         runtimeMode,
         createdAt: input.createdAt ?? DateTime.formatIso(DateTime.nowUnsafe()),
-        ...(input.waitForSession ? { waitForSession: true, resendAfterSocketLoss: true } : {}),
+        ...(input.waitForSession === false ? {} : { waitForSession: true }),
+        resendAfterSocketLoss: true,
       },
     });
     if (saved._tag === "Failure") return AsyncResult.failure(saved.cause);

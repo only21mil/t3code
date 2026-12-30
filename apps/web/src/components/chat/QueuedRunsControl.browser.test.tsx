@@ -319,6 +319,8 @@ it("persists a pending composer runtime mode before sending a held queued run no
       expect.objectContaining({
         threadId: baseProps.threadId,
         runtimeMode: "approval-required",
+        waitForSession: true,
+        resendAfterSocketLoss: true,
       }),
       { threadId: baseProps.threadId, runId: heldRunId },
     ]);
