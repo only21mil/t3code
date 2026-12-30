@@ -857,6 +857,17 @@ describe("mobile composer drafts", () => {
       "**[notes.txt](t3-context://v1/file/bold-close)**",
     );
 
+    const replaceOpenerKey = "environment-1:bold-replace-opener-thread";
+    setComposerDraftText(replaceOpenerKey, "**bold**");
+    const replaceOpener = captureComposerDraftInsertion(replaceOpenerKey, { start: 0, end: 6 });
+    appendComposerDraftAttachments(replaceOpenerKey, [file], {
+      appendReference: true,
+      insertion: replaceOpener,
+    });
+    expect(getComposerDraftSnapshot(replaceOpenerKey).text).toBe(
+      "[notes.txt](t3-context://v1/file/bold-close) **",
+    );
+
     const citation = {
       version: 1 as const,
       environmentId: EnvironmentId.make("environment-1"),

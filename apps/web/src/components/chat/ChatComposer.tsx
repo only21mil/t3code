@@ -3891,7 +3891,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       .join(" ");
     const prompt = promptRef.current;
     const selection = options.selection ?? readLiveComposerSelection();
-    const text = `${joined}${isLiteralPendingAnswer ? " " : trailingBoundary(prompt, selection.end, { code: false })}`;
+    const text = `${joined}${isLiteralPendingAnswer ? " " : trailingBoundary(prompt, selection.end, { code: false, start: selection.start })}`;
     const inserted = applyPromptReplacementStable(
       selection.start,
       extendReplacementRangeForTrailingSpace(prompt, selection.end, text),

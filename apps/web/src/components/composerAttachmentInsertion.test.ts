@@ -414,6 +414,35 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
     end: 9,
     text: ref,
   });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 0, end: 6 }, [image])).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 1, end: 6 }, [image])).toEqual({
+    start: 1,
+    end: 6,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**a **bold**", { start: 4, end: 10 }, [image])).toEqual(
+    {
+      start: 4,
+      end: 10,
+      text: `${ref} `,
+    },
+  );
+  expect(inlineContextReferenceReplacement("a**bold**", { start: 3, end: 7 }, [image])).toEqual({
+    start: 3,
+    end: 7,
+    text: ` ${ref} `,
+  });
+  expect(
+    inlineContextReferenceReplacement("line1\n**bold**", { start: 2, end: 12 }, [image]),
+  ).toEqual({
+    start: 2,
+    end: 12,
+    text: ` ${ref} `,
+  });
   expect(inlineContextReferenceReplacement("**a `code`**", { start: 4, end: 10 }, [image])).toEqual(
     {
       start: 4,

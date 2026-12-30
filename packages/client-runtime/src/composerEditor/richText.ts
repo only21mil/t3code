@@ -87,7 +87,11 @@ const HTML_OPEN_TAG =
 
 // Pieces keep source offsets, so callers can map parsed text back onto the
 // characters it came from; parsing only drops delimiters.
-function parseInlineMarkdownPieces(text: string, underscores = true, closers?: Set<number>) {
+function parseInlineMarkdownPieces(
+  text: string,
+  underscores = true,
+  closers?: Map<number, number>,
+) {
   const literalRuns = underscores ? literalUnderscoreRuns(text) : new Set<number>();
   const root: SourcePiece[] = [];
   const stack: { delimiter: string; mark: RichTextMark; start: number; pieces: SourcePiece[] }[] =
@@ -135,7 +139,7 @@ function parseInlineMarkdownPieces(text: string, underscores = true, closers?: S
         push(index, open);
         index = open;
       } else if (length === 1) {
-        closers?.add(close);
+        closers?.set(close, open);
         push(open, close, ["code"]);
         index = close + 1;
       } else {
@@ -188,7 +192,7 @@ function parseInlineMarkdownPieces(text: string, underscores = true, closers?: S
         text.startsWith(below.delimiter, index) &&
         below.start + 2 === top.start
       ) {
-        if (flanksPunctuation(after)) closers?.add(index);
+        if (flanksPunctuation(after)) closers?.set(index, below.start + below.delimiter.length);
         stack.length -= 2;
         stack.push({ delimiter: char, mark: "italic", start: below.start, pieces: [] });
         for (const piece of top.pieces) push(piece.start, piece.end, ["bold", ...piece.marks]);
@@ -209,7 +213,7 @@ function parseInlineMarkdownPieces(text: string, underscores = true, closers?: S
         text.startsWith(top.delimiter, index) &&
         index + top.delimiter.length <= end
       ) {
-        if (flanksPunctuation(after)) closers?.add(index);
+        if (flanksPunctuation(after)) closers?.set(index, top.start + top.delimiter.length);
         stack.pop();
         for (const piece of top.pieces) push(piece.start, piece.end, [top.mark, ...piece.marks]);
         index += top.delimiter.length;
@@ -272,9 +276,9 @@ export function inlineMarkdownUnitMarks(text: string): Array<RichTextMark[] | nu
   return result;
 }
 
-/** Start offsets of paired closing delimiters in composer `text` that still close after punctuation. */
+/** Map from each closing delimiter's start offset to its paired opener's end offset in composer `text`. */
 export function inlineMarkdownClosingDelimiters(text: string) {
-  const closers = new Set<number>();
+  const closers = new Map<number, number>();
   parseInlineMarkdownPieces(text, false, closers);
   return closers;
 }
