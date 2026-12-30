@@ -558,6 +558,76 @@ describe("server browser element refs", () => {
     await ServerBrowserPage.waitFor(page, { text: "Hello", timeoutMs: 1_000 });
   });
 
+  it("waits for visible text inside open shadow roots and ignores hidden shadow text", async () => {
+    await page.setContent(`
+      <status-badge></status-badge>
+      <div id="direct"></div>
+      <div id="nested"></div>
+      <div id="contents" style="display: contents"></div>
+      <div id="vis-override" style="visibility: hidden"></div>
+      <div id="hidden-host" style="display: none"></div>
+      <div id="hidden-child"></div>
+      <div id="vis-hidden" style="visibility: hidden"></div>
+      <div id="no-slot"><div id="unslotted"></div></div>
+      <details><summary>Toggle</summary><div id="in-details" style="display: contents"></div></details>
+      <iframe srcdoc="<div id='framed'></div><script>framed.attachShadow({mode:'open'}).innerHTML='<span>FramedShadow</span>'</script>"></iframe>
+      <script>
+        class StatusBadge extends HTMLElement {
+          constructor() {
+            super();
+            const root = this.attachShadow({ mode: "open" });
+            const span = document.createElement("span");
+            span.textContent = "Ready";
+            root.append(span);
+          }
+        }
+        customElements.define("status-badge", StatusBadge);
+        direct.attachShadow({ mode: "open" }).textContent = "DirectLabel";
+        const nestedRoot = nested.attachShadow({ mode: "open" });
+        nestedRoot.innerHTML = "<div id='inner'></div>";
+        nestedRoot.getElementById("inner").attachShadow({ mode: "open" }).innerHTML = "<span>NestedLabel</span>";
+        contents.attachShadow({ mode: "open" }).innerHTML = "<span>ContentsLabel</span>";
+        document.getElementById("vis-override").attachShadow({ mode: "open" }).innerHTML =
+          "<span style='visibility: visible'>OverrideLabel</span>";
+        document.getElementById("hidden-host").attachShadow({ mode: "open" }).innerHTML = "<span>HiddenHost</span>";
+        document.getElementById("hidden-child").attachShadow({ mode: "open" }).innerHTML =
+          "<style>.StyleSecret { color: red; }</style><span style='display: none'>HiddenChild</span>";
+        document.getElementById("vis-hidden").attachShadow({ mode: "open" }).innerHTML = "<span>HiddenVis</span>";
+        document.getElementById("no-slot").attachShadow({ mode: "open" }).innerHTML = "<span>OuterOnly</span>";
+        document.getElementById("unslotted").attachShadow({ mode: "open" }).innerHTML = "<span>UnslottedShadow</span>";
+        document.getElementById("in-details").attachShadow({ mode: "open" }).innerHTML = "<span>ClosedDetailsShadow</span>";
+      </script>
+    `);
+    await ServerBrowserPage.waitFor(page, {
+      locator: "status-badge >> text=Ready",
+      timeoutMs: 1_000,
+    });
+    for (const visible of [
+      "Ready",
+      "DirectLabel",
+      "NestedLabel",
+      "ContentsLabel",
+      "OverrideLabel",
+      "FramedShadow",
+    ]) {
+      await ServerBrowserPage.waitFor(page, { text: visible, timeoutMs: 1_000 });
+    }
+    await Promise.all(
+      [
+        "HiddenHost",
+        "HiddenChild",
+        "StyleSecret",
+        "HiddenVis",
+        "UnslottedShadow",
+        "ClosedDetailsShadow",
+      ].map((hidden) =>
+        expect(
+          ServerBrowserPage.waitFor(page, { text: hidden, timeoutMs: 150 }),
+        ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" }),
+      ),
+    );
+  });
+
   it("evaluates top-level await and returns the last expression's value", async () => {
     await page.setContent("<title>Ready</title>");
     const result = await ServerBrowserPage.evaluate(

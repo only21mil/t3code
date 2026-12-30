@@ -1776,9 +1776,10 @@ export const evaluate = async (
   return value;
 };
 
+const FRAME_HAS_TEXT_TEMPLATE = rawAsset("preview/frameHasText.raw.js");
 const frameHasText = (frame: Frame, text: string) =>
   frame
-    .evaluate(`(document.body?.innerText ?? "").includes(${JSON.stringify(text)})`)
+    .evaluate(FRAME_HAS_TEXT_TEMPLATE.replace("__text__", () => JSON.stringify(text)))
     .then((found) => found === true);
 
 // A document can't tell that the <iframe> around it is hidden, and innerText then still returns its text.
