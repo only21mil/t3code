@@ -421,6 +421,38 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
       text: ref,
     },
   );
+  expect(inlineContextReferenceReplacement("**bold**", { start: 0, end: 6 }, [image])).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 1, end: 6 }, [image])).toEqual({
+    start: 1,
+    end: 6,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**a **bold**", { start: 4, end: 10 }, [image])).toEqual(
+    {
+      start: 4,
+      end: 10,
+      text: `${ref} `,
+    },
+  );
+  expect(inlineContextReferenceReplacement("hi**bold**", { start: 4, end: 8 }, [image])).toEqual({
+    start: 4,
+    end: 8,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**a `code`**", { start: 4, end: 9 }, [image])).toEqual({
+    start: 4,
+    end: 9,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("hi\n**bold**", { start: 1, end: 9 }, [image])).toEqual({
+    start: 1,
+    end: 9,
+    text: ` ${ref} `,
+  });
   expect(insertInlineContextReference("**use `npm`**", 11, image).prompt).toBe(
     `**use \`npm\` ${ref}**`,
   );
@@ -479,6 +511,8 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
   }
   expect(trailingBoundary("`code`", 5, { code: false })).toBe(" ");
   expect(trailingBoundary("**bold**", 6, { code: false })).toBe("");
+  expect(trailingBoundary("**bold**", 6, { start: 0 })).toBe(" ");
+  expect(trailingBoundary("**bold**", 6, { start: 2 })).toBe("");
 });
 
 it("keeps both file chips and inline styles when completing a file path before closing delimiters", () => {
