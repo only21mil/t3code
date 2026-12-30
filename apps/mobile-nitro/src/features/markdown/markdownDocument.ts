@@ -9,6 +9,7 @@ import {
   INLINE_CODE_FILE_LINK_REGEX,
   inlineCodeFileLinkRegexFor,
   isInlineCodeFileLink,
+  isWindowsDrivePathHref,
   maskMultilineCodeSpans,
   normalizeMarkdownLinkDestination,
   parseMarkdownFileLink,
@@ -56,8 +57,6 @@ export function joinLinksJson(first: string, second: string): string {
   if (second === "") return first;
   return `${first.slice(0, -1)},${second.slice(1)}`;
 }
-// A digit after the colon is a line (`Makefile:3`), not a scheme; drive paths (`C:/`) stay out.
-const SCHEME = /^[a-z][a-z\d+.-]*:(?!\d)/i;
 const MAX_CACHED = 256;
 
 /** Memoizes by markdown string: rows rebind the same messages as they scroll. */
@@ -282,15 +281,18 @@ export const markdownLinkUrls = cached(linkUrls);
 
 const MAX_CACHED_LINK_ENTRIES = 2048;
 const fileLinksByColor = new Map<string, (markdown: string) => string>();
+const escapeIcu = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** One `linksJson` entry, or "" when `url` is not a file link. */
-function fileLinkEntryJson(url: string, fileColor: string): string {
+function fileLinkEntryJson(url: string, fileColor: string, windowsDrivePaths?: boolean): string {
   const href = normalizeMarkdownLinkDestination(url);
-  const target =
-    SCHEME.test(href) && !/^(?:file|sandbox):/i.test(href) ? null : parseMarkdownFileLink(href);
+  if (windowsDrivePaths === false && isWindowsDrivePathHref(href)) return "";
+  const target = parseMarkdownFileLink(href);
   if (target === null) return "";
+  const decoded = decodeMarkdownString(url);
   const entry: MarkdownLinkEntry = {
     url,
+    ...(decoded !== url ? { pattern: `^(?:${escapeIcu(url)}|${escapeIcu(decoded)})$` } : {}),
     color: fileColor,
     icon: `file-icons/pierre_${resolveMarkdownFileIcon(target.path)}.png`,
     pill: markdownLinkPill(fileLinkLabel(target, new Map())),
@@ -303,15 +305,20 @@ function fileLinkEntryJson(url: string, fileColor: string): string {
  * useEnrichedLinkVariants: the per-document `linksJson` of the native view. Source control host
  * links are style-wide variants (markdownStyle.ts), so they need nothing here.
  */
-export function markdownLinksJson(markdown: string, fileColor: string): string {
-  let compute = fileLinksByColor.get(fileColor);
+export function markdownLinksJson(
+  markdown: string,
+  fileColor: string,
+  windowsDrivePaths?: boolean,
+): string {
+  const key = `${fileColor}:${windowsDrivePaths !== false}`;
+  let compute = fileLinksByColor.get(key);
   if (compute === undefined) {
     const entryByUrl = new Map<string, string>();
     const entryJson = (url: string) => {
       let entry = entryByUrl.get(url);
       if (entry === undefined) {
         if (entryByUrl.size >= MAX_CACHED_LINK_ENTRIES) entryByUrl.clear();
-        entry = fileLinkEntryJson(url, fileColor);
+        entry = fileLinkEntryJson(url, fileColor, windowsDrivePaths);
         entryByUrl.set(url, entry);
       }
       return entry;
@@ -328,7 +335,7 @@ export function markdownLinksJson(markdown: string, fileColor: string): string {
       }
       return json;
     });
-    fileLinksByColor.set(fileColor, compute);
+    fileLinksByColor.set(key, compute);
   }
   return compute(markdown);
 }

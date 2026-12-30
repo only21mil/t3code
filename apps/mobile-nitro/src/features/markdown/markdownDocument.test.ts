@@ -336,11 +336,34 @@ describe("markdownLinksJson", () => {
     ]);
   });
 
-  it("leaves split drive paths as code on a host that cannot open them", () => {
-    const markdown = "Open `C:\\Program\nFiles\\app\\a.exe` now";
-    expect(markdownWithMultilineFileLinks(markdown, false)).toBe(markdown);
-    expect(markdownWithMultilineFileLinks(markdown)).toContain("](<C:");
-    expect(markdownLinksJson("Open `C:/src/app.ts` and `C:\\src\\app.ts`", "#0096af")).toBe("");
+  it("pills Windows drive paths only on hosts that can open them", () => {
+    const split = "Open `C:\\Program\nFiles\\app\\a.exe` now";
+    expect(markdownWithMultilineFileLinks(split, false)).toBe(split);
+    expect(markdownWithMultilineFileLinks(split)).toContain("](<C:");
+
+    const markdown =
+      "See C:\\repo\\src\\index.ts, `C:/repo/app.ts:42`, [notes](D:\\docs\\notes.md) and [bad](a:b).";
+    expect(markdownLinksJson(preparedMarkdown(markdown, false, false), "#0096af", false)).toBe("");
+    expect(markdownLinksJson("Open `C:/src/app.ts` and `C:\\src\\app.ts`", "#0096af", false)).toBe(
+      "",
+    );
+
+    const entries = JSON.parse(
+      markdownLinksJson(preparedMarkdown(markdown, true, true), "#0096af", true),
+    ) as Array<{ url: string; pattern?: string; icon: string; pill: { label: string } }>;
+    expect(entries.map((entry) => entry.pill.label)).toEqual([
+      "index.ts",
+      "notes.md",
+      "app.ts · L42",
+    ]);
+    expect(entries.map((entry) => entry.icon)).toEqual([
+      "file-icons/pierre_typescript.png",
+      "file-icons/pierre_markdown.png",
+      "file-icons/pierre_typescript.png",
+    ]);
+    // Prepared prose links escape backslashes for md4c, so iOS matches the unescaped path too.
+    expect(new RegExp(entries[0]!.pattern!).test("C:\\repo\\src\\index.ts")).toBe(true);
+    expect(new RegExp(entries[0]!.pattern!).test(entries[0]!.url)).toBe(true);
   });
 
   it("links file paths split across lines inside inline code spans and blockquotes", () => {
