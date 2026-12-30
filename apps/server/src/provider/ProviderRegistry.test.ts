@@ -2381,9 +2381,9 @@ it.layer(
           ),
       );
 
-      it.effect(
-        "still hydrates on-disk cache when the first live instance is superseded mid-sync",
-        () =>
+      it.effect.each(["before-seeding", "after-seeding"] as const)(
+        "still hydrates on-disk cache when the first live instance is superseded mid-sync (%s)",
+        (supersedeTiming) =>
           Effect.gen(function* () {
             const config = yield* ServerConfig.ServerConfig;
             const filePath = yield* resolveProviderStatusCachePath({
@@ -2393,12 +2393,13 @@ it.layer(
             yield* writeProviderStatusCache({ filePath, provider: cachedAntigravity });
 
             const releaseSecrets = yield* Deferred.make<void>();
-            const x1ReadingSnapshot = yield* Deferred.make<void>();
-            const releaseX1Snapshot = yield* Deferred.make<void>();
+            const x1PausePoint = yield* Deferred.make<void>();
+            const releaseX1 = yield* Deferred.make<void>();
             const x2Snapshot = yield* Ref.make<ServerProvider>(preCheckAntigravity);
             const x2AwaitingFirstCheck = yield* Ref.make(true);
             const x2SnapshotChanges = yield* PubSub.unbounded<ServerProvider>();
             let generation = 0;
+            let x1AwaitingChecks = 0;
 
             const driver: AnyProviderDriver<never> = {
               driverKind: antigravityDriverKind,
@@ -2430,14 +2431,25 @@ it.layer(
                         ),
                       getSnapshot:
                         instanceGeneration === 1
-                          ? Deferred.succeed(x1ReadingSnapshot, undefined).pipe(
-                              Effect.andThen(Deferred.await(releaseX1Snapshot)),
-                              Effect.as(preCheckAntigravity),
-                            )
+                          ? supersedeTiming === "before-seeding"
+                            ? Deferred.succeed(x1PausePoint, undefined).pipe(
+                                Effect.andThen(Deferred.await(releaseX1)),
+                                Effect.as(preCheckAntigravity),
+                              )
+                            : Effect.succeed(preCheckAntigravity)
                           : Ref.get(x2Snapshot),
                       isAwaitingFirstCheck:
                         instanceGeneration === 1
-                          ? Effect.succeed(true)
+                          ? supersedeTiming === "after-seeding"
+                            ? Effect.suspend(() =>
+                                ++x1AwaitingChecks === 2
+                                  ? Deferred.succeed(x1PausePoint, undefined).pipe(
+                                      Effect.andThen(Deferred.await(releaseX1)),
+                                      Effect.as(true),
+                                    )
+                                  : Effect.succeed(true),
+                              )
+                            : Effect.succeed(true)
                           : Ref.get(x2AwaitingFirstCheck),
                       refresh: Ref.get(x2Snapshot),
                       streamChanges:
@@ -2479,34 +2491,52 @@ it.layer(
               const [initial] = yield* registry.getProviders;
               assert.strictEqual(initial?.availability, "unavailable");
 
-              const hydratedPull = yield* Stream.toPull(
-                registry.streamChanges.pipe(
-                  Stream.map((providers) =>
-                    providers.find((provider) => provider.instanceId === antigravityInstanceId),
-                  ),
-                  Stream.filter(
-                    (provider): provider is ServerProvider =>
-                      provider !== undefined && provider.availability !== "unavailable",
-                  ),
-                ),
-              );
+              const publishedNonUnavailable: Array<ServerProvider> = [];
+              const firstNonUnavailablePublished = yield* Deferred.make<ServerProvider>();
+              yield* Stream.runForEach(registry.streamChanges, (providers) =>
+                Effect.gen(function* () {
+                  const provider = providers.find(
+                    (candidate) => candidate.instanceId === antigravityInstanceId,
+                  );
+                  if (provider === undefined || provider.availability === "unavailable") {
+                    return;
+                  }
+                  publishedNonUnavailable.push(provider);
+                  yield* Deferred.succeed(firstNonUnavailablePublished, provider);
+                }),
+              ).pipe(Effect.forkScoped);
+              yield* Effect.yieldNow;
 
               // Release deferred startup secret so X1 becomes live and enters syncLiveSources #1.
               yield* Deferred.succeed(releaseSecrets, undefined);
-              yield* Deferred.await(x1ReadingSnapshot);
+              yield* Deferred.await(x1PausePoint);
 
-              // Supersede X1 with X2 while syncLiveSources #1 is suspended mid-hydration.
+              // Supersede X1 with X2 while syncLiveSources #1 is suspended mid-sync.
               yield* mutator.rebuild([antigravityInstanceId]);
               assert.strictEqual(generation, 2);
 
-              yield* Deferred.succeed(releaseX1Snapshot, undefined);
-              const [hydrated] = yield* hydratedPull;
+              yield* Deferred.succeed(releaseX1, undefined);
+              const hydrated = yield* Deferred.await(firstNonUnavailablePublished);
 
-              // X2 must hydrate from disk and stay on cached status while awaiting its first check.
-              assert.strictEqual(hydrated?.status, "ready");
-              assert.strictEqual(hydrated?.installed, true);
-              assert.deepStrictEqual(hydrated?.auth, cachedAntigravity.auth);
-              assert.deepStrictEqual(hydrated?.models, cachedAntigravity.models);
+              // Drain syncLiveSources #2 so X2's initial sync completes before asserting state.
+              yield* registry.refreshUsageLimits(antigravityInstanceId);
+              const currentBeforeFirstCheck = (yield* registry.getProviders).find(
+                (provider) => provider.instanceId === antigravityInstanceId,
+              );
+
+              // X2 must keep hydrated cached status while awaiting its first check, with no
+              // pre-check warning placeholder published or persisted to disk.
+              assert.strictEqual(hydrated.status, "ready");
+              assert.strictEqual(hydrated.installed, true);
+              assert.ok(
+                publishedNonUnavailable.every(
+                  (provider) => provider.status === "ready" && provider.installed,
+                ),
+              );
+              assert.strictEqual(currentBeforeFirstCheck?.status, "ready");
+              assert.strictEqual(currentBeforeFirstCheck?.installed, true);
+              assert.deepStrictEqual(currentBeforeFirstCheck?.auth, cachedAntigravity.auth);
+              assert.deepStrictEqual(currentBeforeFirstCheck?.models, cachedAntigravity.models);
               assert.strictEqual(
                 (yield* readProviderStatusCache(filePath))?.checkedAt,
                 cachedAntigravity.checkedAt,
