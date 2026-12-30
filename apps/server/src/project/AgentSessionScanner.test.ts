@@ -1000,6 +1000,53 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "scans a whitespace-ending project root as its own candidate before and after import",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const parent = yield* fileSystem.realPath(yield* makeTempDir("t3code-spaced-root-"));
+          const sibling = path.join(parent, "demo");
+          const spaced = path.join(parent, "demo ");
+          yield* fileSystem.makeDirectory(sibling, { recursive: true });
+          yield* fileSystem.makeDirectory(spaced, { recursive: true });
+
+          yield* writeTranscript({
+            filePath: path.join(claudeHomePath, "projects", "-spaced", "session-1.jsonl"),
+            contents: claudeSessionLine(spaced),
+            mtimeMs: nowMs - 60 * 60 * 1000,
+          });
+
+          const unimported = yield* runScan({ claudeHomePath, codexHomePath });
+          expect(unimported.candidates).toEqual([
+            expect.objectContaining({
+              path: spaced,
+              title: "demo",
+              alreadyImported: false,
+            }),
+          ]);
+
+          const imported = yield* runScan({
+            claudeHomePath,
+            codexHomePath,
+            importedWorkspaceRoots: [sibling, spaced],
+          });
+          expect(imported.candidates).toEqual([
+            expect.objectContaining({
+              path: spaced,
+              title: "demo",
+              projectId: "project-2",
+              alreadyImported: true,
+            }),
+          ]);
+        }),
+    );
+
     it.effect("finds the cwd on a later line when the first records carry none", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

@@ -141,6 +141,7 @@ vi.mock("./vcs", () => ({
   },
 }));
 
+import { gitRepositoryTargetFromRoute } from "./thread-git-target";
 import { useSelectedThreadGitActions } from "./use-selected-thread-git-actions";
 
 describe("thread Git mutation permissions", () => {
@@ -336,5 +337,14 @@ describe("automatic feature branch refs", () => {
       environmentId: "environment",
       input: { cwd: "/repo", refKind: "local", limit: 100, cursor: 100, refresh: false },
     });
+  });
+
+  it("preserves trailing whitespace in route repository targets", () => {
+    expect(gitRepositoryTargetFromRoute({ repositoryCwd: "/workspace/client " })).toEqual({
+      key: "/workspace/client ",
+      cwd: "/workspace/client ",
+      name: "client ",
+    });
+    expect(gitRepositoryTargetFromRoute({ repositoryCwd: "   " })).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const EditorLaunchStyle = Schema.Literals(["direct-path", "goto", "line-column"]);
 export type EditorLaunchStyle = typeof EditorLaunchStyle.Type;
@@ -167,7 +167,7 @@ export const LaunchEditorInput = Schema.Struct({
     }),
   ),
   /** Workspace the target belongs to; JetBrains IDEs open positioned files in this project. */
-  projectRoot: Schema.optional(TrimmedNonEmptyString),
+  projectRoot: Schema.optional(NonBlankString),
   /** Only for file-manager; requires the server's shellRevealInFileManager capability. */
   reveal: Schema.optional(Schema.Boolean),
 });

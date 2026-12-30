@@ -963,7 +963,7 @@ const ExistingWorkspaceLaunchStrategies = [
   }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
+    worktreePath: NonBlankString,
     branch: Schema.optional(GitRefName),
   }),
 ] as const;
@@ -3723,7 +3723,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: Schema.NullOr(NonBlankString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
     reviewPullRequest: Schema.optional(
       Schema.Struct({
@@ -3908,8 +3908,8 @@ export const OrchestrationV2Command = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     regenerateTitle: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.NullOr(GitRefName)),
-    worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    worktreePath: Schema.optional(Schema.NullOr(NonBlankString)),
+    expectedWorktreePath: Schema.optional(Schema.NullOr(NonBlankString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
     /** Resume this run's task in the same commit as the workspace change. */
     continuation: Schema.optional(Schema.Struct({ messageId: MessageId, resumeRunId: RunId })),
@@ -3993,7 +3993,7 @@ export const OrchestrationV2Command = Schema.Union([
     expected: Schema.Struct({
       workspaceRoot: NonBlankString,
       branch: Schema.NullOr(GitRefName),
-      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+      worktreePath: Schema.NullOr(NonBlankString),
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
       branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
     }),
@@ -4320,9 +4320,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: Schema.NullOr(NonBlankString),
     expectedProjectId: ProjectId,
-    expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    expectedWorktreePath: Schema.NullOr(NonBlankString),
   }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
@@ -4843,7 +4843,7 @@ export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
 export type OrchestrationV2ThreadLinkMetadata = typeof OrchestrationV2ThreadLinkMetadata.Type;
 
 export const OrchestrationV2GetWorktreeThreadIdsInput = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: NonBlankString,
 });
 export type OrchestrationV2GetWorktreeThreadIdsInput =
   typeof OrchestrationV2GetWorktreeThreadIdsInput.Type;

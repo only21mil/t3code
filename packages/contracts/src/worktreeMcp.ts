@@ -59,7 +59,7 @@ export const WorktreeMcpContinuationStatus = Schema.Union([
 export type WorktreeMcpContinuationStatus = typeof WorktreeMcpContinuationStatus.Type;
 
 export const WorktreeMcpHandoffResult = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: NonBlankString,
   branch: GitRefName,
   baseRef: GitRefName,
   startedFromOrigin: Schema.Boolean,
@@ -71,7 +71,7 @@ export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
 export const WorktreeMcpStatusResult = Schema.Struct({
   attached: Schema.Boolean,
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(NonBlankString),
   branch: Schema.NullOr(GitRefName),
   projectWorkspaceRoot: NonBlankString,
   defaultStartFromOrigin: Schema.Boolean.annotate({

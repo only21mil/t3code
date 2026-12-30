@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -198,6 +199,48 @@ it.effect("clones a looked-up repository after creating missing parent directori
       ),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "preserves trailing whitespace in a clone destination path",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-source-control-clone-spaced-",
+      });
+      const destinationPath = path.join(parent, "client ");
+      const cloneCalls: Array<{ cwd: string; args: ReadonlyArray<string> }> = [];
+
+      yield* Effect.gen(function* () {
+        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+        const result = yield* service.cloneRepository({
+          remoteUrl: CLONE_URLS.sshUrl,
+          destinationPath,
+        });
+
+        assert.strictEqual(result.cwd, destinationPath);
+        assert.deepStrictEqual(cloneCalls, [
+          {
+            cwd: parent,
+            args: ["clone", "--progress", "--", CLONE_URLS.sshUrl, "client "],
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          layer({
+            git: {
+              execute: (input) =>
+                Effect.sync(() => {
+                  cloneCalls.push({ cwd: input.cwd, args: input.args });
+                  return processOutput();
+                }),
+            },
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("reports clone progress from git's stderr and keeps its error text on failure", () =>

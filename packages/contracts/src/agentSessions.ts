@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonBlankString,
+  NonNegativeInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
@@ -30,7 +36,7 @@ export const AgentSessionProjectGit = Schema.Struct({
 export type AgentSessionProjectGit = typeof AgentSessionProjectGit.Type;
 
 export const AgentSessionProjectCandidate = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: NonBlankString,
   title: TrimmedNonEmptyString,
   projectId: Schema.optional(ProjectId),
   sources: Schema.Array(AgentSessionSource),
@@ -50,7 +56,7 @@ export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
-  expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  expectedWorkspaceRoot: Schema.optional(NonBlankString),
 });
 export type AgentSessionImportInput = typeof AgentSessionImportInput.Type;
 

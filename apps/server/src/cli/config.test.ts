@@ -35,7 +35,7 @@ import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import { normalizeServerCwdArgument, resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -357,27 +357,21 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
 
   it.effect("keeps trailing whitespace in the startup directory", () =>
     Effect.gen(function* () {
-      const startupDir = NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-space ");
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-trailing-" });
+      const startupDir = NodePath.join(root, "client ");
+      const baseDir = NodePath.join(root, "base");
       const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(startupDir);
       yield* Effect.addFinalizer(() => Effect.sync(() => cwdSpy.mockRestore()));
 
-      const resolved = yield* resolveServerConfig(
+      const fromProcessCwd = yield* resolveServerConfig(
         {
-          mode: Option.some("web"),
-          port: Option.some(3773),
-          host: Option.none(),
-          baseDir: Option.some(NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-base")),
+          ...minimalWebFlags(baseDir),
           cwd: Option.none(),
-          devUrl: Option.none(),
           noBrowser: Option.some(true),
-          bootstrapFd: Option.none(),
-          autoBootstrapProjectFromCwd: Option.none(),
-          logWebSocketEvents: Option.none(),
-          tailscaleServeEnabled: Option.none(),
-          tailscaleServePort: Option.none(),
-          lan: Option.none(),
         },
         Option.none(),
+        { prepareDirectories: false },
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -386,8 +380,34 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           ),
         ),
       );
+      expect(fromProcessCwd.cwd).toBe(startupDir);
 
-      expect(resolved.cwd).toBe(startupDir);
+      if ((yield* HostProcess.Platform) !== "win32") {
+        const fromExplicitArg = yield* resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            cwd: Option.some(startupDir),
+            noBrowser: Option.some(true),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              NetService.layer,
+            ),
+          ),
+        );
+        expect(fromExplicitArg.cwd).toBe(startupDir);
+        expect(yield* fs.exists(startupDir)).toBe(true);
+        expect(yield* fs.exists(startupDir.trimEnd())).toBe(false);
+        expect(yield* normalizeServerCwdArgument(`  ${startupDir}`)).toBe(startupDir);
+      }
+
+      const normalizedWindows = yield* normalizeServerCwdArgument("C:\\workspace\\client ").pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+      expect(normalizedWindows).toBe("C:\\workspace\\client");
     }).pipe(Effect.scoped),
   );
 

@@ -2539,7 +2539,6 @@ export const make = Effect.gen(function* () {
         });
         continue;
       }
-      if (existing.path !== existing.path.trim()) existing.path = project.path;
       if (!existing.sources.includes(candidate.source)) {
         existing.sources.push(candidate.source);
       }
@@ -2560,18 +2559,14 @@ export const make = Effect.gen(function* () {
 
     const candidates: Array<AgentSessionProjectCandidate> = [];
     for (const [key, entry] of merged.entries()) {
-      // Project roots trim edge whitespace on the wire, so only an identity match can
-      // associate an otherwise unrepresentable path with an existing project.
-      const storedPath = entry.path === entry.path.trim();
       const importedProject =
-        (storedPath
-          ? importedProjectsByRoot.get(normalizeProjectPathForComparison(entry.path))
-          : undefined) ?? importedProjectsByRoot.get(key);
-      if (!storedPath && importedProject === undefined) continue;
+        importedProjectsByRoot.get(normalizeProjectPathForComparison(entry.path)) ??
+        importedProjectsByRoot.get(key);
       const candidatePath = importedProject?.workspaceRoot ?? entry.path;
+      const candidateBasename = path.basename(candidatePath).trim();
       candidates.push({
         path: candidatePath,
-        title: path.basename(candidatePath) || candidatePath,
+        title: candidateBasename.length > 0 ? candidateBasename : candidatePath.trim() || "project",
         ...(importedProject === undefined ? {} : { projectId: importedProject.id }),
         sources: entry.sources,
         threadCount: entry.threadCount,

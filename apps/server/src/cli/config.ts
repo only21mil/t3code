@@ -1,5 +1,6 @@
 import * as NodeUtil from "node:util";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import {
@@ -212,11 +213,15 @@ const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: st
 export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdArgument")(function* (
   argument: string,
 ) {
-  const cwd = argument.trimEnd();
-  const trimmed = cwd.trimStart();
-  if (cwd === trimmed || trimmed === "." || trimmed === "..") return trimmed;
+  let cwd = argument;
+  // Windows drops trailing ASCII spaces, but a non-breaking space can name a different folder.
+  if (yield* HostProcess.isWindows) {
+    cwd = cwd.replace(/[ \t\n\v\f\r]+$/, "");
+  }
+  const trimmedStart = cwd.trimStart();
+  if (cwd === trimmedStart || trimmedStart === "." || trimmedStart === "..") return trimmedStart;
   const path = yield* Path.Path;
-  return path.parse(yield* expandHomePath(trimmed)).root === "" ? cwd : trimmed;
+  return path.parse(yield* expandHomePath(trimmedStart)).root === "" ? cwd : trimmedStart;
 });
 
 export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(function* (

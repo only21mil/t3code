@@ -8,7 +8,7 @@ import {
   getCloneDirectoryPath,
   projectSubdirectory,
 } from "@t3tools/client-runtime/operations/projects";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { normalizeProjectPathForDispatch, resolvePastedPath } from "@t3tools/shared/path";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectIgnoredFile } from "@t3tools/contracts/project";
@@ -252,7 +252,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
           projectId: requestedId,
           title: project.title,
           remoteUrl,
-          destinationPath: destinationPath.trim(),
+          destinationPath: normalizeProjectPathForDispatch(destinationPath),
           files: [...selectedFiles.keys()],
           base64:
             capabilities?.base64FileTransfer === true &&

@@ -2704,7 +2704,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    const rawDestination = destinationPathInput ?? query.trim();
+    const rawDestination = destinationPathInput ?? query;
     if (
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthSourceControlWriteScope) ||
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthOrchestrationOperateScope)
