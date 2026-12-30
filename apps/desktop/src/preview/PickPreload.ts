@@ -242,10 +242,9 @@ const reportUnhandledShortcut = (event: KeyboardEvent): void => {
   }, 0);
 };
 
-window.addEventListener("keydown", reportUnhandledShortcut, true);
-
-// Registered before page scripts so their capture listeners never see keys typed into the
-// overlay; the closed shadow root retargets those to the host, hiding that they edit text.
+// Registered before reportUnhandledShortcut and page scripts so neither the host's
+// page-first shortcut fallback nor page listeners see keys typed into the overlay;
+// the closed shadow root retargets those to the host, hiding that they edit text.
 const isolateOverlayKey = (event: KeyboardEvent): void => {
   if (!activeSession || !(event.target instanceof Element) || !isAnnotationNode(event.target))
     return;
@@ -255,6 +254,7 @@ const isolateOverlayKey = (event: KeyboardEvent): void => {
 
 for (const type of ["keydown", "keypress", "keyup"] as const)
   window.addEventListener(type, isolateOverlayKey, true);
+window.addEventListener("keydown", reportUnhandledShortcut, true);
 
 let replayedThumbPress: { readonly x: number; readonly y: number } | null = null;
 ipcRenderer.on(

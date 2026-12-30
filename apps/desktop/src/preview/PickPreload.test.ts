@@ -9,6 +9,7 @@ import {
   ANNOTATION_VOICE_STATE_CHANNEL,
   CANCEL_PICK_CHANNEL,
   ELEMENT_PICKED_CHANNEL,
+  PAGE_UNHANDLED_SHORTCUT_CHANNEL,
   START_PICK_CHANNEL,
 } from "./GuestProtocol.ts";
 import "./PickPreload.ts";
@@ -16,6 +17,49 @@ import "./PickPreload.ts";
 const ipcListeners = vi.hoisted(() => new Map<string, Array<(...args: unknown[]) => void>>());
 const ipcSend = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 const pageElementContext = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+const trustedKeyEvents = vi.hoisted(() => {
+  const state = { active: false };
+  const wrappedListeners = new WeakMap<EventListener, EventListener>();
+  const addEventListener = window.addEventListener.bind(window);
+  const removeEventListener = window.removeEventListener.bind(window);
+  window.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (!listener) return;
+    if (typeof listener !== "function") return addEventListener(type, listener, options);
+    let wrapped = wrappedListeners.get(listener);
+    if (!wrapped) {
+      wrapped = function (this: unknown, event: Event) {
+        const forwarded =
+          state.active && event instanceof KeyboardEvent
+            ? new Proxy(event, {
+                get: (target, property) => {
+                  if (property === "isTrusted") return true;
+                  const value: unknown = Reflect.get(target, property, target);
+                  return typeof value === "function" ? value.bind(target) : value;
+                },
+              })
+            : event;
+        return listener.call(this, forwarded);
+      };
+      wrappedListeners.set(listener, wrapped);
+    }
+    return addEventListener(type, wrapped, options);
+  }) as typeof window.addEventListener;
+  window.removeEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    if (!listener) return;
+    const target =
+      typeof listener === "function" ? (wrappedListeners.get(listener) ?? listener) : listener;
+    return removeEventListener(type, target, options);
+  }) as typeof window.removeEventListener;
+  return state;
+});
 
 vi.mock("electron", () => ({
   ipcRenderer: {
@@ -127,6 +171,82 @@ it("keeps the tool while typing a tool key in the comment", () => {
   comment.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, composed: true }));
 
   expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("select");
+});
+
+it("does not forward page Find or Zoom shortcuts from the annotation overlay while preserving them on the page", () => {
+  const pageInput = document.body.appendChild(document.createElement("div"));
+  document.elementsFromPoint = () => [pageInput];
+  const shadowRoot = startAnnotation();
+  pageInput.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+  );
+  const comment = shadowRoot.querySelector("textarea");
+  const adjust = shadowRoot.querySelector<HTMLButtonElement>(
+    'button[aria-label="Expand annotation editor"]',
+  );
+  if (!comment || !adjust) throw new Error("annotation editor controls not found");
+  adjust.click();
+  const styleInput = shadowRoot.querySelector<HTMLInputElement>('input[type="number"]');
+  if (!styleInput) throw new Error("style input not found");
+
+  vi.useFakeTimers();
+  trustedKeyEvents.active = true;
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      trustedKeyEvents.active = false;
+      vi.useRealTimers();
+      for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+      pageInput.remove();
+    },
+  };
+
+  ipcSend.calls.length = 0;
+  const chords = [
+    { key: "f", code: "KeyF", metaKey: true },
+    { key: "f", code: "KeyF", ctrlKey: true },
+    { key: "=", code: "Equal", metaKey: true },
+    { key: "-", code: "Minus", ctrlKey: true },
+    { key: "0", code: "Digit0", metaKey: true },
+  ];
+  comment.focus();
+  for (const chord of chords) {
+    comment.dispatchEvent(
+      new KeyboardEvent("keydown", { ...chord, bubbles: true, composed: true }),
+    );
+  }
+  styleInput.focus();
+  styleInput.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      ctrlKey: true,
+      bubbles: true,
+      composed: true,
+    }),
+  );
+  vi.advanceTimersByTime(0);
+
+  expect(
+    ipcSend.calls.filter(([channel]) => channel === PAGE_UNHANDLED_SHORTCUT_CHANNEL),
+  ).toHaveLength(0);
+
+  pageInput.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      metaKey: true,
+      bubbles: true,
+      composed: true,
+    }),
+  );
+  vi.advanceTimersByTime(0);
+
+  expect(ipcSend.calls.filter(([channel]) => channel === PAGE_UNHANDLED_SHORTCUT_CHANNEL)).toEqual([
+    [
+      PAGE_UNHANDLED_SHORTCUT_CHANNEL,
+      { key: "f", code: "KeyF", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
+    ],
+  ]);
 });
 
 it("switches tools by physical key on a non-Latin layout, but not for punctuation", () => {
