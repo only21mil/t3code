@@ -8,6 +8,7 @@ import { effectiveSnoozed } from "./threadSettled.ts";
 import {
   activeOrderKeyAt,
   activeSortKeys,
+  findTieSplit,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
@@ -171,13 +172,12 @@ export function createThreadMovePlanner(input: {
   ]);
   const derivedIds = derivedRows.size > 0 ? new Set([...derivedRows].map(rowId)) : undefined;
   const groupById =
-    derivedIds !== undefined
-      ? new Map(
-          (input.allThreads ?? input.ordered).flatMap((row) =>
-            row.group ? [[rowId(row), row.group.id] as const] : [],
-          ),
-        )
-      : undefined;
+    derivedIds &&
+    new Map(
+      (input.allThreads ?? input.ordered).flatMap((row) =>
+        row.group ? [[rowId(row), row.group.id] as const] : [],
+      ),
+    );
   const writableIds = new Set(
     (input.allThreads ?? input.ordered)
       .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
@@ -245,12 +245,6 @@ export function computeThreadMoveAvailability(input: {
   for (const [row, key] of sortKeys(rows, input.section, input.allThreads, derivedRows)) {
     keysById.set(rowId(row), key);
   }
-  const groupDerivedCount = new Map<string, number>();
-  for (const row of derivedRows) {
-    if (row.group) {
-      groupDerivedCount.set(row.group.id, (groupDerivedCount.get(row.group.id) ?? 0) + 1);
-    }
-  }
   const reservedKeys = new Set<string>();
   keysById.forEach((key, id) => {
     if (key != null && !indexById.has(id)) reservedKeys.add(key);
@@ -270,146 +264,13 @@ export function computeThreadMoveAvailability(input: {
     .slice(0, orderedIds.length);
   const currentKeys = orderedIds.map((id) => keysById.get(id) ?? null);
   const writableRow = orderedIds.map((id) => writableIds.has(id));
-  const rowCount = orderedIds.length;
-  // Prefix sums of non-writable rows, equal-key runs, and prefix/suffix key extrema keep
-  // tie-splitting O(1) per ungrouped move and O(group size) across grouped steps.
-  const unwritablePrefix = new Int32Array(rowCount + 1);
-  const runStart = new Int32Array(rowCount);
-  const runEnd = new Int32Array(rowCount);
-  const prefixMax = new Array<string | null>(rowCount + 1).fill(null);
-  const suffixMin = new Array<string | null>(rowCount + 1).fill(null);
   let baselineWrites = 0;
   let baselineUnwritableWrites = 0;
-  for (let position = 0; position < rowCount; position += 1) {
-    unwritablePrefix[position + 1] = unwritablePrefix[position]! + (writableRow[position] ? 0 : 1);
-    const key = currentKeys[position] ?? null;
-    const prevMax = prefixMax[position] ?? null;
-    prefixMax[position + 1] = key !== null && (prevMax === null || key > prevMax) ? key : prevMax;
-    runStart[position] =
-      position > 0 && currentKeys[position] === currentKeys[position - 1]
-        ? runStart[position - 1]!
-        : position;
+  for (let position = 0; position < orderedIds.length; position += 1) {
     if (currentKeys[position] === spreadKeys[position]) continue;
     baselineWrites += 1;
     if (!writableRow[position]) baselineUnwritableWrites += 1;
   }
-  for (let position = rowCount - 1; position >= 0; position -= 1) {
-    const key = currentKeys[position] ?? null;
-    const nextMin = suffixMin[position + 1] ?? null;
-    suffixMin[position] = key !== null && (nextMin === null || key < nextMin) ? key : nextMin;
-    runEnd[position] =
-      position + 1 < rowCount && currentKeys[position] === currentKeys[position + 1]
-        ? runEnd[position + 1]!
-        : position;
-  }
-  const rangeUnwritable = (start: number, end: number): number =>
-    start > end ? 0 : unwritablePrefix[end + 1]! - unwritablePrefix[start]!;
-  const sourceAt = (position: number, from: number, to: number): number => {
-    if (position === to) return from;
-    if (to < from) return position > to && position <= from ? position - 1 : position;
-    return position >= from && position < to ? position + 1 : position;
-  };
-  const maxBefore = (start: number, from: number, to: number): string | null => {
-    if (to < from || start <= from) return prefixMax[start] ?? null;
-    let best = prefixMax[from] ?? null;
-    for (let position = from + 1; position <= start; position += 1) {
-      const key = currentKeys[position] ?? null;
-      if (key !== null && (best === null || key > best)) best = key;
-    }
-    return best;
-  };
-  const minAfter = (end: number, from: number, to: number): string | null => {
-    if (to > from || end >= from) return suffixMin[end + 1] ?? null;
-    let best = suffixMin[from + 1] ?? null;
-    for (let position = end; position < from; position += 1) {
-      const key = currentKeys[position] ?? null;
-      if (key !== null && (best === null || key < best)) best = key;
-    }
-    return best;
-  };
-  const tieSplitViable = (from: number, to: number, tieKey: string): boolean => {
-    if (!writableRow[from]) return false;
-    let left: number;
-    let right: number;
-    if (to < from) {
-      left = runStart[to - 1]!;
-      const origEnd = runEnd[to]!;
-      right =
-        origEnd < from - 1
-          ? origEnd + 1
-          : from + 1 < rowCount && currentKeys[from + 1] === tieKey
-            ? runEnd[from + 1]!
-            : from;
-    } else {
-      const origStart = runStart[to]!;
-      left =
-        origStart > from + 1
-          ? origStart - 1
-          : from > 0 && currentKeys[from - 1] === tieKey
-            ? runStart[from - 1]!
-            : from;
-      right = runEnd[to + 1]!;
-    }
-    const resolveSideEnd = (start: number, end: number, extendRight: boolean): number | null => {
-      if (groupDerivedCount.size === 0) return end;
-      const touched = new Map<string, number>();
-      for (let position = start; position <= end; position += 1) {
-        const row = rows[sourceAt(position, from, to)]!;
-        const groupId = row.group?.id;
-        if (groupId !== undefined && groupDerivedCount.has(groupId)) {
-          touched.set(groupId, (touched.get(groupId) ?? 0) + (derivedRows.has(row) ? 1 : 0));
-        }
-      }
-      if (touched.size === 0) return end;
-      let sideEnd = end;
-      if (extendRight) {
-        while (sideEnd + 1 < rowCount) {
-          const row = rows[sourceAt(sideEnd + 1, from, to)]!;
-          const groupId = row.group?.id;
-          if (!derivedRows.has(row) || groupId === undefined || !touched.has(groupId)) break;
-          touched.set(groupId, touched.get(groupId)! + 1);
-          sideEnd += 1;
-        }
-      }
-      for (const [groupId, covered] of touched) {
-        if (covered !== groupDerivedCount.get(groupId)) return null;
-      }
-      return sideEnd;
-    };
-    const leftWritable =
-      to < from
-        ? rangeUnwritable(left, to - 1) === 0
-        : rangeUnwritable(left, from - 1) + rangeUnwritable(Math.max(left, from) + 1, to) === 0;
-    if (leftWritable && resolveSideEnd(left, to, false) !== null) {
-      const lowerNeighbor = left === 0 ? null : (currentKeys[sourceAt(left - 1, from, to)] ?? null);
-      if (left === 0 || lowerNeighbor !== null) {
-        const lower = left === 0 ? null : maxBefore(left, from, to);
-        const upper = minAfter(to, from, to);
-        if (fastPathKey(lower, upper) !== null) return true;
-      }
-    }
-    const rightEnd = resolveSideEnd(to, right, true);
-    if (rightEnd !== null) {
-      const rightWritable =
-        to > from
-          ? rangeUnwritable(to + 1, rightEnd) === 0
-          : rangeUnwritable(to, Math.min(rightEnd, from) - 1) +
-              rangeUnwritable(from + 1, rightEnd) ===
-            0;
-      if (rightWritable) {
-        const upperNeighbor =
-          rightEnd + 1 === rowCount
-            ? null
-            : (currentKeys[sourceAt(rightEnd + 1, from, to)] ?? null);
-        const upper = rightEnd + 1 === rowCount ? null : minAfter(rightEnd, from, to);
-        if (upperNeighbor !== null || upper === null) {
-          const lower = maxBefore(to, from, to);
-          if (fastPathKey(lower, upper) !== null) return true;
-        }
-      }
-    }
-    return false;
-  };
   const rewriteViable = (from: number, to: number): boolean => {
     let writes = baselineWrites;
     let unwritableWrites = baselineUnwritableWrites;
@@ -457,8 +318,25 @@ export function computeThreadMoveAvailability(input: {
       ) {
         return writableRow[from]!;
       }
-      if (beforeKey !== null && beforeKey === afterKey && tieSplitViable(from, to, beforeKey)) {
-        return true;
+      if (beforeKey !== null && beforeKey === afterKey && writableRow[from]) {
+        const at = (i: number) => {
+          if (i === to) return from;
+          if (to < from) return i > to && i <= from ? i - 1 : i;
+          return i >= from && i < to ? i + 1 : i;
+        };
+        if (
+          findTieSplit({
+            count: rows.length,
+            movedIndex: to,
+            keyAt: (i) => currentKeys[at(i)] ?? null,
+            writableAt: (i) => writableRow[at(i)]!,
+            canPlace: (lower, upper) => fastPathKey(lower, upper) !== null,
+            groupAt: derivedRows.size > 0 ? (i) => rows[at(i)]!.group?.id : undefined,
+            isDerivedAt: derivedRows.size > 0 ? (i) => derivedRows.has(rows[at(i)]!) : undefined,
+          })
+        ) {
+          return true;
+        }
       }
       return rewriteViable(from, to);
     };

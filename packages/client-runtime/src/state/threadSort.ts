@@ -220,6 +220,72 @@ export function getLatestThreadForProject<
   return latest;
 }
 
+export function findTieSplit(input: {
+  readonly count: number;
+  readonly movedIndex: number;
+  readonly keyAt: (index: number) => string | null;
+  readonly writableAt: (index: number) => boolean;
+  readonly canPlace: (lower: string | null, upper: string | null) => boolean;
+  readonly groupAt?: ((index: number) => string | undefined) | undefined;
+  readonly isDerivedAt?: ((index: number) => boolean) | undefined;
+}) {
+  const { count, movedIndex, keyAt, writableAt, canPlace, groupAt, isDerivedAt } = input;
+  const tieKey = movedIndex > 0 ? keyAt(movedIndex - 1) : null;
+  if (tieKey === null || movedIndex + 1 >= count || keyAt(movedIndex + 1) !== tieKey) return null;
+  let left = movedIndex - 1;
+  let right = movedIndex + 1;
+  while (left > 0 && keyAt(left - 1) === tieKey) left--;
+  while (right + 1 < count && keyAt(right + 1) === tieKey) right++;
+  const sides: [number, number][] = [
+    [left, movedIndex],
+    [movedIndex, right],
+  ];
+  if (right - movedIndex < movedIndex - left) sides.reverse();
+  sideLoop: for (const [start, initialEnd] of sides) {
+    let end = initialEnd;
+    if (groupAt && isDerivedAt) {
+      const touched = new Set<string>();
+      for (let i = start; i <= end; i++) {
+        const groupId = groupAt(i);
+        if (groupId !== undefined) touched.add(groupId);
+      }
+      if (touched.size > 0) {
+        const isTouchedDerived = (i: number) => {
+          const groupId = isDerivedAt(i) ? groupAt(i) : undefined;
+          return groupId !== undefined && touched.has(groupId);
+        };
+        // Materialize trailing derived siblings on the right side so stamping activeOrderAt=now
+        // cannot pull them above the split; skip if any rewritten group keeps an unwritten one.
+        if (start === movedIndex) {
+          while (end + 1 < count && isTouchedDerived(end + 1)) end++;
+        }
+        for (let i = 0; i < count; i++) {
+          if ((i < start || i > end) && isTouchedDerived(i)) continue sideLoop;
+        }
+      }
+    }
+    for (let i = start; i <= end; i++) {
+      if (!writableAt(i)) continue sideLoop;
+    }
+    if (start > 0 && keyAt(start - 1) === null) continue;
+    // Grouped rows can place larger keys before or smaller keys after the tied run; tighten
+    // both bounds across the outside ranges, keeping a keyless tail open on the right.
+    let lower: string | null = null;
+    for (let i = 0; i < start; i++) {
+      const key = keyAt(i);
+      if (key !== null && (lower === null || key > lower)) lower = key;
+    }
+    let upper: string | null = null;
+    for (let i = end + 1; i < count; i++) {
+      const key = keyAt(i);
+      if (key !== null && (upper === null || key < upper)) upper = key;
+    }
+    if (end + 1 < count && keyAt(end + 1) === null && upper !== null) continue;
+    if (canPlace(lower, upper)) return { start, end, lower, upper };
+  }
+  return null;
+}
+
 export function planPinnedReorder(input: {
   readonly orderedIds: readonly string[];
   /** Include retained keys from hidden rows; only orderedIds receive writes. */
@@ -256,71 +322,22 @@ export function planPinnedReorder(input: {
   // Independent environments can give their pins the same key. Split just the smaller
   // writable side of that tie, so an unrelated offline row can't block the move.
   if (writableIds && beforeKey !== null && beforeKey === afterKey) {
-    const at = (index: number) => keysById.get(orderedIds[index]!) ?? null;
-    let left = movedIndex - 1;
-    let right = movedIndex + 1;
-    while (left > 0 && at(left - 1) === beforeKey) left--;
-    while (right + 1 < orderedIds.length && at(right + 1) === beforeKey) right++;
-    const sides = [
-      { start: left, end: movedIndex },
-      { start: movedIndex, end: right },
-    ];
-    if (right - movedIndex < movedIndex - left) sides.reverse();
-    for (const side of sides) {
-      const { start } = side;
-      let { end } = side;
-      if (derivedIds?.size && groupById) {
-        const touched = new Set<string>();
-        for (let i = start; i <= end; i++) {
-          const groupId = groupById.get(orderedIds[i]!);
-          if (groupId !== undefined) touched.add(groupId);
-        }
-        if (touched.size > 0) {
-          const isTouchedDerived = (id: string) => {
-            const groupId = groupById.get(id);
-            return groupId !== undefined && derivedIds.has(id) && touched.has(groupId);
-          };
-          // Materialize trailing derived siblings on the right side so stamping activeOrderAt=now
-          // cannot pull them above the split; skip if any rewritten group keeps an unwritten one.
-          if (start === movedIndex) {
-            while (end + 1 < orderedIds.length && isTouchedDerived(orderedIds[end + 1]!)) end++;
-          }
-          if (orderedIds.some((id, i) => (i < start || i > end) && isTouchedDerived(id))) continue;
-        }
-      }
-      let lower = start === 0 ? null : at(start - 1);
-      if (start > 0 && lower === null) continue;
-      let upper = end + 1 === orderedIds.length ? null : at(end + 1);
-      // Grouped rows can place larger keys before or smaller keys after the tied run; tighten
-      // both bounds across the outside ranges so split keys never cross another row.
-      if (lower !== null) {
-        for (let i = 0; i < start - 1; i++) {
-          const key = at(i);
-          if (key !== null && key > lower) lower = key;
-        }
-      }
-      let trailingKey: string | null = null;
-      for (let i = end + 2; i < orderedIds.length; i++) {
-        const key = at(i);
-        if (key !== null && (trailingKey === null || key < trailingKey)) trailingKey = key;
-      }
-      // A keyless tail has no keyed rows after it, so the right edge stays open;
-      // a mid-list null before a keyed row is not an open end.
-      if (upper === null) {
-        if (trailingKey !== null) continue;
-      } else if (trailingKey !== null && trailingKey < upper) {
-        upper = trailingKey;
-      }
-      const assignments = [];
-      for (let i = start; i <= end; i++) {
-        const id = orderedIds[i]!;
-        if (!writableIds.has(id)) break;
-        const orderKey = between(lower, upper);
-        if (orderKey === null) break;
-        assignments.push({ id, orderKey });
-        lower = orderKey;
-      }
-      if (assignments.length === end - start + 1) return assignments;
+    const split = findTieSplit({
+      count: orderedIds.length,
+      movedIndex,
+      keyAt: (i) => keysById.get(orderedIds[i]!) ?? null,
+      writableAt: (i) => writableIds.has(orderedIds[i]!),
+      canPlace: (lower, upper) => between(lower, upper) !== null,
+      groupAt: derivedIds?.size && groupById ? (i) => groupById.get(orderedIds[i]!) : undefined,
+      isDerivedAt:
+        derivedIds?.size && groupById ? (i) => derivedIds.has(orderedIds[i]!) : undefined,
+    });
+    if (split) {
+      let lower = split.lower;
+      return orderedIds.slice(split.start, split.end + 1).map((id) => {
+        lower = between(lower, split.upper)!;
+        return { id, orderKey: lower };
+      });
     }
   }
   const keys = generateSpreadPinOrderKeys(orderedIds.length + reservedKeys.size)
