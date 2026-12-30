@@ -8,7 +8,6 @@ import { effectiveSnoozed } from "./threadSettled.ts";
 import {
   activeOrderKeyAt,
   activeSortKeys,
-  findTieSplit,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
@@ -153,6 +152,16 @@ function sortKeys(
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
+function derivedGroupContext(allRows: readonly OrderRow[], derivedRows: ReadonlySet<OrderRow>) {
+  if (derivedRows.size === 0) return {};
+  return {
+    derivedIds: new Set([...derivedRows].map(rowId)),
+    groupById: new Map(
+      allRows.flatMap((row) => (row.group ? [[rowId(row), row.group.id] as const] : [])),
+    ),
+  };
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
@@ -170,14 +179,7 @@ export function createThreadMovePlanner(input: {
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
-  const derivedIds = derivedRows.size > 0 ? new Set([...derivedRows].map(rowId)) : undefined;
-  const groupById =
-    derivedIds &&
-    new Map(
-      (input.allThreads ?? input.ordered).flatMap((row) =>
-        row.group ? [[rowId(row), row.group.id] as const] : [],
-      ),
-    );
+  const derived = derivedGroupContext(input.allThreads ?? input.ordered, derivedRows);
   const writableIds = new Set(
     (input.allThreads ?? input.ordered)
       .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
@@ -196,8 +198,7 @@ export function createThreadMovePlanner(input: {
       writableIds,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
       topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
-      groupById,
-      derivedIds,
+      ...derived,
     });
     return assignments === null ||
       assignments.length === 0 ||
@@ -245,6 +246,7 @@ export function computeThreadMoveAvailability(input: {
   for (const [row, key] of sortKeys(rows, input.section, input.allThreads, derivedRows)) {
     keysById.set(rowId(row), key);
   }
+  const derived = derivedGroupContext(input.allThreads ?? input.ordered, derivedRows);
   const reservedKeys = new Set<string>();
   keysById.forEach((key, id) => {
     if (key != null && !indexById.has(id)) reservedKeys.add(key);
@@ -319,23 +321,16 @@ export function computeThreadMoveAvailability(input: {
         return writableRow[from]!;
       }
       if (beforeKey !== null && beforeKey === afterKey && writableRow[from]) {
-        const at = (i: number) => {
-          if (i === to) return from;
-          if (to < from) return i > to && i <= from ? i - 1 : i;
-          return i >= from && i < to ? i + 1 : i;
-        };
-        if (
-          findTieSplit({
-            count: rows.length,
-            movedIndex: to,
-            keyAt: (i) => currentKeys[at(i)] ?? null,
-            writableAt: (i) => writableRow[at(i)]!,
-            canPlace: (lower, upper) => fastPathKey(lower, upper) !== null,
-            groupAt: derivedRows.size > 0 ? (i) => rows[at(i)]!.group?.id : undefined,
-            isDerivedAt: derivedRows.size > 0 ? (i) => derivedRows.has(rows[at(i)]!) : undefined,
-          })
-        ) {
-          return true;
+        const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
+        if (nextIds) {
+          const assignments = planPinnedReorder({
+            orderedIds: nextIds,
+            keysById,
+            movedId: step.movedId,
+            writableIds,
+            ...derived,
+          });
+          return assignments.length > 0 && assignments.every((a) => writableIds.has(a.id));
         }
       }
       return rewriteViable(from, to);
