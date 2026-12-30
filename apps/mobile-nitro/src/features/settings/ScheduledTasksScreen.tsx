@@ -694,14 +694,13 @@ function ScheduledTaskEditor(props: {
       );
       return;
     }
-    const checkoutPath = normalizeWorktreePathInput(currentDraft.checkoutPath);
     if (
       !currentDraft.title.trim() ||
       !currentDraft.prompt.trim() ||
       currentDraft.projectId === null ||
       !currentDraft.modelSelection ||
       !planned ||
-      (currentDraft.workspace === "existing_worktree" && checkoutPath.length === 0)
+      (currentDraft.workspace === "existing_worktree" && !currentDraft.checkoutPath.trim())
     ) {
       void showAlert(
         m(msg("Incomplete task")),
@@ -716,6 +715,7 @@ function ScheduledTaskEditor(props: {
       );
       return;
     }
+    const checkoutPath = normalizeWorktreePathInput(currentDraft.checkoutPath);
     const input: ScheduledTaskUpsertInput = {
       ...(task === null ? {} : { id: task.id, requireExisting: true }),
       title: currentDraft.title.trim(),

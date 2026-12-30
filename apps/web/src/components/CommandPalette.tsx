@@ -184,7 +184,6 @@ import {
   hasUnrepresentableProjectPathWhitespace,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
-  resolveWorktreePathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
 import { normalizeWorktreePathInput, resolvePastedPath } from "@t3tools/shared/path";
 import {
@@ -2498,17 +2497,12 @@ function OpenCommandPaletteDialog(props: {
     if (workspaceFolder !== null) {
       if (workspaceFolderSubmitting.current || !rawCwd.trim()) return;
       const isDirectory = workspaceFolder.mode === "directory";
-      const path = isDirectory
-        ? resolveWorktreePathForDispatch(
-            rawCwd,
-            currentProjectCwdForBrowse,
-            browseEnvironmentPlatform,
-          )
-        : resolveProjectPathForDispatch(
-            rawCwd,
-            currentProjectCwdForBrowse,
-            browseEnvironmentPlatform,
-          );
+      const path = resolveProjectPathForDispatch(
+        rawCwd,
+        currentProjectCwdForBrowse,
+        browseEnvironmentPlatform,
+        isDirectory,
+      );
       if (path.length === 0) return;
       if (
         !isDirectory &&

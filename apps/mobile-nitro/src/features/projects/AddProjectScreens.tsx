@@ -25,7 +25,6 @@ import {
   parseAddProjectRemoteSource,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
-  resolveWorkspaceDirectoryPath,
   sortAddProjectProviderSources,
 } from "@t3tools/client-runtime/operations/projects";
 import {
@@ -557,13 +556,12 @@ function LocalFolderScreen(props: {
     }
     dismissKeyboard();
     setError(null);
-    const resolved = (
-      workspace?.mode === "directory" ? resolveWorkspaceDirectoryPath : resolveAddProjectPath
-    )(
+    const resolved = resolveAddProjectPath(
       {
         rawPath: path,
         currentProjectCwd: null,
         platform: environment.platform,
+        preserveTrailingWhitespace: workspace?.mode === "directory",
       },
       mNow,
     );

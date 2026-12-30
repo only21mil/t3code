@@ -17,7 +17,6 @@ import {
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
-  resolveWorkspaceDirectoryPath,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 
@@ -367,7 +366,7 @@ describe("add project shared logic", () => {
 
   it("keeps POSIX trailing whitespace when resolving a thread workspace directory", () => {
     const resolve = (rawPath: string, platform = "Linux") =>
-      resolveWorkspaceDirectoryPath({ rawPath, platform });
+      resolveAddProjectPath({ rawPath, platform, preserveTrailingWhitespace: true });
     expect(resolve("/tmp/repo/feature ")).toEqual({ ok: true, path: "/tmp/repo/feature " });
     expect(resolve("/tmp/repo/feature /")).toEqual({ ok: true, path: "/tmp/repo/feature " });
     expect(resolve(" /tmp/repo/feature")).toEqual({ ok: true, path: "/tmp/repo/feature" });

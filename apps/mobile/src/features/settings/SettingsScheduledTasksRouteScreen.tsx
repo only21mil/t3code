@@ -859,14 +859,13 @@ function TaskForm({
       );
       return;
     }
-    const checkoutPath = normalizeWorktreePathInput(draft.checkoutPath);
     if (
       !draft.title.trim() ||
       !draft.prompt.trim() ||
       !draft.projectId ||
       !draft.modelSelection ||
       !schedule ||
-      (draft.workspace === "existing_worktree" && checkoutPath.length === 0)
+      (draft.workspace === "existing_worktree" && !draft.checkoutPath.trim())
     ) {
       Dialog.alert(
         gt`Incomplete task`,
@@ -878,6 +877,7 @@ function TaskForm({
       Dialog.alert(gt`Project unavailable`, gt`Choose a project in this environment.`);
       return;
     }
+    const checkoutPath = normalizeWorktreePathInput(draft.checkoutPath);
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),

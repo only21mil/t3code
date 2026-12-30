@@ -5,7 +5,6 @@ import {
   newProjectFolderName,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
-  normalizeWorktreePathForDispatch,
   normalizeWorktreePathInput,
   resolvePastedPath,
   resolveWorkspaceFilePath,
@@ -50,8 +49,8 @@ describe("path helpers", () => {
     expect(normalizeWorktreePathInput(" /home/me/wt ")).toBe("/home/me/wt ");
     expect(normalizeWorktreePathInput("   ")).toBe("");
     expect(normalizeWorktreePathInput(" C:\\repo\\wt ")).toBe("C:\\repo\\wt");
-    expect(normalizeWorktreePathForDispatch("/home/me/wt /")).toBe("/home/me/wt ");
-    expect(normalizeWorktreePathForDispatch(" /home/me/wt/")).toBe("/home/me/wt");
+    expect(normalizeProjectPathForDispatch("/home/me/wt /", true)).toBe("/home/me/wt ");
+    expect(normalizeProjectPathForDispatch(" /home/me/wt/", true)).toBe("/home/me/wt");
   });
 
   it("names a new project's folder from any typed name", () => {

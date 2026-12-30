@@ -4,7 +4,6 @@ import {
   hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
   resolveProjectPathForDispatch,
-  resolveWorktreePathForDispatch,
 } from "./projects.ts";
 
 describe("resolveProjectPathForDispatch", () => {
@@ -24,6 +23,27 @@ describe("resolveProjectPathForDispatch", () => {
     expect(inferProjectTitleFromPath("//server/share")).toBe("share");
     expect(resolveProjectPathForDispatch("///home/me/../other", null, "Linux")).toBe("/home/other");
   });
+
+  it("keeps POSIX trailing whitespace when preserveTrailingWhitespace is enabled", () => {
+    expect(resolveProjectPathForDispatch("/tmp/repo/feature ", null, "Linux", true)).toBe(
+      "/tmp/repo/feature ",
+    );
+    expect(resolveProjectPathForDispatch("/tmp/repo/feature /", null, "Linux", true)).toBe(
+      "/tmp/repo/feature ",
+    );
+    expect(resolveProjectPathForDispatch(" /tmp/repo/feature ", null, "Linux", true)).toBe(
+      "/tmp/repo/feature ",
+    );
+    expect(resolveProjectPathForDispatch("/tmp/repo/a/../feature /", null, "Linux", true)).toBe(
+      "/tmp/repo/feature ",
+    );
+    expect(resolveProjectPathForDispatch("./sub ", "/tmp/repo/wt ", "Linux", true)).toBe(
+      "/tmp/repo/wt /sub ",
+    );
+    expect(resolveProjectPathForDispatch(" C:\\repo\\feature ", null, "win32", true)).toBe(
+      "C:\\repo\\feature",
+    );
+  });
 });
 
 describe("hasUnrepresentableProjectPathWhitespace", () => {
@@ -41,28 +61,5 @@ describe("hasUnrepresentableProjectPathWhitespace", () => {
 
   it("allows a normal folder with a trailing slash and whitespace in a parent folder", () => {
     expect(hasUnrepresentableProjectPathWhitespace("/workspace/demo /child/", "Linux")).toBe(false);
-  });
-});
-
-describe("resolveWorktreePathForDispatch", () => {
-  it("keeps POSIX trailing whitespace while trimming stray leading whitespace and separators", () => {
-    expect(resolveWorktreePathForDispatch("/tmp/repo/feature ", null, "Linux")).toBe(
-      "/tmp/repo/feature ",
-    );
-    expect(resolveWorktreePathForDispatch("/tmp/repo/feature /", null, "Linux")).toBe(
-      "/tmp/repo/feature ",
-    );
-    expect(resolveWorktreePathForDispatch(" /tmp/repo/feature ", null, "Linux")).toBe(
-      "/tmp/repo/feature ",
-    );
-    expect(resolveWorktreePathForDispatch("/tmp/repo/a/../feature /", null, "Linux")).toBe(
-      "/tmp/repo/feature ",
-    );
-    expect(resolveWorktreePathForDispatch("./sub ", "/tmp/repo/wt ", "Linux")).toBe(
-      "/tmp/repo/wt /sub ",
-    );
-    expect(resolveWorktreePathForDispatch(" C:\\repo\\feature ", null, "win32")).toBe(
-      "C:\\repo\\feature",
-    );
   });
 });

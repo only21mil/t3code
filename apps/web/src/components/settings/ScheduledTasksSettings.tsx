@@ -1901,11 +1901,11 @@ function ScheduledTaskEditorForm({
       );
       return;
     }
-    const existingWorktreePath = normalizeWorktreePathInput(draft.existingWorktreePath);
-    if (draft.workspaceMode === "existing_worktree" && existingWorktreePath.length === 0) {
+    if (draft.workspaceMode === "existing_worktree" && !draft.existingWorktreePath.trim()) {
       reportFailure(gt`Checkout path is required`, gt`Enter the path of the checkout to run in.`);
       return;
     }
+    const existingWorktreePath = normalizeWorktreePathInput(draft.existingWorktreePath);
     const workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
       draft.workspaceMode === "root"
         ? { type: "root" }
