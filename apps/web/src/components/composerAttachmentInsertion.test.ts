@@ -421,6 +421,48 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
       text: ref,
     },
   );
+  expect(inlineContextReferenceReplacement("**bold**", { start: 2, end: 6 }, [image])).toEqual({
+    start: 2,
+    end: 6,
+    text: ref,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 0, end: 6 }, [image])).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 1, end: 6 }, [image])).toEqual({
+    start: 1,
+    end: 6,
+    text: ` ${ref} `,
+  });
+  expect(
+    inlineContextReferenceReplacement("**unclosed **bold**", { start: 11, end: 17 }, [image]),
+  ).toEqual({
+    start: 11,
+    end: 17,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("hi**bold**", { start: 4, end: 8 }, [image])).toEqual({
+    start: 4,
+    end: 8,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("hi\n**bold**", { start: 2, end: 9 }, [image])).toEqual({
+    start: 2,
+    end: 9,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("***a** b*", { start: 3, end: 4 }, [image])).toEqual({
+    start: 3,
+    end: 4,
+    text: ref,
+  });
+  expect(inlineContextReferenceReplacement("***a** b*", { start: 2, end: 4 }, [image])).toEqual({
+    start: 2,
+    end: 4,
+    text: ` ${ref} `,
+  });
   expect(insertInlineContextReference("**use `npm`**", 11, image).prompt).toBe(
     `**use \`npm\` ${ref}**`,
   );

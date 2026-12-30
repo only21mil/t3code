@@ -125,15 +125,22 @@ export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" 
   return " ";
 }
 
-export function trailingBoundary(prompt: string, end: number, options?: { code?: boolean }) {
+export function trailingBoundary(
+  prompt: string,
+  end: number,
+  options?: { code?: boolean; start?: number },
+) {
   const delimiter = prompt[end] ?? "";
   if (!STYLED_DELIMITER.test(delimiter) || (delimiter === "`" && options?.code === false))
     return " ";
   const lineStart = prompt.lastIndexOf("\n", end - 1) + 1;
   const lineEnd = prompt.indexOf("\n", end);
   const line = prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  return inlineMarkdownClosingDelimiters(line).has(end - lineStart) &&
-    !isInsideMarkdownCode(prompt, lineStart)
+  const openerEnd = inlineMarkdownClosingDelimiters(line).get(end - lineStart);
+  if (openerEnd === undefined || isInsideMarkdownCode(prompt, lineStart)) return " ";
+  const start = options?.start ?? end;
+  const openerOffset = lineStart + openerEnd;
+  return start > openerOffset || (start === openerOffset && leadingBoundary(prompt, start) === "")
     ? ""
     : " ";
 }
@@ -148,7 +155,7 @@ export function inlineContextReferenceReplacement(
   return {
     start,
     end: prompt[end] === " " ? end + 1 : end,
-    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end)}`,
+    text: `${leadingBoundary(prompt, start)}${references.map(formatInlineContextReference).join(" ")}${trailingBoundary(prompt, end, { start })}`,
   };
 }
 

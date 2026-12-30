@@ -1746,7 +1746,7 @@ export const Composer = memo(function Composer(props: {
     const current = draftRef.current;
     const range = selection.current ?? { start: current.length, end: current.length };
     const prefix = leadingBoundary(current, range.start);
-    const inserted = `${prefix}${serializeAssistantCitation(citation)}${trailingBoundary(current, range.end)}`;
+    const inserted = `${prefix}${serializeAssistantCitation(citation)}${trailingBoundary(current, range.end, { start: range.start })}`;
     const next = current.slice(0, range.start) + inserted + current.slice(range.end);
     if (!assistantCitationDraftWithinLimit(next)) {
       void showAlert(
