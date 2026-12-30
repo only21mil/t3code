@@ -1973,6 +1973,16 @@ describe("ChatMarkdown file chip disambiguation", () => {
       labels: ["index.ts · project/src", "index.ts · project/lib"],
     },
     {
+      name: "nested inline code inside raw HTML pre",
+      text: "<pre><b><code>src/index.ts</code></b></pre>\n\nSee <code>lib/index.ts</code>",
+      labels: ["index.ts · project/src", "index.ts · project/lib"],
+    },
+    {
+      name: "fenced code block beside a same-named inline code chip",
+      text: "```\nsrc/index.ts\n```\n\nSee <code>lib/index.ts</code>",
+      labels: ["index.ts"],
+    },
+    {
       name: "raw HTML anchor chips",
       text: 'See <a href="/repo/web/index.ts">index.ts</a> and <a href="/repo/server/index.ts">index.ts</a>',
       labels: ["index.ts · repo/web", "index.ts · repo/server"],
@@ -2045,6 +2055,43 @@ describe("ChatMarkdown file chip disambiguation", () => {
       </MarkdownFindContext>,
     );
     expect(parsedSources).toEqual([]);
+  });
+
+  it("reuses oversized finished streamed blocks across subsequent block closures", async () => {
+    setup();
+    // Single oversized block above markdownRenderer's ~125k-char cache limit.
+    const hugeBlock = `${"Plain streaming block without blank lines. ".repeat(3100)}End.`;
+    expect(hugeBlock.length).toBeGreaterThan(130_000);
+
+    let text = `${hugeBlock}\n\nTail 1`;
+    await using screen = await render(
+      <ChatMarkdown cwd="/tmp/project" text={text} isStreaming streamingId="stream-huge-block" />,
+    );
+    await vi.waitFor(() =>
+      expect(parsedSources.filter((source) => source.startsWith(hugeBlock))).toHaveLength(1),
+    );
+    parsedSources.length = 0;
+
+    for (let step = 2; step <= 5; step += 1) {
+      text = `${text}\n\nTail ${step}`;
+      await screen.rerender(
+        <ChatMarkdown cwd="/tmp/project" text={text} isStreaming streamingId="stream-huge-block" />,
+      );
+    }
+    expect(parsedSources.filter((source) => source.startsWith(hugeBlock))).toEqual([]);
+    await expect.element(screen.getByText("Tail 5")).toBeVisible();
+
+    // Changing parse options must still reparse the finished prefix with the new options.
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={text}
+        isStreaming
+        streamingId="stream-huge-block"
+        lineBreaks
+      />,
+    );
+    expect(parsedSources.filter((source) => source.startsWith(hugeBlock))).toHaveLength(1);
   });
 
   it("indexes offscreen picture file chips in ChunkedMarkdown find using the active theme", async () => {

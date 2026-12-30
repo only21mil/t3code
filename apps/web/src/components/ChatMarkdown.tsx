@@ -2523,12 +2523,15 @@ const MarkdownSource = memo(function MarkdownSource({
 });
 
 interface FinishedMarkdownBlocks {
+  readonly sources: ReadonlyArray<string>;
   readonly trees: ReadonlyArray<HastRoot>;
   readonly elements: ReadonlyArray<React.ReactElement>;
 }
 
+const MAX_RECENT_FINISHED_STREAMS = 8;
 const EMPTY_MARKDOWN_ELEMENTS: ReadonlyArray<React.ReactElement> = [];
 const EMPTY_FINISHED_MARKDOWN_BLOCKS: FinishedMarkdownBlocks = {
+  sources: EMPTY_STRINGS,
   trees: EMPTY_TREES,
   elements: EMPTY_MARKDOWN_ELEMENTS,
 };
@@ -2536,6 +2539,53 @@ const finishedMarkdownBlocksCache = new WeakMap<
   ReadonlyArray<string>,
   WeakMap<MarkdownParseOptions, FinishedMarkdownBlocks>
 >();
+const recentFinishedMarkdownBlocks = new WeakMap<
+  MarkdownParseOptions,
+  Array<FinishedMarkdownBlocks>
+>();
+const retainedFinishedMarkdownBlocks = new WeakMap<FinishedMarkdownBlocks, number>();
+
+function recordRecentFinishedMarkdownBlocks(
+  markdown: MarkdownParseOptions,
+  entry: FinishedMarkdownBlocks,
+  replacedIndex = -1,
+) {
+  let recent = recentFinishedMarkdownBlocks.get(markdown);
+  if (recent === undefined) {
+    recent = [];
+    recentFinishedMarkdownBlocks.set(markdown, recent);
+  }
+  const existingIndex = replacedIndex !== -1 ? replacedIndex : recent.indexOf(entry);
+  if (existingIndex !== -1) recent.splice(existingIndex, 1);
+  else if (recent.length >= MAX_RECENT_FINISHED_STREAMS) recent.shift();
+  recent.push(entry);
+}
+
+function retainFinishedMarkdownBlocks(
+  markdown: MarkdownParseOptions,
+  entry: FinishedMarkdownBlocks,
+) {
+  if (entry.sources.length === 0) return;
+  retainedFinishedMarkdownBlocks.set(entry, (retainedFinishedMarkdownBlocks.get(entry) ?? 0) + 1);
+  recordRecentFinishedMarkdownBlocks(markdown, entry);
+}
+
+function releaseFinishedMarkdownBlocks(
+  markdown: MarkdownParseOptions,
+  entry: FinishedMarkdownBlocks,
+) {
+  if (entry.sources.length === 0) return;
+  const remaining = (retainedFinishedMarkdownBlocks.get(entry) ?? 0) - 1;
+  if (remaining > 0) {
+    retainedFinishedMarkdownBlocks.set(entry, remaining);
+    return;
+  }
+  retainedFinishedMarkdownBlocks.delete(entry);
+  const recent = recentFinishedMarkdownBlocks.get(markdown);
+  if (recent === undefined) return;
+  const index = recent.indexOf(entry);
+  if (index !== -1) recent.splice(index, 1);
+}
 
 function getFinishedMarkdownBlocks(
   finishedBlocks: ReadonlyArray<string>,
@@ -2545,28 +2595,68 @@ function getFinishedMarkdownBlocks(
   let byOptions = finishedMarkdownBlocksCache.get(finishedBlocks);
   const cached = byOptions?.get(markdown);
   if (cached !== undefined) return cached;
-  const render = markdownRenderer(markdown);
-  const trees: Array<HastRoot> = [];
-  const elements: Array<React.ReactElement> = [];
-  let offset = 0;
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
-    const source = finishedBlocks[index]!;
-    const entry = render.parse(source, offset);
-    trees.push(entry.tree);
-    elements.push(
-      <MarkdownSource
-        // Blocks only change at the end, so the index keeps every finished block mounted.
-        key={index}
-        text={source}
-        offset={offset}
-        markdown={markdown}
-        entry={entry}
-        cache
-      />,
-    );
-    offset += source.length;
+  const recent = recentFinishedMarkdownBlocks.get(markdown);
+  let bestIndex = -1;
+  let bestPrefixLen = 0;
+  if (recent !== undefined) {
+    for (let index = 0; index < recent.length; index += 1) {
+      const known = recent[index]!.sources;
+      const limit = Math.min(known.length, finishedBlocks.length);
+      let matched = 0;
+      while (matched < limit && known[matched] === finishedBlocks[matched]) {
+        matched += 1;
+      }
+      if (matched > 0 && matched >= bestPrefixLen) {
+        bestPrefixLen = matched;
+        bestIndex = index;
+      }
+    }
   }
-  const result: FinishedMarkdownBlocks = { trees, elements };
+  const previous = bestIndex === -1 ? undefined : recent![bestIndex]!;
+  let result: FinishedMarkdownBlocks;
+  if (
+    previous !== undefined &&
+    bestPrefixLen === finishedBlocks.length &&
+    previous.sources.length === finishedBlocks.length
+  ) {
+    result = previous;
+    recordRecentFinishedMarkdownBlocks(markdown, result, bestIndex);
+  } else {
+    const render = markdownRenderer(markdown);
+    const trees: Array<HastRoot> = previous ? previous.trees.slice(0, bestPrefixLen) : [];
+    const elements: Array<React.ReactElement> = previous
+      ? previous.elements.slice(0, bestPrefixLen)
+      : [];
+    let offset = 0;
+    for (let index = 0; index < bestPrefixLen; index += 1) {
+      offset += finishedBlocks[index]!.length;
+    }
+    for (let index = bestPrefixLen; index < finishedBlocks.length; index += 1) {
+      const source = finishedBlocks[index]!;
+      const entry = render.parse(source, offset);
+      trees.push(entry.tree);
+      elements.push(
+        <MarkdownSource
+          // Blocks only change at the end, so the index keeps every finished block mounted.
+          key={index}
+          text={source}
+          offset={offset}
+          markdown={markdown}
+          entry={entry}
+          cache
+        />,
+      );
+      offset += source.length;
+    }
+    result = { sources: finishedBlocks, trees, elements };
+    const replacedIndex =
+      previous !== undefined &&
+      bestPrefixLen === previous.sources.length &&
+      (retainedFinishedMarkdownBlocks.get(previous) ?? 0) <= 1
+        ? bestIndex
+        : -1;
+    recordRecentFinishedMarkdownBlocks(markdown, result, replacedIndex);
+  }
   if (byOptions === undefined) {
     byOptions = new WeakMap();
     finishedMarkdownBlocksCache.set(finishedBlocks, byOptions);
@@ -2673,6 +2763,12 @@ function ChatMarkdown({
       parsedTrees,
       canSplitStreamingBlocks ? streamingBlocks : undefined,
     );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases finished block prefix caches when a streamed reply unmounts or changes parse options.
+  useEffect(() => {
+    if (finishedBlocks === null) return;
+    retainFinishedMarkdownBlocks(markdown, finishedBlocks);
+    return () => releaseFinishedMarkdownBlocks(markdown, finishedBlocks);
+  }, [markdown, finishedBlocks]);
   const Root = inline ? "span" : "div";
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;

@@ -50,6 +50,15 @@ it("selects the theme-matching picture source when disambiguating file chips", (
   expect(textFor("light")).toBe("index.ts · repo/light and index.ts · repo/server");
 });
 
+it("disambiguates nested inline code inside raw HTML pre without turning fenced code into a chip", () => {
+  expect(
+    shownText("<pre><b><code>src/index.ts</code></b></pre>\n\nSee <code>lib/index.ts</code>"),
+  ).toBe("index.ts · repo/src\0 \0See index.ts · repo/lib");
+  expect(shownText("```\nsrc/index.ts\n```\n\nSee <code>lib/index.ts</code>")).toBe(
+    "src/index.ts\n\0 \0See index.ts",
+  );
+});
+
 it.each([
   {
     name: "inline",

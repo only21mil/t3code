@@ -469,6 +469,15 @@ it("disambiguates same-named file chips from bare prose paths, reference links, 
   ).toEqual(["See index.ts · repo/src and index.ts · repo/lib"]);
   expect(
     assistantSegments(
+      "<pre><b><code>src/index.ts</code></b></pre>\n\nSee <code>lib/index.ts</code>",
+      "/repo",
+    ),
+  ).toEqual(["index.ts · repo/src", "See index.ts · repo/lib"]);
+  expect(
+    assistantSegments("```\nsrc/index.ts\n```\n\nSee <code>lib/index.ts</code>", "/repo"),
+  ).toEqual(["src/index.ts\n", "See index.ts"]);
+  expect(
+    assistantSegments(
       'See <a href="/repo/web/index.ts">index.ts</a> and <a href="/repo/server/index.ts">index.ts</a>',
       "/repo",
     ),
