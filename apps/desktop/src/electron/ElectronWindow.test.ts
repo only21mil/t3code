@@ -97,15 +97,20 @@ describe("ElectronWindow", () => {
     Effect.gen(function* () {
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const auxiliary = yield* electronWindow.create({}, { auxiliary: true });
+      const destroyed = { isDestroyed: () => true } as unknown as Electron.BrowserWindow;
       const ordinary = { isDestroyed: () => false } as unknown as Electron.BrowserWindow;
       Object.assign(auxiliary, { isDestroyed: () => false });
 
-      getAllWindowsMock.mockReturnValue([auxiliary]);
+      getAllWindowsMock.mockReturnValue([destroyed, auxiliary]);
       assert.isTrue((yield* electronWindow.currentMainOrFirst)._tag === "None");
+      const anyAuxiliary = yield* electronWindow.currentMainOrAny;
+      assert.isTrue(anyAuxiliary._tag === "Some" && anyAuxiliary.value === auxiliary);
 
       getAllWindowsMock.mockReturnValue([auxiliary, ordinary]);
       const current = yield* electronWindow.currentMainOrFirst;
       assert.isTrue(current._tag === "Some" && current.value === ordinary);
+      const anyOrdinary = yield* electronWindow.currentMainOrAny;
+      assert.isTrue(anyOrdinary._tag === "Some" && anyOrdinary.value === ordinary);
     }).pipe(Effect.provide(layerTest)),
   );
 

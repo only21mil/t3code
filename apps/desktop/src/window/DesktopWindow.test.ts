@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { DesktopSnapShotId } from "@t3tools/contracts/ipc";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -13,8 +14,23 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
+const browserWindowHarness = vi.hoisted(() => ({
+  create: vi.fn<(options: Electron.BrowserWindowConstructorOptions) => unknown>(),
+  getAllWindows: vi.fn<() => Electron.BrowserWindow[]>(() => []),
+  getFocusedWindow: vi.fn<() => Electron.BrowserWindow | null>(() => null),
+}));
+
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  BrowserWindow: Object.assign(
+    function BrowserWindowMock(options: Electron.BrowserWindowConstructorOptions) {
+      return browserWindowHarness.create(options);
+    },
+    {
+      getAllWindows: () => browserWindowHarness.getAllWindows(),
+      getFocusedWindow: () => browserWindowHarness.getFocusedWindow(),
+    },
+  ),
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -159,7 +175,9 @@ function makeFakeBrowserWindow() {
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
     close: window.close,
+    focus: window.focus,
     hide: window.hide,
+    show: window.show,
     isDestroyed: window.isDestroyed,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
@@ -273,6 +291,7 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  readonly electronWindowLayer?: Layer.Layer<ElectronWindow.ElectronWindow>;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -325,6 +344,9 @@ function layerTest(input: {
     currentMainOrFirst: Ref.get(input.mainWindow).pipe(
       Effect.map(Option.orElse(() => Option.fromNullishOr(input.fallbackWindow ?? null))),
     ),
+    currentMainOrAny: Ref.get(input.mainWindow).pipe(
+      Effect.map(Option.orElse(() => Option.fromNullishOr(input.fallbackWindow ?? null))),
+    ),
     focusedMainOrFirst:
       input.focusedWindow === undefined
         ? Ref.get(input.mainWindow)
@@ -344,6 +366,8 @@ function layerTest(input: {
             { discard: true },
           ),
   } satisfies ElectronWindow.ElectronWindow["Service"]);
+
+  const resolvedElectronWindowLayer = input.electronWindowLayer ?? layerElectronWindow;
 
   return DesktopWindow.layer.pipe(
     Layer.provide(
@@ -380,7 +404,7 @@ function layerTest(input: {
           showItemInFolder: () => Effect.void,
         } satisfies ElectronShell.ElectronShell["Service"]),
         layerElectronTheme,
-        layerElectronWindow,
+        resolvedElectronWindowLayer,
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
         }),
@@ -403,6 +427,7 @@ function layerTest(input: {
       ),
     ),
     Layer.merge(DesktopState.layer),
+    Layer.merge(resolvedElectronWindowLayer),
   );
 }
 
@@ -709,6 +734,80 @@ describe("DesktopWindow", () => {
         assert.equal(fake.send.mock.calls.length, 0);
       }).pipe(Effect.provide(layerTest({ window: fake.window, createCount, mainWindow })));
     }),
+  );
+
+  it.effect(
+    "marks the connecting splash as auxiliary while still revealing it on activate before backend readiness",
+    () =>
+      Effect.gen(function* () {
+        const splash = makeFakeBrowserWindow();
+        const main = makeFakeBrowserWindow();
+        const pendingWindows = [splash.window, main.window];
+        const openWindows: Electron.BrowserWindow[] = [];
+        splash.close.mockImplementation(() => {
+          const index = openWindows.indexOf(splash.window);
+          if (index >= 0) openWindows.splice(index, 1);
+          splash.windowListeners.get("closed")?.();
+        });
+        browserWindowHarness.create.mockImplementation(() => {
+          const next = pendingWindows.shift();
+          if (!next) throw new Error("unexpected BrowserWindow creation");
+          openWindows.push(next);
+          return next;
+        });
+        browserWindowHarness.getAllWindows.mockImplementation(() => [...openWindows]);
+        browserWindowHarness.getFocusedWindow.mockReturnValue(null);
+
+        const realElectronWindowLayer = ElectronWindow.layer.pipe(
+          Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+        );
+        const layer = layerTest({
+          window: main.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform: "win32",
+          electronWindowLayer: realElectronWindowLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          const electronWindow = yield* ElectronWindow.ElectronWindow;
+
+          yield* desktopWindow.showConnectingSplash;
+          assert.deepEqual(openWindows, [splash.window]);
+          assert.isTrue(Option.isNone(yield* electronWindow.currentMainOrFirst));
+          assert.isTrue(Option.isNone(yield* electronWindow.focusedMainOrFirst));
+          const revealable = yield* electronWindow.currentMainOrAny;
+          assert.isTrue(Option.isSome(revealable) && revealable.value === splash.window);
+          yield* desktopWindow.prepareCaptureReveal;
+
+          yield* desktopWindow.activate;
+          assert.equal(splash.focus.mock.calls.length, 1);
+          assert.deepEqual(openWindows, [splash.window]);
+
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const current = yield* electronWindow.currentMainOrFirst;
+          assert.isTrue(Option.isSome(current) && current.value === main.window);
+
+          const revealed = Promise.withResolvers<void>();
+          main.focus.mockImplementation(() => revealed.resolve());
+          main.windowListeners.get("ready-to-show")?.();
+          yield* Effect.promise(() => revealed.promise);
+          assert.equal(splash.close.mock.calls.length, 1);
+        }).pipe(
+          Effect.provide(layer),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (splash.close.mock.calls.length === 0) {
+                splash.windowListeners.get("closed")?.();
+              }
+              browserWindowHarness.create.mockReset();
+              browserWindowHarness.getAllWindows.mockReset().mockReturnValue([]);
+              browserWindowHarness.getFocusedWindow.mockReset().mockReturnValue(null);
+            }),
+          ),
+        );
+      }),
   );
 
   it.effect("persists normal bounds and state for a maximized window", () =>

@@ -83,6 +83,7 @@ function layerElectronWindow(testWindow: ReturnType<typeof makeTestWindow>) {
       create: () => Effect.die("unexpected BrowserWindow creation"),
       main: Effect.succeedSome(window),
       currentMainOrFirst: Effect.succeedSome(window),
+      currentMainOrAny: Effect.succeedSome(window),
       focusedMainOrFirst: Effect.succeedSome(window),
       setMain: () => Effect.void,
       clearMain: () => Effect.void,

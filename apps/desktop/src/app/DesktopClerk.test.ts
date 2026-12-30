@@ -213,7 +213,7 @@ describe("DesktopClerk", () => {
           }),
       } as unknown as ElectronApp.ElectronApp["Service"];
       const electronWindow = {
-        currentMainOrFirst: Effect.succeedSome(window),
+        currentMainOrAny: Effect.succeedSome(window),
         reveal: (value: unknown) => Effect.sync(() => revealed.resolve(value)),
       } as unknown as ElectronWindow.ElectronWindow["Service"];
 
@@ -252,7 +252,7 @@ describe("DesktopClerk", () => {
       relaunch: (options: unknown) => Effect.sync(() => relaunches.push(options)),
     } as unknown as ElectronApp.ElectronApp["Service"];
     const electronWindow = {
-      currentMainOrFirst: Effect.succeedSome({ id: 1 }),
+      currentMainOrAny: Effect.succeedSome({ id: 1 }),
       reveal: () =>
         Effect.sync(() => {
           reveal();
@@ -399,7 +399,7 @@ describe("DesktopClerk", () => {
       showErrorBox: () => Effect.sync(() => errorShown.resolve()),
     } as unknown as ElectronDialog.ElectronDialog["Service"];
     const electronWindow = {
-      currentMainOrFirst: Effect.succeedSome(mainWindow),
+      currentMainOrAny: Effect.succeedSome(mainWindow),
       reveal: () => Effect.void,
     } as unknown as ElectronWindow.ElectronWindow["Service"];
     const nightly = {
@@ -467,6 +467,85 @@ describe("DesktopClerk", () => {
       Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
     );
   });
+
+  it.effect(
+    "reveals an auxiliary window on second-instance and channel switch without navigating it for provider auth",
+    () => {
+      storageMock.mockReturnValue(storageAdapter);
+      createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      const loadURL = vi.fn(async (_url: string) => undefined);
+      const splash = { id: 2, loadURL };
+      const revealed: unknown[] = [];
+      const plainRevealed = Promise.withResolvers<void>();
+      const promptShown = Promise.withResolvers<unknown>();
+      const electronApp = {
+        whenReady: Effect.void,
+        on: (name: string, listener: (...args: unknown[]) => void) =>
+          Effect.sync(() => void listeners.set(name, listener)),
+      } as unknown as ElectronApp.ElectronApp["Service"];
+      const electronDialog = {
+        showMessageBox: (_options: Electron.MessageBoxOptions, owner?: unknown) =>
+          Effect.sync(() => {
+            promptShown.resolve(owner);
+            return { response: 1, checkboxChecked: false };
+          }),
+        showErrorBox: () => Effect.void,
+      } as unknown as ElectronDialog.ElectronDialog["Service"];
+      const electronWindow = {
+        currentMainOrFirst: Effect.succeedNone,
+        currentMainOrAny: Effect.succeedSome(splash),
+        reveal: (value: unknown) =>
+          Effect.sync(() => {
+            revealed.push(value);
+            if (revealed.length === 1) plainRevealed.resolve();
+          }),
+      } as unknown as ElectronWindow.ElectronWindow["Service"];
+      const nightly = {
+        stageLabel: "Nightly",
+        execPath: NodePath.join(clerkStateDir, "T3 Code (Nightly)"),
+      };
+
+      return Effect.gen(function* () {
+        const clerk = yield* DesktopClerk.DesktopClerk;
+        yield* clerk.configure();
+
+        listeners.get("second-instance")!({}, ["t3"]);
+        yield* Effect.promise(() => plainRevealed.promise);
+
+        listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+        assert.strictEqual(yield* Effect.promise(() => promptShown.promise), splash);
+
+        listeners.get("second-instance")!({}, [
+          "t3",
+          "t3code://app/settings/providers?instanceId=work",
+        ]);
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(revealed, [splash, splash]);
+        assert.equal(loadURL.mock.calls.length, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerDesktopClerk(
+            false,
+            [],
+            "win32",
+            undefined,
+            undefined,
+            listeners,
+            clerkStateDir,
+            NodePathLayer.layer,
+          ),
+        ),
+        Effect.provideService(ElectronApp.ElectronApp, electronApp),
+        Effect.provideService(ElectronDialog.ElectronDialog, electronDialog),
+        Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
+        Effect.provide(DesktopState.layer),
+        Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+      );
+    },
+  );
 });
 
 it.effect(

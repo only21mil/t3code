@@ -121,6 +121,7 @@ export class ElectronWindow extends Context.Service<
     ) => Effect.Effect<Electron.BrowserWindow, ElectronWindowCreateError>;
     readonly main: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly currentMainOrFirst: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
+    readonly currentMainOrAny: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly focusedMainOrFirst: Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly setMain: (window: Electron.BrowserWindow) => Effect.Effect<void>;
     readonly clearMain: (window: Option.Option<Electron.BrowserWindow>) => Effect.Effect<void>;
@@ -270,6 +271,13 @@ export const make = Effect.gen(function* () {
     }),
     main: liveMain,
     currentMainOrFirst,
+    currentMainOrAny: Effect.gen(function* () {
+      const main = yield* liveMain;
+      if (Option.isSome(main)) return main;
+      const isLive = (w: Electron.BrowserWindow) => Effect.map(isWindowDestroyed(w), (d) => !d);
+      const live = yield* Effect.filter(yield* listWindows, isLive);
+      return Option.fromNullishOr(live.find((w) => !auxiliaryWindows.has(w)) ?? live[0]);
+    }),
     focusedMainOrFirst,
     setMain: Effect.fn("ElectronWindow.setMain")(function (window) {
       return Ref.set(mainWindowRef, Option.some(window));

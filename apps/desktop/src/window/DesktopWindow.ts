@@ -604,17 +604,7 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  // Electron's first-window fallback can select the unregistered connecting splash; exclude it so main creation retries.
-  const withoutSplash = (window: Option.Option<Electron.BrowserWindow>) =>
-    Ref.get(splashWindowRef).pipe(
-      Effect.map((splash) =>
-        Option.isSome(splash) && Option.isSome(window) && window.value === splash.value
-          ? Option.none<Electron.BrowserWindow>()
-          : window,
-      ),
-    );
-
-  const currentMainWindow = electronWindow.currentMainOrFirst.pipe(Effect.flatMap(withoutSplash));
+  const currentMainWindow = electronWindow.currentMainOrFirst;
 
   const zoomWindow = Effect.fn("desktop.window.zoomWindow")(function* (
     window: Electron.BrowserWindow,
@@ -1524,7 +1514,7 @@ export const make = Effect.gen(function* () {
 
     const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     if (yield* Ref.get(desktopState.quitting)) return;
-    const splash = yield* electronWindow.create({
+    const splashOptions = {
       width: 360,
       height: 220,
       resizable: false,
@@ -1542,7 +1532,8 @@ export const make = Effect.gen(function* () {
         nodeIntegration: false,
         sandbox: true,
       },
-    });
+    };
+    const splash = yield* electronWindow.create(splashOptions, { auxiliary: true });
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return;
