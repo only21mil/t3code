@@ -557,6 +557,43 @@ it("shows the disconnected notice after an offline raw recording when switching 
     });
     await act(() => mocks.voice.cancel());
     expect(mocks.voice.state.phase).toBe("idle");
+
+    // Another draft's failed raw recording stays visible when a text-only draft shows the
+    // disconnected notice without starting a recording.
+    mocks.connected.add("env-a");
+    mocks.bumpPresentations();
+    await screen.rerender(
+      <>
+        <Probe ownerKey="draft-b" persistent acceptsAudio showNotice />
+        <GlobalVoiceInputIndicator />
+      </>,
+    );
+    await act(() => mocks.voice.start());
+    mocks.connected.delete("env-a");
+    mocks.bumpPresentations();
+    {
+      using _fetch = stubGlobal("fetch", async () => {
+        throw new Error("Recording unavailable");
+      });
+      await act(() => mocks.voice.stop());
+    }
+    expect(mocks.voice.state.errorCode).toBe("finish-failed");
+
+    await screen.rerender(
+      <>
+        <Probe ownerKey="draft-a" showNotice />
+        <GlobalVoiceInputIndicator />
+      </>,
+    );
+    const draftBError = page.getByRole("status", { name: "Could not finish voice recording." });
+    await expect.element(draftBError).toBeInTheDocument();
+    await act(() => mocks.voice.start());
+    expect(mocks.voice.state).toMatchObject({
+      phase: "error",
+      errorCode: "destination-disconnected",
+      errorAction: "settings",
+    });
+    await expect.element(draftBError).toBeInTheDocument();
   } finally {
     localStorage.removeItem(key);
   }

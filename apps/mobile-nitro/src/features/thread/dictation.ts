@@ -54,20 +54,37 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
     return () => globalVoiceSession.setOwnerFocused(draft.ownerKey, false);
   }, [draft.ownerKey, isFocused]);
 
+  const hasRecordingHandler = Boolean(draft.recordingHandler);
   const isOwner = global.ownerKey === draft.ownerKey;
-  const state = isOwner ? global.state : IDLE_STATE;
-  const isAvailable = global.isBusy ? isOwner : global.isAvailable || !!draft.recordingHandler;
-  const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
+  const staleDisconnectedError =
+    isOwner &&
+    hasRecordingHandler &&
+    global.state.phase === "error" &&
+    global.state.errorCode === "destination-disconnected";
+  const state = isOwner && !staleDisconnectedError ? global.state : IDLE_STATE;
+  const isAvailable = global.isBusy ? isOwner : global.isAvailable || hasRecordingHandler;
+  const micVisible = global.isAvailable && isFocused && !hasRecordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useEffect(() => {
     if (micVisible && prewarmConnection) prewarmVoiceDestination(prewarmConnection);
   }, [micVisible, prewarmConnection]);
+  useEffect(() => {
+    if (!staleDisconnectedError) return;
+    const snapshot = globalVoiceSession.getSnapshot();
+    if (
+      snapshot.ownerKey === draft.ownerKey &&
+      snapshot.state.phase === "error" &&
+      snapshot.state.errorCode === "destination-disconnected"
+    ) {
+      globalVoiceSession.cancel(draft.ownerKey);
+    }
+  }, [draft.ownerKey, staleDisconnectedError]);
   const pendingSend = global.pendingSend?.ownerKey === draft.ownerKey ? global.pendingSend : null;
 
   return {
     state,
     isAvailable,
-    destinationDisconnected: !draft.recordingHandler && global.destinationDisconnected,
+    destinationDisconnected: !hasRecordingHandler && global.destinationDisconnected,
     rawAudio: isOwner && global.rawAudio,
     levels: isOwner ? global.levels : EMPTY_LEVELS,
     start: () => {

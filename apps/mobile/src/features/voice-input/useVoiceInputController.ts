@@ -122,16 +122,21 @@ export function useVoiceInputController(input: {
       },
     });
   }, [input.ownerKey, route.key, route.name, route.params, session]);
-  const owns = global.ownerKey === input.ownerKey;
+  const hasRecordingHandler = Boolean(input.recordingHandler);
+  const owns = input.ownerKey !== null && global.ownerKey === input.ownerKey;
+  const staleDisconnectedError =
+    owns &&
+    hasRecordingHandler &&
+    global.state.phase === "error" &&
+    global.state.errorCode === "destination-disconnected";
   const globalNote = !global.ownerFocused && global.state.errorCode === "no-speech";
-  const state = owns && !globalNote ? global.state : IDLE_STATE;
+  const state = owns && !globalNote && !staleDisconnectedError ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
   const sendPending =
     global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
-  const isAvailable =
-    isBusy || ((global.isAvailable || !!input.recordingHandler) && !global.isBusy);
+  const isAvailable = isBusy || ((global.isAvailable || hasRecordingHandler) && !global.isBusy);
   const micVisible =
-    isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;
+    isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !hasRecordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useFocusEffect(
     useCallback(() => {
@@ -142,10 +147,22 @@ export function useVoiceInputController(input: {
       }
     }, [micVisible, prewarmConnection]),
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears this draft's stale disconnected-destination error when raw-audio recording becomes available
+  useEffect(() => {
+    if (!staleDisconnectedError || input.ownerKey === null) return;
+    const snapshot = session.getSnapshot();
+    if (
+      snapshot.ownerKey === input.ownerKey &&
+      snapshot.state.phase === "error" &&
+      snapshot.state.errorCode === "destination-disconnected"
+    ) {
+      session.cancel(input.ownerKey);
+    }
+  }, [input.ownerKey, session, staleDisconnectedError]);
   return {
     dictationEdit: session.dictationEditFor(input.ownerKey),
     isAvailable,
-    destinationDisconnected: !input.recordingHandler && global.destinationDisconnected,
+    destinationDisconnected: !hasRecordingHandler && global.destinationDisconnected,
     state,
     audioLevels: global.audioLevels,
     elapsedSeconds: global.elapsedSeconds,

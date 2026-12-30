@@ -652,9 +652,16 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const start = useStableCallback(async () => {
     if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
       return;
-    if (session !== destinationSession && session?.state.phase === "error") session.cancel();
+    const clearOtherSessionError = () => {
+      const currentSession = latestRef.current.session;
+      if (currentSession !== destinationSession && currentSession?.state.phase === "error") {
+        currentSession.cancel();
+      }
+    };
     if (rawAudio) {
-      if (destinationSession) await destinationSession.start(createTarget());
+      if (!destinationSession) return;
+      clearOtherSessionError();
+      await destinationSession.start(createTarget());
       return;
     }
     if (setup.downloading) {
@@ -709,6 +716,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const request = ++startRequestRef.current;
     const owner = latestRef.current.input.ownerKey;
     if (onDevice || cloudProvider) {
+      clearOtherSessionError();
       await destinationSession.start(createTarget());
       return;
     }
@@ -756,6 +764,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         return;
     }
 
+    clearOtherSessionError();
     await destinationSession.start(
       createTarget(),
       (latestStatus) => void handleStatus(latestStatus),
