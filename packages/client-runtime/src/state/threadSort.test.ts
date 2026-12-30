@@ -131,6 +131,60 @@ describe("planPinnedReorder with hidden rows", () => {
     expect(new Set(keys).size).toBe(3);
     expect(keys.every((key) => !reserved.includes(key))).toBe(true);
   });
+
+  it("tightens tie-split bounds against non-monotonic outside rows and null neighbors", () => {
+    // Non-monotonic outside key after the tied run (e.g. a grouped pin's second member with a
+    // larger key than a later ungrouped pin) must not let the split cross the later row.
+    const groupedUpper = planPinnedReorder({
+      orderedIds: ["a", "x", "p1", "p2", "v"],
+      keysById: new Map<string, string | null>([
+        ["a", "b"],
+        ["x", "m"],
+        ["p1", "b"],
+        ["p2", "t"],
+        ["v", "n"],
+      ]),
+      movedId: "x",
+      writableIds: new Set(["x", "p1", "p2", "v"]),
+    });
+    expect(groupedUpper.map(({ id }) => id)).toEqual(["x", "p1"]);
+    expect(groupedUpper[0]!.orderKey > "b").toBe(true);
+    expect(groupedUpper[0]!.orderKey < groupedUpper[1]!.orderKey).toBe(true);
+    expect(groupedUpper[1]!.orderKey < "n").toBe(true);
+
+    // A mid-list null neighbor (e.g. keyless pinned group member) is not an open edge, so the
+    // left side skips it and splits the writable right edge instead.
+    const keylessLeft = planPinnedReorder({
+      orderedIds: ["m1", "m2", "a1", "b2", "b1"],
+      keysById: new Map<string, string | null>([
+        ["m1", "m"],
+        ["m2", null],
+        ["a1", "n"],
+        ["b2", "t"],
+        ["b1", "n"],
+      ]),
+      movedId: "b2",
+      writableIds: new Set(["m1", "m2", "a1", "b2", "b1"]),
+    });
+    expect(keylessLeft.map(({ id }) => id)).toEqual(["b2", "b1"]);
+    expect(keylessLeft[0]!.orderKey > "n").toBe(true);
+    expect(keylessLeft[0]!.orderKey < keylessLeft[1]!.orderKey).toBe(true);
+
+    // A mid-list null right neighbor is not an open edge either; falls through to full rewrite.
+    const keylessRight = planPinnedReorder({
+      orderedIds: ["a1", "b2", "m2", "m1", "c1"],
+      keysById: new Map<string, string | null>([
+        ["a1", "n"],
+        ["b2", "b"],
+        ["m2", "n"],
+        ["m1", null],
+        ["c1", "o"],
+      ]),
+      movedId: "b2",
+      writableIds: new Set(["b2", "m2"]),
+    });
+    expect(keylessRight.some(({ id }) => id === "a1" || id === "m1" || id === "c1")).toBe(true);
+  });
 });
 
 describe("generateSpreadPinOrderKeys", () => {

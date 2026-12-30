@@ -251,14 +251,20 @@ export function computeThreadMoveAvailability(input: {
   const currentKeys = orderedIds.map((id) => keysById.get(id) ?? null);
   const writableRow = orderedIds.map((id) => writableIds.has(id));
   const rowCount = orderedIds.length;
-  // Prefix sums of non-writable rows and maximal equal-key runs keep tie-splitting O(1) per move.
+  // Prefix sums of non-writable rows, equal-key runs, and prefix/suffix key extrema keep
+  // tie-splitting O(1) per ungrouped move and O(group size) across grouped steps.
   const unwritablePrefix = new Int32Array(rowCount + 1);
   const runStart = new Int32Array(rowCount);
   const runEnd = new Int32Array(rowCount);
+  const prefixMax = new Array<string | null>(rowCount + 1).fill(null);
+  const suffixMin = new Array<string | null>(rowCount + 1).fill(null);
   let baselineWrites = 0;
   let baselineUnwritableWrites = 0;
   for (let position = 0; position < rowCount; position += 1) {
     unwritablePrefix[position + 1] = unwritablePrefix[position]! + (writableRow[position] ? 0 : 1);
+    const key = currentKeys[position] ?? null;
+    const prevMax = prefixMax[position] ?? null;
+    prefixMax[position + 1] = key !== null && (prevMax === null || key > prevMax) ? key : prevMax;
     runStart[position] =
       position > 0 && currentKeys[position] === currentKeys[position - 1]
         ? runStart[position - 1]!
@@ -268,6 +274,9 @@ export function computeThreadMoveAvailability(input: {
     if (!writableRow[position]) baselineUnwritableWrites += 1;
   }
   for (let position = rowCount - 1; position >= 0; position -= 1) {
+    const key = currentKeys[position] ?? null;
+    const nextMin = suffixMin[position + 1] ?? null;
+    suffixMin[position] = key !== null && (nextMin === null || key < nextMin) ? key : nextMin;
     runEnd[position] =
       position + 1 < rowCount && currentKeys[position] === currentKeys[position + 1]
         ? runEnd[position + 1]!
@@ -279,6 +288,24 @@ export function computeThreadMoveAvailability(input: {
     if (position === to) return from;
     if (to < from) return position > to && position <= from ? position - 1 : position;
     return position >= from && position < to ? position + 1 : position;
+  };
+  const maxBefore = (start: number, from: number, to: number): string | null => {
+    if (to < from || start <= from) return prefixMax[start] ?? null;
+    let best = prefixMax[from] ?? null;
+    for (let position = from + 1; position <= start; position += 1) {
+      const key = currentKeys[position] ?? null;
+      if (key !== null && (best === null || key > best)) best = key;
+    }
+    return best;
+  };
+  const minAfter = (end: number, from: number, to: number): string | null => {
+    if (to > from || end >= from) return suffixMin[end + 1] ?? null;
+    let best = suffixMin[from + 1] ?? null;
+    for (let position = end; position < from; position += 1) {
+      const key = currentKeys[position] ?? null;
+      if (key !== null && (best === null || key < best)) best = key;
+    }
+    return best;
   };
   const tieSplitViable = (from: number, to: number, tieKey: string): boolean => {
     if (!writableRow[from]) return false;
@@ -308,17 +335,25 @@ export function computeThreadMoveAvailability(input: {
         ? rangeUnwritable(left, to - 1) === 0
         : rangeUnwritable(left, from - 1) + rangeUnwritable(Math.max(left, from) + 1, to) === 0;
     if (leftWritable) {
-      const lower = left === 0 ? null : (currentKeys[sourceAt(left - 1, from, to)] ?? null);
-      if (fastPathKey(lower, tieKey) !== null) return true;
+      const lowerNeighbor = left === 0 ? null : (currentKeys[sourceAt(left - 1, from, to)] ?? null);
+      if (left === 0 || lowerNeighbor !== null) {
+        const lower = left === 0 ? null : maxBefore(left, from, to);
+        const upper = minAfter(to, from, to);
+        if (fastPathKey(lower, upper) !== null) return true;
+      }
     }
     const rightWritable =
       to > from
         ? rangeUnwritable(to + 1, right) === 0
         : rangeUnwritable(to, Math.min(right, from) - 1) + rangeUnwritable(from + 1, right) === 0;
     if (rightWritable) {
-      const upper =
+      const upperNeighbor =
         right + 1 === rowCount ? null : (currentKeys[sourceAt(right + 1, from, to)] ?? null);
-      if (fastPathKey(tieKey, upper) !== null) return true;
+      if (right + 1 === rowCount || upperNeighbor !== null) {
+        const lower = maxBefore(to, from, to);
+        const upper = right + 1 === rowCount ? null : minAfter(right, from, to);
+        if (fastPathKey(lower, upper) !== null) return true;
+      }
     }
     return false;
   };

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
+import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
@@ -253,6 +255,144 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
       ).toBe(true);
     },
   );
+
+  it("keeps post-write pinned order intact when tie-splitting near grouped or keyless pins", () => {
+    const makeGroupedPin = (
+      id: string,
+      environmentId: string,
+      pinOrderKey: string | null,
+      options?: { groupId?: string; createdAt?: string },
+    ): OrderRow => ({
+      ...makeRow(id, environmentId, pinOrderKey, true),
+      createdAt: options?.createdAt ?? "2026-01-01T00:00:00.000Z",
+      ...(options?.groupId
+        ? { group: { id: options.groupId, name: `Group ${options.groupId}` } }
+        : {}),
+    });
+    const listPinned = (rows: readonly OrderRow[]) =>
+      adjacentGroupMembers(sortPinnedThreadsByOrderKey(rows));
+    const applyPinKeys = (
+      rows: readonly OrderRow[],
+      assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+    ) => {
+      const updates = new Map(assignments.map(({ id, orderKey }) => [id, orderKey]));
+      return rows.map((row) => {
+        const orderKey = updates.get(`${row.environmentId}:${row.id}`);
+        return orderKey === undefined ? row : { ...row, pinOrderKey: orderKey };
+      });
+    };
+
+    // Stepping over a pinned group whose second member has a larger key than a later thread
+    // must bound the tie-split by the later thread's key, both with an offline tie neighbor and
+    // when every environment is online.
+    for (const allOnline of [false, true]) {
+      const rows = [
+        makeGroupedPin("A", allOnline ? "env-a" : "env-offline", "b"),
+        ...(allOnline ? [makeGroupedPin("B", "env-a", "b")] : []),
+        makeGroupedPin("P1", "env-a", "b", {
+          groupId: "g",
+          createdAt: "2026-01-01T00:01:00.000Z",
+        }),
+        makeGroupedPin("P2", "env-a", "t", {
+          groupId: "g",
+          createdAt: "2026-01-01T00:02:00.000Z",
+        }),
+        makeGroupedPin("X", "env-a", "m"),
+        makeGroupedPin("V", "env-a", "n"),
+      ];
+      const writable = new Set<EnvironmentId>(["env-a" as EnvironmentId]);
+      const ordered = listPinned(rows);
+      const assignments = createThreadMovePlanner({
+        ordered,
+        allThreads: rows,
+        section: "pinned",
+        reorderableEnvironmentIds: writable,
+      })("env-a:X", "up");
+      expect(assignments).not.toBeNull();
+      expect(assignments!.every(({ id }) => !id.startsWith("env-offline:"))).toBe(true);
+      expect(listPinned(applyPinKeys(rows, assignments!)).map((row) => row.id)).toEqual(
+        allOnline ? ["A", "B", "X", "P1", "P2", "V"] : ["A", "X", "P1", "P2", "V"],
+      );
+      expect(
+        computeThreadMoveAvailability({
+          ordered,
+          allThreads: rows,
+          section: "pinned",
+          reorderableEnvironmentIds: writable,
+        }).get("env-a:X")?.canMoveUp,
+      ).toBe(true);
+    }
+
+    // A mid-list keyless pinned group member is not an open left edge: moving b2 up splits the
+    // right side instead of jumping a1 and b2 above the group.
+    const keylessLeftRows = [
+      makeGroupedPin("m1", "env-a", "m", {
+        groupId: "g1",
+        createdAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedPin("m2", "env-a", null, {
+        groupId: "g1",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+      makeGroupedPin("a1", "env-a", "n"),
+      makeGroupedPin("b1", "env-b", "n"),
+      makeGroupedPin("b2", "env-b", "t"),
+    ];
+    const twoOnline = new Set<EnvironmentId>(["env-a" as EnvironmentId, "env-b" as EnvironmentId]);
+    const keylessLeftOrdered = listPinned(keylessLeftRows);
+    const keylessLeftMove = createThreadMovePlanner({
+      ordered: keylessLeftOrdered,
+      allThreads: keylessLeftRows,
+      section: "pinned",
+      reorderableEnvironmentIds: twoOnline,
+    })("env-b:b2", "up");
+    expect(keylessLeftMove).not.toBeNull();
+    expect(
+      listPinned(applyPinKeys(keylessLeftRows, keylessLeftMove!)).map((row) => row.id),
+    ).toEqual(["m1", "m2", "a1", "b2", "b1"]);
+    expect(
+      computeThreadMoveAvailability({
+        ordered: keylessLeftOrdered,
+        allThreads: keylessLeftRows,
+        section: "pinned",
+        reorderableEnvironmentIds: twoOnline,
+      }).get("env-b:b2")?.canMoveUp,
+    ).toBe(true);
+
+    // A mid-list keyless pinned group member is not an open right edge either: when the left side
+    // is offline and the right neighbor is keyless with an offline row below, the move is rejected.
+    const keylessRightRows = [
+      makeGroupedPin("b2", "env-a", "b"),
+      makeGroupedPin("a1", "env-offline", "n"),
+      makeGroupedPin("m2", "env-a", "n", {
+        groupId: "g1",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+      makeGroupedPin("m1", "env-offline", null, {
+        groupId: "g1",
+        createdAt: "2026-01-01T00:01:00.000Z",
+      }),
+      makeGroupedPin("c1", "env-offline", "o"),
+    ];
+    const oneOnline = new Set<EnvironmentId>(["env-a" as EnvironmentId]);
+    const keylessRightOrdered = listPinned(keylessRightRows);
+    expect(
+      createThreadMovePlanner({
+        ordered: keylessRightOrdered,
+        allThreads: keylessRightRows,
+        section: "pinned",
+        reorderableEnvironmentIds: oneOnline,
+      })("env-a:b2", "down"),
+    ).toBeNull();
+    expect(
+      computeThreadMoveAvailability({
+        ordered: keylessRightOrdered,
+        allThreads: keylessRightRows,
+        section: "pinned",
+        reorderableEnvironmentIds: oneOnline,
+      }).get("env-a:b2")?.canMoveDown,
+    ).toBe(false);
+  });
 
   it("locks every row while a pending reorder is in flight", () => {
     const rows = [makeRow("t0", "env-w", "a", true), makeRow("t1", "env-w", "c", true)];

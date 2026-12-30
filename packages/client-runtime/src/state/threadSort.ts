@@ -266,7 +266,24 @@ export function planPinnedReorder(input: {
     if (right - movedIndex < movedIndex - left) sides.reverse();
     for (const { start, end } of sides) {
       let lower = start === 0 ? null : at(start - 1);
-      const upper = end + 1 === orderedIds.length ? null : at(end + 1);
+      let upper = end + 1 === orderedIds.length ? null : at(end + 1);
+      if ((start > 0 && lower === null) || (end + 1 < orderedIds.length && upper === null)) {
+        continue;
+      }
+      // Grouped rows can place larger keys before or smaller keys after the tied run; tighten
+      // both bounds across the outside ranges so split keys never cross another row.
+      if (lower !== null) {
+        for (let i = 0; i < start - 1; i++) {
+          const key = at(i);
+          if (key !== null && key > lower) lower = key;
+        }
+      }
+      if (upper !== null) {
+        for (let i = end + 2; i < orderedIds.length; i++) {
+          const key = at(i);
+          if (key !== null && key < upper) upper = key;
+        }
+      }
       const assignments = [];
       for (let i = start; i <= end; i++) {
         const id = orderedIds[i]!;
