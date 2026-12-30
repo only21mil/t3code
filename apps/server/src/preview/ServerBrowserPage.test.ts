@@ -565,6 +565,11 @@ describe("server browser element refs", () => {
       <div id="pre-block"></div>
       <div id="pre-host" style="white-space: pre"></div>
       <div id="blocks"></div>
+      <div id="block-inline"></div>
+      <div id="block-pre-inline"></div>
+      <div id="br-inline"></div>
+      <div id="contents-block"></div>
+      <div id="empty-gap"></div>
       <div id="nested"></div>
       <div id="contents" style="display: contents"></div>
       <div id="vis-override" style="visibility: hidden"></div>
@@ -572,6 +577,7 @@ describe("server browser element refs", () => {
       <div id="hidden-child"></div>
       <div id="vis-hidden" style="visibility: hidden"></div>
       <div id="no-slot"><div id="unslotted"></div><div id="unslotted-contents" style="display: contents"></div></div>
+      <div id="slotted-fallback">SlottedReal</div>
       <details><summary>Toggle</summary><div id="in-details" style="display: contents"></div></details>
       <iframe srcdoc="<div id='framed'></div><script>framed.attachShadow({mode:'open'}).innerHTML='<span>FramedShadow</span>'</script>"></iframe>
       <script>
@@ -589,6 +595,16 @@ describe("server browser element refs", () => {
         document.getElementById("pre-block").attachShadow({ mode: "open" }).innerHTML = "<pre>A \\n B</pre>";
         document.getElementById("pre-host").attachShadow({ mode: "open" }).textContent = "Pre \\n Host";
         document.getElementById("blocks").attachShadow({ mode: "open" }).innerHTML = "<div>LineOne</div>\\n  <div>LineTwo</div>";
+        document.getElementById("block-inline").attachShadow({ mode: "open" }).innerHTML =
+          "<div>BlockA</div><span> InlineB </span>";
+        document.getElementById("block-pre-inline").attachShadow({ mode: "open" }).innerHTML =
+          "<div>PreBlockA</div><span style='white-space: pre'> PreInlineB </span>";
+        document.getElementById("br-inline").attachShadow({ mode: "open" }).innerHTML =
+          "<span>BrA</span><br><span> BrB </span>";
+        document.getElementById("contents-block").attachShadow({ mode: "open" }).innerHTML =
+          "<div style='display: contents'><div>ContentsBlockA</div></div><span> ContentsInlineB </span>";
+        document.getElementById("empty-gap").attachShadow({ mode: "open" }).innerHTML =
+          "<span>EmptyGapA</span><div></div><span> EmptyGapB </span>";
         const nestedRoot = nested.attachShadow({ mode: "open" });
         nestedRoot.innerHTML = "<div id='inner'></div>";
         nestedRoot.getElementById("inner").attachShadow({ mode: "open" }).innerHTML = "<span>NestedLabel</span>";
@@ -603,6 +619,10 @@ describe("server browser element refs", () => {
         document.getElementById("unslotted").attachShadow({ mode: "open" }).innerHTML = "<span>UnslottedShadow</span>";
         document.getElementById("unslotted-contents").attachShadow({ mode: "open" }).innerHTML =
           "<span>UnslottedContents</span>";
+        const slotFallbackRoot = document.getElementById("slotted-fallback").attachShadow({ mode: "open" });
+        slotFallbackRoot.innerHTML = "<slot><div id='fb-contents' style='display: contents'></div></slot>";
+        slotFallbackRoot.getElementById("fb-contents").attachShadow({ mode: "open" }).innerHTML =
+          "<span>FallbackHidden</span>";
         document.getElementById("in-details").attachShadow({ mode: "open" }).innerHTML = "<span>ClosedDetailsShadow</span>";
       </script>
     `);
@@ -616,6 +636,11 @@ describe("server browser element refs", () => {
       "A \n B",
       "Pre \n Host",
       "LineOne\nLineTwo",
+      "BlockA\nInlineB",
+      "PreBlockA\n PreInlineB ",
+      "BrA\nBrB",
+      "ContentsBlockA\nContentsInlineB",
+      "EmptyGapA\nEmptyGapB",
       "NestedLabel",
       "ContentsLabel",
       "OverrideLabel",
@@ -625,12 +650,14 @@ describe("server browser element refs", () => {
     }
     await Promise.all(
       [
+        "BlockA\n InlineB",
         "HiddenHost",
         "HiddenChild",
         "StyleSecret",
         "HiddenVis",
         "UnslottedShadow",
         "UnslottedContents",
+        "FallbackHidden",
         "ClosedDetailsShadow",
       ].map((hidden) =>
         expect(
