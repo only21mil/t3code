@@ -698,7 +698,7 @@ describe("AcpMcpStdioBridge", () => {
   );
 
   it.effect(
-    "handles JSON-RPC batch arrays in runAcpMcpStdioBridge, preserving session order and error replies",
+    "handles JSON-RPC batch arrays in runAcpMcpStdioBridge, aggregating replies into one array and staying silent on notification-only batches",
     () =>
       Effect.gen(function* () {
         const { input, written, requests, bridge } = makeHarness(async (request) => {
@@ -709,13 +709,20 @@ describe("AcpMcpStdioBridge", () => {
               { headers: { "mcp-session-id": "batch-session" } },
             );
           }
-          if (message.method === "notifications/initialized") {
+          if (
+            message.method === "notifications/initialized" ||
+            message.method === "notifications/ping"
+          ) {
             return new Response(null, { status: 202 });
           }
           if (message.method === "tools/fail") {
             return new Response("upstream broke", { status: 500 });
           }
-          return Response.json({ jsonrpc: "2.0", id: message.id, result: { ok: true } });
+          return new Response(
+            `data: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: {} })}\n\n` +
+              `data: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ok: true } })}\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
         });
         const fiber = yield* Effect.forkChild(bridge);
 
@@ -729,15 +736,21 @@ describe("AcpMcpStdioBridge", () => {
             [{ jsonrpc: "2.0", id: 99, method: "nested" }],
           ])}\n`,
         );
+        input.write(`${JSON.stringify([{ jsonrpc: "2.0", method: "notifications/ping" }])}\n`);
         input.write("[]\n");
         input.write("123\n");
         input.end();
         yield* Fiber.join(fiber);
 
-        const replies = written.map(
-          (line) => JSON.parse(line) as { id: unknown; result?: unknown; error?: unknown },
+        const messages = written.map((line) => JSON.parse(line) as unknown);
+        expect(messages).toHaveLength(4);
+
+        const batchReply = messages.find((message): message is Array<Record<string, unknown>> =>
+          Array.isArray(message),
         );
-        expect(replies).toEqual(
+        expect(batchReply).toBeDefined();
+        expect(batchReply).toHaveLength(5);
+        expect(batchReply).toEqual(
           expect.arrayContaining([
             { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18" } },
             { jsonrpc: "2.0", id: 2, result: { ok: true } },
@@ -748,14 +761,32 @@ describe("AcpMcpStdioBridge", () => {
             },
           ]),
         );
-        const invalidRequests = replies.filter(
+        const batchInvalidRequests = batchReply!.filter(
           (reply) =>
             reply.id === null &&
             typeof reply.error === "object" &&
             reply.error !== null &&
             (reply.error as { code?: unknown }).code === -32600,
         );
-        expect(invalidRequests).toHaveLength(4);
+        expect(batchInvalidRequests).toHaveLength(2);
+
+        const standaloneMessages = messages.filter((message) => !Array.isArray(message));
+        expect(standaloneMessages).toEqual(
+          expect.arrayContaining([
+            { jsonrpc: "2.0", method: "notifications/progress", params: {} },
+            { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+          ]),
+        );
+        const standaloneInvalidRequests = standaloneMessages.filter(
+          (message) =>
+            typeof message === "object" &&
+            message !== null &&
+            "error" in message &&
+            (message as { id?: unknown }).id === null &&
+            (message as { error?: { code?: unknown } }).error?.code === -32600,
+        );
+        expect(standaloneInvalidRequests).toHaveLength(2);
+
         const toolsListRequest = requests.find((entry) => entry.body.includes('"tools/list"'));
         expect(toolsListRequest?.headers.get("mcp-session-id")).toBe("batch-session");
         expect(toolsListRequest?.headers.get("mcp-protocol-version")).toBe("2025-06-18");
