@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   workflow: null as unknown,
   commandResult: undefined as unknown,
   commandCalls: 0,
+  dispatched: [] as Array<{ readonly label: string; readonly input: unknown }>,
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
@@ -90,10 +91,12 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
 
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAtomCommand: (() => async () => {
-    state.commandCalls += 1;
-    return state.commandResult;
-  }) as never,
+  useAtomCommand: ((command: { readonly label?: string }) =>
+    async (request: { readonly input: unknown }) => {
+      state.commandCalls += 1;
+      state.dispatched.push({ label: command?.label ?? "", input: request.input });
+      return state.commandResult ?? AsyncResult.success(undefined);
+    }) as never,
 }));
 
 vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
@@ -103,9 +106,11 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 }));
 
 import "~/index.css";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 
 import { act, render as renderUi } from "../../../test/render";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 
@@ -113,6 +118,7 @@ function setup() {
   state.workflow = null;
   state.commandResult = undefined;
   state.commandCalls = 0;
+  state.dispatched = [];
 }
 
 const baseProps = {
@@ -276,4 +282,47 @@ it("shows model mentions in a queued message as chips", async () => {
   await expect
     .element(page.getByText("model:codex/gpt-6.1", { exact: false }))
     .not.toBeInTheDocument();
+});
+
+it("persists a pending composer runtime mode before sending a held queued run now", async () => {
+  setup();
+  const heldRunId = RunId.make("run:held");
+  const threadRef = scopeThreadRef(baseProps.environmentId, baseProps.threadId);
+  useComposerDraftStore.getState().setRuntimeMode(threadRef, "approval-required");
+  try {
+    state.workflow = {
+      activeRun: null,
+      isHeld: true,
+      canSendNow: true,
+      canPromoteToSteer: false,
+      queuedRuns: [
+        {
+          run: { id: heldRunId, userMessageId: "message:held" },
+          text: "Run under supervised mode",
+          attachments: [],
+          stopBlocksPromotion: false,
+          startsOwnTurn: false,
+        },
+      ],
+    };
+    const ref = createRef<QueuedRunsControlHandle>();
+    await using _screen = await renderQueue({ ref });
+
+    await expect
+      .element(page.getByText("Run under supervised mode", { exact: true }))
+      .toBeVisible();
+    await act(async () => {
+      expect(ref.current?.steerNext(false)).toBe(true);
+    });
+    await vi.waitFor(() => expect(state.dispatched).toHaveLength(2));
+    expect(state.dispatched.map((entry) => entry.input)).toEqual([
+      expect.objectContaining({
+        threadId: baseProps.threadId,
+        runtimeMode: "approval-required",
+      }),
+      { threadId: baseProps.threadId, runId: heldRunId },
+    ]);
+  } finally {
+    useComposerDraftStore.getState().setRuntimeMode(threadRef, null);
+  }
 });

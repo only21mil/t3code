@@ -1,4 +1,6 @@
+import { RegistryContext } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { startQueuedRun } from "@t3tools/client-runtime/state/resume-thread";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -37,9 +39,19 @@ import {
 import * as DateTime from "effect/DateTime";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useContext,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection } from "../../state/entities";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -123,10 +135,14 @@ export function QueuedRunsControl({
   const projection = useQuietThreadProjection(
     scopeThreadRef(props.environmentId, props.threadId),
   )?.projection;
+  const registry = useContext(RegistryContext);
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
+  const setRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
+    reportFailure: false,
+  });
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
   const threadKey = scopedThreadKey(props);
@@ -208,11 +224,31 @@ export function QueuedRunsControl({
     );
     if (!canSendRun(startsOwnTurn) || pendingRef.current.has(threadKey)) return;
     setBusyRunId(queuedRunId);
+    const threadRef = scopeThreadRef(props.environmentId, props.threadId);
     const result = workflow?.canSendNow
-      ? await resume({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, runId: queuedRunId },
-        })
+      ? projection
+        ? await startQueuedRun({
+            environmentId: props.environmentId,
+            threadId: props.threadId,
+            runId: queuedRunId,
+            firstQueuedRunId: queued[0]?.run.id,
+            queueHeld: workflow.isHeld,
+            currentRuntimeMode: projection.thread.runtimeMode,
+            pickedRuntimeMode:
+              useComposerDraftStore.getState().getComposerDraft(threadRef)?.runtimeMode ??
+              undefined,
+            managedPolicy: registry.get(serverEnvironment.configValueAtom(props.environmentId))
+              ?.managedPolicy,
+            resolveMessage: messages,
+            createdAt: new Date().toISOString(),
+            setRuntimeMode,
+            reorderQueuedRun: reorder,
+            resumeQueue: resume,
+          })
+        : await resume({
+            environmentId: props.environmentId,
+            input: { threadId: props.threadId, runId: queuedRunId },
+          })
       : activeRun !== null
         ? await promote({
             environmentId: props.environmentId,

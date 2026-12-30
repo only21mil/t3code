@@ -46,6 +46,7 @@ function ResumeButton(props: {
   readonly composerRef: ComposerHandleRef;
   readonly persistSettings: (input: {
     readonly runtimeMode: "approval-required" | "full-access";
+    readonly interactionMode?: "default" | "plan";
   }) => Promise<AtomCommandResult<void, unknown>>;
   readonly resumableRunId?: RunId | null;
   readonly hasHeldQueuedRuns?: boolean;
@@ -99,9 +100,12 @@ it("continues on the resumed thread's model after the composer moves to another 
   });
 });
 
-it("persists runtime mode before resuming a held queue without a resumable run", async () => {
+it("persists only runtime mode before resuming a held queue without a resumable run", async () => {
   const { startedTurn } = setup();
-  const persisted: Array<string> = [];
+  const persisted: Array<{
+    readonly runtimeMode: string;
+    readonly interactionMode: string | undefined;
+  }> = [];
   const composerRef: ComposerHandleRef = { current: composerShowing(threadAModel) };
   await using screen = await render(
     <ResumeButton
@@ -109,8 +113,8 @@ it("persists runtime mode before resuming a held queue without a resumable run",
       resumableRunId={null}
       hasHeldQueuedRuns={true}
       runtimeMode="approval-required"
-      persistSettings={async ({ runtimeMode }) => {
-        persisted.push(runtimeMode);
+      persistSettings={async ({ runtimeMode, interactionMode }) => {
+        persisted.push({ runtimeMode, interactionMode });
         return AsyncResult.success(undefined);
       }}
     />,
@@ -119,5 +123,5 @@ it("persists runtime mode before resuming a held queue without a resumable run",
   await screen.getByRole("button", { name: "Resume" }).click();
 
   expect(await startedTurn.promise).toMatchObject({ threadId: threadA });
-  expect(persisted).toEqual(["approval-required"]);
+  expect(persisted).toEqual([{ runtimeMode: "approval-required", interactionMode: undefined }]);
 });

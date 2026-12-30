@@ -1,4 +1,5 @@
 import type {
+  ReorderQueuedRunInput,
   ResumeThreadQueueInput,
   SetThreadInteractionModeInput,
   SetThreadRuntimeModeInput,
@@ -9,7 +10,11 @@ import type { AtomCommandResult } from "./runtime.ts";
 import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  isRuntimeModeAbove,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { M } from "gt-i18n";
@@ -43,6 +48,7 @@ export async function syncThreadRuntimeMode<E>(input: {
   readonly resolveMessage?: M;
   readonly createdAt: string;
   readonly forceSync?: boolean;
+  readonly waitForSession?: boolean;
   readonly setRuntimeMode: Command<SetThreadRuntimeModeInput, E>;
   readonly onSaved?: (runtimeMode: RuntimeMode) => void;
 }): Promise<AtomCommandResult<RuntimeMode, E | Error>> {
@@ -57,7 +63,12 @@ export async function syncThreadRuntimeMode<E>(input: {
   ) {
     const saved = await input.setRuntimeMode({
       environmentId: input.environmentId,
-      input: { threadId: input.threadId, runtimeMode, createdAt: input.createdAt },
+      input: {
+        threadId: input.threadId,
+        runtimeMode,
+        createdAt: input.createdAt,
+        ...(input.waitForSession ? { waitForSession: true, resendAfterSocketLoss: true } : {}),
+      },
     });
     if (saved._tag === "Failure") return AsyncResult.failure(saved.cause);
     input.onSaved?.(runtimeMode);
@@ -65,6 +76,75 @@ export async function syncThreadRuntimeMode<E>(input: {
     input.onSaved?.(runtimeMode);
   }
   return AsyncResult.success(runtimeMode);
+}
+
+/**
+ * Starts a chosen queued user message on an idle thread after syncing any runtime mode pick.
+ * Lowering an unheld ceiling-blocked thread auto-starts the queue head on the server, so reorder
+ * first and skip the redundant `queued-run.start`.
+ */
+export async function startQueuedRun<E>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly firstQueuedRunId: RunId | undefined;
+  readonly queueHeld: boolean;
+  readonly currentRuntimeMode: RuntimeMode;
+  readonly pickedRuntimeMode: RuntimeMode | undefined;
+  readonly managedPolicy?: ManagedPolicySummary | undefined;
+  readonly resolveMessage?: M;
+  readonly createdAt: string;
+  readonly setRuntimeMode: Command<SetThreadRuntimeModeInput, E>;
+  readonly onRuntimeModeSaved?: (runtimeMode: RuntimeMode) => void;
+  readonly reorderQueuedRun: Command<ReorderQueuedRunInput, E>;
+  readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
+}): Promise<AtomCommandResult<unknown, E | Error>> {
+  const nextRuntimeMode = input.pickedRuntimeMode ?? input.currentRuntimeMode;
+  const denial = managedRuntimeModeDenial(
+    input.managedPolicy,
+    nextRuntimeMode,
+    input.resolveMessage,
+  );
+  if (denial !== undefined) {
+    return AsyncResult.failure(Cause.fail(new Error(denial)));
+  }
+  const maxRuntimeMode = input.managedPolicy?.limits?.maxRuntimeMode;
+  const loweringUnheldCeiling =
+    !input.queueHeld &&
+    maxRuntimeMode !== undefined &&
+    isRuntimeModeAbove(input.currentRuntimeMode, maxRuntimeMode) &&
+    nextRuntimeMode !== input.currentRuntimeMode;
+  if (
+    loweringUnheldCeiling &&
+    input.firstQueuedRunId !== undefined &&
+    input.firstQueuedRunId !== input.runId
+  ) {
+    const moved = await input.reorderQueuedRun({
+      environmentId: input.environmentId,
+      input: {
+        threadId: input.threadId,
+        runId: input.runId,
+        beforeRunId: input.firstQueuedRunId,
+      },
+    });
+    if (moved._tag === "Failure") return moved;
+  }
+  const syncedMode = await syncThreadRuntimeMode({
+    environmentId: input.environmentId,
+    threadId: input.threadId,
+    currentRuntimeMode: input.currentRuntimeMode,
+    pickedRuntimeMode: input.pickedRuntimeMode,
+    managedPolicy: input.managedPolicy,
+    ...(input.resolveMessage === undefined ? {} : { resolveMessage: input.resolveMessage }),
+    createdAt: input.createdAt,
+    setRuntimeMode: input.setRuntimeMode,
+    ...(input.onRuntimeModeSaved === undefined ? {} : { onSaved: input.onRuntimeModeSaved }),
+  });
+  if (syncedMode._tag === "Failure" || loweringUnheldCeiling) return syncedMode;
+  return input.resumeQueue({
+    environmentId: input.environmentId,
+    input: { threadId: input.threadId, runId: input.runId },
+  });
 }
 
 /** Resolves to the first failed command's result, or the last successful one. */

@@ -5,7 +5,12 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { releaseRuntimeModePick, resumeThread, syncThreadRuntimeMode } from "./resumeThread.ts";
+import {
+  releaseRuntimeModePick,
+  resumeThread,
+  startQueuedRun,
+  syncThreadRuntimeMode,
+} from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
 const failure = AsyncResult.failure(Cause.fail(new Error("not connected")));
@@ -38,6 +43,7 @@ function setup(options: { readonly startTurnFails?: boolean } = {}) {
     setRuntimeMode: record("setRuntimeMode"),
     setInteractionMode: record("setInteractionMode"),
     startTurn: record("startTurn", options.startTurnFails),
+    reorderQueuedRun: record("reorderQueuedRun"),
     resumeQueue: record("resumeQueue"),
   } as const;
   return { calls, base };
@@ -63,7 +69,7 @@ describe("syncThreadRuntimeMode", () => {
       },
     });
 
-    expect(result).toEqual(AsyncResult.success("approval-required"));
+    expect(result).toMatchObject({ _tag: "Success", value: "approval-required" });
     expect(calls).toEqual([
       {
         command: "setRuntimeMode",
@@ -96,7 +102,7 @@ describe("syncThreadRuntimeMode", () => {
     settings = { runtimeMode: "auto" };
     pending.resolve(AsyncResult.success(undefined));
 
-    expect(await syncing).toEqual(AsyncResult.success("approval-required"));
+    expect(await syncing).toMatchObject({ _tag: "Success", value: "approval-required" });
     expect(settings).toEqual({ runtimeMode: "auto" });
   });
 
@@ -143,7 +149,7 @@ describe("syncThreadRuntimeMode", () => {
       },
     });
 
-    expect(result).toEqual(AsyncResult.success("full-access"));
+    expect(result).toMatchObject({ _tag: "Success", value: "full-access" });
     expect(calls).toEqual([]);
     expect(settings).toEqual({});
   });
@@ -165,9 +171,171 @@ describe("syncThreadRuntimeMode", () => {
       },
     });
 
-    expect(result).toEqual(AsyncResult.success("full-access"));
+    expect(result).toMatchObject({ _tag: "Success", value: "full-access" });
     expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode"]);
     expect(settings).toEqual({});
+  });
+
+  it("forwards waitForSession and resendAfterSocketLoss when holding a send across reconnect", async () => {
+    const { calls, base } = setup();
+    const result = await syncThreadRuntimeMode({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "approval-required",
+      waitForSession: true,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+    });
+
+    expect(result).toMatchObject({ _tag: "Success", value: "approval-required" });
+    expect(calls).toEqual([
+      {
+        command: "setRuntimeMode",
+        input: {
+          threadId: base.thread.id,
+          runtimeMode: "approval-required",
+          createdAt: base.createdAt,
+          waitForSession: true,
+          resendAfterSocketLoss: true,
+        },
+      },
+    ]);
+  });
+});
+
+describe("startQueuedRun", () => {
+  const firstRunId = RunId.make("run-1");
+  const secondRunId = RunId.make("run-2");
+
+  it("persists a changed runtime mode before starting a held queued run", async () => {
+    const { calls, base } = setup();
+    const savedModes: Array<RuntimeMode> = [];
+
+    const result = await startQueuedRun({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      runId: secondRunId,
+      firstQueuedRunId: firstRunId,
+      queueHeld: true,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "approval-required",
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      onRuntimeModeSaved: (mode) => savedModes.push(mode),
+      reorderQueuedRun: base.reorderQueuedRun,
+      resumeQueue: base.resumeQueue,
+    });
+
+    expect(result._tag).toBe("Success");
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode", "resumeQueue"]);
+    expect(calls[1]?.input).toEqual({ threadId: base.thread.id, runId: secondRunId });
+    expect(savedModes).toEqual(["approval-required"]);
+  });
+
+  it("skips redundant queued-run.start when lowering an unheld ceiling-blocked head run", async () => {
+    const { calls, base } = setup();
+
+    const result = await startQueuedRun({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      runId: firstRunId,
+      firstQueuedRunId: firstRunId,
+      queueHeld: false,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "approval-required",
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      reorderQueuedRun: base.reorderQueuedRun,
+      resumeQueue: base.resumeQueue,
+    });
+
+    expect(result).toMatchObject({ _tag: "Success", value: "approval-required" });
+    expect(calls.map((call) => call.command)).toEqual(["setRuntimeMode"]);
+  });
+
+  it("reorders a chosen non-head run to the front before lowering an unheld ceiling-blocked queue", async () => {
+    const { calls, base } = setup();
+
+    const result = await startQueuedRun({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      runId: secondRunId,
+      firstQueuedRunId: firstRunId,
+      queueHeld: false,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "approval-required",
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      reorderQueuedRun: base.reorderQueuedRun,
+      resumeQueue: base.resumeQueue,
+    });
+
+    expect(result).toMatchObject({ _tag: "Success", value: "approval-required" });
+    expect(calls).toEqual([
+      {
+        command: "reorderQueuedRun",
+        input: { threadId: base.thread.id, runId: secondRunId, beforeRunId: firstRunId },
+      },
+      {
+        command: "setRuntimeMode",
+        input: {
+          threadId: base.thread.id,
+          runtimeMode: "approval-required",
+          createdAt: base.createdAt,
+        },
+      },
+    ]);
+  });
+
+  it("does not lower runtime mode when reordering the chosen run fails", async () => {
+    const { calls, base } = setup();
+
+    const result = await startQueuedRun({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      runId: secondRunId,
+      firstQueuedRunId: firstRunId,
+      queueHeld: false,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "approval-required",
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      reorderQueuedRun: async (request) => {
+        calls.push({ command: "reorderQueuedRun", input: request.input });
+        return failure;
+      },
+      resumeQueue: base.resumeQueue,
+    });
+
+    expect(result._tag).toBe("Failure");
+    expect(calls.map((call) => call.command)).toEqual(["reorderQueuedRun"]);
+  });
+
+  it("refuses a still-disallowed runtime mode before reordering or dispatching", async () => {
+    const { calls, base } = setup();
+
+    const result = await startQueuedRun({
+      environmentId: base.thread.environmentId,
+      threadId: base.thread.id,
+      runId: secondRunId,
+      firstQueuedRunId: firstRunId,
+      queueHeld: false,
+      currentRuntimeMode: "full-access",
+      pickedRuntimeMode: "auto",
+      managedPolicy: supervisedPolicy,
+      createdAt: base.createdAt,
+      setRuntimeMode: base.setRuntimeMode,
+      reorderQueuedRun: base.reorderQueuedRun,
+      resumeQueue: base.resumeQueue,
+    });
+
+    expect(result._tag).toBe("Failure");
+    expect(calls).toEqual([]);
   });
 });
 

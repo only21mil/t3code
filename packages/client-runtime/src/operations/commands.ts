@@ -169,6 +169,10 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
   readonly runtimeMode: RuntimeMode;
+  /** Wait for the host's next socket when the caller is holding a send across a reconnect. */
+  readonly waitForSession?: boolean;
+  /** Resend with the same commandId if the socket drops before the reply arrives. */
+  readonly resendAfterSocketLoss?: boolean;
 }
 
 export interface SetThreadInteractionModeInput extends ThreadCommandInput {
@@ -891,12 +895,14 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
 
 export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRuntimeMode")(
   function* (input: SetThreadRuntimeModeInput) {
-    return yield* dispatch({
+    if (input.waitForSession) yield* awaitSession();
+    const send = dispatch({
       type: "thread.runtime-mode.set",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       runtimeMode: input.runtimeMode,
     });
+    return yield* input.resendAfterSocketLoss ? resendAfterSocketLoss(send) : send;
   },
 );
 

@@ -2536,7 +2536,7 @@ export default function ChatView(props: ChatViewProps) {
     createdAt: string;
     branch?: string;
     runtimeMode: RuntimeMode;
-    interactionMode: ProviderInteractionMode;
+    interactionMode?: ProviderInteractionMode;
   }): Promise<AtomCommandResult<void, unknown>> => {
     if (!serverThread) {
       return AsyncResult.success(undefined);
@@ -2581,7 +2581,10 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.interactionMode !== serverThread.interactionMode) {
+    if (
+      input.interactionMode !== undefined &&
+      input.interactionMode !== serverThread.interactionMode
+    ) {
       result = mapAtomCommandResult(
         await setThreadInteractionMode({
           environmentId,

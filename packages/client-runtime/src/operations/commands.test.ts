@@ -71,6 +71,7 @@ import {
   promoteQueuedRun,
   revertThreadCheckpoint,
   resumeThreadQueue,
+  setThreadRuntimeMode,
   startThreadTurn,
   stopThreadSession,
 } from "./commands.ts";
@@ -860,6 +861,69 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect(
+    "waits for a reconnecting session to save runtime mode before sending a held message",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({ commands, projects: [] });
+        const nextSession = yield* SubscriptionRef.get(supervisor.session);
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        const send = yield* Effect.gen(function* () {
+          yield* setThreadRuntimeMode({
+            commandId: CommandId.make("mode-save"),
+            threadId: v2ThreadId,
+            runtimeMode: "approval-required",
+            waitForSession: true,
+            resendAfterSocketLoss: true,
+          });
+          yield* startThreadTurn({
+            commandId: CommandId.make("held-message"),
+            threadId: v2ThreadId,
+            message: {
+              messageId: MessageId.make("held-message"),
+              role: "user",
+              text: "hello",
+              attachments: [],
+            },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            waitForSession: true,
+          });
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        yield* TestClock.adjust("10 seconds");
+        expect(send.pollUnsafe()).toBeUndefined();
+        yield* SubscriptionRef.set(supervisor.session, nextSession);
+        expect(Exit.isSuccess(yield* Fiber.join(send))).toBe(true);
+        expect(commands.map((command) => [command.type, command.commandId])).toEqual([
+          ["thread.runtime-mode.set", "mode-save"],
+          ["message.dispatch", "held-message"],
+        ]);
+
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        const timedOut = yield* setThreadRuntimeMode({
+          commandId: CommandId.make("mode-timeout"),
+          threadId: v2ThreadId,
+          runtimeMode: "auto",
+          waitForSession: true,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("15 seconds");
+        const exit = yield* Fiber.join(timedOut);
+        assert(Exit.isFailure(exit));
+        expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   const turnSends = [
     {
       name: "new thread's first message",
@@ -915,6 +979,17 @@ describe("V2 environment commands", () => {
           threadId: v2ThreadId,
           queuedRunId: RunId.make("queued"),
           targetRunId: RunId.make("running"),
+        }),
+    },
+    {
+      name: "runtime mode saved with resend",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        setThreadRuntimeMode({
+          commandId,
+          threadId: v2ThreadId,
+          runtimeMode: "approval-required",
+          resendAfterSocketLoss: true,
         }),
     },
   ] as const;

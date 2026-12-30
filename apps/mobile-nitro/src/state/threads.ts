@@ -414,7 +414,7 @@ export function composerRuntimeModeDenial(
 export function syncComposerRuntimeMode(
   ref: ThreadRef,
   currentRuntimeMode: RuntimeMode,
-  options?: { readonly forceSync?: boolean },
+  options?: { readonly forceSync?: boolean; readonly waitForSession?: boolean },
 ) {
   const settings = appAtomRegistry.get(composerSettingsAtom(ref));
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId));
@@ -427,6 +427,7 @@ export function syncComposerRuntimeMode(
     resolveMessage: mNow,
     createdAt: new Date().toISOString(),
     ...(options?.forceSync === undefined ? {} : { forceSync: options.forceSync }),
+    ...(options?.waitForSession === undefined ? {} : { waitForSession: options.waitForSession }),
     setRuntimeMode: (request) =>
       runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
     onSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
@@ -495,6 +496,7 @@ export async function sendMessage(
   try {
     const modeResult = await syncComposerRuntimeMode(input, thread.projection.thread.runtimeMode, {
       forceSync: hadInFlight,
+      waitForSession: input.onSent !== undefined,
     });
     if (modeResult._tag === "Failure") return modeResult;
     const runtimeMode = modeResult.value;

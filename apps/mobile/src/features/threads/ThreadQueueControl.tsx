@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/queued-run-edit";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { startQueuedRun, syncThreadRuntimeMode } from "@t3tools/client-runtime/state/resume-thread";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -59,6 +60,7 @@ import {
 } from "../../state/queued-run-edit";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import {
   REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL,
   buildCancelQueuedRunCommand,
@@ -171,6 +173,18 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     label: "resume queue",
     reportFailure: false,
   });
+  const setRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
+    label: "set runtime mode",
+    reportFailure: false,
+  });
+  const readRuntimeModeContext = () => ({
+    currentRuntimeMode:
+      appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target))?.projection.thread
+        .runtimeMode ?? threadShell?.runtimeMode,
+    pickedRuntimeMode: getComposerDraftSnapshot(threadKey).runtimeMode,
+    managedPolicy: appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
+      ?.managedPolicy,
+  });
   const [resuming, setResuming] = useState(false);
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
@@ -242,7 +256,28 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         : action === "remove"
           ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
           : workflow?.canSendNow
-            ? await resume({ ...target, input: { threadId: target.threadId, runId } })
+            ? await (async () => {
+                const { currentRuntimeMode, pickedRuntimeMode, managedPolicy } =
+                  readRuntimeModeContext();
+                if (currentRuntimeMode === undefined) {
+                  return resume({ ...target, input: { threadId: target.threadId, runId } });
+                }
+                return startQueuedRun({
+                  environmentId: target.environmentId,
+                  threadId: target.threadId,
+                  runId,
+                  firstQueuedRunId: queuedRuns[0]?.run.id,
+                  queueHeld: workflow.isHeld,
+                  currentRuntimeMode,
+                  pickedRuntimeMode,
+                  managedPolicy,
+                  resolveMessage: m,
+                  createdAt: new Date().toISOString(),
+                  setRuntimeMode,
+                  reorderQueuedRun: reorder,
+                  resumeQueue: resume,
+                });
+              })()
             : workflow?.activeRun && workflow.canPromoteToSteer
               ? await promote({
                   ...target,
@@ -287,10 +322,28 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               if (workspaceMissing || busyRef.current) return;
               busyRef.current = true;
               setResuming(true);
-              const result = await resumeHeldQueue({
-                ...target,
-                input: { threadId: target.threadId },
-              });
+              const { currentRuntimeMode, pickedRuntimeMode, managedPolicy } =
+                readRuntimeModeContext();
+              const synced =
+                currentRuntimeMode === undefined
+                  ? null
+                  : await syncThreadRuntimeMode({
+                      environmentId: target.environmentId,
+                      threadId: target.threadId,
+                      currentRuntimeMode,
+                      pickedRuntimeMode,
+                      managedPolicy,
+                      resolveMessage: m,
+                      createdAt: new Date().toISOString(),
+                      setRuntimeMode,
+                    });
+              const result =
+                synced?._tag === "Failure"
+                  ? synced
+                  : await resumeHeldQueue({
+                      ...target,
+                      input: { threadId: target.threadId },
+                    });
               busyRef.current = false;
               setResuming(false);
               // A usage limit holds the queue until the composer's Resume thread continues the run.

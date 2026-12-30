@@ -7,7 +7,7 @@ import {
   resolveQueuedEditExit,
   withoutRemovedScreenshots,
 } from "@t3tools/client-runtime/queued-run-edit";
-import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
+import { resumeThread, startQueuedRun } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import {
@@ -262,13 +262,31 @@ export async function sendQueuedRunNow(ref: ThreadRef, runId: RunId) {
   const workflow = appAtomRegistry.get(environmentThreadDetails.queueWorkflowAtom(ref));
   if (workflow?.canSendNow) {
     const currentRuntimeMode = readThreadRuntimeMode(ref);
-    if (currentRuntimeMode !== undefined) {
-      const synced = await syncComposerRuntimeMode(ref, currentRuntimeMode);
-      if (synced._tag === "Failure") return synced;
+    if (currentRuntimeMode === undefined) {
+      return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
+        environmentId: ref.environmentId,
+        input: { threadId: ref.threadId, runId },
+      });
     }
-    return runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, {
+    const settings = appAtomRegistry.get(composerSettingsAtom(ref));
+    return startQueuedRun({
       environmentId: ref.environmentId,
-      input: { threadId: ref.threadId, runId },
+      threadId: ref.threadId,
+      runId,
+      firstQueuedRunId: workflow.queuedRuns[0]?.run.id,
+      queueHeld: workflow.isHeld,
+      currentRuntimeMode,
+      pickedRuntimeMode: settings.runtimeMode,
+      managedPolicy: readEnvironmentManagedPolicy(ref.environmentId),
+      resolveMessage: mNow,
+      createdAt: new Date().toISOString(),
+      setRuntimeMode: (request) =>
+        runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
+      onRuntimeModeSaved: (saved) => releaseSavedRuntimeMode(ref, saved),
+      reorderQueuedRun: (request) =>
+        runAtomCommand(appAtomRegistry, threadEnvironment.reorderQueuedRun, request),
+      resumeQueue: (request) =>
+        runAtomCommand(appAtomRegistry, threadEnvironment.resumeThreadQueue, request),
     });
   }
   if (workflow?.activeRun && workflow.canPromoteToSteer) {
