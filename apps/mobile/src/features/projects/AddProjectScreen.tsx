@@ -32,6 +32,7 @@ import {
   parseAddProjectRemoteSource,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
+  resolveWorkspaceDirectoryPath,
   sortAddProjectProviderSources,
   type OfferedSourceControlProviders,
   type AddProjectRemoteSource,
@@ -1558,7 +1559,9 @@ export function AddProjectLocalFolderScreen(props: {
     if (!environment || !canCreateProject || isBrowseNavigating || isSubmitting) return;
     if (workspace && !canCreateProjectInEnvironment(environment.connectionState)) return;
     setError(null);
-    const resolved = resolveAddProjectPath(
+    const resolved = (
+      workspace?.mode === "directory" ? resolveWorkspaceDirectoryPath : resolveAddProjectPath
+    )(
       {
         rawPath: pathInput,
         currentProjectCwd: null,

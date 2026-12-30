@@ -399,12 +399,12 @@ describe("ScheduledTasksSettings", () => {
     });
   });
 
-  it("preserves edge whitespace in an existing_worktree path on save", async () => {
+  it("strips leading whitespace while preserving trailing whitespace in an existing_worktree path on save", async () => {
     setupEffortTask();
     const spacedPath = "/tmp/repo/worktree ";
     const spacedTask: ScheduledTask = {
       ...state.tasks[0]!,
-      workspaceStrategy: { type: "existing_worktree", worktreePath: spacedPath },
+      workspaceStrategy: { type: "existing_worktree", worktreePath: ` ${spacedPath}` },
     };
     state.tasks = [spacedTask];
     await using _screen = await render(<ScheduledTasksSettings taskId={spacedTask.id} />);

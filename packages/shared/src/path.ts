@@ -53,6 +53,19 @@ function trimTrailingPathSeparators(value: string): string {
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
 }
 
+/**
+ * Strips stray leading whitespace from a typed or pasted worktree path while
+ * keeping trailing whitespace that can belong to a POSIX directory name.
+ */
+export function normalizeWorktreePathInput(value: string): string {
+  const trimmed = value.trimStart();
+  return isWindowsAbsolutePath(trimmed) ? trimmed.trimEnd() : trimmed;
+}
+
+export function normalizeWorktreePathForDispatch(value: string): string {
+  return trimTrailingPathSeparators(normalizeWorktreePathInput(value));
+}
+
 export function normalizeProjectPathForDispatch(value: string): string {
   return trimTrailingPathSeparators(value.trim());
 }
@@ -65,20 +78,21 @@ export function normalizeProjectPathForComparison(value: string): string {
   return normalized;
 }
 
-/** Whether `target` is `root` or a path inside it, under {@link normalizeProjectPathForComparison}. */
-export function isSameOrInsideProjectPath(root: string, target: string): boolean {
-  const rootKey = normalizeProjectPathForComparison(root);
-  const targetKey = normalizeProjectPathForComparison(target);
-  if (targetKey === rootKey) return true;
-  const separator = isWindowsAbsolutePath(rootKey) ? "\\" : "/";
-  return targetKey.startsWith(rootKey.endsWith(separator) ? rootKey : `${rootKey}${separator}`);
-}
-
 export function normalizeFileMetadataPath(value: string): string {
   const trimmed = value.trim();
   return isWindowsDrivePath(trimmed) || isUncPath(trimmed)
     ? normalizeProjectPathForComparison(trimmed)
     : trimTrailingPathSeparators(value);
+}
+
+/** Whether `target` is `root` or a path inside it, preserving POSIX edge whitespace. */
+export function isSameOrInsideProjectPath(root: string, target: string): boolean {
+  const rootKey = normalizeFileMetadataPath(root);
+  const targetKey = normalizeFileMetadataPath(target);
+  if (rootKey.length === 0 || targetKey.length === 0) return false;
+  if (targetKey === rootKey) return true;
+  const separator = isWindowsAbsolutePath(rootKey) ? "\\" : "/";
+  return targetKey.startsWith(rootKey.endsWith(separator) ? rootKey : `${rootKey}${separator}`);
 }
 
 // Windows refuses these as file names, with or without an extension.

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -11,6 +11,7 @@ import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPaletteHost";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
+import { dispatchCommandPalette } from "../commandPaletteStore";
 import { DraftId } from "../composerDraftStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -350,4 +351,30 @@ it("starts a grouped project's thread on the checkout whose machine has a usable
 
   await vi.waitFor(() => expect(scopes.openDraft).toHaveBeenCalledOnce());
   expect(scopes.openDraft).toHaveBeenCalledWith(scopeProjectRef(usable.environmentId, usable.id));
+});
+
+it("preserves trailing whitespace when moving a thread workspace directory", async () => {
+  setup();
+  const threadId = ThreadId.make("thread-move-spaced");
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() =>
+    dispatchCommandPalette({
+      _tag: "OpenWorkspaceFolder",
+      target: {
+        thread: { environmentId, threadId },
+        mode: "directory",
+      },
+    }),
+  );
+  await page.getByRole("combobox").fill("/workspace/feature /");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(scopes.moveWorkspace).toHaveBeenCalledOnce());
+  expect(scopes.moveWorkspace).toHaveBeenCalledWith({
+    environmentId,
+    input: {
+      threadId,
+      target: { type: "directory", path: "/workspace/feature " },
+    },
+  });
 });

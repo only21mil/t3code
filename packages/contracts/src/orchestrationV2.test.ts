@@ -40,7 +40,9 @@ import {
 } from "./orchestrationV2.ts";
 import { OrchestratorMcpThreadImportInput } from "./orchestratorMcp.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
-import { ThreadWorkspaceDestination } from "./rpc.ts";
+import { ThreadWorkspaceDestination, WsServerRefreshProvidersRpc } from "./rpc.ts";
+import { ProviderRuntimeModeLimitsInput, ServerProviderWorkspaceSnapshot } from "./server.ts";
+import { TaskFolder, WorkspaceTaskFolderInput } from "./workspaceFolders.ts";
 import { WorktreeMcpHandoffResult, WorktreeMcpStatusResult } from "./worktreeMcp.ts";
 import { WorktreeSetupSnapshot } from "./worktreeSetup.ts";
 
@@ -68,6 +70,8 @@ const decodeGetWorktreeThreadIdsInput = Schema.decodeSync(OrchestrationV2GetWork
 const decodeOrchestrationV2Command = Schema.decodeSync(OrchestrationV2Command);
 const decodeThreadImportInput = Schema.decodeSync(OrchestratorMcpThreadImportInput);
 const decodeThreadWorkspaceDestination = Schema.decodeSync(ThreadWorkspaceDestination);
+const decodeRefreshProvidersInput = Schema.decodeSync(WsServerRefreshProvidersRpc.payloadSchema);
+const decodeWorkspaceTaskFolderInput = Schema.decodeSync(WorkspaceTaskFolderInput);
 
 describe("orchestration V2 contracts", () => {
   it("preserves trailing spaces in picked repository paths", () => {
@@ -1097,9 +1101,69 @@ describe("orchestration worktreePath and session cwd edge whitespace", () => {
       expect(dest.decoded).toEqual({ type, path: spacedPath });
       expect(dest.encoded).toEqual({ type, path: spacedPath });
     }
+
+    const refreshProviders = roundTrip(WsServerRefreshProvidersRpc.payloadSchema, {
+      instanceId: ProviderInstanceId.make("codex"),
+      cwd: trailingSpacePath,
+    });
+    expect(refreshProviders.decoded).toMatchObject({ cwd: trailingSpacePath });
+    expect(refreshProviders.encoded).toMatchObject({ cwd: trailingSpacePath });
+
+    const workspaceSnapshot = roundTrip(ServerProviderWorkspaceSnapshot, {
+      cwd: trailingSpacePath,
+      fallbackCwd: spacedPath,
+      checkedAt: isoNow,
+      slashCommands: [],
+      skills: [],
+    });
+    expect(workspaceSnapshot.decoded).toMatchObject({
+      cwd: trailingSpacePath,
+      fallbackCwd: spacedPath,
+    });
+    expect(workspaceSnapshot.encoded).toMatchObject({
+      cwd: trailingSpacePath,
+      fallbackCwd: spacedPath,
+    });
+
+    const runtimeModeLimits = roundTrip(ProviderRuntimeModeLimitsInput, {
+      instanceId: ProviderInstanceId.make("codex"),
+      cwd: trailingSpacePath,
+    });
+    expect(runtimeModeLimits.decoded).toMatchObject({ cwd: trailingSpacePath });
+    expect(runtimeModeLimits.encoded).toMatchObject({ cwd: trailingSpacePath });
+
+    const taskFolderInput = roundTrip(WorkspaceTaskFolderInput, {
+      worktreePath: trailingSpacePath,
+    });
+    expect(taskFolderInput.decoded).toEqual({ worktreePath: trailingSpacePath });
+    expect(taskFolderInput.encoded).toEqual({ worktreePath: trailingSpacePath });
+
+    const taskFolder = roundTrip(TaskFolder, {
+      root: trailingSpacePath,
+      projectId: ProjectId.make("project-1"),
+      projectRoot: spacedPath,
+      anchor: spacedPath,
+      projectPath: trailingSpacePath,
+      projectIsWorktree: true,
+      repositories: [],
+    });
+    expect(taskFolder.decoded).toMatchObject({
+      root: trailingSpacePath,
+      projectRoot: spacedPath,
+      anchor: spacedPath,
+      projectPath: trailingSpacePath,
+    });
+    expect(taskFolder.encoded).toMatchObject({
+      root: trailingSpacePath,
+      projectRoot: spacedPath,
+      anchor: spacedPath,
+      projectPath: trailingSpacePath,
+    });
   });
 
   it("still rejects blank worktreePath and session cwd values", () => {
+    expect(() => decodeRefreshProvidersInput({ cwd: "   " })).toThrow();
+    expect(() => decodeWorkspaceTaskFolderInput({ worktreePath: "   " })).toThrow();
     expect(() =>
       decodeLaunchWorkspaceStrategy({
         type: "existing_worktree",

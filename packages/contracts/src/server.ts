@@ -10,6 +10,7 @@ import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts"
 import {
   ForwardCompatibleArray,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -156,9 +157,9 @@ export const ServerProviderSkill = Schema.Struct({
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
   /** The directory scanned in place of `cwd` while its folder was missing. */
-  fallbackCwd: Schema.optionalKey(TrimmedNonEmptyString),
+  fallbackCwd: Schema.optionalKey(NonBlankString),
   checkedAt: IsoDateTime,
   slashCommands: Schema.Array(ServerProviderSlashCommand),
   slashCommandsPending: Schema.optional(Schema.Boolean),
@@ -207,7 +208,7 @@ export type ProviderRuntimeModeLimit = typeof ProviderRuntimeModeLimit.Type;
 
 export const ProviderRuntimeModeLimitsInput = Schema.Struct({
   instanceId: ProviderInstanceId,
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
 });
 export const ProviderRuntimeModeLimitsResult = Schema.Struct({
   limits: ForwardCompatibleArray(ProviderRuntimeModeLimit),

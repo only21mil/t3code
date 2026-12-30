@@ -5,6 +5,8 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
+  normalizeWorktreePathForDispatch,
+  normalizeWorktreePathInput,
 } from "@t3tools/shared/path";
 
 export { normalizeProjectPathForComparison };
@@ -102,16 +104,35 @@ export function resolveProjectPathForDispatch(
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  return normalizeProjectPathForDispatch(resolveProjectPath(value, cwd, platform));
+  return normalizeProjectPathForDispatch(resolvePath(value, cwd, platform, false));
 }
 
-function resolveProjectPath(
+export function resolveWorktreePathForDispatch(
   value: string,
   cwd: string | null | undefined,
   platform: string,
 ): string {
-  const trimmedValue = collapsePosixRoot(value.trim(), platform);
+  const preserveTrailingWhitespace = !isWindowsPlatform(platform);
+  const resolved = resolvePath(value, cwd, platform, preserveTrailingWhitespace);
+  return preserveTrailingWhitespace
+    ? normalizeWorktreePathForDispatch(resolved)
+    : normalizeProjectPathForDispatch(resolved);
+}
+
+function resolvePath(
+  value: string,
+  cwd: string | null | undefined,
+  platform: string,
+  preserveTrailingWhitespace: boolean,
+): string {
+  const trimmedValue = collapsePosixRoot(
+    preserveTrailingWhitespace ? normalizeWorktreePathInput(value) : value.trim(),
+    platform,
+  );
   const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
+  const normalizeForBase = preserveTrailingWhitespace
+    ? normalizeWorktreePathForDispatch
+    : normalizeProjectPathForDispatch;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
   const base =
     !relativeTo && trimmedValue.startsWith("~/")
@@ -120,7 +141,7 @@ function resolveProjectPath(
           separator: "/" as const,
           segments: splitPathSegments(trimmedValue.slice(2), "/"),
         }
-      : splitAbsolutePath(normalizeProjectPathForDispatch(relativeTo || trimmedValue));
+      : splitAbsolutePath(normalizeForBase(relativeTo || trimmedValue));
   if (!base) {
     return trimmedValue;
   }
@@ -162,8 +183,8 @@ export function hasUnrepresentableProjectPathWhitespace(
   const endsInWhitespace = (path: string) => /\s\/*$/.test(path);
   // The server resolves `demo` like `./demo`; without a cwd any base shows the last name.
   const resolved = /^~?\//.test(value)
-    ? resolveProjectPath(value, null, platform)
-    : resolveProjectPath(`./${value}`, cwd || "/", platform);
+    ? resolvePath(value, null, platform, false)
+    : resolvePath(`./${value}`, cwd || "/", platform, false);
   return endsInWhitespace(value) || endsInWhitespace(resolved);
 }
 

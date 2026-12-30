@@ -12,6 +12,7 @@ import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2GetWorktreeThreadIdsInput } from "@t3tools/contracts/orchestrationV2";
+import { WorkspaceTaskFolderInput } from "@t3tools/contracts/workspaceFolders";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -44,6 +45,7 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
 const decodeWorktreeThreadIdsInput = Schema.decodeEffect(OrchestrationV2GetWorktreeThreadIdsInput);
+const decodeWorkspaceTaskFolderInput = Schema.decodeEffect(WorkspaceTaskFolderInput);
 
 const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
   layerTaskFoldersWithGit(state, policy).pipe(
@@ -1965,7 +1967,92 @@ it.effect("findWorktreeThreadIds matches threads that store a symlink alias of t
       decoded.worktreePath,
     );
     assert.deepEqual(matchedViaSpacedAlias, [aliasOwnerId]);
+
+    if ((yield* HostProcess.Platform) !== "win32") {
+      const spacedWorktree = path.join(tmp, "feat ");
+      const nestedThread = path.join(spacedWorktree, "sub");
+      const siblingWorktree = path.join(tmp, "feat");
+      yield* fileSystem.makeDirectory(nestedThread, { recursive: true });
+      yield* fileSystem.makeDirectory(siblingWorktree, { recursive: true });
+
+      const nestedId = ThreadId.make("thread:nested");
+      const siblingId = ThreadId.make("thread:sibling");
+      const matchedNested = yield* TaskFolders.findWorktreeThreadIds(
+        [
+          { threadId: nestedId, worktreePath: nestedThread },
+          { threadId: siblingId, worktreePath: siblingWorktree },
+        ],
+        spacedWorktree,
+      );
+      assert.deepEqual(matchedNested, [nestedId]);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "removeWorktree protects nested projects inside a trailing-space worktree without colliding with untrimmed siblings",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const project = yield* repository("repo");
+        state.workspaceRoot = project;
+
+        const spacedWorktree = path.join(tmp, "wt ");
+        const siblingProject = path.join(tmp, "wt");
+        yield* run(project, "worktree", "add", "-b", "spaced-wt", spacedWorktree, "main");
+        const nestedProject = path.join(spacedWorktree, "packages", "app");
+        yield* fileSystem.makeDirectory(nestedProject, { recursive: true });
+        yield* fileSystem.makeDirectory(siblingProject, { recursive: true });
+
+        state.otherProjectRoots = [nestedProject];
+        const refused = yield* taskFolders
+          .removeWorktree({
+            cwd: project,
+            path: spacedWorktree,
+            force: true,
+            projectCommands: "permitted",
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.detail, "still used by the project");
+        assert.isTrue(yield* fileSystem.exists(nestedProject));
+
+        state.otherProjectRoots = [siblingProject];
+        yield* taskFolders.removeWorktree({
+          cwd: project,
+          path: spacedWorktree,
+          force: true,
+          projectCommands: "permitted",
+        });
+        assert.isFalse(yield* fileSystem.exists(spacedWorktree));
+        assert.isTrue(yield* fileSystem.exists(siblingProject));
+      }),
+    ),
+);
+
+it.live("workspace.taskFolder lookup preserves edge whitespace on a symlink alias", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const project = yield* repository("app");
+      const dep = yield* repository("app/dep");
+      state.workspaceRoot = project;
+      state.trackedFolders = tracked(dep);
+      const { taskFolder } = yield* create("feature");
+      const spacedAlias = path.join(
+        tmp,
+        (yield* HostProcess.Platform) === "win32" ? " task-alias" : " task-alias ",
+      );
+      yield* fileSystem.symlink(taskFolder.projectPath, spacedAlias);
+      const decoded = yield* decodeWorkspaceTaskFolderInput({ worktreePath: spacedAlias });
+      assert.equal(decoded.worktreePath, spacedAlias);
+      const found = yield* taskFolders.find(decoded.worktreePath);
+      assert.equal(found?.root, taskFolder.root);
+    }),
+  ),
 );
 
 it.live.each([

@@ -20,6 +20,7 @@ import {
   isExplicitRelativePath,
   isHostPath,
   newProjectFolderName,
+  normalizeWorktreePathInput,
 } from "@t3tools/shared/path";
 import { parseUrl } from "@t3tools/shared/url";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
@@ -39,7 +40,9 @@ import {
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
+  isWindowsPlatform,
   resolveProjectPathForDispatch,
+  resolveWorktreePathForDispatch,
 } from "../state/projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 import {
@@ -490,19 +493,24 @@ export const projectPathWhitespaceMessage = msg(
   "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
 );
 
-export function resolveAddProjectPath(
+function resolvePathInput(
   input: {
     readonly rawPath: string;
     readonly currentProjectCwd?: string | null;
     readonly platform: string;
   },
+  preserveTrailingWhitespace: boolean,
   resolve: M = mSource,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
-  const rawPath = input.rawPath.trim();
+  const keepTrailing = preserveTrailingWhitespace && !isWindowsPlatform(input.platform);
+  const rawPath = keepTrailing ? normalizeWorktreePathInput(input.rawPath) : input.rawPath.trim();
   if (rawPath.length === 0) {
     return { ok: false, error: resolve(msg("Enter a project path.")) };
   }
-  if (hasUnrepresentableProjectPathWhitespace(rawPath, input.platform, input.currentProjectCwd)) {
+  if (
+    !preserveTrailingWhitespace &&
+    hasUnrepresentableProjectPathWhitespace(rawPath, input.platform, input.currentProjectCwd)
+  ) {
     return { ok: false, error: resolve(projectPathWhitespaceMessage) };
   }
   if (isUnsupportedWindowsProjectPath(rawPath, input.platform)) {
@@ -517,10 +525,34 @@ export function resolveAddProjectPath(
       error: resolve(msg("Relative paths require an active project in this environment.")),
     };
   }
-  const path = resolveProjectPathForDispatch(rawPath, input.currentProjectCwd, input.platform);
+  const path = preserveTrailingWhitespace
+    ? resolveWorktreePathForDispatch(rawPath, input.currentProjectCwd, input.platform)
+    : resolveProjectPathForDispatch(rawPath, input.currentProjectCwd, input.platform);
   return path.length === 0
     ? { ok: false, error: resolve(msg("Enter a project path.")) }
     : { ok: true, path };
+}
+
+export function resolveAddProjectPath(
+  input: {
+    readonly rawPath: string;
+    readonly currentProjectCwd?: string | null;
+    readonly platform: string;
+  },
+  resolve: M = mSource,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+  return resolvePathInput(input, false, resolve);
+}
+
+export function resolveWorkspaceDirectoryPath(
+  input: {
+    readonly rawPath: string;
+    readonly currentProjectCwd?: string | null;
+    readonly platform: string;
+  },
+  resolve: M = mSource,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+  return resolvePathInput(input, true, resolve);
 }
 
 export function findExistingAddProject(input: {

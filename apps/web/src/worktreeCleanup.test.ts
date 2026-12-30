@@ -127,4 +127,33 @@ describe("getOrphanedWorktreePathForThread", () => {
     expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"))).toBe(spacedPath);
     expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-2"))).toBeNull();
   });
+
+  it("protects nested checkouts inside a trailing-space worktree without colliding with untrimmed siblings", () => {
+    const spacedPath = "/tmp/repo/worktrees/feature-a ";
+    const siblingPath = "/tmp/repo/worktrees/feature-a";
+    const threadsWithNested = [
+      makeThread({ id: ThreadId.make("thread-1"), worktreePath: spacedPath }),
+      makeThread({ id: ThreadId.make("thread-2"), worktreePath: `${spacedPath}/sub` }),
+    ];
+    expect(
+      getOrphanedWorktreePathForThread(threadsWithNested, ThreadId.make("thread-1")),
+    ).toBeNull();
+
+    const singleThread = [makeThread({ id: ThreadId.make("thread-1"), worktreePath: spacedPath })];
+    expect(
+      getOrphanedWorktreePathForThread(singleThread, ThreadId.make("thread-1"), [
+        { workspaceRoot: `${spacedPath}/packages/app` },
+      ]),
+    ).toBeNull();
+
+    const threadsWithSibling = [
+      makeThread({ id: ThreadId.make("thread-1"), worktreePath: spacedPath }),
+      makeThread({ id: ThreadId.make("thread-2"), worktreePath: siblingPath }),
+    ];
+    expect(
+      getOrphanedWorktreePathForThread(threadsWithSibling, ThreadId.make("thread-1"), [
+        { workspaceRoot: siblingPath },
+      ]),
+    ).toBe(spacedPath);
+  });
 });

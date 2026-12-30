@@ -31,7 +31,7 @@ import {
   atomCommandFailureMessage,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { normalizeWorktreePathInput, resolvePastedPath } from "@t3tools/shared/path";
 import {
   DEFAULT_WEBHOOK_PROMPT,
   emptyWebhookFilterDraft,
@@ -859,13 +859,14 @@ function TaskForm({
       );
       return;
     }
+    const checkoutPath = normalizeWorktreePathInput(draft.checkoutPath);
     if (
       !draft.title.trim() ||
       !draft.prompt.trim() ||
       !draft.projectId ||
       !draft.modelSelection ||
       !schedule ||
-      (draft.workspace === "existing_worktree" && !draft.checkoutPath.trim())
+      (draft.workspace === "existing_worktree" && checkoutPath.length === 0)
     ) {
       Dialog.alert(
         gt`Incomplete task`,
@@ -894,7 +895,7 @@ function TaskForm({
         draft.workspace === "root"
           ? { type: "root" }
           : draft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: draft.checkoutPath }
+            ? { type: "existing_worktree", worktreePath: checkoutPath }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

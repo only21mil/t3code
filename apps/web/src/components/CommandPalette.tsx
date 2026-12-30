@@ -184,8 +184,9 @@ import {
   hasUnrepresentableProjectPathWhitespace,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
+  resolveWorktreePathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { normalizeWorktreePathInput, resolvePastedPath } from "@t3tools/shared/path";
 import {
   getCommandPaletteReturnFocus,
   useCommandPalettePopupMount,
@@ -2496,13 +2497,21 @@ function OpenCommandPaletteDialog(props: {
     if (!browseEnvironmentId) return;
     if (workspaceFolder !== null) {
       if (workspaceFolderSubmitting.current || !rawCwd.trim()) return;
-      const path = resolveProjectPathForDispatch(
-        rawCwd,
-        currentProjectCwdForBrowse,
-        browseEnvironmentPlatform,
-      );
+      const isDirectory = workspaceFolder.mode === "directory";
+      const path = isDirectory
+        ? resolveWorktreePathForDispatch(
+            rawCwd,
+            currentProjectCwdForBrowse,
+            browseEnvironmentPlatform,
+          )
+        : resolveProjectPathForDispatch(
+            rawCwd,
+            currentProjectCwdForBrowse,
+            browseEnvironmentPlatform,
+          );
       if (path.length === 0) return;
       if (
+        !isDirectory &&
         hasUnrepresentableProjectPathWhitespace(
           rawCwd,
           browseEnvironmentPlatform,
@@ -2899,9 +2908,11 @@ function OpenCommandPaletteDialog(props: {
     );
   };
 
+  const rawBrowsePath =
+    workspaceFolder?.mode === "directory" ? normalizeWorktreePathInput(query) : query.trim();
   const resolvedAddProjectPath = hasTrailingPathSeparator(query)
-    ? (browseResult?.parentPath ?? query.trim())
-    : (exactBrowseEntry?.fullPath ?? query.trim());
+    ? (browseResult?.parentPath ?? rawBrowsePath)
+    : (exactBrowseEntry?.fullPath ?? rawBrowsePath);
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 

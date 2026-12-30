@@ -76,14 +76,14 @@ export type TaskFolderRepository = typeof TaskFolderRepository.Type;
  * each chosen repository at the same relative places, every repository on the thread's branch.
  */
 export const TaskFolder = Schema.Struct({
-  root: TrimmedNonEmptyString,
+  root: NonBlankString,
   projectId: ProjectId,
   /** The project folder this was laid out from. */
-  projectRoot: TrimmedNonEmptyString,
+  projectRoot: NonBlankString,
   /** The folder `root` stands in for: a path below it sits at the same place below `root`. */
-  anchor: TrimmedNonEmptyString,
+  anchor: NonBlankString,
   /** Where the project folder sits inside `root`: the thread's `worktreePath`. */
-  projectPath: TrimmedNonEmptyString,
+  projectPath: NonBlankString,
   /** False when the project folder is not a repository: `projectPath` then links to its files. */
   projectIsWorktree: Schema.Boolean,
   repositories: Schema.Array(TaskFolderRepository),
@@ -94,7 +94,7 @@ export type TaskFolder = typeof TaskFolder.Type;
 
 export const WorkspaceTaskFolderInput = Schema.Struct({
   /** A thread's `worktreePath`, or any path inside its task folder. */
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: NonBlankString,
 });
 export type WorkspaceTaskFolderInput = typeof WorkspaceTaskFolderInput.Type;
 

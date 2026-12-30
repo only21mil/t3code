@@ -2333,6 +2333,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       workspaceSnapshots: [
         snapshotFor("/a", "2026-10-25T00:00:00.000Z"),
         snapshotFor("/b", "2026-10-25T00:00:00.000Z"),
+        snapshotFor("/b ", "2026-10-25T00:00:00.000Z"),
       ],
     });
     let scansCwd = true;
@@ -2459,6 +2460,20 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     assert.deepEqual(
       refreshed.providers.map((entry) => [entry.workspaceSnapshots, entry.slashCommands]),
       [[[snapshotFor("/b", "2026-10-25T00:00:00.000Z")], []]],
+    );
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("refresh-spaced"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: { instanceId, cwd: "/b ", workspaceSnapshotsOnDemand: true },
+      headers: Headers.empty,
+    });
+    const refreshedSpaced = (yield* Queue.take(responses)) as {
+      readonly providers: ReadonlyArray<ServerProvider>;
+    };
+    assert.deepEqual(
+      refreshedSpaced.providers.map((entry) => [entry.workspaceSnapshots, entry.slashCommands]),
+      [[[snapshotFor("/b ", "2026-10-25T00:00:00.000Z")], []]],
     );
     // A failed scan still gives a client without the machine catalog its commands.
     scansCwd = true;

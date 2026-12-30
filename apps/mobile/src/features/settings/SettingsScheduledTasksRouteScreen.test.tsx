@@ -265,7 +265,7 @@ describe("scheduled task batched edits", () => {
     await act(async () => button("Save changes").click());
     expect(mocks.upsert.mock.calls.map(([{ input }]) => input.id)).toEqual([undefined, "task"]);
   });
-  it("preserves edge whitespace in an existing_worktree checkout path on save", async () => {
+  it("strips leading whitespace while preserving trailing whitespace in an existing_worktree checkout path on save", async () => {
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!editor) throw new Error("Missing editor");
     const spacedPath = "/tmp/repo/worktree ";
@@ -275,7 +275,7 @@ describe("scheduled task batched edits", () => {
         draft: {
           ...editor.draft,
           workspace: "existing_worktree",
-          checkoutPath: spacedPath,
+          checkoutPath: ` ${spacedPath}`,
         },
       }),
     );

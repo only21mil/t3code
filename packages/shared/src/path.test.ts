@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isSameOrInsideProjectPath,
   workspaceRelativeFilePath,
   newProjectFolderName,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
+  normalizeWorktreePathForDispatch,
+  normalizeWorktreePathInput,
   resolvePastedPath,
   resolveWorkspaceFilePath,
 } from "./path.ts";
@@ -27,6 +30,28 @@ describe("path helpers", () => {
       normalizeProjectPathForComparison("C:\\"),
     );
     expect(normalizeProjectPathForDispatch("C:\\repo\\")).toBe("C:\\repo");
+  });
+
+  it("checks containment without collapsing POSIX edge whitespace", () => {
+    expect(isSameOrInsideProjectPath("/x/feat ", "/x/feat /packages/app")).toBe(true);
+    expect(isSameOrInsideProjectPath("/x/feat ", "/x/feat /sub")).toBe(true);
+    expect(isSameOrInsideProjectPath("/x/feat ", "/x/feat /")).toBe(true);
+    expect(isSameOrInsideProjectPath("/x/feat ", "/x/feat")).toBe(false);
+    expect(isSameOrInsideProjectPath("/x/feat", "/x/feat ")).toBe(false);
+    expect(isSameOrInsideProjectPath(" /x/feat", "/x/feat")).toBe(false);
+    expect(isSameOrInsideProjectPath(" /x/feat", " /x/feat/sub")).toBe(true);
+    expect(isSameOrInsideProjectPath("C:\\repo\\wt", "c:/repo/wt/sub")).toBe(true);
+    expect(isSameOrInsideProjectPath("", "/x/feat")).toBe(false);
+  });
+
+  it("strips leading whitespace from worktree path inputs while keeping POSIX trailing spaces", () => {
+    expect(normalizeWorktreePathInput(" /home/me/wt")).toBe("/home/me/wt");
+    expect(normalizeWorktreePathInput("/home/me/wt ")).toBe("/home/me/wt ");
+    expect(normalizeWorktreePathInput(" /home/me/wt ")).toBe("/home/me/wt ");
+    expect(normalizeWorktreePathInput("   ")).toBe("");
+    expect(normalizeWorktreePathInput(" C:\\repo\\wt ")).toBe("C:\\repo\\wt");
+    expect(normalizeWorktreePathForDispatch("/home/me/wt /")).toBe("/home/me/wt ");
+    expect(normalizeWorktreePathForDispatch(" /home/me/wt/")).toBe("/home/me/wt");
   });
 
   it("names a new project's folder from any typed name", () => {

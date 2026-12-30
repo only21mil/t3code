@@ -17,6 +17,7 @@ import {
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
+  resolveWorkspaceDirectoryPath,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 
@@ -362,6 +363,21 @@ describe("add project shared logic", () => {
     expect(resolve("/srv/demo ")).toEqual({ ok: true, path: "/srv/demo" });
     expect(resolve("/srv/demo/ ")).toEqual({ ok: true, path: "/srv/demo" });
     expect(resolve("/srv/demo / ").ok).toBe(false);
+  });
+
+  it("keeps POSIX trailing whitespace when resolving a thread workspace directory", () => {
+    const resolve = (rawPath: string, platform = "Linux") =>
+      resolveWorkspaceDirectoryPath({ rawPath, platform });
+    expect(resolve("/tmp/repo/feature ")).toEqual({ ok: true, path: "/tmp/repo/feature " });
+    expect(resolve("/tmp/repo/feature /")).toEqual({ ok: true, path: "/tmp/repo/feature " });
+    expect(resolve(" /tmp/repo/feature")).toEqual({ ok: true, path: "/tmp/repo/feature" });
+    expect(resolve(" /tmp/repo/feature ")).toEqual({ ok: true, path: "/tmp/repo/feature " });
+    expect(resolve(" C:\\repo\\feature ", "win32")).toEqual({
+      ok: true,
+      path: "C:\\repo\\feature",
+    });
+    expect(resolve("   ").ok).toBe(false);
+    expect(resolve("C:\\repo\\feature", "Linux").ok).toBe(false);
   });
 
   it("finds existing projects by normalized path in the target environment", () => {
