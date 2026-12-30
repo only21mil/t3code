@@ -524,3 +524,108 @@ describe("EnvironmentProviderSettings instance removal", () => {
       .toBe(concurrentCheckedAt);
   });
 });
+
+describe("EnvironmentProviderSettings responsive provider strip", () => {
+  it("shows a visible horizontal scrollbar when narrow providers overflow and updates when providers change", async () => {
+    await setup();
+    await page.viewport(720, 900);
+    const codex = ProviderDriverKind.make("codex");
+    const makeInstances = (count: number) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          ProviderInstanceId.make(`codex_${index + 1}`),
+          { driver: codex, enabled: true, displayName: `Provider ${index + 1}` },
+        ]),
+      );
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: makeInstances(1),
+    };
+    await using screen = await render(panel());
+
+    const getScrollbar = () => {
+      const nav = document.querySelector<HTMLElement>('nav[aria-label="Providers"]');
+      const viewport = nav?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+      return viewport?.parentElement?.querySelector<HTMLElement>(
+        '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]',
+      );
+    };
+
+    // With 3 providers fitting at 720px (<48rem), no horizontal scrollbar is mounted.
+    const nav = document.querySelector<HTMLElement>('nav[aria-label="Providers"]')!;
+    const viewport = nav.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    expect(getComputedStyle(nav).flexDirection).toBe("row");
+    expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
+    expect(getScrollbar()).toBeNull();
+
+    // Expand to 8 providers without resizing the viewport so content resize observation is exercised.
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: makeInstances(8),
+    };
+    await screen.rerender(panel());
+
+    await expect
+      .poll(() => {
+        const scrollbar = getScrollbar();
+        return scrollbar ? Number(getComputedStyle(scrollbar).opacity) : 0;
+      })
+      .toBe(1);
+
+    expect(viewport.scrollWidth).toBeGreaterThan(viewport.clientWidth);
+
+    // Clicking the horizontal scrollbar track scrolls off-screen providers into view.
+    const scrollbar = getScrollbar()!;
+    const rect = scrollbar.getBoundingClientRect();
+    await userEvent.click(scrollbar, {
+      position: { x: Math.max(1, rect.width - 8), y: rect.height / 2 },
+    });
+    await expect.poll(() => viewport.scrollLeft).toBeGreaterThan(0);
+
+    // Shrinking back to 1 provider without resizing the viewport unmounts the horizontal scrollbar.
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: makeInstances(1),
+    };
+    await screen.rerender(panel());
+    await expect.poll(() => getScrollbar()).toBeNull();
+
+    // Re-expand and widen to the two-column layout: switches to vertical stacking with no horizontal scrollbar.
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: makeInstances(8),
+    };
+    await screen.rerender(panel());
+    await expect.poll(() => getScrollbar()).not.toBeNull();
+    await page.viewport(1280, 900);
+    await expect.poll(() => getComputedStyle(nav).flexDirection).toBe("column");
+    await expect.poll(() => getScrollbar()).toBeNull();
+  });
+
+  it("keeps wide provider list free of horizontal overflow with long display names", async () => {
+    await setup();
+    await page.viewport(1280, 900);
+    const longId = ProviderInstanceId.make("codex_long");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [longId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Very Long Provider Instance Display Name That Should Truncate Cleanly",
+        },
+      },
+    };
+    await using _screen = await render(panel({ openInstanceId: longId }));
+
+    const nav = document.querySelector<HTMLElement>('nav[aria-label="Providers"]')!;
+    const viewport = nav.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    expect(getComputedStyle(nav).flexDirection).toBe("column");
+    expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
+    expect(
+      viewport.parentElement?.querySelector(
+        '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]',
+      ),
+    ).toBeNull();
+  });
+});

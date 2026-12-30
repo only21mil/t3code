@@ -26,8 +26,10 @@ function ScrollArea({
   scrollFadePadding = true,
   scrollbarGutter = false,
   hideScrollbars = false,
+  alwaysShowScrollbars = false,
   chainVerticalScroll = false,
   observeContent = false,
+  contentClassName,
   radius = "inherit",
   viewportTabIndex,
   focusRing = true,
@@ -41,8 +43,18 @@ function ScrollArea({
   scrollFadePadding?: boolean;
   scrollbarGutter?: boolean;
   hideScrollbars?: boolean;
+  /**
+   * Keep the custom scrollbar visible at rest when its axis overflows, rather than waiting for
+   * hover or scrolling.
+   */
+  alwaysShowScrollbars?: boolean | "horizontal";
   chainVerticalScroll?: boolean;
   observeContent?: boolean;
+  /**
+   * Overrides the default `minWidth: 0` content wrapper sizing when `observeContent` is enabled,
+   * for layouts that switch between intrinsic horizontal width and full-width vertical stacking.
+   */
+  contentClassName?: string;
   radius?: "inherit" | "none";
   viewportTabIndex?: number;
   /**
@@ -87,7 +99,10 @@ function ScrollArea({
       >
         {observeContent ? (
           // Base UI only observes content resizes through Content; minWidth overrides its fit-content default.
-          <ScrollAreaPrimitive.Content style={{ minWidth: 0 }}>
+          <ScrollAreaPrimitive.Content
+            className={contentClassName}
+            style={contentClassName ? { minWidth: "" } : { minWidth: 0 }}
+          >
             {children}
           </ScrollAreaPrimitive.Content>
         ) : (
@@ -96,8 +111,11 @@ function ScrollArea({
       </ScrollAreaPrimitive.Viewport>
       {!hideScrollbars && (
         <>
-          <ScrollBar orientation="vertical" />
-          <ScrollBar orientation="horizontal" />
+          <ScrollBar orientation="vertical" alwaysVisible={alwaysShowScrollbars === true} />
+          <ScrollBar
+            orientation="horizontal"
+            alwaysVisible={alwaysShowScrollbars === true || alwaysShowScrollbars === "horizontal"}
+          />
           <ScrollAreaPrimitive.Corner data-slot="scroll-area-corner" />
         </>
       )}
@@ -108,12 +126,18 @@ function ScrollArea({
 function ScrollBar({
   className,
   orientation = "vertical",
+  alwaysVisible = false,
   ...props
-}: ScrollAreaPrimitive.Scrollbar.Props) {
+}: ScrollAreaPrimitive.Scrollbar.Props & {
+  alwaysVisible?: boolean;
+}) {
   return (
     <ScrollAreaPrimitive.Scrollbar
       className={cn(
-        "flex opacity-0 transition-opacity delay-300 data-[orientation=horizontal]:mx-1 data-[orientation=horizontal]:mb-px data-[orientation=horizontal]:h-1.5 data-[orientation=vertical]:my-1 data-[orientation=vertical]:mr-px data-[orientation=vertical]:w-1.5 data-[orientation=horizontal]:flex-col data-hovering:opacity-100 data-scrolling:opacity-100 data-hovering:delay-0 data-scrolling:delay-0 data-hovering:duration-100 data-scrolling:duration-100",
+        "flex transition-opacity delay-300 data-[orientation=horizontal]:mb-px data-[orientation=vertical]:my-1 data-[orientation=vertical]:mr-px data-[orientation=vertical]:w-1.5 data-[orientation=horizontal]:flex-col",
+        alwaysVisible
+          ? "opacity-100 data-[orientation=horizontal]:mx-1.5 data-[orientation=horizontal]:h-2.5 data-[orientation=horizontal]:py-0.5 [--app-scrollbar-thumb:color-mix(in_srgb,var(--muted-foreground)_45%,transparent)] [--app-scrollbar-thumb-hover:color-mix(in_srgb,var(--muted-foreground)_70%,transparent)]"
+          : "opacity-0 data-[orientation=horizontal]:mx-1 data-[orientation=horizontal]:h-1.5 data-hovering:opacity-100 data-scrolling:opacity-100 data-hovering:delay-0 data-scrolling:delay-0 data-hovering:duration-100 data-scrolling:duration-100",
         className,
       )}
       data-slot="scroll-area-scrollbar"
