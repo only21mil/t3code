@@ -117,20 +117,24 @@ export function buildTraitsTriggerDisplay(
   let ultracodeLabelIndex = -1;
   const labels: Array<string> = [];
   for (const descriptor of input.descriptors) {
+    const currentValue = getProviderOptionCurrentValue(
+      descriptor,
+      input.modelSelection,
+      input.reportedModelSelection,
+    );
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
-      speedIcon = descriptor.currentValue === true ? "fast" : null;
+      speedIcon = currentValue === true ? "fast" : null;
       speedLabel = speedIcon ? "Fast" : resolve(msg({ context: "model speed tier" })`Normal`);
       continue;
     }
     if (descriptor.id === "ultracode" && descriptor.type === "boolean") {
-      if (descriptor.currentValue === true) {
+      if (currentValue === true) {
         ultracodeLabelIndex = labels.length;
         labels.push(descriptor.label);
       }
       continue;
     }
     if (descriptor.id === "serviceTier" && descriptor.type === "select") {
-      const currentValue = getProviderOptionCurrentValue(descriptor);
       const choice = descriptor.options.find(({ id }) => id === currentValue);
       const speed = serviceTierSpeed(choice);
       if (speed || (currentValue === "default" && descriptor.options.some(serviceTierSpeed))) {
@@ -143,7 +147,7 @@ export function buildTraitsTriggerDisplay(
       input.ultrathinkPromptControlled && descriptor.id === input.primarySelectDescriptorId
         ? "Ultrathink"
         : descriptor.type === "boolean"
-          ? descriptor.currentValue === true
+          ? currentValue === true
             ? resolve(msg`${{ label: descriptor.label }} On`)
             : resolve(msg`${{ label: descriptor.label }} Off`)
           : (getProviderOptionCurrentLabel(
