@@ -1,4 +1,5 @@
 import type { PullRequestDiffResult } from "@t3tools/contracts/pullRequest";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -117,16 +118,30 @@ export function isPullRequestDiffContinuationStale(
   cachedContinuation: AsyncResult.AsyncResult<PullRequestDiffResult, unknown> | null,
   staleContinuations: boolean,
 ): boolean {
-  if (cachedContinuation === null || cachedContinuation.waiting) return false;
+  if (cachedContinuation === null) return false;
+  // An idle TTL keeps an old-head continuation fiber running after reload or unmount, so an
+  // in-flight continuation cannot be assumed to belong to the current `firstPage`.
+  if (cachedContinuation.waiting) return true;
   if (cachedContinuation._tag === "Initial") return false;
   if (cachedContinuation._tag === "Failure") return true;
   if (staleContinuations) return true;
   const settledFirst = settledSuccess(firstPage);
   if (settledFirst === null) return true;
-  if (cachedContinuation.timestamp < settledFirst.timestamp) return true;
-  const pairedFirst = continuationFirstPage.get(cachedContinuation);
-  if (pairedFirst !== undefined) return pairedFirst !== settledFirst;
-  return cachedContinuation.timestamp <= settledFirst.timestamp;
+  return continuationFirstPage.get(cachedContinuation) !== settledFirst;
+}
+
+function peekValidCachedAtom<A>(registry: AtomRegistry.AtomRegistry, atom: Atom.Atom<A>): A | null {
+  let target: Atom.Atom<unknown> = atom;
+  while (target.initialValueTarget !== undefined) {
+    target = target.initialValueTarget;
+  }
+  const node = registry.getNodes().get(target);
+  if (node !== undefined) {
+    // Stale nodes have already dropped their previous lifetime and will rebuild on the next read.
+    if (node.currentState() !== "valid") return null;
+    return Option.getOrNull(node.valueOption()) as A | null;
+  }
+  return registry.has(atom) ? registry.get(atom) : null;
 }
 
 /** Refreshes `nextPageAtom` when the registry holds a cached continuation that may predate `firstPage`. */
@@ -136,8 +151,8 @@ export function refreshStalePullRequestDiffContinuation(
   nextPageAtom: Atom.Atom<AsyncResult.AsyncResult<PullRequestDiffResult, unknown>>,
   staleContinuations: boolean,
 ): boolean {
-  if (!registry.has(nextPageAtom)) return false;
-  const cached = registry.get(nextPageAtom);
+  const cached = peekValidCachedAtom(registry, nextPageAtom);
+  if (cached === null) return false;
   if (!isPullRequestDiffContinuationStale(firstPage, cached, staleContinuations)) return false;
   registry.refresh(nextPageAtom);
   return true;

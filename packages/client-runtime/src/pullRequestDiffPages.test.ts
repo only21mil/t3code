@@ -1,4 +1,5 @@
 import type { PullRequestDiffResult } from "@t3tools/contracts/pullRequest";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -317,5 +318,78 @@ describe("pullRequestDiffPages", () => {
     expect(unobservedMiddle.state.cursor).toBeNull();
     expect(unobservedMiddle.state.pages.map((entry) => entry.result)).toEqual([p1]);
     expect(unobservedMiddle.state.staleContinuations).toBe(true);
+  });
+
+  it("refreshes waiting or unpaired continuations and interrupts idle-TTL fibers without double-fetching", async () => {
+    const firstV2 = AsyncResult.success(page("a.ts", "2", "v2"), { timestamp: 2_000 });
+    const waitingInitial = AsyncResult.initial<PullRequestDiffResult, unknown>(true);
+    const waitingSuccess = AsyncResult.success(page("b.ts", null, "v1"), {
+      timestamp: 1_000,
+      waiting: true,
+    });
+    const orphanedLater = AsyncResult.success(page("b.ts", null, "v1"), { timestamp: 2_500 });
+
+    expect(isPullRequestDiffContinuationStale(firstV2, waitingInitial, true)).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstV2, waitingInitial, false)).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstV2, waitingSuccess, true)).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstV2, waitingSuccess, false)).toBe(true);
+    expect(isPullRequestDiffContinuationStale(firstV2, orphanedLater, false)).toBe(true);
+
+    const registry = AtomRegistry.make();
+    try {
+      const requests: Array<{
+        readonly id: number;
+        readonly resolve: (value: PullRequestDiffResult) => void;
+      }> = [];
+      const interrupted: Array<number> = [];
+      let nextId = 0;
+
+      const cacheAtom = Atom.make(() => {
+        const id = ++nextId;
+        return Effect.callback<PullRequestDiffResult>((resume) => {
+          requests.push({ id, resolve: (value) => resume(Effect.succeed(value)) });
+          return Effect.sync(() => {
+            interrupted.push(id);
+          });
+        });
+      }).pipe(Atom.setIdleTTL(60_000));
+      const wrappedAtom = Atom.transform(cacheAtom, (get) => get(cacheAtom), {
+        initialValueTarget: cacheAtom,
+      });
+
+      // Start loading page 2 then unmount while the idle-TTL cache keeps request 1 in flight.
+      const unsub1 = registry.subscribe(wrappedAtom, () => {}, { immediate: true });
+      expect(requests).toHaveLength(1);
+      unsub1();
+      await Promise.resolve();
+
+      // Refreshing must interrupt the in-flight old-head fiber without building a second request yet.
+      expect(refreshStalePullRequestDiffContinuation(registry, firstV2, wrappedAtom, true)).toBe(
+        true,
+      );
+      expect(interrupted).toEqual([1]);
+      expect(requests).toHaveLength(1);
+
+      // Calling again while already stale must not build or double-fetch.
+      expect(refreshStalePullRequestDiffContinuation(registry, firstV2, wrappedAtom, true)).toBe(
+        false,
+      );
+      expect(requests).toHaveLength(1);
+
+      // Subscribing starts exactly one fresh request; resolving the old request is ignored.
+      const unsub2 = registry.subscribe(wrappedAtom, () => {}, { immediate: true });
+      expect(requests).toHaveLength(2);
+      requests[0]!.resolve(page("b.ts", null, "v1"));
+      await Promise.resolve();
+      expect(registry.get(wrappedAtom).waiting).toBe(true);
+
+      requests[1]!.resolve(page("b.ts", null, "v2"));
+      await Promise.resolve();
+      const settled = registry.get(wrappedAtom);
+      expect(settled._tag === "Success" && settled.value.patch).toContain("+v2");
+      unsub2();
+    } finally {
+      registry.dispose();
+    }
   });
 });

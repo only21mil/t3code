@@ -355,3 +355,34 @@ it("refreshes cached continuations when remounting after page one already settle
   expect(screen.current.patch).toContain("+visit-2");
   expect(screen.current.patch).not.toContain("+visit-1");
 });
+
+it("interrupts an in-flight pre-reload continuation when loadMore runs after page one settles", async () => {
+  using screen = setup();
+  await screen.succeed(0, patch("first.ts", "second", "visit-1"));
+  // Start loading page 2 and leave its request in flight.
+  act(() => screen.current.loadMore());
+  expect(screen.requests.map((request) => request.cursor)).toEqual([null, "second"]);
+
+  // Reload from page 1 before old page 2 settles; page 1 resolves to the new head.
+  act(() => screen.current.refresh());
+  await screen.succeed(2, patch("first.ts", "second", "visit-2"));
+  expect(screen.current.patch).toContain("+visit-2");
+
+  // Advancing to page 2 while old page 2 is still waiting must issue a fresh request.
+  act(() => screen.current.loadMore());
+  expect(screen.requests.map((request) => request.cursor)).toEqual([
+    null,
+    "second",
+    null,
+    "second",
+  ]);
+  // Even if the interrupted pre-reload promise settles afterwards, it must not splice visit-1.
+  await screen.succeed(1, patch("second.ts", null, "visit-1"));
+  expect(screen.current.patch).not.toContain("+visit-1");
+  expect(screen.current.patch).not.toContain("second.ts");
+
+  await screen.succeed(3, patch("second.ts", null, "visit-2"));
+  expect(screen.current.patch).toContain("second.ts");
+  expect(screen.current.patch).toContain("+visit-2");
+  expect(screen.current.patch).not.toContain("+visit-1");
+});
