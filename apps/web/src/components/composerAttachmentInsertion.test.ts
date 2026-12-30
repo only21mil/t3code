@@ -414,6 +414,36 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
     end: 9,
     text: ref,
   });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 0, end: 6 }, [image])).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("**bold**", { start: 1, end: 6 }, [image])).toEqual({
+    start: 1,
+    end: 6,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("hi**bold**", { start: 4, end: 8 }, [image])).toEqual({
+    start: 4,
+    end: 8,
+    text: ` ${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("*italic*", { start: 0, end: 7 }, [image])).toEqual({
+    start: 0,
+    end: 7,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("~~strike~~", { start: 0, end: 8 }, [image])).toEqual({
+    start: 0,
+    end: 8,
+    text: `${ref} `,
+  });
+  expect(inlineContextReferenceReplacement("`code`", { start: 0, end: 5 }, [image])).toEqual({
+    start: 0,
+    end: 5,
+    text: `${ref} `,
+  });
   expect(inlineContextReferenceReplacement("**a `code`**", { start: 4, end: 10 }, [image])).toEqual(
     {
       start: 4,
@@ -421,6 +451,80 @@ it("omits the trailing space only before paired closing Markdown delimiters", ()
       text: ref,
     },
   );
+  const delimitedImage = {
+    kind: "image",
+    contextId: "image_delim",
+    label: "**star*~~tilde~~`tick`.png",
+  } as const;
+  const delimitedRef = formatInlineContextReference(delimitedImage);
+  expect(
+    inlineContextReferenceReplacement("**bold**", { start: 2, end: 6 }, [delimitedImage]),
+  ).toEqual({
+    start: 2,
+    end: 6,
+    text: delimitedRef,
+  });
+  const boldChip = formatInlineContextReference({
+    kind: "file",
+    contextId: "old_bold",
+    label: "a**b.png",
+  });
+  const italicChip = formatInlineContextReference({
+    kind: "file",
+    contextId: "old_italic",
+    label: "*it*.png",
+  });
+  const strikeChip = formatInlineContextReference({
+    kind: "file",
+    contextId: "old_strike",
+    label: "~~st~~.png",
+  });
+  const afterFileChip = formatInlineContextReference({
+    kind: "file",
+    contextId: "old",
+    label: "old.png",
+  });
+  const afterImageChip = formatInlineContextReference({
+    kind: "image",
+    contextId: "old_img",
+    label: "old.png",
+  });
+  expect(
+    insertInlineContextReference(`**${boldChip} bold**`, boldChip.length + 7, image).prompt,
+  ).toBe(`**${boldChip} bold ${ref}**`);
+  expect(
+    insertInlineContextReference(`*${italicChip} italic*`, italicChip.length + 8, image).prompt,
+  ).toBe(`*${italicChip} italic ${ref}*`);
+  expect(
+    insertInlineContextReference(`~~${strikeChip} strike~~`, strikeChip.length + 9, image).prompt,
+  ).toBe(`~~${strikeChip} strike ${ref}~~`);
+  expect(insertInlineContextReference(`**bold**${afterFileChip}`, 6, image).prompt).toBe(
+    `**bold ${ref}**${afterFileChip}`,
+  );
+  expect(insertInlineContextReference(`**bold**${afterImageChip}`, 6, image).prompt).toBe(
+    `**bold ${ref}**${afterImageChip}`,
+  );
+  expect(
+    inlineContextReferenceReplacement(`**bold**${afterFileChip}`, { start: 2, end: 6 }, [image]),
+  ).toEqual({
+    start: 2,
+    end: 6,
+    text: ref,
+  });
+  expect(
+    inlineContextReferenceReplacement(`**bold**${afterFileChip}`, { start: 0, end: 6 }, [image]),
+  ).toEqual({
+    start: 0,
+    end: 6,
+    text: `${ref} `,
+  });
+  expect(trailingBoundary("**bold**", 6, { start: 0 })).toBe(" ");
+  expect(trailingBoundary("**bold**", 6, { start: 2 })).toBe("");
+  expect(trailingBoundary("hi**bold**", 8, { start: 4 })).toBe(" ");
+  expect(trailingBoundary(`**bold**${afterFileChip}`, 6)).toBe("");
+  expect(trailingBoundary(`**bold**${afterImageChip}`, 6)).toBe("");
+  const delimitedFileLink = serializeComposerFileLink("src/a*b.ts");
+  expect(trailingBoundary(`**${delimitedFileLink} bold**`, delimitedFileLink.length + 7)).toBe("");
   expect(insertInlineContextReference("**use `npm`**", 11, image).prompt).toBe(
     `**use \`npm\` ${ref}**`,
   );
