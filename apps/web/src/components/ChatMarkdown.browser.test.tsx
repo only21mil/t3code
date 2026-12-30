@@ -2020,6 +2020,47 @@ describe("ChatMarkdown file chip disambiguation", () => {
     );
   });
 
+  it("reuses oversized finished streamed blocks when later blocks close", async () => {
+    setup();
+    // Larger than markdownRenderer's per-entry cache cap (~125k chars) so remember() skips it.
+    const oversizedBlock = `${"Oversized streaming line without blank breaks.\n".repeat(2800)}\n`;
+    expect(oversizedBlock.length).toBeGreaterThan(130_000);
+
+    await using screen = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}Second paragraph`}
+        isStreaming
+        streamingId="stream-oversized-finished"
+      />,
+    );
+    await vi.waitFor(() => expect(parsedSources).toContain(oversizedBlock));
+    parsedSources.length = 0;
+
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}Second paragraph.\n\nThird paragraph`}
+        isStreaming
+        streamingId="stream-oversized-finished"
+      />,
+    );
+    await vi.waitFor(() => expect(parsedSources).toContain("Third paragraph"));
+    expect(parsedSources).toEqual(["Second paragraph.\n\n", "Third paragraph"]);
+    parsedSources.length = 0;
+
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={`${oversizedBlock}Second paragraph.\n\nThird paragraph.\n\nFourth paragraph`}
+        isStreaming
+        streamingId="stream-oversized-finished"
+      />,
+    );
+    await vi.waitFor(() => expect(parsedSources).toContain("Fourth paragraph"));
+    expect(parsedSources).toEqual(["Third paragraph.\n\n", "Fourth paragraph"]);
+  });
+
   it("keeps large rendered markdown parsed when find toggles without math markers", async () => {
     setup();
     // Larger than markdownRenderer's per-entry cache cap (~125k chars) so an uncached render re-parses.

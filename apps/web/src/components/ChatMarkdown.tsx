@@ -2523,12 +2523,21 @@ const MarkdownSource = memo(function MarkdownSource({
 });
 
 interface FinishedMarkdownBlocks {
+  readonly sources: ReadonlyArray<string>;
+  readonly finishedLength: number;
   readonly trees: ReadonlyArray<HastRoot>;
   readonly elements: ReadonlyArray<React.ReactElement>;
 }
 
+interface RetainedFinishedMarkdownBlocks {
+  readonly blocks: FinishedMarkdownBlocks;
+  retainCount: number;
+}
+
 const EMPTY_MARKDOWN_ELEMENTS: ReadonlyArray<React.ReactElement> = [];
 const EMPTY_FINISHED_MARKDOWN_BLOCKS: FinishedMarkdownBlocks = {
+  sources: EMPTY_STRINGS,
+  finishedLength: 0,
   trees: EMPTY_TREES,
   elements: EMPTY_MARKDOWN_ELEMENTS,
 };
@@ -2536,20 +2545,129 @@ const finishedMarkdownBlocksCache = new WeakMap<
   ReadonlyArray<string>,
   WeakMap<MarkdownParseOptions, FinishedMarkdownBlocks>
 >();
+const MAX_FINISHED_BLOCK_STREAMS = 8;
+const activeFinishedMarkdownBlocks = new WeakMap<
+  MarkdownParseOptions,
+  Array<RetainedFinishedMarkdownBlocks>
+>();
+
+function cacheFinishedMarkdownBlocks(
+  finishedBlocks: ReadonlyArray<string>,
+  markdown: MarkdownParseOptions,
+  result: FinishedMarkdownBlocks,
+) {
+  let byOptions = finishedMarkdownBlocksCache.get(finishedBlocks);
+  if (byOptions === undefined) {
+    byOptions = new WeakMap();
+    finishedMarkdownBlocksCache.set(finishedBlocks, byOptions);
+  }
+  byOptions.set(markdown, result);
+}
+
+function evictFinishedMarkdownBlocks(streams: Array<RetainedFinishedMarkdownBlocks>) {
+  while (streams.length > MAX_FINISHED_BLOCK_STREAMS) {
+    const unretainedIndex = streams.findIndex(
+      (entry, index) => index < streams.length - 1 && entry.retainCount === 0,
+    );
+    streams.splice(unretainedIndex === -1 ? 0 : unretainedIndex, 1);
+  }
+}
+
+function retainFinishedMarkdownBlocks(
+  markdown: MarkdownParseOptions,
+  blocks: FinishedMarkdownBlocks,
+) {
+  let streams = activeFinishedMarkdownBlocks.get(markdown);
+  if (streams === undefined) {
+    streams = [];
+    activeFinishedMarkdownBlocks.set(markdown, streams);
+  }
+  const index = streams.findIndex((entry) => entry.blocks === blocks);
+  if (index !== -1) {
+    const [entry] = streams.splice(index, 1);
+    entry!.retainCount += 1;
+    streams.push(entry!);
+    return;
+  }
+  streams.push({ blocks, retainCount: 1 });
+  evictFinishedMarkdownBlocks(streams);
+}
+
+function releaseFinishedMarkdownBlocks(
+  markdown: MarkdownParseOptions,
+  blocks: FinishedMarkdownBlocks,
+) {
+  const streams = activeFinishedMarkdownBlocks.get(markdown);
+  if (streams === undefined) return;
+  const index = streams.findIndex((entry) => entry.blocks === blocks);
+  if (index === -1) return;
+  const entry = streams[index]!;
+  entry.retainCount = Math.max(0, entry.retainCount - 1);
+  if (entry.retainCount === 0) {
+    streams.splice(index, 1);
+    if (streams.length === 0) activeFinishedMarkdownBlocks.delete(markdown);
+  }
+}
 
 function getFinishedMarkdownBlocks(
   finishedBlocks: ReadonlyArray<string>,
   markdown: MarkdownParseOptions,
 ): FinishedMarkdownBlocks {
   if (finishedBlocks.length === 0) return EMPTY_FINISHED_MARKDOWN_BLOCKS;
-  let byOptions = finishedMarkdownBlocksCache.get(finishedBlocks);
-  const cached = byOptions?.get(markdown);
+  const cached = finishedMarkdownBlocksCache.get(finishedBlocks)?.get(markdown);
   if (cached !== undefined) return cached;
+
+  let streams = activeFinishedMarkdownBlocks.get(markdown);
+  let bestIndex = -1;
+  let bestMatched = 0;
+  if (streams !== undefined) {
+    for (let streamIndex = 0; streamIndex < streams.length; streamIndex += 1) {
+      const known = streams[streamIndex]!.blocks.sources;
+      const limit = Math.min(known.length, finishedBlocks.length);
+      let matched = 0;
+      while (matched < limit && known[matched] === finishedBlocks[matched]) {
+        matched += 1;
+      }
+      if (
+        matched > bestMatched ||
+        (matched > 0 &&
+          matched === bestMatched &&
+          matched === known.length &&
+          bestIndex !== -1 &&
+          bestMatched < streams[bestIndex]!.blocks.sources.length)
+      ) {
+        bestMatched = matched;
+        bestIndex = streamIndex;
+      }
+    }
+  }
+
+  const bestEntry = bestIndex === -1 ? undefined : streams![bestIndex]!;
+  if (
+    bestEntry !== undefined &&
+    bestMatched === finishedBlocks.length &&
+    bestMatched === bestEntry.blocks.sources.length
+  ) {
+    streams!.splice(bestIndex, 1);
+    streams!.push(bestEntry);
+    cacheFinishedMarkdownBlocks(finishedBlocks, markdown, bestEntry.blocks);
+    return bestEntry.blocks;
+  }
+
   const render = markdownRenderer(markdown);
-  const trees: Array<HastRoot> = [];
-  const elements: Array<React.ReactElement> = [];
+  const trees: Array<HastRoot> =
+    bestEntry === undefined ? [] : bestEntry.blocks.trees.slice(0, bestMatched);
+  const elements: Array<React.ReactElement> =
+    bestEntry === undefined ? [] : bestEntry.blocks.elements.slice(0, bestMatched);
   let offset = 0;
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
+  if (bestEntry !== undefined && bestMatched === bestEntry.blocks.sources.length) {
+    offset = bestEntry.blocks.finishedLength;
+  } else {
+    for (let index = 0; index < bestMatched; index += 1) {
+      offset += finishedBlocks[index]!.length;
+    }
+  }
+  for (let index = bestMatched; index < finishedBlocks.length; index += 1) {
     const source = finishedBlocks[index]!;
     const entry = render.parse(source, offset);
     trees.push(entry.tree);
@@ -2566,12 +2684,26 @@ function getFinishedMarkdownBlocks(
     );
     offset += source.length;
   }
-  const result: FinishedMarkdownBlocks = { trees, elements };
-  if (byOptions === undefined) {
-    byOptions = new WeakMap();
-    finishedMarkdownBlocksCache.set(finishedBlocks, byOptions);
+  const result: FinishedMarkdownBlocks = {
+    sources: finishedBlocks,
+    finishedLength: offset,
+    trees,
+    elements,
+  };
+  cacheFinishedMarkdownBlocks(finishedBlocks, markdown, result);
+  if (streams === undefined) {
+    streams = [];
+    activeFinishedMarkdownBlocks.set(markdown, streams);
   }
-  byOptions.set(markdown, result);
+  if (
+    bestEntry !== undefined &&
+    bestMatched === bestEntry.blocks.sources.length &&
+    bestEntry.retainCount <= 1
+  ) {
+    streams.splice(bestIndex, 1);
+  }
+  streams.push({ blocks: result, retainCount: 0 });
+  evictFinishedMarkdownBlocks(streams);
   return result;
 }
 
@@ -2667,6 +2799,12 @@ function ChatMarkdown({
             cache={!isStreaming}
           />,
         ];
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the mounted stream's finished-block prefix cache alive across block closures and drops it on unmount.
+  useEffect(() => {
+    if (finishedBlocks === null || finishedBlocks.trees.length === 0) return;
+    retainFinishedMarkdownBlocks(markdown, finishedBlocks);
+    return () => releaseFinishedMarkdownBlocks(markdown, finishedBlocks);
+  }, [markdown, finishedBlocks]);
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
       { text, tree, inline, ...props },
