@@ -45,7 +45,7 @@ private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
 private fun isLoopbackName(name: String): Boolean {
-  val host = name.lowercase().removeSuffix(".")
+  val host = name.lowercase().trimEnd('.')
   val literal = host.removePrefix("[").removeSuffix("]")
   val isIpLiteral = literal.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' }
   val isLoopbackIp = isIpLiteral &&

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { isLocalLoopbackHost, isPublicFaviconHost } from "./hostClassification.ts";
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
@@ -56,6 +56,41 @@ describe("isPublicFaviconHost", () => {
       "AIR.TAILE8BEA7.TS.NET",
     ]) {
       expect(isPublicFaviconHost(host), host).toBe(false);
+    }
+  });
+});
+
+describe("isLocalLoopbackHost", () => {
+  it("recognizes all 127/8 addresses, IPv6 loopback, case, and trailing dots", () => {
+    for (const host of [
+      "localhost",
+      "LOCALHOST",
+      "localhost.",
+      "LOCALHOST.",
+      "127.0.0.1",
+      "127.0.0.2",
+      "127.255.255.254",
+      "127.0.0.2.",
+      "::1",
+      "[::1]",
+    ]) {
+      expect(isLocalLoopbackHost(host), host).toBe(true);
+    }
+  });
+
+  it("rejects malformed IPv4 segments and non-loopback hosts", () => {
+    for (const host of [
+      "127..0.1",
+      "127. 0.0.1",
+      "127.0x0.0.1",
+      "127.0.0.256",
+      "127.0.0.2.example.com",
+      "app.localhost",
+      "0.0.0.0",
+      "192.168.1.5",
+      "",
+    ]) {
+      expect(isLocalLoopbackHost(host), host).toBe(false);
     }
   });
 });

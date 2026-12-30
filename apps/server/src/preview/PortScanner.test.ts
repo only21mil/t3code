@@ -1567,3 +1567,47 @@ effectIt.effect("an lsof that survives SIGKILL does not hold agent server checks
     expect(second.pollUnsafe(), "queued check returned").toBeDefined();
   }).pipe(Effect.provide(layer));
 });
+
+effectIt.effect(
+  "probes and matches configured 127/8, normalized localhost, and IPv6 wildcard preview URLs",
+  () => {
+    const probedUrls: string[] = [];
+    const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
+      probedUrls.push(String(input));
+      return Promise.resolve(
+        new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }),
+      );
+    }) as typeof globalThis.fetch;
+
+    const layer = layerProbeFailure(
+      () => Effect.succeed(processOutput("p4242\ncnode\nn127.0.0.1:4102\n")),
+      fetchFn,
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      yield* scanner.registerTerminalProcesses({
+        threadId: "t-loopback",
+        terminalId: "term-1",
+        processIds: [4242],
+      });
+      const discovered = yield* scanner.scan([
+        "http://127.0.0.2:4101/app",
+        "http://localhost.:4102/",
+        "http://[::]:4103/",
+        "http://127.0.0.2.example.com:4104/",
+      ]);
+
+      expect(discovered).toMatchObject([
+        { host: "127.0.0.2", port: 4101, url: "http://127.0.0.2:4101/app", pid: null },
+        { host: "localhost", port: 4102, url: "http://localhost.:4102/", pid: 4242 },
+        { host: "localhost", port: 4103, url: "http://localhost:4103/", pid: null },
+      ]);
+      expect(probedUrls).toEqual([
+        "http://127.0.0.2:4101/app",
+        "http://localhost.:4102/",
+        "http://localhost:4103/",
+      ]);
+    }).pipe(Effect.provide(layer));
+  },
+);

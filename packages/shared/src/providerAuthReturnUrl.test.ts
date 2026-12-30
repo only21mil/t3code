@@ -11,6 +11,12 @@ describe("provider auth return destinations", () => {
     ).toBe(`${scheme}://app/settings/providers?instanceId=work`);
   });
   it.each([
+    "http://127.0.0.2:5733/settings?instanceId=work&code=secret",
+    "http://localhost.:5733/settings?instanceId=work&code=secret",
+  ])("allows normalized loopback return URL %s", (url) => {
+    expect(providerAuthReturnUrl(url)).toBe(url.replace("&code=secret", ""));
+  });
+  it.each([
     "t3code://attacker/welcome",
     "t3code://app/welcome/../evil",
     "https://attacker.example/welcome",

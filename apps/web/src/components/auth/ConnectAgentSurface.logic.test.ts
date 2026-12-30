@@ -54,6 +54,12 @@ it("follows only https or loopback http redirects to an agent", () => {
   expect(agentRedirectUrl("http://localhost:51234/callback?code=x")).toBe(
     "http://localhost:51234/callback?code=x",
   );
+  expect(agentRedirectUrl("http://127.0.0.2:51234/callback?code=x")).toBe(
+    "http://127.0.0.2:51234/callback?code=x",
+  );
+  expect(agentRedirectUrl("http://localhost.:51234/callback?code=x")).toBe(
+    "http://localhost.:51234/callback?code=x",
+  );
   for (const url of [
     "javascript:alert(document.domain)",
     "data:text/html,hi",

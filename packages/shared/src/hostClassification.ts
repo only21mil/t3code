@@ -7,11 +7,10 @@ export const normalizeHostname = (host: string): string => {
 };
 
 const parseIpv4Address = (host: string): readonly number[] | null => {
-  const parts = normalizeHostname(host).split(".").map(Number);
-  return parts.length === 4 &&
-    parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)
-    ? parts
-    : null;
+  const segments = normalizeHostname(host).split(".");
+  if (segments.length !== 4 || segments.some((segment) => !/^\d+$/u.test(segment))) return null;
+  const parts = segments.map(Number);
+  return parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) ? parts : null;
 };
 
 const parseIpv4MappedIpv6Address = (host: string): readonly number[] | null => {

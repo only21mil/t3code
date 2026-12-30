@@ -1,12 +1,51 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isLoopbackHost,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
   resolveAddressBarInput,
   previewPdfAssetUrl,
   resolveSearchUrlTemplate,
 } from "./preview.ts";
+
+describe("isLoopbackHost", () => {
+  it("recognizes all 127/8 addresses, normalized localhost, IPv6 loopback, and wildcard hosts", () => {
+    for (const host of [
+      "localhost",
+      "LOCALHOST",
+      "localhost.",
+      "LOCALHOST.",
+      "127.0.0.1",
+      "127.0.0.2",
+      "127.255.255.254",
+      "127.0.0.2.",
+      "::1",
+      "[::1]",
+      "0.0.0.0",
+      "0.0.0.0.",
+      "::",
+      "[::]",
+    ]) {
+      expect(isLoopbackHost(host), host).toBe(true);
+    }
+  });
+
+  it("rejects non-loopback and malformed hosts", () => {
+    for (const host of [
+      "127..0.1",
+      "127.0.0.256",
+      "127.0.0.2.example.com",
+      "localhost.example.com",
+      "app.localhost",
+      "192.168.1.5",
+      "example.com",
+      "",
+    ]) {
+      expect(isLoopbackHost(host), host).toBe(false);
+    }
+  });
+});
 
 describe("previewPdfAssetUrl", () => {
   it.each(["https://host.tailnet.test"])(
@@ -39,6 +78,24 @@ describe("previewPdfAssetUrl", () => {
   it("keeps URLs from the connected environment", () => {
     const source = "https://environment.test/api/assets/token/guide.pdf#page=2";
     expect(previewPdfAssetUrl(source, "https://environment.test")).toBe(source);
+    expect(
+      previewPdfAssetUrl(
+        "http://127.0.0.2:14537/api/assets/token/guide.pdf",
+        "https://environment.test",
+      ),
+    ).toBe("https://environment.test/api/assets/token/guide.pdf");
+    expect(
+      previewPdfAssetUrl(
+        "http://localhost.:14537/api/assets/token/guide.pdf",
+        "https://environment.test",
+      ),
+    ).toBe("https://environment.test/api/assets/token/guide.pdf");
+    expect(
+      previewPdfAssetUrl(
+        "http://[::]:14537/api/assets/token/guide.pdf",
+        "https://environment.test",
+      ),
+    ).toBe("https://environment.test/api/assets/token/guide.pdf");
   });
 });
 

@@ -8,6 +8,12 @@ describe("loopbackUrlForDevice", () => {
       "http://localhost:5173/app?x=1",
     );
     expect(loopbackUrlForDevice("http://127.0.0.1:3000/")).toBe("http://127.0.0.1:3000/");
+    expect(loopbackUrlForDevice("http://127.0.0.2:3000/app")).toBe("http://127.0.0.2:3000/app");
+    expect(loopbackUrlForDevice("http://127.255.255.254:3000/")).toBe(
+      "http://127.255.255.254:3000/",
+    );
+    expect(loopbackUrlForDevice("http://localhost.:3000/app")).toBe("http://localhost.:3000/app");
+    expect(loopbackUrlForDevice("http://LOCALHOST.:3000/")).toBe("http://localhost.:3000/");
     expect(loopbackUrlForDevice("http://[::1]:3000/")).toBe("http://[::1]:3000/");
     // The unspecified address would name the phone's own interfaces.
     expect(loopbackUrlForDevice("http://0.0.0.0:3000/")).toBe("http://localhost:3000/");

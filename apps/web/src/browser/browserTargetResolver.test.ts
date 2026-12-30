@@ -25,6 +25,12 @@ describe("browser target resolver", () => {
     expect(() =>
       resolveReachableExternalServerUrl(environmentId, "http://localhost:3000/docs"),
     ).toThrow();
+    expect(() =>
+      resolveReachableExternalServerUrl(environmentId, "http://127.0.0.2:3000/docs"),
+    ).toThrow();
+    expect(() =>
+      resolveReachableExternalServerUrl(environmentId, "http://localhost.:3000/docs"),
+    ).toThrow();
     expect(() => resolveReachableExternalServerUrl(environmentId, "http://[::]:8000/")).toThrow();
     readPreparedConnection.mockReturnValue(undefined);
     expect(() =>
@@ -45,6 +51,12 @@ describe("browser target resolver", () => {
     expect(
       resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "localhost:3000/app"),
     ).toBe("http://192.168.1.25:3000/app");
+    expect(
+      resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "http://127.0.0.2:3000/app"),
+    ).toBe("http://192.168.1.25:3000/app");
+    expect(
+      resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "http://localhost.:3000/app"),
+    ).toBe("http://192.168.1.25:3000/app");
   });
 
   it("keeps an explicit loopback host when the web client reaches the environment on loopback", async () => {
@@ -54,6 +66,12 @@ describe("browser target resolver", () => {
     expect(
       resolveReachableExternalServerUrl(environmentId, "http://127.0.0.1:8081/config?q=1#top"),
     ).toBe("http://127.0.0.1:8081/config?q=1#top");
+    expect(resolveReachableExternalServerUrl(environmentId, "http://127.0.0.2:8081/config")).toBe(
+      "http://127.0.0.2:8081/config",
+    );
+    expect(resolveReachableExternalServerUrl(environmentId, "http://localhost.:8081/config")).toBe(
+      "http://localhost.:8081/config",
+    );
     expect(resolveReachableExternalServerUrl(environmentId, "http://[::1]:8081/config")).toBe(
       "http://[::1]:8081/config",
     );

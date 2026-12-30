@@ -23,4 +23,21 @@ describe("boundConfiguredLocalServerUrls", () => {
     expect(bounded).toHaveLength(CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS);
     expect(bounded.every((url) => url.startsWith("http://localhost:"))).toBe(true);
   });
+
+  it("retains 127/8, normalized localhost, and IPv6 wildcard preview URLs", () => {
+    expect(
+      boundConfiguredLocalServerUrls([
+        "http://127.0.0.2:3000/app",
+        "http://localhost.:5173/",
+        "http://LOCALHOST:4000/",
+        "http://[::]:8000/",
+        "http://127.0.0.2.example.com:3000/",
+      ]),
+    ).toEqual([
+      "http://127.0.0.2:3000/app",
+      "http://localhost.:5173/",
+      "http://localhost:4000/",
+      "http://[::]:8000/",
+    ]);
+  });
 });

@@ -70,7 +70,7 @@ internal class TunnelAccessBroker {
 private val tunnelHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
 private fun isLoopbackName(name: String): Boolean {
-  val host = name.lowercase().removeSuffix(".")
+  val host = name.lowercase().trimEnd('.')
   val literal = host.removePrefix("[").removeSuffix("]")
   val isIpLiteral = literal.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' }
   val isLoopbackIp = isIpLiteral &&

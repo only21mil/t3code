@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/preview";
 import { LISTENER_OWNER_ENV, listenerOwner } from "@t3tools/provider-core/server/listenerOwner";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import { isWildcardHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { isLoopbackHost, LSOF_LOCAL_HOST_TOKENS } from "@t3tools/shared/preview";
@@ -286,7 +287,7 @@ const normalizeConfiguredUrls = (urls: ReadonlyArray<string>): ReadonlyArray<str
       .map(parseConfiguredUrl)
       .filter((url): url is URL => url !== null && url.href.length <= PREVIEW_URL_MAX_LENGTH)
       .map((url) => {
-        if (url.hostname === "0.0.0.0") url.hostname = "localhost";
+        if (isWildcardHost(url.hostname)) url.hostname = "localhost";
         return url.href;
       })
       .filter((url) => url.length <= PREVIEW_URL_MAX_LENGTH),

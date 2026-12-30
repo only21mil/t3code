@@ -25,11 +25,7 @@ export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): 
     }
     // Any site can serve a page at this path; one the client embedded would run in the user's
     // own browser instead of the preview's. Only this environment's assets are loaded here.
-    if (
-      url.origin !== baseUrl.origin &&
-      !isLocalLoopbackHost(url.hostname) &&
-      url.hostname !== "0.0.0.0"
-    ) {
+    if (url.origin !== baseUrl.origin && !isLoopbackHost(url.hostname)) {
       return null;
     }
     // The browser may run on the host's loopback address. Fetch signed bytes
@@ -45,10 +41,11 @@ export function newPreviewTabId(): string {
   return `${TAB_ID_PREFIX}${nextPreviewTabSequence.toString(36)}`;
 }
 
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
-
 export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
-  ...LOOPBACK_HOSTS,
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1",
   "*",
   "[::]",
   "[::1]",
@@ -57,9 +54,8 @@ export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
 const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
 
 export function isLoopbackHost(host: string): boolean {
-  if (LOOPBACK_HOSTS.has(host)) return true;
-  if (host === "[::1]") return true;
-  return false;
+  const normalized = normalizeHostname(host);
+  return isLocalLoopbackHost(normalized) || isWildcardHost(normalized);
 }
 
 export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlNormalizationError>()(
