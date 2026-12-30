@@ -8,6 +8,7 @@ import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -122,19 +123,69 @@ const commentKey = (comment: typeof ForgejoComment.Type): CommentKey => ({
 
 const isBefore = (a: CommentKey, b: CommentKey) => a.at < b.at || (a.at === b.at && a.id < b.id);
 
-/** `page:rows-before-it` may end with issue keys already returned on this page. A bare page is legacy. */
+const encodeQueryLabels = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const decodeQueryLabels = decodeJsonResult(Schema.Array(Schema.String));
+
+function encodeIssuesCursor(
+  page: number,
+  seen: number,
+  emittedKeys: ReadonlySet<string> | undefined,
+  queryLabels: ReadonlyArray<string> | undefined,
+): string {
+  const base =
+    emittedKeys !== undefined && emittedKeys.size > 0
+      ? `${page}:${seen}:${[...emittedKeys].join(",")}`
+      : `${page}:${seen}`;
+  if (queryLabels === undefined) return base;
+  return queryLabels.length === 0
+    ? `${base}~l`
+    : `${base}~l:${Base64Url.encode(encodeQueryLabels(queryLabels))}`;
+}
+
+/**
+ * `page:rows-before-it` may end with issue keys already returned on this page and locked
+ * server-side `labels` parameters (`~l` / `~l:<base64url>`). A bare page is legacy.
+ */
 function parseIssuesCursor(cursor: string | undefined) {
-  if (cursor === undefined) return { page: 1, seen: 0, emittedKeys: new Set<string>() };
+  if (cursor === undefined) {
+    return {
+      page: 1,
+      seen: 0,
+      emittedKeys: new Set<string>(),
+      queryLabels: undefined as ReadonlyArray<string> | undefined,
+    };
+  }
+  const parts = cursor.split("~");
+  if (parts.length > 2) return null;
+  const [base, filter] = parts;
   const match = /^([1-9]\d{0,6})(?::(\d{1,9})(?::([1-9]\d{0,14}(?:,[1-9]\d{0,14})*))?)?$/.exec(
-    cursor,
+    base ?? "",
   );
   if (match === null) return null;
   const keys = match[3]?.split(",") ?? [];
   const emittedKeys = new Set(keys);
   if (keys.length >= PAGE_SIZE || emittedKeys.size !== keys.length) return null;
+  let queryLabels: ReadonlyArray<string> | undefined;
+  if (filter !== undefined) {
+    const filterMatch = /^l(?::([\w-]+))?$/.exec(filter);
+    if (filterMatch === null) return null;
+    if (filterMatch[1] === undefined) {
+      queryLabels = [];
+    } else {
+      const decoded = Result.flatMap(Base64Url.decodeString(filterMatch[1]), decodeQueryLabels);
+      if (
+        Result.isFailure(decoded) ||
+        decoded.success.length === 0 ||
+        decoded.success.some((name) => name.length === 0)
+      ) {
+        return null;
+      }
+      queryLabels = decoded.success;
+    }
+  }
   const page = Number(match[1]);
   const seen = match[2] === undefined ? (page - 1) * PAGE_SIZE : Number(match[2]);
-  return { page, seen, emittedKeys };
+  return { page, seen, emittedKeys, queryLabels };
 }
 
 function reasonFor(error: ForgejoCli.ForgejoCliError): IssueTrackerError["reason"] {
@@ -621,16 +672,27 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         });
         const labels = input.labels ?? [];
         const wantedLabels = labels.map((label) => label.toLowerCase());
-        if (labels.length > 0) {
+        let queryLabels: ReadonlyArray<string> | undefined;
+        if (labels.length === 0) {
+          if (cursor.queryLabels !== undefined) {
+            return yield* refused("listIssues", "The cursor was not one Forgejo handed out.");
+          }
+        } else if (cursor.queryLabels !== undefined) {
+          if (!cursor.queryLabels.every((name) => wantedLabels.includes(name.toLowerCase()))) {
+            return yield* refused("listIssues", "The cursor was not one Forgejo handed out.");
+          }
+          queryLabels = cursor.queryLabels;
+        } else {
           const resolved = yield* resolveFilterLabels(
             input,
             labels,
             input.cursor === undefined && input.refresh === true,
           );
           if (resolved.impossible) return { items: [], nextCursor: null };
-          if (resolved.queryLabels.length > 0) {
-            params.set("labels", resolved.queryLabels.join(","));
-          }
+          queryLabels = resolved.queryLabels;
+        }
+        if (queryLabels !== undefined && queryLabels.length > 0) {
+          params.set("labels", queryLabels.join(","));
         }
         const text = input.query?.trim() ?? "";
         if (text.length > 0) params.set("q", text);
@@ -686,12 +748,20 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
           }
           return {
             items,
-            nextCursor: `${cursor.page}:${cursor.seen}:${[...emittedKeys].join(",")}`,
+            nextCursor: encodeIssuesCursor(cursor.page, cursor.seen, emittedKeys, queryLabels),
           };
         }
         return {
           items,
-          nextCursor: nextCursor === null ? null : `${nextCursor}:${cursor.seen + rows.length}`,
+          nextCursor:
+            nextCursor === null
+              ? null
+              : encodeIssuesCursor(
+                  Number(nextCursor),
+                  cursor.seen + rows.length,
+                  undefined,
+                  queryLabels,
+                ),
         };
       }),
 

@@ -182,6 +182,129 @@ describe("TanStackSourceIssueTracker", () => {
         "/repos/TanStack/ai/labels",
         "/repos/TanStack/ai/issues?state=open",
       ]);
+
+      // Writes invalidate cached labels, and continuations keep the page-1 narrowing mode fixed.
+      let failLabels = true;
+      const dynamicLabels = [{ name: "bug", color: "d73a4a", description: null }];
+      const dynamicPaths: Array<string> = [];
+      const dynamicRequest = (
+        input: TanStackSourceApi.TanStackSourceApiRequest,
+      ): Effect.Effect<string, TanStackSourceApi.TanStackSourceApiError> => {
+        dynamicPaths.push(input.path);
+        if (input.method !== undefined && input.method !== "GET") {
+          if (input.path === "/repos/TanStack/ai/issues") {
+            return Effect.succeed(JSON.stringify({ number: 30 }));
+          }
+          if (input.path === "/repos/TanStack/ai/issues/30/labels") {
+            dynamicLabels.push({ name: "triage", color: "0075ca", description: null });
+          }
+          return Effect.succeed("{}");
+        }
+        if (input.path === "/repos/TanStack/ai/labels") {
+          return failLabels
+            ? Effect.fail(
+                new TanStackSourceApi.TanStackSourceApiError({
+                  operation: input.operation,
+                  host: input.host,
+                  status: 500,
+                  reason: "failed",
+                  detail: "temporary labels failure",
+                }),
+              )
+            : Effect.succeed(JSON.stringify(dynamicLabels));
+        }
+        if (input.path === "/repos/TanStack/ai/issues?state=open") {
+          return Effect.succeed(
+            JSON.stringify({
+              items: [
+                { ...row(31, "open", 40), labels: ["other"] },
+                { ...row(32, "open", 30), labels: ["other"] },
+              ],
+              next: "p2",
+            }),
+          );
+        }
+        if (input.path === "/repos/TanStack/ai/issues?state=open&cursor=p2") {
+          return Effect.succeed(
+            JSON.stringify({ items: [{ ...row(33, "open", 20), labels: ["bug"] }], next: null }),
+          );
+        }
+        if (input.path === "/repos/TanStack/ai/issues?label=triage&state=open") {
+          return Effect.succeed(
+            JSON.stringify({ items: [{ ...row(30, "open", 50), labels: ["triage"] }], next: null }),
+          );
+        }
+        return Effect.die(`unexpected ${input.path}`);
+      };
+      const dynamicTracker = yield* TanStackSourceIssueTracker.make.pipe(
+        Effect.provideService(
+          TanStackSourceApi.TanStackSourceApi,
+          TanStackSourceApi.TanStackSourceApi.of({
+            request: dynamicRequest,
+            response: (input) =>
+              dynamicRequest(input).pipe(
+                Effect.map((text) => ({ status: 200, headers: {}, text })),
+              ),
+          }),
+        ),
+      );
+      const firstPage = yield* dynamicTracker.listIssues({
+        ...target,
+        involvement: "all",
+        state: "open",
+        labels: ["Bug"],
+        limit: 1,
+        sort: "created",
+      });
+      assert.deepStrictEqual(firstPage.items, []);
+      assert.isNotNull(firstPage.nextCursor);
+      failLabels = false;
+      dynamicPaths.length = 0;
+      const secondPage = yield* dynamicTracker.listIssues({
+        ...target,
+        involvement: "all",
+        state: "open",
+        labels: ["Bug"],
+        limit: 1,
+        sort: "created",
+        cursor: firstPage.nextCursor!,
+      });
+      assert.deepStrictEqual(
+        secondPage.items.map((issue) => issue.key),
+        ["33"],
+      );
+      assert.deepStrictEqual(dynamicPaths, ["/repos/TanStack/ai/issues?state=open&cursor=p2"]);
+      // Warm cache with only `bug`, then create with `triage` and confirm `listIssues` sees it.
+      assert.deepStrictEqual(
+        yield* dynamicTracker.listIssues({
+          ...target,
+          involvement: "all",
+          state: "open",
+          labels: ["triage"],
+          limit: 10,
+          sort: "created",
+        }),
+        { items: [], nextCursor: null },
+      );
+      yield* dynamicTracker.create!({
+        ...target,
+        title: "Labeled",
+        body: "",
+        labels: ["triage"],
+        assignees: [],
+      });
+      const created = yield* dynamicTracker.listIssues({
+        ...target,
+        involvement: "all",
+        state: "open",
+        labels: ["Triage"],
+        limit: 10,
+        sort: "created",
+      });
+      assert.deepStrictEqual(
+        created.items.map((issue) => issue.key),
+        ["30"],
+      );
     });
   });
 

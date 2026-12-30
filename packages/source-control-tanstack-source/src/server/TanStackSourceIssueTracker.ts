@@ -14,7 +14,9 @@ import {
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { definition } from "../shared/definition.ts";
@@ -98,6 +100,34 @@ type IssueDetail = typeof IssueDetail.Type;
 const Created = Schema.Struct({ number: Schema.Int });
 const PAGE_LIMIT = 5;
 const LABELS_CACHE_TTL = Duration.minutes(5);
+
+function encodeIssuesCursor(
+  listingCursor: string | null,
+  queryLabel: string | null | undefined,
+): string | null {
+  if (listingCursor === null) return null;
+  if (queryLabel === undefined) return listingCursor;
+  return queryLabel === null
+    ? `l:~${listingCursor}`
+    : `l:${Base64Url.encode(queryLabel)}~${listingCursor}`;
+}
+
+function parseIssuesCursor(cursor: string | undefined): {
+  readonly listingCursor: string | undefined;
+  readonly queryLabel: string | null | undefined;
+} | null {
+  if (cursor === undefined) return { listingCursor: undefined, queryLabel: undefined };
+  if (!cursor.startsWith("l:")) return { listingCursor: cursor, queryLabel: undefined };
+  const sep = cursor.indexOf("~");
+  if (sep < 2 || sep === cursor.length - 1) return null;
+  const encoded = cursor.slice(2, sep);
+  const listingCursor = cursor.slice(sep + 1);
+  if (Listing.decodeCursor(listingCursor) === null) return null;
+  if (encoded.length === 0) return { listingCursor, queryLabel: null };
+  const decoded = Base64Url.decodeString(encoded);
+  if (Result.isFailure(decoded) || decoded.success.length === 0) return null;
+  return { listingCursor, queryLabel: decoded.success };
+}
 
 const issueUrl = (host: string, scope: string, number: number | string) =>
   `https://${host}/@${scope}/issues/${number}`;
@@ -243,11 +273,21 @@ export const make = Effect.gen(function* () {
   });
 
   const labelCacheKey = (input: IssueScopeTarget) => JSON.stringify([input.host, input.scope]);
+  const scopeLabelVersions = new Map<string, number>();
+  const scopeIdentity = (host: string, scope: string) =>
+    `${host.trim().toLowerCase()}\0${scope.trim().toLowerCase()}`;
+  const scopeLabelVersion = (host: string, scope: string) =>
+    scopeLabelVersions.get(scopeIdentity(host, scope)) ?? 0;
   const labelReads = yield* Cache.makeWith(
     (key: string) => {
       const [host, scope] = JSON.parse(key) as [string, string];
+      const version = scopeLabelVersion(host, scope);
       return readScopeLabels({ cwd: "", host, scope }).pipe(
-        Effect.tap((names) => Cache.set(cachedScopeLabels, key, names)),
+        Effect.tap((names) =>
+          scopeLabelVersion(host, scope) === version
+            ? Cache.set(cachedScopeLabels, key, names)
+            : Effect.void,
+        ),
       );
     },
     { capacity: Infinity, timeToLive: () => Duration.zero },
@@ -260,6 +300,30 @@ export const make = Effect.gen(function* () {
     capacity: 256,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? LABELS_CACHE_TTL : Duration.zero),
   });
+  const forgetScopeLabels = (input: Pick<IssueScopeTarget, "host" | "scope">) => {
+    const identity = scopeIdentity(input.host, input.scope);
+    const invalidateMatching = (
+      cache: Cache.Cache<string, ReadonlyArray<string>, IssueTrackerError>,
+    ) =>
+      Cache.keys(cache).pipe(
+        Effect.flatMap((keys) =>
+          Effect.forEach(
+            Array.from(keys).filter((key) => {
+              const [host, scope] = JSON.parse(key) as [string, string];
+              return scopeIdentity(host, scope) === identity;
+            }),
+            (key) => Cache.invalidate(cache, key),
+            { discard: true },
+          ),
+        ),
+      );
+    return Effect.suspend(() => {
+      scopeLabelVersions.set(identity, (scopeLabelVersions.get(identity) ?? 0) + 1);
+      return invalidateMatching(labelReads).pipe(
+        Effect.andThen(invalidateMatching(cachedScopeLabels)),
+      );
+    });
+  };
 
   const tracker: IssueTrackerApi = {
     kind: KIND,
@@ -270,19 +334,35 @@ export const make = Effect.gen(function* () {
       ),
 
     listIssues: Effect.fn("TanStackSourceIssueTracker.listIssues")(function* (input) {
+      const cursor = parseIssuesCursor(input.cursor);
+      if (cursor === null) {
+        return yield* failure("listIssues", "The cursor was not one TanStack Source handed out.");
+      }
       const path = yield* base("listIssues", input);
       const query = new URLSearchParams();
       if (input.query?.trim()) query.set("query", input.query.trim());
       // Source narrows by one label; every label is matched case-insensitively below.
       const labels = input.labels ?? [];
       const wantedLabels = labels.map((name) => name.toLowerCase());
-      if (labels.length > 0) {
+      let queryLabel: string | null | undefined;
+      if (labels.length === 0) {
+        if (cursor.queryLabel !== undefined) {
+          return yield* failure("listIssues", "The cursor was not one TanStack Source handed out.");
+        }
+      } else if (cursor.queryLabel !== undefined) {
+        if (cursor.queryLabel !== null && !wantedLabels.includes(cursor.queryLabel.toLowerCase())) {
+          return yield* failure("listIssues", "The cursor was not one TanStack Source handed out.");
+        }
+        queryLabel = cursor.queryLabel;
+      } else {
         const key = labelCacheKey(input);
         const refresh = input.cursor === undefined && input.refresh === true;
         const scopeLabels = yield* (
           refresh ? Cache.get(labelReads, key) : Cache.get(cachedScopeLabels, key)
         ).pipe(Effect.orElseSucceed(() => null));
-        if (scopeLabels !== null) {
+        if (scopeLabels === null) {
+          queryLabel = null;
+        } else {
           const byLower = new Map<string, string[]>();
           for (const name of scopeLabels) {
             const folded = name.toLowerCase();
@@ -293,12 +373,13 @@ export const make = Effect.gen(function* () {
           if (wantedLabels.some((name) => !byLower.has(name))) {
             return { items: [], nextCursor: null };
           }
-          const narrow = wantedLabels
-            .map((name) => byLower.get(name)!)
-            .find((matches) => matches.length === 1)?.[0];
-          if (narrow !== undefined) query.set("label", narrow);
+          queryLabel =
+            wantedLabels
+              .map((name) => byLower.get(name)!)
+              .find((matches) => matches.length === 1)?.[0] ?? null;
         }
       }
+      if (queryLabel !== undefined && queryLabel !== null) query.set("label", queryLabel);
       // An explicit assignee narrows on Source; being assigned too is checked on the rows.
       if (input.assignee !== undefined) query.set("assignee", input.assignee);
       else if (input.involvement === "assigned") query.set("assignee", "@me");
@@ -307,7 +388,7 @@ export const make = Effect.gen(function* () {
       const viewer = input.involvement === "all" ? null : input.viewer.toLowerCase();
       const listing = yield* Listing.readMerged({
         states: input.state === "all" ? ["open", "closed"] : [input.state],
-        cursor: input.cursor,
+        cursor: cursor.listingCursor,
         limit: Math.max(1, input.limit),
         maxPages: PAGE_LIMIT,
         readPage: (state, page) => {
@@ -329,7 +410,7 @@ export const make = Effect.gen(function* () {
       });
       return {
         items: listing.items.map((issue) => toSummary(issue, input)),
-        nextCursor: listing.next,
+        nextCursor: encodeIssuesCursor(listing.next, queryLabel),
       };
     }),
 
@@ -401,12 +482,19 @@ export const make = Effect.gen(function* () {
       );
       const key = String(created.number);
       // Source takes labels and assignees on their own routes.
-      if (input.labels.length > 0)
-        yield* send("create", input, {
-          method: "PUT",
-          path: `${path}/issues/${key}/labels`,
-          body: { labels: input.labels },
-        });
+      if (input.labels.length > 0) {
+        const invalidate = forgetScopeLabels(input);
+        yield* invalidate.pipe(
+          Effect.andThen(
+            send("create", input, {
+              method: "PUT",
+              path: `${path}/issues/${key}/labels`,
+              body: { labels: input.labels },
+            }),
+          ),
+          Effect.ensuring(invalidate),
+        );
+      }
       if (input.assignees.length > 0)
         yield* send("create", input, {
           method: "PUT",
@@ -436,12 +524,19 @@ export const make = Effect.gen(function* () {
             ...(input.body === undefined ? {} : { body: input.body }),
           },
         });
-      if (input.labels !== undefined)
-        yield* send("update", input, {
-          method: "PUT",
-          path: `${path}/labels`,
-          body: { labels: input.labels },
-        });
+      if (input.labels !== undefined) {
+        const invalidate = input.labels.length > 0 ? forgetScopeLabels(input) : Effect.void;
+        yield* invalidate.pipe(
+          Effect.andThen(
+            send("update", input, {
+              method: "PUT",
+              path: `${path}/labels`,
+              body: { labels: input.labels },
+            }),
+          ),
+          Effect.ensuring(invalidate),
+        );
+      }
       if (input.assignees !== undefined)
         yield* send("update", input, {
           method: "PUT",
@@ -464,6 +559,7 @@ export const make = Effect.gen(function* () {
 
     listCandidates: Effect.fn("TanStackSourceIssueTracker.listCandidates")(function* (input) {
       const path = yield* base("listCandidates", input);
+      const version = scopeLabelVersion(input.host, input.scope);
       const [labels, viewer] = yield* Effect.all(
         [
           read("listCandidates", input, { path: `${path}/labels` }, Json.SourceLabels),
@@ -471,11 +567,13 @@ export const make = Effect.gen(function* () {
         ],
         { concurrency: 2 },
       );
-      yield* Cache.set(
-        cachedScopeLabels,
-        labelCacheKey(input),
-        labels.map((label) => label.name),
-      );
+      if (scopeLabelVersion(input.host, input.scope) === version) {
+        yield* Cache.set(
+          cachedScopeLabels,
+          labelCacheKey(input),
+          labels.map((label) => label.name),
+        );
+      }
       const self = Json.toActor(viewer, input.host);
       return {
         labels: labels.map((label) => ({

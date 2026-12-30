@@ -873,4 +873,78 @@ describe("ForgejoIssueTracker", () => {
         }
       }),
   );
+
+  it.effect(
+    "keeps server-side label narrowing fixed across continuation pages when inventory recovers",
+    () =>
+      Effect.gen(function* () {
+        let failLabels = true;
+        const paths: string[] = [];
+        const issues = [
+          { ...ISSUE, number: 45, labels: [{ id: 8, name: "other", color: "cccccc" }] },
+          { ...ISSUE, number: 44, labels: [{ id: 3, name: "bug", color: "d73a4a" }] },
+        ];
+        const api = yield* tracker((input) => {
+          paths.push(input.path);
+          const [route, query = ""] = input.path.split("?");
+          if (route === "repos/acme/web/labels") {
+            if (failLabels) {
+              return new ForgejoCli.ForgejoCliError({
+                command: "fj",
+                cwd: "/w",
+                detail: "temporary failure",
+              });
+            }
+            return {
+              stdout: encode([{ id: 3, name: "bug", color: "d73a4a" }]),
+              stderr: "x-total-count: 1\n",
+            };
+          }
+          if (route === "orgs/acme/labels") {
+            return { stdout: "[]", stderr: "x-total-count: 0\n" };
+          }
+          const params = new URLSearchParams(query);
+          const wanted = params
+            .get("labels")
+            ?.split(",")
+            .filter((name) => name.length > 0);
+          const page = Number(params.get("page"));
+          const matched =
+            wanted === undefined
+              ? issues
+              : issues.filter((issue) =>
+                  wanted.every((name) => issue.labels.some((label) => label.name === name)),
+                );
+          // Server caps page size to 1 so page 1 has #45 and page 2 has #44 under the broad query.
+          const row = matched[page - 1];
+          return {
+            stdout: encode(row ? [row] : []),
+            stderr: `x-total-count: ${matched.length}\n`,
+          };
+        });
+        const base = {
+          cwd: "/w",
+          host: "forgejo.test:3000",
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          labels: ["Bug"],
+          sort: "updated",
+          limit: 1,
+        } as const;
+
+        const first = yield* api.listIssues(base);
+        expect(first.items).toEqual([]);
+        expect(first.nextCursor).not.toBeNull();
+
+        failLabels = false;
+        paths.length = 0;
+        const second = yield* api.listIssues({ ...base, cursor: first.nextCursor! });
+        expect(second.items.map((item) => item.key)).toEqual(["44"]);
+        expect(second.nextCursor).toBeNull();
+        expect(paths).toEqual([
+          "repos/acme/web/issues?type=issues&state=open&sort=recentupdate&limit=50&page=2",
+        ]);
+      }),
+  );
 });

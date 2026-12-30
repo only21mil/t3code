@@ -401,7 +401,9 @@ describe("GitLabIssueTracker", () => {
         if (path.startsWith("projects/acme%2Fweb/labels?")) {
           return encode([{ name: "bug" }, { name: "needs triage" }]);
         }
-        return encode([ISSUE]);
+        return encode([
+          path.includes("labels=") ? { ...ISSUE, labels: ["bug", "needs triage"] } : ISSUE,
+        ]);
       });
       const page = yield* api.listIssues({
         cwd: "/w",
@@ -569,6 +571,174 @@ describe("GitLabIssueTracker", () => {
         expect(paths).toEqual([
           "projects/acme%2Fweb/issues?state=opened&order_by=created_at&sort=desc&with_labels_details=true&per_page=50&page=1",
         ]);
+      }),
+  );
+
+  it.effect("invalidates cached scope labels after create and update write labels", () =>
+    Effect.gen(function* () {
+      const projectLabels = [{ name: "bug" }];
+      const issues = [{ ...ISSUE, iid: 42, labels: ["bug"] }];
+      const api = yield* tracker((args, input) => {
+        const path = args[1]!;
+        if (path.startsWith("projects/acme%2Fweb/labels?")) {
+          return encode(projectLabels);
+        }
+        if (args.includes("POST") && path.toLowerCase() === "projects/acme%2fweb/issues") {
+          const body = JSON.parse(input.stdin!) as { title: string; labels: string };
+          const labels = body.labels.split(",").filter((name) => name.length > 0);
+          for (const name of labels) {
+            if (!projectLabels.some((label) => label.name === name)) projectLabels.push({ name });
+          }
+          const created = {
+            ...ISSUE,
+            iid: 50,
+            title: body.title,
+            web_url: "https://gitlab.com/acme/web/-/issues/50",
+            labels,
+          };
+          issues.unshift(created);
+          return encode(created);
+        }
+        if (args.includes("PUT") && path.toLowerCase() === "projects/acme%2fweb/issues/50") {
+          const body = JSON.parse(input.stdin!) as { labels?: string };
+          const labels = body.labels?.split(",").filter((name) => name.length > 0) ?? [];
+          for (const name of labels) {
+            if (!projectLabels.some((label) => label.name === name)) projectLabels.push({ name });
+          }
+          const target = issues.find((issue) => issue.iid === 50);
+          if (target) target.labels = labels;
+          return "{}";
+        }
+        const wanted = new URLSearchParams(path.split("?")[1])
+          .get("labels")
+          ?.split(",")
+          .filter((name) => name.length > 0);
+        return encode(
+          wanted === undefined
+            ? issues
+            : issues.filter((issue) => wanted.every((name) => issue.labels.includes(name))),
+        );
+      });
+      const base = {
+        cwd: "/w",
+        host: "gitlab.com",
+        scope: "acme/web",
+        state: "open",
+        involvement: "all",
+        sort: "created",
+        limit: 50,
+      } as const;
+
+      // Warm the scope label cache when only `bug` exists.
+      expect((yield* api.listIssues({ ...base, labels: ["triage"] })).items).toEqual([]);
+
+      // Creating an issue with a new label invalidates the cache so filtering finds it immediately.
+      yield* api.create!({
+        cwd: "/w-other",
+        host: "gitlab.com",
+        scope: "Acme/Web",
+        title: "New labeled issue",
+        body: "",
+        labels: ["triage"],
+        assignees: [],
+      });
+      const afterCreate = yield* api.listIssues({ ...base, labels: ["Triage"] });
+      expect(afterCreate.items.map((item) => item.key)).toEqual(["50"]);
+
+      // Updating an issue with another new label invalidates the cache again.
+      yield* api.update!({
+        cwd: "/w-other",
+        host: "gitlab.com",
+        scope: "Acme/Web",
+        key: "50",
+        labels: ["urgent"],
+      });
+      const afterUpdate = yield* api.listIssues({ ...base, labels: ["Urgent"] });
+      expect(afterUpdate.items.map((item) => item.key)).toEqual(["50"]);
+    }),
+  );
+
+  it.effect(
+    "keeps server-side label narrowing fixed across continuation pages when inventory recovers",
+    () =>
+      Effect.gen(function* () {
+        let failLabels = true;
+        const paths: string[] = [];
+        const issues = [
+          { ...ISSUE, iid: 45, labels: ["other"] },
+          { ...ISSUE, iid: 44, labels: ["bug"] },
+        ];
+        const api = yield* GitLabIssueTracker.make.pipe(
+          Effect.provide(
+            Layer.mock(GitLabCli.GitLabCli)({
+              execute: (input) => {
+                const path = input.args[1]!;
+                paths.push(path);
+                if (path.startsWith("projects/acme%2Fweb/labels?")) {
+                  if (failLabels) {
+                    return Effect.fail(
+                      new GitLabCli.GitLabCliCommandError({
+                        operation: "execute",
+                        command: "glab",
+                        cwd: input.cwd,
+                        cause: new Error("temporary labels failure"),
+                      }),
+                    );
+                  }
+                  return Effect.succeed(
+                    TestSourceControlHost.processOutput(encode([{ name: "bug" }])),
+                  );
+                }
+                const params = new URLSearchParams(path.split("?")[1]);
+                const wanted = params
+                  .get("labels")
+                  ?.split(",")
+                  .filter((name) => name.length > 0);
+                const page = Number(params.get("page"));
+                const perPage = Number(params.get("per_page"));
+                const matched =
+                  wanted === undefined
+                    ? issues
+                    : issues.filter((issue) => wanted.every((name) => issue.labels.includes(name)));
+                return Effect.succeed(
+                  TestSourceControlHost.processOutput(
+                    encode(matched.slice((page - 1) * perPage, page * perPage)),
+                  ),
+                );
+              },
+            }),
+          ),
+        );
+        const base = {
+          cwd: "/w",
+          host: "gitlab.com",
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          labels: ["Bug"],
+          sort: "created",
+          limit: 1,
+        } as const;
+
+        // Page 1 falls back to the broad query while /labels is unavailable and drops #45 locally.
+        const first = yield* api.listIssues(base);
+        expect(first.items).toEqual([]);
+        expect(first.nextCursor).not.toBeNull();
+
+        // /labels recovers before page 2; continuation stays on the broad query so #44 is not skipped.
+        failLabels = false;
+        paths.length = 0;
+        const second = yield* api.listIssues({ ...base, cursor: first.nextCursor! });
+        expect(second.items.map((item) => item.key)).toEqual(["44"]);
+        expect(paths).toEqual([
+          "projects/acme%2Fweb/issues?state=opened&order_by=created_at&sort=desc&with_labels_details=true&per_page=1&page=2",
+        ]);
+
+        // Mismatched cursor rejected when filter changes.
+        const mismatch = yield* Effect.flip(
+          api.listIssues({ ...base, labels: undefined, cursor: first.nextCursor! }),
+        );
+        expect(mismatch.reason).toBe("failed");
       }),
   );
 

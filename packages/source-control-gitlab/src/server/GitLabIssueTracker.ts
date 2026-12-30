@@ -6,6 +6,7 @@
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,7 @@ import {
   type IssueEvent,
   type IssueViewerPermissions,
 } from "@t3tools/contracts/issue";
+import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import {
   IssueTrackerError,
   type IssueInvolvementFilter,
@@ -96,6 +98,7 @@ const TEMPLATE_LIMIT = 20;
 const ISSUE_SUMMARIES_MAX_BYTES = 8_000_000;
 
 const encodeBody = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeQueryLabels = decodeJsonResult(Schema.Array(Schema.String));
 
 /** The REST API addresses a project by its URL-encoded full path. */
 function projectPath(scope: string): string {
@@ -107,10 +110,35 @@ function parseNumber(key: string): number | null {
   return /^[1-9]\d*$/.test(key) ? Number(key) : null;
 }
 
-/** A page cursor this tracker handed out, or null for anything it could not have issued. */
-function parsePage(cursor: string | undefined): number | null {
-  if (cursor === undefined) return 1;
-  return /^[1-9]\d{0,6}$/.test(cursor) ? Number(cursor) : null;
+function encodeIssuesCursor(page: number, queryLabels: ReadonlyArray<string> | undefined): string {
+  if (queryLabels === undefined) return String(page);
+  return queryLabels.length === 0
+    ? `${page}:l`
+    : `${page}:l:${Base64Url.encode(encodeBody(queryLabels))}`;
+}
+
+/**
+ * A page cursor this tracker handed out, optionally carrying the server-side `labels` parameters
+ * locked on page 1 so later pages stay on the same result set if the label inventory changes.
+ */
+function parseIssuesCursor(
+  cursor: string | undefined,
+): { readonly page: number; readonly queryLabels: ReadonlyArray<string> | undefined } | null {
+  if (cursor === undefined) return { page: 1, queryLabels: undefined };
+  const match = /^([1-9]\d{0,6})(?::l(?::([\w-]+))?)?$/.exec(cursor);
+  if (match === null) return null;
+  const page = Number(match[1]);
+  if (!cursor.includes(":")) return { page, queryLabels: undefined };
+  if (match[2] === undefined) return { page, queryLabels: [] };
+  const decoded = Result.flatMap(Base64Url.decodeString(match[2]), decodeQueryLabels);
+  if (
+    Result.isFailure(decoded) ||
+    decoded.success.length === 0 ||
+    decoded.success.some((name) => name.length === 0)
+  ) {
+    return null;
+  }
+  return { page, queryLabels: decoded.success };
 }
 
 /**
@@ -528,11 +556,21 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
       readonly host: string;
       readonly scope: string;
     }) => JSON.stringify([input.cwd, input.host, input.scope]);
+    const scopeLabelVersions = new Map<string, number>();
+    const scopeIdentity = (host: string, scope: string) =>
+      `${host.trim().toLowerCase()}\0${scope.trim().toLowerCase()}`;
+    const scopeLabelVersion = (host: string, scope: string) =>
+      scopeLabelVersions.get(scopeIdentity(host, scope)) ?? 0;
     const labelReads = yield* Cache.makeWith(
       (key: string) => {
         const [cwd, host, scope] = JSON.parse(key) as [string, string, string];
+        const version = scopeLabelVersion(host, scope);
         return readScopeLabels({ cwd, host, scope }).pipe(
-          Effect.tap((labels) => Cache.set(cachedScopeLabels, key, labels)),
+          Effect.tap((labels) =>
+            scopeLabelVersion(host, scope) === version
+              ? Cache.set(cachedScopeLabels, key, labels)
+              : Effect.void,
+          ),
         );
       },
       { capacity: Infinity, timeToLive: () => Duration.zero },
@@ -542,6 +580,30 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
         capacity: 256,
         timeToLive: (exit) => (Exit.isSuccess(exit) ? LABELS_CACHE_TTL : Duration.zero),
       });
+    const forgetScopeLabels = (input: { readonly host: string; readonly scope: string }) => {
+      const identity = scopeIdentity(input.host, input.scope);
+      const invalidateMatching = (
+        cache: Cache.Cache<string, CachedScopeLabels, IssueTrackerError>,
+      ) =>
+        Cache.keys(cache).pipe(
+          Effect.flatMap((keys) =>
+            Effect.forEach(
+              Array.from(keys).filter((key) => {
+                const [, host, scope] = JSON.parse(key) as [string, string, string];
+                return scopeIdentity(host, scope) === identity;
+              }),
+              (key) => Cache.invalidate(cache, key),
+              { discard: true },
+            ),
+          ),
+        );
+      return Effect.suspend(() => {
+        scopeLabelVersions.set(identity, (scopeLabelVersions.get(identity) ?? 0) + 1);
+        return invalidateMatching(labelReads).pipe(
+          Effect.andThen(invalidateMatching(cachedScopeLabels)),
+        );
+      });
+    };
 
     /**
      * GitLab's `labels` query parameter matches titles case-sensitively on PostgreSQL and ANDs
@@ -589,16 +651,25 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
       getViewer: (input) => viewer({ cwd: input.cwd, host: input.host, operation: "getViewer" }),
 
       listIssues: Effect.fn("GitLabIssueTracker.listIssues")(function* (input) {
-        const page = parsePage(input.cursor);
-        if (page === null) {
+        const cursor = parseIssuesCursor(input.cursor);
+        if (cursor === null) {
           return yield* refused("listIssues", "The cursor was not one GitLab handed out.");
         }
         const perPage = Math.min(Math.max(input.limit, 1), PAGE_SIZE);
         const text = input.query?.trim() ?? "";
         const labels = input.labels ?? [];
         const wantedLabels = labels.map((label) => label.toLowerCase());
-        let queryLabels: ReadonlyArray<string> = [];
-        if (labels.length > 0) {
+        let queryLabels: ReadonlyArray<string> | undefined;
+        if (labels.length === 0) {
+          if (cursor.queryLabels !== undefined) {
+            return yield* refused("listIssues", "The cursor was not one GitLab handed out.");
+          }
+        } else if (cursor.queryLabels !== undefined) {
+          if (!cursor.queryLabels.every((name) => wantedLabels.includes(name.toLowerCase()))) {
+            return yield* refused("listIssues", "The cursor was not one GitLab handed out.");
+          }
+          queryLabels = cursor.queryLabels;
+        } else {
           const resolved = yield* resolveFilterLabels(
             input,
             labels,
@@ -621,7 +692,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
             // GitLab's own `search` matches title and description, URL-encoded like every other
             // value here, so no text in it can become a parameter of its own.
             ...(text.length === 0 ? [] : [["search", text] as const]),
-            ...(queryLabels.length === 0 ? [] : [["labels", queryLabels.join(",")] as const]),
+            ...(queryLabels === undefined || queryLabels.length === 0
+              ? []
+              : [["labels", queryLabels.join(",")] as const]),
             ...(input.assignee === undefined
               ? []
               : [["assignee_username", input.assignee] as const]),
@@ -629,7 +702,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
             ["sort", "desc"],
             ["with_labels_details", "true"],
             ["per_page", String(perPage)],
-            ["page", String(page)],
+            ["page", String(cursor.page)],
           ])}`,
           decode: decodeIssueListJson,
         }).pipe(
@@ -642,7 +715,8 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
                 (alsoAssignedTo === null ||
                   issue.assignees.some((actor) => actor.login.toLowerCase() === alsoAssignedTo)),
             ),
-            nextCursor: list.rawCount < perPage ? null : String(page + 1),
+            nextCursor:
+              list.rawCount < perPage ? null : encodeIssuesCursor(cursor.page + 1, queryLabels),
           })),
         );
       }),
@@ -835,8 +909,11 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
             );
       },
 
-      create: (input) =>
-        assigneeIds(input, "create", input.assignees).pipe(
+      create: (input) => {
+        // GitLab creates missing labels on issue writes, so drop cached scope labels on both sides.
+        const invalidate = input.labels.length > 0 ? forgetScopeLabels(input) : Effect.void;
+        return invalidate.pipe(
+          Effect.andThen(assigneeIds(input, "create", input.assignees)),
           Effect.flatMap((assignee_ids) =>
             read({
               cwd: input.cwd,
@@ -858,7 +935,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
             displayKey: `#${issue.number}`,
             url: issue.url,
           })),
-        ),
+          Effect.ensuring(invalidate),
+        );
+      },
 
       comment: (input) =>
         issuePath(input, "comment").pipe(
@@ -874,13 +953,20 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
           ),
         ),
 
-      update: (input) =>
-        Effect.all([
-          issuePath(input, "update"),
-          input.assignees === undefined
-            ? Effect.void
-            : assigneeIds(input, "update", input.assignees),
-        ]).pipe(
+      update: (input) => {
+        const invalidate =
+          input.labels !== undefined && input.labels.length > 0
+            ? forgetScopeLabels(input)
+            : Effect.void;
+        return invalidate.pipe(
+          Effect.andThen(
+            Effect.all([
+              issuePath(input, "update"),
+              input.assignees === undefined
+                ? Effect.void
+                : assigneeIds(input, "update", input.assignees),
+            ]),
+          ),
           Effect.flatMap(([{ path }, assignee_ids]) =>
             write({
               cwd: input.cwd,
@@ -896,7 +982,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
               },
             }),
           ),
-        ),
+          Effect.ensuring(invalidate),
+        );
+      },
 
       setState: (input) => {
         const wanted = ISSUE_STATES.find((state) => state.name === input.state);
@@ -980,39 +1068,42 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
         ),
 
       listCandidates: (input) =>
-        Effect.all(
-          [
-            read({
-              cwd: input.cwd,
-              host: input.host,
-              operation: "listCandidates",
-              path: paged(`projects/${projectPath(input.scope)}/labels`, 1),
-              decode: decodeProjectLabelsJson,
-            }),
-            read({
-              cwd: input.cwd,
-              host: input.host,
-              operation: "listCandidates",
-              path: paged(`projects/${projectPath(input.scope)}/members/all`, 1),
-              decode: decodeProjectMembersJson,
-            }),
-          ],
-          { concurrency: 2 },
-        ).pipe(
-          Effect.tap(([labels]) =>
-            labels.length < PAGE_SIZE
-              ? Cache.set(cachedScopeLabels, labelCacheKey(input), {
-                  names: labels.map((label) => label.name),
-                  truncated: false,
-                })
-              : Effect.void,
-          ),
-          Effect.map(([labels, assignees]) => ({
-            labels,
-            assignees,
-            truncated: labels.length >= PAGE_SIZE || assignees.length >= PAGE_SIZE,
-          })),
-        ),
+        Effect.suspend(() => {
+          const version = scopeLabelVersion(input.host, input.scope);
+          return Effect.all(
+            [
+              read({
+                cwd: input.cwd,
+                host: input.host,
+                operation: "listCandidates",
+                path: paged(`projects/${projectPath(input.scope)}/labels`, 1),
+                decode: decodeProjectLabelsJson,
+              }),
+              read({
+                cwd: input.cwd,
+                host: input.host,
+                operation: "listCandidates",
+                path: paged(`projects/${projectPath(input.scope)}/members/all`, 1),
+                decode: decodeProjectMembersJson,
+              }),
+            ],
+            { concurrency: 2 },
+          ).pipe(
+            Effect.tap(([labels]) =>
+              labels.length < PAGE_SIZE && scopeLabelVersion(input.host, input.scope) === version
+                ? Cache.set(cachedScopeLabels, labelCacheKey(input), {
+                    names: labels.map((label) => label.name),
+                    truncated: false,
+                  })
+                : Effect.void,
+            ),
+            Effect.map(([labels, assignees]) => ({
+              labels,
+              assignees,
+              truncated: labels.length >= PAGE_SIZE || assignees.length >= PAGE_SIZE,
+            })),
+          );
+        }),
     };
   },
 );
