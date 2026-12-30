@@ -85,7 +85,7 @@ import {
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { SYNC_DIMMED_OPACITY } from "@t3tools/client-runtime/state/thread-status";
-import { Text, View, type ViewRef } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -2199,8 +2199,10 @@ const ActivityGroup = memo(function ActivityGroup(props: {
 
 /** One timeline cell, as apps/mobile's renderFeedEntry draws each entry kind. */
 export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: TimelineRow }) {
-  const viewRef = useRef<ViewRef | null>(null);
-  useAnimatedOpacity(viewRef, props.row.entry.id, props.row.dimmed ? SYNC_DIMMED_OPACITY : 1);
+  const viewRef = useAnimatedOpacity(
+    props.row.entry.id,
+    props.row.dimmed ? SYNC_DIMMED_OPACITY : 1,
+  );
   // Always wrapped, so a sync that starts or ends does not rebuild the cell.
   return (
     <View ref={viewRef}>

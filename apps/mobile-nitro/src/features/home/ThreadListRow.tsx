@@ -73,7 +73,7 @@ import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Platform } from "nitro-ui-core";
-import { Text, View, type ViewRef } from "nitro-ui-renderer";
+import { Text, View } from "nitro-ui-renderer";
 
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge.tsx";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
@@ -1680,9 +1680,7 @@ function ThreadListRowView(props: ThreadRowData) {
   const syncDimmed =
     context.syncing === true &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
-  const syncViewRef = useRef<ViewRef | null>(null);
-  useAnimatedOpacity(
-    syncViewRef,
+  const syncViewRef = useAnimatedOpacity(
     `${thread.environmentId}:${thread.id}`,
     syncDimmed ? SYNC_DIMMED_OPACITY : 1,
   );
