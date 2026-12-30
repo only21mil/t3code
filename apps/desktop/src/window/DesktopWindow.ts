@@ -588,6 +588,7 @@ export const make = Effect.gen(function* () {
   const runSync = Effect.runSyncWith(context);
   const mainWindowMutex = yield* Semaphore.make(1);
   const pendingMainReveals = new WeakMap<Electron.BrowserWindow, Effect.Effect<void>>();
+  const loadMainWindowUrl = new WeakMap<Electron.BrowserWindow, (url: string) => Promise<void>>();
   const revealMain = Effect.fn("desktop.window.revealMain")((window: Electron.BrowserWindow) =>
     Effect.suspend(() => pendingMainReveals.get(window) ?? electronWindow.reveal(window)),
   );
@@ -1302,6 +1303,12 @@ export const make = Effect.gen(function* () {
       }
       void window.loadURL(currentLoadUrl).catch(() => undefined);
     };
+    loadMainWindowUrl.set(window, (url) => {
+      clearDevelopmentLoadRetry();
+      developmentLoadRetryIndex = 0;
+      currentLoadUrl = url;
+      return window.loadURL(url);
+    });
     const scheduleDevelopmentLoadRetry = () => {
       if (developmentLoadRetryFiber !== undefined || window.isDestroyed()) {
         return undefined;
@@ -1342,6 +1349,21 @@ export const make = Effect.gen(function* () {
       developmentLoadRetryIndex = 0;
       currentLoadUrl = applicationUrl;
       if (environment.platform === "darwin") syncMacosWindowButtons(window);
+    });
+    window.webContents.on("did-navigate-in-page", (_event, navigationUrl, isMainFrame) => {
+      if (
+        !isMainFrame ||
+        (environment.isDevelopment &&
+          !isSameOriginRendererNavigation({
+            applicationUrl,
+            navigationUrl,
+          }))
+      ) {
+        return;
+      }
+      clearDevelopmentLoadRetry();
+      developmentLoadRetryIndex = 0;
+      currentLoadUrl = applicationUrl;
     });
     window.webContents.on(
       "did-fail-load",
@@ -1514,7 +1536,8 @@ export const make = Effect.gen(function* () {
           pendingAppUrl = null;
           return Effect.gen(function* () {
             if (existing.value.isDestroyed()) return;
-            yield* Effect.promise(() => existing.value.loadURL(url));
+            const loadUrl = loadMainWindowUrl.get(existing.value);
+            yield* Effect.promise(() => (loadUrl ? loadUrl(url) : existing.value.loadURL(url)));
             if (!existing.value.isDestroyed()) yield* revealMain(existing.value);
           });
         }

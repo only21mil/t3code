@@ -1559,6 +1559,8 @@ describe("DesktopWindow", () => {
           assert.deepEqual(reopenedWindow.loadURL.mock.calls, [[reopenUrl]]);
           assert.equal(revealed.length, 1);
 
+          reopenedWindow.window.webContents.getURL = vi.fn(() => reopenUrl);
+          reopenedWindow.webContentsListeners.get("did-finish-load")?.();
           reopenedWindow.windowListeners.get("ready-to-show")?.();
           yield* Effect.yieldNow;
           assert.deepEqual(revealed, [firstWindow.window, reopenedWindow.window]);
@@ -1572,6 +1574,26 @@ describe("DesktopWindow", () => {
             reopenedWindow.window,
             reopenedWindow.window,
           ]);
+
+          // A retryable dev load failure during warm navigateMain retries the return route, not root.
+          reopenedWindow.webContentsListeners.get("did-fail-load")?.(
+            {},
+            -102,
+            "ERR_CONNECTION_REFUSED",
+            warmUrl,
+            true,
+          );
+          yield* TestClock.adjust("100 millis");
+          assert.deepEqual(reopenedWindow.loadURL.mock.calls, [[reopenUrl], [warmUrl], [warmUrl]]);
+
+          // Once the in-page hash navigation commits, crash recovery falls back to app root.
+          reopenedWindow.webContentsListeners.get("did-navigate-in-page")?.({}, warmUrl, true);
+          reopenedWindow.webContentsListeners.get("render-process-gone")?.(
+            {},
+            { reason: "crashed", exitCode: 1 },
+          );
+          yield* TestClock.adjust("500 millis");
+          assert.equal(reopenedWindow.loadURL.mock.lastCall?.[0], "t3code-dev://app/");
 
           // While quitting, navigateMain never creates a new window.
           reopenedWindow.windowListeners.get("closed")?.();
