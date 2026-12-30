@@ -13,6 +13,7 @@ import {
   reconcilePullRequestDiffPagination,
   refreshStalePullRequestDiffContinuation,
   reloadPullRequestDiffPagination,
+  type PullRequestDiffContinuationPage,
   type PullRequestDiffPage,
 } from "@t3tools/client-runtime/pull-request-diff-pages";
 import {
@@ -59,7 +60,7 @@ import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
 } from "lucide-react";
-import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
@@ -217,13 +218,9 @@ const withheldFileDiffsAtom = Atom.family((key: string) => {
   ).pipe(Atom.withLabel(`pull-request-withheld-file-diffs:${key}`));
 });
 
-const EMPTY_INTERMEDIATE_DIFF_PAGES: ReadonlyArray<
-  AsyncResult.AsyncResult<PullRequestDiffResult, unknown>
-> = [];
-
-const EMPTY_INTERMEDIATE_DIFF_PAGES_ATOM = Atom.make(EMPTY_INTERMEDIATE_DIFF_PAGES).pipe(
-  Atom.withLabel("pull-request-intermediate-diff-pages:empty"),
-);
+const EMPTY_INTERMEDIATE_DIFF_PAGES_ATOM = Atom.make<
+  ReadonlyArray<PullRequestDiffContinuationPage>
+>([]).pipe(Atom.withLabel("pull-request-intermediate-diff-pages:empty"));
 
 // Observes loaded continuation pages past page one so background refreshes catch mid-diff edits.
 const intermediateDiffPagesAtom = Atom.family((key: string) => {
@@ -233,9 +230,10 @@ const intermediateDiffPagesAtom = Atom.family((key: string) => {
     readonly cursors: ReadonlyArray<string>;
   };
   return Atom.make((get) =>
-    cursors.map((cursor) =>
-      get(pullRequestEnvironment.diff({ environmentId, input: { ...input, cursor } })),
-    ),
+    cursors.map((cursor) => ({
+      cursor,
+      result: get(pullRequestEnvironment.diff({ environmentId, input: { ...input, cursor } })),
+    })),
   ).pipe(Atom.withLabel(`pull-request-intermediate-diff-pages:${key}`));
 });
 
@@ -657,10 +655,7 @@ function PullRequestCodeTab({
   const diffPageAtom = (pageCursor: string | null) =>
     pullRequestEnvironment.diff({
       environmentId,
-      input: {
-        ...diffInput,
-        ...(pageCursor === null ? {} : { cursor: pageCursor }),
-      },
+      input: pageCursor === null ? diffInput : { ...diffInput, cursor: pageCursor },
     });
   const firstDiffPageAtom = diffPageAtom(null);
   const firstDiffPage = useAtomValue(firstDiffPageAtom);
@@ -674,32 +669,22 @@ function PullRequestCodeTab({
           page.cursor !== null && page.cursor !== requestedCursor ? [page.cursor] : [],
         )
       : NO_PATHS;
-  const intermediateResults = useAtomValue(
+  const intermediatePages = useAtomValue(
     intermediateCursors.length === 0
       ? EMPTY_INTERMEDIATE_DIFF_PAGES_ATOM
       : intermediateDiffPagesAtom(
           JSON.stringify({ environmentId, input: diffInput, cursors: intermediateCursors }),
         ),
   );
-  const intermediatePages =
-    intermediateCursors.length === 0
-      ? undefined
-      : intermediateCursors.map((pageCursor, index) => ({
-          cursor: pageCursor,
-          result: intermediateResults[index]!,
-        }));
   const reconciled = reconcilePullRequestDiffPagination(paginationState, {
     key: scopeKey,
     firstPage: firstDiffPage,
     currentPage: currentDiffPage,
-    ...(intermediatePages === undefined ? {} : { intermediatePages }),
+    intermediatePages,
   });
-  if (reconciled.changed) {
-    setPaginationState(reconciled.state);
-  }
+  if (reconciled.changed) setPaginationState(reconciled.state);
   const loadedSlices = toDiffSlices(reconciled.state.pages);
   const cursor = reconciled.state.cursor;
-  const refreshFirstDiffPage = useAtomRefresh(firstDiffPageAtom);
   const pendingComments = usePendingReviewComments(reference);
   const addComment = usePullRequestReviewStore((store) => store.addComment);
   const removeComment = usePullRequestReviewStore((store) => store.removeComment);
@@ -745,26 +730,18 @@ function PullRequestCodeTab({
   });
   const refreshDiffPages = useEffectEvent((keepMounted: boolean) => {
     const beforeRefresh = atomRegistry.get(firstDiffPageAtom);
+    const { pages, cursor: activeCursor } = reconciled.state;
+    setPaginationState(
+      keepMounted
+        ? reloadPullRequestDiffPagination(scopeKey, beforeRefresh, pages, activeCursor)
+        : reloadPullRequestDiffPagination(scopeKey, beforeRefresh),
+    );
+    atomRegistry.refresh(firstDiffPageAtom);
     if (keepMounted) {
       // Keeping slices mounted preserves scroll; refresh every loaded page and any active cursor.
-      const kept = reconciled.state.pages;
-      const activeCursor = reconciled.state.cursor;
-      setPaginationState(
-        reloadPullRequestDiffPagination(scopeKey, beforeRefresh, kept, activeCursor),
-      );
-      refreshFirstDiffPage();
-      const refreshed = new Set<string>();
-      for (const page of kept) {
-        if (page.cursor === null) continue;
-        refreshed.add(page.cursor);
-        atomRegistry.refresh(diffPageAtom(page.cursor));
+      for (const pageCursor of new Set([...pages.map((p) => p.cursor), activeCursor])) {
+        if (pageCursor !== null) atomRegistry.refresh(diffPageAtom(pageCursor));
       }
-      if (activeCursor !== null && !refreshed.has(activeCursor)) {
-        atomRegistry.refresh(diffPageAtom(activeCursor));
-      }
-    } else {
-      setPaginationState(reloadPullRequestDiffPagination(scopeKey, beforeRefresh));
-      refreshFirstDiffPage();
     }
     refreshWithheldFiles();
     refreshFilesViewed();

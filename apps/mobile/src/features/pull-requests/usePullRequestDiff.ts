@@ -157,8 +157,7 @@ export function usePullRequestDiff(
     currentPage,
   });
   if (reconciled.changed) setState(reconciled.state);
-  const { pages, staleContinuations } = reconciled.state;
-  const activeCursor = reconciled.state.cursor;
+  const { pages, cursor: activeCursor, staleContinuations } = reconciled.state;
 
   const [withheldLoads, setWithheldLoads] = useState<{
     readonly key: string;

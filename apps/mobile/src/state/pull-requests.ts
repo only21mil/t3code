@@ -124,7 +124,7 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
       if (
         Option.isSome(previous) &&
         previous.value.headSha !== value.headSha &&
-        Boolean(value.capabilities.viewedFiles)
+        value.capabilities.viewedFiles
       )
         registry.refresh(composerPullRequests.filesViewed(target));
     }),

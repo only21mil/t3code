@@ -147,7 +147,7 @@ export const pullRequests = createPullRequestEnvironmentAtoms(connectionAtomRunt
       if (
         Option.isSome(previous) &&
         previous.value.headSha !== value.headSha &&
-        Boolean(value.capabilities.viewedFiles)
+        value.capabilities.viewedFiles
       ) {
         registry.refresh(pullRequests.filesViewed(target));
       }

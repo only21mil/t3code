@@ -11,7 +11,6 @@ import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useCallback, useMemo, useState } from "react";
 
 import { useLocale, useMessages } from "../../i18n/messages.ts";
@@ -51,16 +50,6 @@ const EMPTY_FILES_VIEWED_ATOM = Atom.make(AsyncResult.initial<never, never>(fals
   Atom.withLabel("nitro:pull-requests:files-viewed:none"),
 );
 
-function hasLoadedViewedFilesCapability(
-  registry: AtomRegistry.AtomRegistry,
-  target: ReturnType<typeof pullRequestTarget>,
-): boolean {
-  const detailAtom = pullRequests.detail(target);
-  if (!registry.has(detailAtom)) return false;
-  const detail = AsyncResult.getOrElse(registry.get(detailAtom), () => null);
-  return Boolean(detail?.capabilities.viewedFiles);
-}
-
 /**
  * The pull request's diff, page by page as `loadMore` asks, parsed into review files. Like
  * apps/mobile's usePullRequestDiff without commit diffs or loading withheld files one by one.
@@ -85,8 +74,7 @@ export function usePullRequestDiff(params: PullRequestParams) {
     currentPage: result,
   });
   if (reconciled.changed) setState(reconciled.state);
-  const { pages, staleContinuations } = reconciled.state;
-  const activeCursor = reconciled.state.cursor;
+  const { pages, cursor: activeCursor, staleContinuations } = reconciled.state;
   const ignoreWhitespace = useAtomValue(preferencesAtom, (p) => p.diffIgnoreWhitespace);
   const parsed = useMemo(() => {
     const diff = getCachedPullRequestDiffPages(pages, key, m, locale, ignoreWhitespace);
@@ -96,15 +84,7 @@ export function usePullRequestDiff(params: PullRequestParams) {
   const pending = result.waiting || result._tag === "Initial" || reconciled.reloadStarting;
   const error = result._tag === "Failure" ? formatQueryError(result.cause) : null;
   const loadMore = useCallback(() => {
-    if (
-      nextCursor === null ||
-      nextCursor === activeCursor ||
-      pending ||
-      error !== null ||
-      reconciled.reloadStarting
-    ) {
-      return;
-    }
+    if (nextCursor === null || nextCursor === activeCursor || pending || error !== null) return;
     // Cursors are page numbers, so a page cached before a reload, refresh, or reconnect may hold an older head.
     refreshStalePullRequestDiffContinuation(
       appAtomRegistry,
@@ -119,7 +99,6 @@ export function usePullRequestDiff(params: PullRequestParams) {
     firstPage,
     nextCursor,
     pending,
-    reconciled.reloadStarting,
     reconciled.state,
     staleContinuations,
     target,
@@ -128,7 +107,11 @@ export function usePullRequestDiff(params: PullRequestParams) {
   const refresh = useCallback(async () => {
     setState(reloadPullRequestDiffPagination(key, appAtomRegistry.get(firstPageAtom)));
     appAtomRegistry.refresh(firstPageAtom);
-    if (hasLoadedViewedFilesCapability(appAtomRegistry, target)) {
+    const detailAtom = pullRequests.detail(target);
+    if (
+      appAtomRegistry.has(detailAtom) &&
+      AsyncResult.getOrElse(appAtomRegistry.get(detailAtom), () => null)?.capabilities.viewedFiles
+    ) {
       // The viewed marks shown beside these files may predate the change being reloaded.
       appAtomRegistry.refresh(pullRequests.filesViewed(target));
     }
