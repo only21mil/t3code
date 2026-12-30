@@ -189,6 +189,8 @@ const INLINE_FILE_POSITION_PATTERN = String.raw`(?::\d+(?::\d+|-\d+)?|#[Ll]\d+(?
  */
 const INLINE_CODE_SEGMENT_ATOM = String.raw`(?:[\p{L}\p{M}\p{N}._$+@()\[\]-]|${PARAM_MATCHER_ATOM})`;
 
+const SINGLE_LABEL_HOSTNAMES = new Set(["localhost"]);
+
 const GENERIC_HOSTNAME_TLDS = new Set([
   "com",
   "net",
@@ -216,17 +218,67 @@ const GENERIC_HOSTNAME_TLDS = new Set([
   "link",
 ]);
 
-// `127.0.0.1:4176` and `example.com:8080` are a host and port, as `looksLikeHostname` decides for
-// web. Spelled out per letter because the source also compiles as ICU, without inline flags.
-const INLINE_CODE_HOST_WITH_POSITION = String.raw`(?!\d+(?:\.\d+)+[:#]|[^.\s:#][^\s:#]*\.(?:${[
+const COUNTRY_HOSTNAME_TLDS = new Set([
+  "uk",
+  "de",
+  "fr",
+  "nl",
+  "se",
+  "no",
+  "fi",
+  "dk",
+  "ch",
+  "at",
+  "be",
+  "es",
+  "it",
+  "eu",
+  "us",
+  "ca",
+  "au",
+  "nz",
+  "jp",
+  "kr",
+  "cn",
+  "br",
+  "mx",
+  "ie",
+  "cz",
+  "tr",
+  "sg",
+  "hk",
+]);
+
+// Country TLDs that also name common source or template file extensions: `allocator.cc:217`,
+// `script.pl:42`, `template.pt:12`, and `config.ru:12` are files, while `example.cc/index.html`
+// is still a hostname.
+const FILE_EXTENSION_HOSTNAME_TLDS = new Set(["cc", "pl", "pt", "ru"]);
+
+// Spelled out per letter because the source also compiles as ICU, without inline flags.
+const caseInsensitivePattern = (words: Iterable<string>) =>
+  [...words]
+    .map((word) => [...word].map((char) => `[${char}${char.toUpperCase()}]`).join(""))
+    .join("|");
+
+// `example.com/index.html`, `example.de/index.html:10`, and `localhost/index.html` begin with a
+// host segment, as `looksLikeHostname` decides for web.
+const INLINE_CODE_HOST_PREFIX = String.raw`(?!${caseInsensitivePattern(
+  SINGLE_LABEL_HOSTNAMES,
+)}[\\/]|(?:\d+(?:\.\d+)+|[^.\s\\/][^\s\\/]*\.(?:${caseInsensitivePattern([
   ...GENERIC_HOSTNAME_TLDS,
-]
-  .map((tld) => [...tld].map((char) => `[${char}${char.toUpperCase()}]`).join(""))
-  .join("|")})[:#])`;
+  ...COUNTRY_HOSTNAME_TLDS,
+  ...FILE_EXTENSION_HOSTNAME_TLDS,
+])}))[\\/])`;
+
+// `127.0.0.1:4176`, `example.com:8080`, and `example.de:8080` are a host and port, as
+// `looksLikeHostname` decides for web.
+const INLINE_CODE_HOST_WITH_POSITION = String.raw`(?!\d+(?:\.\d+)+[:#]|[^.\s:#][^\s:#]*\.(?:${caseInsensitivePattern(
+  [...GENERIC_HOSTNAME_TLDS, ...COUNTRY_HOSTNAME_TLDS],
+)})[:#])`;
 
 const inlineCodeFileLinkRegex = (drives: string) =>
   new RegExp(
-    String.raw`^(?!\S*:\/\/|\$[A-Z_][A-Z0-9_]*[\\/])(?:(?:\.{1,2}[\\/]|~(?:\/|\\(?!\$\d))|\/(?:Users|home|tmp|var|etc|opt|mnt|Volumes|private|root|usr|bin|sbin|lib|lib64|srv|dev|proc|sys|run|boot|media|workspace|workspaces)\/${drives})[^\s\x60#?*]+(?:#[Ll]\d+(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?)?|(?!\S*${VERSION_SUFFIX_PATTERN_SOURCE}$)(?:(?:${INLINE_CODE_SEGMENT_ATOM}+[\\/])+(?:${INLINE_CODE_SEGMENT_ATOM}+\.[A-Za-z0-9_-]+|${DOTFILE_NAME}|${EXTENSIONLESS_FILE_NAME_PATTERN})${INLINE_FILE_POSITION_PATTERN}?|${INLINE_CODE_HOST_WITH_POSITION}(?:(?:[\p{L}\p{M}\p{N}._$+()\[\]-]|${PARAM_MATCHER_ATOM})+\.[A-Za-z0-9_-]+|${DOTFILE_NAME}|${EXTENSIONLESS_FILE_NAME_PATTERN})${INLINE_FILE_POSITION_PATTERN}))$`,
+    String.raw`^(?!\S*:\/\/|\$[A-Z_][A-Z0-9_]*[\\/])(?:(?:\.{1,2}[\\/]|~(?:\/|\\(?!\$\d))|\/(?:Users|home|tmp|var|etc|opt|mnt|Volumes|private|root|usr|bin|sbin|lib|lib64|srv|dev|proc|sys|run|boot|media|workspace|workspaces)\/${drives})[^\s\x60#?*]+(?:#[Ll]\d+(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?)?|(?!\S*${VERSION_SUFFIX_PATTERN_SOURCE}$)(?:${INLINE_CODE_HOST_PREFIX}(?:${INLINE_CODE_SEGMENT_ATOM}+[\\/])+(?:${INLINE_CODE_SEGMENT_ATOM}+\.[A-Za-z0-9_-]+|${DOTFILE_NAME}|${EXTENSIONLESS_FILE_NAME_PATTERN})${INLINE_FILE_POSITION_PATTERN}?|${INLINE_CODE_HOST_WITH_POSITION}(?:(?:[\p{L}\p{M}\p{N}._$+()\[\]-]|${PARAM_MATCHER_ATOM})+\.[A-Za-z0-9_-]+|${DOTFILE_NAME}|${EXTENSIONLESS_FILE_NAME_PATTERN})${INLINE_FILE_POSITION_PATTERN}))$`,
     "u",
   );
 
@@ -249,44 +301,6 @@ export function isInlineCodeFileLink(code: string, fileLink: RegExp): boolean {
   return fileLink !== INLINE_CODE_FILE_LINK_WITHOUT_DRIVES_REGEX || !isWindowsDrivePath(code);
 }
 
-const SINGLE_LABEL_HOSTNAMES = new Set(["localhost"]);
-
-const COUNTRY_HOSTNAME_TLDS = new Set([
-  "uk",
-  "de",
-  "fr",
-  "nl",
-  "se",
-  "no",
-  "fi",
-  "dk",
-  "pl",
-  "ch",
-  "at",
-  "be",
-  "es",
-  "it",
-  "pt",
-  "eu",
-  "us",
-  "ca",
-  "au",
-  "nz",
-  "jp",
-  "kr",
-  "cn",
-  "br",
-  "ru",
-  "mx",
-  "ie",
-  "cz",
-  "tr",
-  "sg",
-  "hk",
-  // C++ sources end in `.cc`, so `allocator.cc:217` names a file, not a host and port.
-  "cc",
-]);
-
 function looksLikeHostname(segment: string, hasPosition: boolean): boolean {
   if (segment.startsWith(".")) return false;
   const lowered = segment.toLowerCase();
@@ -295,8 +309,8 @@ function looksLikeHostname(segment: string, hasPosition: boolean): boolean {
   const labels = lowered.split(".");
   const lastLabel = labels.at(-1);
   if (labels.length < 2 || lastLabel === undefined) return false;
-  if (GENERIC_HOSTNAME_TLDS.has(lastLabel)) return true;
-  return !hasPosition && COUNTRY_HOSTNAME_TLDS.has(lastLabel);
+  if (GENERIC_HOSTNAME_TLDS.has(lastLabel) || COUNTRY_HOSTNAME_TLDS.has(lastLabel)) return true;
+  return !hasPosition && FILE_EXTENSION_HOSTNAME_TLDS.has(lastLabel);
 }
 
 export function inlineCodeFilePathCandidate(codeText: string): string | null {
@@ -334,8 +348,12 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
       splitMarkdownLinkSearchAndHash(withoutPosition).path,
     );
     if (/[&',!#%?]/.test(decodedPath)) return null;
-    const firstSegment = withoutPosition.split("/", 1)[0] ?? withoutPosition;
-    if (looksLikeHostname(firstSegment, hasPosition)) return null;
+    const hasSlash = withoutPosition.includes("/");
+    const rawFirstSegment = hasSlash
+      ? withoutPosition.slice(0, withoutPosition.indexOf("/"))
+      : withoutPosition;
+    const firstSegment = hasSlash ? rawFirstSegment.replace(/:\d+$/, "") : rawFirstSegment;
+    if (looksLikeHostname(firstSegment, hasPosition && !hasSlash)) return null;
     const path = withoutPosition.replace(/[/\\]+$/, "");
     const basename = path.slice(nameStart(path, true));
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;

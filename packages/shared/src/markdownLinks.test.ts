@@ -30,6 +30,14 @@ describe("inlineCodeFilePathCandidate", () => {
   it.each([
     ["src\\main.ts", "src/main.ts"],
     ["allocator.cc:217", "allocator.cc:217"],
+    ["script.pl:42", "script.pl:42"],
+    ["config.ru:12", "config.ru:12"],
+    ["example.de:8080", null],
+    ["api.example.uk:443", null],
+    ["example.co.uk:8080", null],
+    ["example.de/index.html:10", null],
+    ["example.de:8080/index.html", null],
+    ["example.cc/index.html:10", null],
     ["src/http.ts:42-64", "src/http.ts:42-64"],
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
@@ -357,11 +365,30 @@ describe("INLINE_CODE_FILE_LINK_REGEX", () => {
     expect(parseMarkdownFileLink(text)).toBeNull();
   });
 
-  it.each(["127.0.0.1:4176", "10.0.0.5:22", "example.com:8080", "api.example.dev:443"])(
-    "leaves the host and port %s as inline code",
+  it.each([
+    "127.0.0.1:4176",
+    "10.0.0.5:22",
+    "example.com:8080",
+    "api.example.dev:443",
+    "example.de:8080",
+    "api.example.uk:443",
+    "example.co.uk:8080",
+    "example.DE:8080",
+    "example.de/index.html",
+    "example.de/index.html:10",
+    "example.com/index.html",
+    "example.cc/index.html:10",
+    "localhost/index.html",
+  ])("leaves the host and port %s as inline code", (text) => {
+    expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(false);
+    expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(false);
+  });
+
+  it.each(["allocator.cc:217", "script.pl:42", "config.ru:12"])(
+    "keeps file extension %s with a line number linkable",
     (text) => {
-      expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(false);
-      expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(false);
+      expect(INLINE_CODE_FILE_LINK_REGEX.test(text)).toBe(true);
+      expect(isInlineCodeFileLink(text, INLINE_CODE_FILE_LINK_REGEX)).toBe(true);
     },
   );
 
