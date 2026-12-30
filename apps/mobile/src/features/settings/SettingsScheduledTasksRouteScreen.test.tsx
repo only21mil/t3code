@@ -312,4 +312,23 @@ describe("scheduled task batched edits", () => {
       else process.env.TZ = previousZone;
     }
   });
+  it("preserves trailing whitespace in an existing_worktree checkout path when saving", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          workspace: "existing_worktree",
+          checkoutPath: " /workspace/client ",
+        },
+      }),
+    );
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).toHaveBeenCalledOnce();
+    expect(mocks.upsert.mock.lastCall?.[0].input).toMatchObject({
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/workspace/client " },
+    });
+  });
 });

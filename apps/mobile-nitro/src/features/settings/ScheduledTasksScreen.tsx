@@ -50,7 +50,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   resolveReportedProviderEnabled,
 } from "@t3tools/contracts/settings";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { normalizeProjectPathForDispatch, resolvePastedPath } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -737,7 +737,10 @@ function ScheduledTaskEditor(props: {
         currentDraft.workspace === "root"
           ? { type: "root" }
           : currentDraft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
+            ? {
+                type: "existing_worktree",
+                worktreePath: normalizeProjectPathForDispatch(currentDraft.checkoutPath),
+              }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

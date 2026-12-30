@@ -1,6 +1,5 @@
 import * as NodeUtil from "node:util";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import {
@@ -33,6 +32,7 @@ import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
+import { normalizeWorkspaceInputPath } from "../workspace/WorkspacePaths.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { baseDirFlag, devUrlFlag } from "./serverFlags.ts";
 export { baseDirFlag, sharedServerCommandFlags } from "./serverFlags.ts";
@@ -210,19 +210,7 @@ const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: st
   return parsePersistedServerObservabilitySettings(raw);
 });
 
-export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdArgument")(function* (
-  argument: string,
-) {
-  let cwd = argument;
-  // Windows drops trailing ASCII spaces, but a non-breaking space can name a different folder.
-  if (yield* HostProcess.isWindows) {
-    cwd = cwd.replace(/[ \t\n\v\f\r]+$/, "");
-  }
-  const trimmedStart = cwd.trimStart();
-  if (cwd === trimmedStart || trimmedStart === "." || trimmedStart === "..") return trimmedStart;
-  const path = yield* Path.Path;
-  return path.parse(yield* expandHomePath(trimmedStart)).root === "" ? cwd : trimmedStart;
-});
+export const normalizeServerCwdArgument = normalizeWorkspaceInputPath;
 
 export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(function* (
   flags: CliServerFlags,

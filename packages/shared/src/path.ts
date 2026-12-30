@@ -57,6 +57,21 @@ function trimAsciiEdgeWhitespace(value: string): string {
   return value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
 }
 
+/**
+ * Drops leading whitespace when the remainder is an absolute, home-relative, or explicit relative
+ * path, while preserving trailing whitespace (which can be part of a real POSIX directory name).
+ */
+export function trimLeadingWhitespaceForRootedPath(value: string): string {
+  const trimmedStart = value.trimStart();
+  if (
+    trimmedStart !== value &&
+    (isHostPath(trimmedStart) || isExplicitRelativePath(trimmedStart) || trimmedStart === "~")
+  ) {
+    return trimmedStart;
+  }
+  return value;
+}
+
 export function normalizeProjectPathForDispatch(value: string): string {
   if (value.trim().length === 0) {
     return "";
@@ -65,7 +80,7 @@ export function normalizeProjectPathForDispatch(value: string): string {
   if (isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)) {
     return trimTrailingPathSeparators(asciiTrimmed);
   }
-  return trimTrailingPathSeparators(value);
+  return trimTrailingPathSeparators(trimLeadingWhitespaceForRootedPath(value));
 }
 
 export function normalizeProjectPathForComparison(value: string): string {
@@ -271,7 +286,8 @@ export function resolvePastedPath(previous: string, next: string): string {
 
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
-  const path = afterFolder ? next.slice(previous.length) : next;
+  const rawPath = afterFolder ? next.slice(previous.length) : next;
+  const path = rawPath.trimStart();
   if (!isPastedFolderPath(path)) return next;
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;

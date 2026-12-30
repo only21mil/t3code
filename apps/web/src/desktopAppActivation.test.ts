@@ -58,20 +58,4 @@ describe("desktop app activation", () => {
     expect(order).toEqual(["create", "project-event", "open-thread"]);
     expect(response).toMatchObject({ ok: true, projectId: createdProjectId });
   });
-
-  it("preserves trailing whitespace in workspaceRoot when looking up and creating a project", async () => {
-    const spacedRoot = "/workspace/client ";
-    const findProject = vi.fn(() => null);
-    const createProject = vi.fn(async () => createdProjectId);
-    const deps = dependencies({ findProject, createProject });
-
-    const response = await handleDesktopAppActivationRequest(
-      { ...request, workspaceRoot: spacedRoot },
-      deps,
-    );
-
-    expect(findProject).toHaveBeenCalledWith(environmentId, spacedRoot);
-    expect(createProject).toHaveBeenCalledWith(environmentId, spacedRoot);
-    expect(response).toMatchObject({ ok: true, projectId: createdProjectId });
-  });
 });

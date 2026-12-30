@@ -439,4 +439,22 @@ describe("ScheduledTasksSettings", () => {
     await create.click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
+
+  it("preserves trailing whitespace in an existing_worktree checkout path when saving", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [
+      {
+        ...task,
+        threadId: null,
+        modelSelection: selection,
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/workspace/client " },
+      },
+    ];
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledOnce());
+    expect(state.upsert.mock.lastCall?.[1].input).toMatchObject({
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/workspace/client " },
+    });
+  });
 });

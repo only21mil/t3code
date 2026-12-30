@@ -13,6 +13,7 @@ import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   OrchestrationV2Command,
   OrchestrationV2GetWorktreeThreadIdsInput,
+  OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "./orchestrationV2.ts";
 import { OrchestratorMcpThreadImportInput } from "./orchestratorMcp.ts";
@@ -55,6 +56,12 @@ const decodeWorktreeMcpStatusResult = Schema.decodeEffect(WorktreeMcpStatusResul
 const decodeWorktreeMcpHandoffResult = Schema.decodeEffect(WorktreeMcpHandoffResult);
 const decodeWorktreeSetupSnapshot = Schema.decodeEffect(WorktreeSetupSnapshot);
 const decodeThreadImportInput = Schema.decodeEffect(OrchestratorMcpThreadImportInput);
+const decodeProviderThreadNativeMetadata = Schema.decodeEffect(
+  OrchestrationV2ProviderThreadNativeMetadata,
+);
+const encodeProviderThreadNativeMetadata = Schema.encodeEffect(
+  OrchestrationV2ProviderThreadNativeMetadata,
+);
 
 effectIt.effect("project favicon paths accept only supported image files", () =>
   Effect.gen(function* () {
@@ -310,6 +317,15 @@ effectIt.effect(
         messages: [],
       });
       assert.strictEqual(threadImport.worktreePath, spacedRoot);
+
+      const nativeMetadata = yield* decodeProviderThreadNativeMetadata({
+        cursorStoreCwd: spacedRoot,
+      });
+      assert.strictEqual(nativeMetadata.cursorStoreCwd, spacedRoot);
+      assert.strictEqual(
+        (yield* encodeProviderThreadNativeMetadata(nativeMetadata)).cursorStoreCwd,
+        spacedRoot,
+      );
 
       assert.strictEqual(
         (yield* Effect.exit(

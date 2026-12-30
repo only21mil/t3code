@@ -31,7 +31,7 @@ import {
   atomCommandFailureMessage,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { resolvePastedPath } from "@t3tools/shared/path";
+import { normalizeProjectPathForDispatch, resolvePastedPath } from "@t3tools/shared/path";
 import {
   DEFAULT_WEBHOOK_PROMPT,
   emptyWebhookFilterDraft,
@@ -894,7 +894,10 @@ function TaskForm({
         draft.workspace === "root"
           ? { type: "root" }
           : draft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
+            ? {
+                type: "existing_worktree",
+                worktreePath: normalizeProjectPathForDispatch(draft.checkoutPath),
+              }
             : {
                 type: "worktree",
                 baseRef: worktreeBaseRef,

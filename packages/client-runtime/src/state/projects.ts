@@ -5,6 +5,7 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
+  trimLeadingWhitespaceForRootedPath,
 } from "@t3tools/shared/path";
 
 export { normalizeProjectPathForComparison };
@@ -115,7 +116,7 @@ function resolveProjectPath(
   }
   const normalizedValue = isWindowsPlatform(platform)
     ? value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "")
-    : value;
+    : trimLeadingWhitespaceForRootedPath(value);
   const trimmedValue = collapsePosixRoot(normalizedValue, platform);
   const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
@@ -225,7 +226,9 @@ export function ensureBrowseDirectoryPath(currentPath: string): string {
   }
   const asciiTrimmed = currentPath.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
   const normalized =
-    isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed) ? asciiTrimmed : currentPath;
+    isWindowsDrivePath(asciiTrimmed) || isUncPath(asciiTrimmed)
+      ? asciiTrimmed
+      : trimLeadingWhitespaceForRootedPath(currentPath);
   if (hasTrailingPathSeparator(normalized)) {
     return normalized;
   }

@@ -311,19 +311,7 @@ const normalizeWorkspaceRootForProjectCommand = Effect.fn(
   "normalizeWorkspaceRootForProjectCommand",
 )(function* (workspaceRoot: string) {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
-  let input = workspaceRoot;
-  if (input !== input.trimStart()) {
-    const path = yield* Path.Path;
-    const home = yield* HostProcess.HomeDirectory;
-    if (path.parse(expandHomePath(input.trim(), home)).root !== "") {
-      input = input.trimStart();
-    }
-  }
-  // Windows drops trailing ASCII spaces, but a non-breaking space can name a different folder.
-  if (yield* HostProcess.isWindows) {
-    input = input.replace(/[ \t\n\v\f\r]+$/, "");
-  }
-  return yield* workspacePaths.normalizeWorkspaceRoot(input);
+  return yield* workspacePaths.normalizeWorkspaceRoot(workspaceRoot);
 });
 
 // An exact match wins; otherwise Windows paths match in any letter case, as the server does.

@@ -202,7 +202,7 @@ it.effect("clones a looked-up repository after creating missing parent directori
 );
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-  "preserves trailing whitespace in a clone destination path",
+  "preserves trailing whitespace in a clone destination path and trims leading space before rooted paths",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -211,23 +211,34 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         prefix: "t3-source-control-clone-spaced-",
       });
       const destinationPath = path.join(parent, "client ");
+      const homeDestination = path.join(parent, "home-repo ");
       const cloneCalls: Array<{ cwd: string; args: ReadonlyArray<string> }> = [];
 
       yield* Effect.gen(function* () {
         const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
         const result = yield* service.cloneRepository({
           remoteUrl: CLONE_URLS.sshUrl,
-          destinationPath,
+          destinationPath: `  ${destinationPath}`,
+        });
+        const homeResult = yield* service.cloneRepository({
+          remoteUrl: CLONE_URLS.sshUrl,
+          destinationPath: "  ~/home-repo ",
         });
 
         assert.strictEqual(result.cwd, destinationPath);
+        assert.strictEqual(homeResult.cwd, homeDestination);
         assert.deepStrictEqual(cloneCalls, [
           {
             cwd: parent,
             args: ["clone", "--progress", "--", CLONE_URLS.sshUrl, "client "],
           },
+          {
+            cwd: parent,
+            args: ["clone", "--progress", "--", CLONE_URLS.sshUrl, "home-repo "],
+          },
         ]);
       }).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, parent),
         Effect.provide(
           layer({
             git: {

@@ -20,6 +20,7 @@ import {
   isExplicitRelativePath,
   isHostPath,
   newProjectFolderName,
+  trimLeadingWhitespaceForRootedPath,
 } from "@t3tools/shared/path";
 import { parseUrl } from "@t3tools/shared/url";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
@@ -38,6 +39,7 @@ import {
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
+  isWindowsPlatform,
   resolveProjectPathForDispatch,
 } from "../state/projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
@@ -493,10 +495,12 @@ export function resolveAddProjectPath(
   },
   resolve: M = mSource,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
-  const rawPath = input.rawPath.trim();
-  if (rawPath.length === 0) {
+  if (input.rawPath.trim().length === 0) {
     return { ok: false, error: resolve(msg("Enter a project path.")) };
   }
+  const rawPath = isWindowsPlatform(input.platform)
+    ? input.rawPath.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "")
+    : trimLeadingWhitespaceForRootedPath(input.rawPath);
   if (isUnsupportedWindowsProjectPath(rawPath, input.platform)) {
     return {
       ok: false,

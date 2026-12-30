@@ -28,6 +28,11 @@ describe("resolveTrackedFolderInput", () => {
       { query: "../demo /./", listedDirectoryPath: "/srv/demo ", exactEntryPath: null },
       { path: "/srv/demo ", name: "demo" },
     ],
+    [
+      "an unlisted absolute path ending in a space with leading space trimmed",
+      { query: " /srv/demo ", listedDirectoryPath: null, exactEntryPath: null },
+      { path: "/srv/demo ", name: "demo" },
+    ],
   ])("resolves %s", (_label, input, expected) => {
     expect(
       resolveTrackedFolderInput({ platform: "linux", workspaceRoot: "/srv/current", ...input }),

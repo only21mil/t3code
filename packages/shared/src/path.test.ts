@@ -34,6 +34,12 @@ describe("path helpers", () => {
   it("keeps POSIX trailing spaces and Windows non-breaking spaces distinct from siblings", () => {
     expect(normalizeProjectPathForDispatch("/tmp/client ")).toBe("/tmp/client ");
     expect(normalizeProjectPathForDispatch("/tmp/client /")).toBe("/tmp/client ");
+    expect(normalizeProjectPathForDispatch(" /tmp/client")).toBe("/tmp/client");
+    expect(normalizeProjectPathForDispatch(" /tmp/client ")).toBe("/tmp/client ");
+    expect(normalizeProjectPathForDispatch(" ~/code/repo")).toBe("~/code/repo");
+    expect(normalizeProjectPathForDispatch(" ~/code/repo ")).toBe("~/code/repo ");
+    expect(normalizeProjectPathForDispatch(" ~")).toBe("~");
+    expect(normalizeProjectPathForDispatch(" relative")).toBe(" relative");
     expect(normalizeProjectPathForComparison("/tmp/client ")).toBe("/tmp/client ");
     expect(normalizeProjectPathForComparison("/tmp/client ")).not.toBe(
       normalizeProjectPathForComparison("/tmp/client"),
@@ -74,6 +80,9 @@ describe("resolvePastedPath", () => {
     ["Bash escaped comma after the root", "", "/\\,work/repo", "/,work/repo"],
     ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
     ["after a prefilled folder", "~/", "~/'/Users/me/My Code'", "/Users/me/My Code"],
+    ["leading space before absolute path", "", " /srv/repo ", "/srv/repo "],
+    ["leading space before home path", "", " ~/code/repo", "~/code/repo"],
+    ["leading space after prefilled folder", "~/", "~/ /srv/repo", "/srv/repo"],
   ])("reads the path copied from %s", (_source, previous, next, expected) => {
     expect(resolvePastedPath(previous, next)).toBe(expected);
   });

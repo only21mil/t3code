@@ -34,6 +34,7 @@ import {
   type GitCloneProgressLine,
 } from "../project/gitCloneProgress.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { normalizeWorkspaceInputPath } from "../workspace/WorkspacePaths.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
@@ -312,7 +313,10 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return path.resolve(expandHomePath(destinationPath, yield* HostProcess.HomeDirectory));
+      const normalizedInput = yield* normalizeWorkspaceInputPath(destinationPath).pipe(
+        Effect.provideService(Path.Path, path),
+      );
+      return path.resolve(expandHomePath(normalizedInput, yield* HostProcess.HomeDirectory));
     },
   );
 

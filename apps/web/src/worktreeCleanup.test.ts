@@ -111,4 +111,45 @@ describe("getOrphanedWorktreePathForThread", () => {
     const result = getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"));
     expect(result).toBe("/tmp/repo/worktrees/feature-a");
   });
+
+  it("preserves trailing whitespace in POSIX worktree paths and keeps siblings distinct", () => {
+    const spaced = "/tmp/repo/worktrees/feature-a ";
+    const sibling = "/tmp/repo/worktrees/feature-a";
+
+    expect(
+      getOrphanedWorktreePathForThread(
+        [
+          makeThread({ id: ThreadId.make("thread-1"), worktreePath: spaced }),
+          makeThread({ id: ThreadId.make("thread-2"), worktreePath: sibling }),
+        ],
+        ThreadId.make("thread-1"),
+        [{ workspaceRoot: sibling }],
+      ),
+    ).toBe(spaced);
+
+    expect(
+      getOrphanedWorktreePathForThread(
+        [
+          makeThread({ id: ThreadId.make("thread-1"), worktreePath: spaced }),
+          makeThread({ id: ThreadId.make("thread-2"), worktreePath: spaced }),
+        ],
+        ThreadId.make("thread-1"),
+      ),
+    ).toBeNull();
+
+    expect(
+      getOrphanedWorktreePathForThread(
+        [makeThread({ id: ThreadId.make("thread-1"), worktreePath: spaced })],
+        ThreadId.make("thread-1"),
+        [{ workspaceRoot: spaced }],
+      ),
+    ).toBeNull();
+
+    expect(
+      getOrphanedWorktreePathForThread(
+        [makeThread({ id: ThreadId.make("thread-1"), worktreePath: "   " })],
+        ThreadId.make("thread-1"),
+      ),
+    ).toBeNull();
+  });
 });

@@ -357,12 +357,23 @@ describe("add project shared logic", () => {
     expect(pick("/")).toBe("/repo");
   });
 
-  it("ignores a stray space after a typed path while preserving whitespace inside a folder name", () => {
-    const resolve = (rawPath: string) => resolveAddProjectPath({ rawPath, platform: "Linux" });
-    expect(resolve("/srv/demo ")).toEqual({ ok: true, path: "/srv/demo" });
-    expect(resolve("/srv/demo/ ")).toEqual({ ok: true, path: "/srv/demo" });
-    expect(resolve("/srv/demo /")).toEqual({ ok: true, path: "/srv/demo " });
-    expect(resolve("/srv/demo / ")).toEqual({ ok: true, path: "/srv/demo " });
+  it("preserves POSIX trailing whitespace while trimming leading whitespace on rooted paths", () => {
+    const resolveLinux = (rawPath: string, currentProjectCwd: string | null = null) =>
+      resolveAddProjectPath({ rawPath, currentProjectCwd, platform: "Linux" });
+    expect(resolveLinux("/srv/demo ")).toEqual({ ok: true, path: "/srv/demo " });
+    expect(resolveLinux("/srv/demo /")).toEqual({ ok: true, path: "/srv/demo " });
+    expect(resolveLinux(" /srv/demo")).toEqual({ ok: true, path: "/srv/demo" });
+    expect(resolveLinux(" /srv/demo ")).toEqual({ ok: true, path: "/srv/demo " });
+    expect(resolveLinux(" ~/demo ")).toEqual({ ok: true, path: "~/demo " });
+    expect(resolveLinux(" ./demo ", "/srv")).toEqual({ ok: true, path: "/srv/demo " });
+    expect(resolveAddProjectPath({ rawPath: " C:\\demo ", platform: "win32" })).toEqual({
+      ok: true,
+      path: "C:\\demo",
+    });
+    expect(resolveAddProjectPath({ rawPath: "C:\\demo\u00a0", platform: "win32" })).toEqual({
+      ok: true,
+      path: "C:\\demo\u00a0",
+    });
   });
 
   it("finds existing projects by normalized path in the target environment", () => {

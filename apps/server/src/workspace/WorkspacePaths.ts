@@ -13,6 +13,26 @@ import * as CliError from "effect/cli/CliError";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
+import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
+
+export const normalizeWorkspaceInputPath = Effect.fn("WorkspacePaths.normalizeWorkspaceInputPath")(
+  function* (input: string) {
+    const isWindows = yield* HostProcess.isWindows;
+    // Windows drops trailing ASCII spaces, but a non-breaking space can name a different folder.
+    const normalized = isWindows ? input.replace(/[ \t\n\v\f\r]+$/, "") : input;
+    const trimmedStart = normalized.trimStart();
+    if (
+      normalized === trimmedStart ||
+      isExplicitRelativePath(trimmedStart) ||
+      (isWindows && isWindowsAbsolutePath(trimmedStart))
+    ) {
+      return trimmedStart;
+    }
+    const path = yield* Path.Path;
+    const expanded = expandHomePath(trimmedStart, yield* HostProcess.HomeDirectory);
+    return path.parse(expanded).root === "" ? normalized : trimmedStart;
+  },
+);
 
 /**
  * A `stat` failure that leaves nothing to work in: the folder is gone, or its drive is. Windows
@@ -199,8 +219,11 @@ const make = Effect.gen(function* () {
   const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
     "WorkspacePaths.normalizeWorkspaceRoot",
   )(function* (workspaceRoot, options) {
+    const normalizedInput = yield* normalizeWorkspaceInputPath(workspaceRoot).pipe(
+      Effect.provideService(Path.Path, path),
+    );
     const normalizedWorkspaceRoot = path.resolve(
-      expandHomePath(workspaceRoot, yield* HostProcess.HomeDirectory),
+      expandHomePath(normalizedInput, yield* HostProcess.HomeDirectory),
     );
     let workspaceStat = yield* statWorkspaceRoot(
       workspaceRoot,

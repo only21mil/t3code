@@ -29,6 +29,17 @@ describe("resolveProjectPathForDispatch", () => {
     expect(resolveProjectPathForDispatch("/workspace/client ", null, "Linux")).toBe(
       "/workspace/client ",
     );
+    expect(resolveProjectPathForDispatch(" /workspace/client", null, "Linux")).toBe(
+      "/workspace/client",
+    );
+    expect(resolveProjectPathForDispatch(" /workspace/client ", null, "Linux")).toBe(
+      "/workspace/client ",
+    );
+    expect(resolveProjectPathForDispatch(" ~/code/repo", null, "Linux")).toBe("~/code/repo");
+    expect(resolveProjectPathForDispatch(" ~/code/repo ", null, "Linux")).toBe("~/code/repo ");
+    expect(resolveProjectPathForDispatch(" ./client ", "/workspace", "Linux")).toBe(
+      "/workspace/client ",
+    );
     expect(resolveProjectPathForDispatch("/workspace/client /", null, "Linux")).toBe(
       "/workspace/client ",
     );

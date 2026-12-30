@@ -39,16 +39,20 @@ it.layer(layerTest)("WorkspacePathsLive", (it) => {
       }),
     );
 
-    it.effect("keeps trailing whitespace in a folder name", () =>
-      Effect.gen(function* () {
-        const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const spaced = path.join(yield* makeTempDir(), "docs ");
-        yield* fileSystem.makeDirectory(spaced);
+    it.effect(
+      "keeps trailing whitespace in a folder name and drops leading space before rooted paths",
+      () =>
+        Effect.gen(function* () {
+          const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* makeTempDir();
+          const spaced = path.join(root, "docs ");
+          yield* fileSystem.makeDirectory(spaced);
 
-        expect(yield* workspacePaths.normalizeWorkspaceRoot(spaced)).toBe(spaced);
-      }),
+          expect(yield* workspacePaths.normalizeWorkspaceRoot(spaced)).toBe(spaced);
+          expect(yield* workspacePaths.normalizeWorkspaceRoot(`  ${spaced}`)).toBe(spaced);
+        }),
     );
   });
 });
