@@ -408,15 +408,24 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* (
         // A refresh already holding the lock checks every status itself; one queued behind
         // this recheck publishes after it, so a late reply never overwrites newer state. After one
         // that finished during this check, `listed` may be the older answer: list again.
-        return yield* refreshLock.withPermitsIfAvailable(1)(
-          known === current.environments
-            ? Effect.forEach(
-                listed,
-                (environment) => refreshStatus(generation, clerkToken, environment),
-                { concurrency: "unbounded", discard: true },
-              ).pipe(Effect.andThen(startFocusCooldown(generation)))
-            : Ref.set(registrationCheckRequested, true),
+        if (known !== current.environments) {
+          yield* Ref.set(registrationCheckRequested, true);
+          return;
+        }
+        const checked = yield* refreshLock.withPermitsIfAvailable(1)(
+          Effect.forEach(
+            listed,
+            (environment) => refreshStatus(generation, clerkToken, environment),
+            { concurrency: "unbounded", discard: true },
+          ).pipe(Effect.andThen(startFocusCooldown(generation))),
         );
+        if (Option.isNone(checked)) {
+          yield* Ref.set(registrationCheckRequested, true);
+          // Do not spin while the refresh owns the lock. The trailing check will run after it
+          // releases the lock and can publish the list that arrived during the refresh.
+          yield* refreshLock.withPermits(1)(Effect.void);
+        }
+        return;
       }
       yield* refresh;
     },
