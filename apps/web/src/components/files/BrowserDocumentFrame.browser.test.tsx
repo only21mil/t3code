@@ -607,6 +607,41 @@ it.each([{ name: "a fitted inline frame", containScroll: true, fitted: true }])(
 );
 
 describe("BrowserDocumentFrame", () => {
+  it("reloads a native PDF after reconnect without treating a renewed URL as a new revision", async () => {
+    using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(true);
+    using _urls = (() => {
+      const urls = [
+        URL.createObjectURL(new Blob(["%PDF-1.4 original"], { type: "application/pdf" })),
+        URL.createObjectURL(new Blob(["%PDF-1.4 renewed"], { type: "application/pdf" })),
+      ];
+      return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };
+    })();
+    const [original, renewed] = _urls.urls as [string, string];
+    const frame = (src: string, reconnects: number) => (
+      <BrowserDocumentFrame
+        src={src}
+        title="Report"
+        pdf
+        isLocalFile
+        documentKey="report:one"
+        documentId="report"
+        reconnects={reconnects}
+      />
+    );
+
+    await using screen = await render(frame(original, 0));
+    const opened = screen.container.querySelector("iframe");
+    expect(opened?.src.startsWith(original)).toBe(true);
+
+    await screen.rerender(frame(renewed, 0));
+    expect(screen.container.querySelector("iframe")).toBe(opened);
+
+    await screen.rerender(frame(renewed, 1));
+    const reloaded = screen.container.querySelector("iframe");
+    expect(reloaded).not.toBe(opened);
+    expect(reloaded?.src.startsWith(renewed)).toBe(true);
+  });
+
   it("opens the next revision where the reader left the page", async () => {
     // The first page scrolls itself, as a reader would; the second is served without scrolling.
     const tall = '<div style="height:5000px">report</div>';

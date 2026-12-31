@@ -114,9 +114,12 @@ function PdfDocument(props: {
   actions?: ReactNode;
 }) {
   const [view, setView] = useState<PdfViewState>({ page: 0, offset: 0, zoom: null, left: 0 });
+  const native = isNativePdf(props.isLocalFile);
   return (
     <PdfDocumentRevision
-      key={props.documentKey}
+      // Native frames capture their URL at mount. Reconnects should remount them, while the
+      // in-app PDF.js viewer handles reconnects itself so it can retain its loaded document.
+      key={native ? `${props.documentKey}:reconnect:${props.reconnects}` : props.documentKey}
       src={props.src}
       title={props.title}
       isLocalFile={props.isLocalFile}
@@ -146,12 +149,7 @@ function PdfDocumentRevision(props: {
   const openLink = useOpenLink(props.threadRef);
   // The Electron shell does not enable PDF plugins. WebKit embeds on iOS
   // expose only the first page, even when pdfViewerEnabled reports support.
-  const native =
-    props.isLocalFile &&
-    !isElectron &&
-    navigator.pdfViewerEnabled &&
-    !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const native = isNativePdf(props.isLocalFile);
   return native ? (
     // oxlint-disable-next-line react/iframe-missing-sandbox -- Chromium's PDF plugin requires an unsandboxed frame; src is an exact-file asset grant.
     <iframe
@@ -173,6 +171,16 @@ function PdfDocumentRevision(props: {
       }}
       actions={props.actions}
     />
+  );
+}
+
+function isNativePdf(isLocalFile: boolean): boolean {
+  return (
+    isLocalFile &&
+    !isElectron &&
+    navigator.pdfViewerEnabled &&
+    !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
   );
 }
 
