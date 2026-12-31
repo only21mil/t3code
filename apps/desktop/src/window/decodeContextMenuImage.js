@@ -1,14 +1,12 @@
-(async (base64, maxBytes) => {
+(async (base64, maxBytes, sourceUrl) => {
   const source = Uint8Array.fromBase64(base64);
   const sourceText = new TextDecoder().decode(source.subarray(0, 8192));
   const isSvg = /<svg\b/i.test(sourceText);
   let bitmap;
-  let imageUrl;
   try {
     if (isSvg) {
       const image = new Image();
-      imageUrl = URL.createObjectURL(new Blob([source], { type: "image/svg+xml" }));
-      image.src = imageUrl;
+      image.src = sourceUrl;
       await image.decode();
       if (image.naturalWidth <= 0 || image.naturalHeight <= 0) {
         throw new Error("Image could not be decoded");
@@ -29,6 +27,5 @@
     return await output.arrayBuffer();
   } finally {
     if (bitmap && "close" in bitmap) bitmap.close();
-    if (imageUrl) URL.revokeObjectURL(imageUrl);
   }
-})("__base64__", __maxBytes__);
+})("__base64__", __maxBytes__, __srcURL__);

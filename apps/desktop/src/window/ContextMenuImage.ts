@@ -76,7 +76,8 @@ export async function copyContextMenuImage(
       {
         code: decodeImageScript
           .replace("__maxBytes__", String(MAX_IMAGE_BYTES))
-          .replace("__base64__", bytes.toString("base64")),
+          .replace("__base64__", bytes.toString("base64"))
+          .replace("__srcURL__", JSON.stringify(params.srcURL)),
       },
     ]);
     if (!(decoded instanceof ArrayBuffer)) throw new Error("Image could not be decoded");

@@ -84,6 +84,21 @@ it.each([["WebP", "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA="
   },
 );
 
+it("copies an SVG from an iframe using its permitted source URL", async () => {
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
+  native.fetch.mockResolvedValue(new Response(Uint8Array.from(svg)));
+  native.image.isEmpty.mockReturnValue(true);
+  contents.executeJavaScriptInIsolatedWorld.mockResolvedValue(Uint8Array.from(sourcePng).buffer);
+  await copyImage({ srcURL: "https://example.com/image.svg" });
+  expect(contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledWith(1002, [
+    { code: expect.stringContaining("image.src = sourceUrl") },
+  ]);
+  const code = contents.executeJavaScriptInIsolatedWorld.mock.calls[0]?.[1]?.[0]?.code;
+  expect(code).toContain('"https://example.com/image.svg");');
+  expect(code).not.toContain("URL.createObjectURL");
+  expect(native.write).toHaveBeenCalledWith(sourcePng);
+});
+
 it.each(["file:///private/image.png", "https://user:pass@example.com/image.png"])(
   "rejects unsupported or credential-bearing URLs: %s",
   async (srcURL) => {
