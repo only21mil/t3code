@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { McpServerName } from "@t3tools/contracts/agentTools";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
@@ -46,6 +47,23 @@ describe("settings save queue", () => {
         previous,
       ),
     ).toEqual(["futureSetting"]);
+  });
+
+  it("reports a project MCP removal that the server leaves unchanged", () => {
+    const projectId = ProjectId.make("project");
+    const name = McpServerName.make("project-server");
+    const previous = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { mcpServers: { [name]: { enabled: true } } },
+      },
+    };
+    const patch: ServerSettingsPatch = { removeProjectMcpServer: { projectId, name } };
+
+    expect(droppedSettingKeys({ previous, patch }, previous)).toEqual(["removeProjectMcpServer"]);
+    expect(
+      droppedSettingKeys({ previous, patch }, applyServerSettingsPatch(previous, patch)),
+    ).toEqual([]);
   });
 
   it("does not report coupled background activity reset fields as dropped", () => {
