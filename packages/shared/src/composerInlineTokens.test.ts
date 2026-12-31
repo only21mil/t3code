@@ -34,6 +34,15 @@ describe("collectComposerInlineTokens", () => {
     ]);
   });
 
+  it("keeps a quoted multiline mention containing fence text", () => {
+    const text = 'Read @"docs/notes.md\n```\ninside.md" and @outside.md ';
+
+    expect(collectComposerInlineTokens(text).map(({ value }) => value)).toEqual([
+      "docs/notes.md\n```\ninside.md",
+      "outside.md",
+    ]);
+  });
+
   it("collects file links, mentions, and skills with source ranges", () => {
     const text = "Use $ui and inspect [Chat.tsx](src/Chat.tsx) with @AGENTS.md please";
 

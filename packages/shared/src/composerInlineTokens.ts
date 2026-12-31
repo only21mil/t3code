@@ -74,7 +74,17 @@ function excludeMarkdownCode<T extends { readonly start: number; readonly end: n
   const lastEnd = items.reduce((end, item) => Math.max(end, item.end), 0);
   const lineEnd = text.indexOf("\n", lastEnd);
   const source = lineEnd === -1 ? text : text.slice(0, lineEnd);
-  return excludeOverlappingRanges(items, markdownCodeRanges(source));
+  const masked = [...source];
+  for (const item of items) {
+    if (!text.slice(item.start, item.end).includes("\n")) continue;
+    const start = Math.max(0, item.start);
+    const end = Math.min(source.length, item.end);
+    for (let index = start; index < end; index += 1) {
+      if (masked[index] !== "\n" && masked[index] !== "\r") masked[index] = "x";
+    }
+  }
+  const ranges = markdownCodeRanges(masked.join(""));
+  return excludeOverlappingRanges(items, ranges);
 }
 
 /** Skills named in Markdown source. In code, `$name` is a variable. */
