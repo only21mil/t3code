@@ -114,8 +114,9 @@ describe("desktop app control server", () => {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-app-watch-test-"));
         const target = makeTarget(NodePath.join(root, "userdata"), platform, undefined);
         const replaced = `${target.directory!}-replaced`;
+        const staged = `${target.directory!}-staged`;
         const server = await startOkServer(target, undefined, platform);
-        const waitForSocket = () =>
+        const waitForNewSocket = () =>
           new Promise<void>((resolve) => {
             const watcher = NodeFS.watch(target.directory!, (_, filename) => {
               if (filename?.toString() !== NodePath.basename(target.address)) return;
@@ -127,20 +128,16 @@ describe("desktop app control server", () => {
                 () => undefined,
               );
             });
-            void NodeFSP.stat(target.address).then(
-              () => {
-                watcher.close();
-                resolve();
-              },
-              () => undefined,
-            );
           });
         try {
+          await NodeFSP.mkdir(staged, { mode: 0o700, recursive: true });
+          await NodeFSP.writeFile(NodePath.join(staged, NodePath.basename(target.address)), "");
           await NodeFSP.rename(target.directory!, replaced);
-          await NodeFSP.mkdir(target.directory!, { mode: 0o700, recursive: true });
-          await waitForSocket();
+          await NodeFSP.rename(staged, target.directory!);
+          await server.reclaim();
+          const socketReady = waitForNewSocket();
           await NodeFSP.unlink(target.address);
-          await waitForSocket();
+          await socketReady;
           await expect(
             exchange(target.address, request("after-directory-replace", platform)),
           ).resolves.toMatchObject({ ok: true });

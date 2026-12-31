@@ -226,13 +226,20 @@ export async function startDesktopAppControlServer(input: {
 
   const controller = new AbortController();
   const { signal } = controller;
+  let watchedInode: number | null = null;
   const reclaimOnce = async () => {
     // Replacing an existing socket would let two apps trade the path indefinitely.
-    if (signal.aborted || input.directory === null || (await inodeAt(input.address)) !== null)
-      return;
+    if (signal.aborted || input.directory === null) return;
+    const directoryInode = await inodeAt(input.directory);
+    if (directoryInode !== null && directoryInode !== watchedInode) {
+      watchDirectory(input.directory);
+      watchedInode = directoryInode;
+    }
+    if ((await inodeAt(input.address)) !== null) return;
     await prepareUnixDirectory({ directory: input.directory, userId: input.userId });
     // Directory watches follow inodes, so recreate the watch after directory replacement.
     watchDirectory(input.directory);
+    watchedInode = await inodeAt(input.directory);
     const next = await bindUnix(input.directory, "claim-free").catch(
       (error: NodeJS.ErrnoException) => {
         if (error.code === "EEXIST") return null;
@@ -277,6 +284,7 @@ export async function startDesktopAppControlServer(input: {
   };
   if (input.directory !== null) {
     watchDirectory(input.directory);
+    watchedInode = await inodeAt(input.directory);
     // Catch a removal that happened before the watcher started.
     void checkSocket().catch((error) => {
       if (!signal.aborted) input.onReclaimError(error);
