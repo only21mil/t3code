@@ -76,6 +76,7 @@ const makeDebuggee = (
   const sent: Array<unknown> = [];
   const methods: Array<string> = [];
   const calls: Array<string> = [];
+  const callParams: Array<{ readonly method: string; readonly params: unknown }> = [];
   const sessionIds: Array<string | undefined> = [];
   const rejects: Array<() => void> = [];
   const sendWaiters: Array<() => void> = [];
@@ -92,6 +93,7 @@ const makeDebuggee = (
     ) =>
       new Promise((resolve, reject) => {
         calls.push(method);
+        callParams.push({ method, params });
         if (options.refuse?.(method, sessionId)) {
           reject(new Error("Refused"));
           return;
@@ -172,6 +174,8 @@ const makeDebuggee = (
     methods,
     /** Every native command, including commands answered immediately by the fake debugger. */
     calls,
+    /** Parameters of every native command, including commands answered immediately. */
+    callParams,
     /** Sessions of the same commands, in order; undefined for the page. */
     sessionIds,
     /** Refuses the pending command the debugger received with this id. */
@@ -424,6 +428,11 @@ describe("DesktopBrowserHost", () => {
       expect(debuggee.calls.filter((method) => method === "Page.setDownloadBehavior")).toHaveLength(
         2,
       );
+      expect(
+        debuggee.callParams
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "default" }, { behavior: "default" }]);
       expect(host.placeDownload(debuggee.tab.webContents, item)).toBe(false);
       expect(debuggee.blockUnload()).toBe(false);
     }),
@@ -450,7 +459,52 @@ describe("DesktopBrowserHost", () => {
       expect(debuggee.calls.filter((method) => method === "Page.setDownloadBehavior")).toHaveLength(
         2,
       );
+      expect(
+        debuggee.callParams
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "deny" }, { behavior: "default" }]);
+      expect(debuggee.callParams).toContainEqual({
+        method: "Target.setAutoAttach",
+        params: {
+          autoAttach: false,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        },
+      });
       expect(debuggee.calls).toContain("Fetch.disable");
+    }),
+  );
+
+  it.effect("preserves the newest live relay's download policy on release", () =>
+    Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const otherKey = { threadId: "thread-2", tabId: "tab-2" };
+      const released = makeDebuggee({ answer: () => ({}) });
+      const remaining = makeDebuggee({ answer: () => ({}) });
+      host.attach(key, released.tab);
+      host.attach(otherKey, remaining.tab);
+      const raw = (tabKey: typeof key, message: Record<string, unknown>) =>
+        host.handleCommandLine(
+          encodeJson({ type: "cdp", ...tabKey, message: encodeJson(message) }),
+        );
+
+      yield* raw(otherKey, {
+        id: 1,
+        method: "Browser.setDownloadBehavior",
+        params: { behavior: "deny" },
+      });
+      yield* raw(key, { id: 2, method: "Target.setAutoAttach", params: {} });
+      yield* settle;
+
+      yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
+      yield* settle;
+
+      expect(
+        remaining.callParams
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "deny" }, { behavior: "deny" }]);
     }),
   );
 

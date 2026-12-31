@@ -22,6 +22,8 @@ export interface CdpRelayTarget {
   readonly userAgent: () => string;
   /** The desktop and its server share a disk; download paths need no translation. */
   readonly setDownloadDirectory: (directory: string | null) => void;
+  /** Records the browser-context policy so another live relay can restore it on release. */
+  readonly setDownloadPolicy?: (behavior: "default" | "deny", directory: string | null) => void;
 }
 
 export interface CdpRelayConnection {
@@ -202,13 +204,11 @@ export function createCdpRelayConnection(
       case "Browser.setDownloadBehavior": {
         const directory = command.params?.["downloadPath"];
         const allowed = command.params?.["behavior"] !== "deny" && typeof directory === "string";
+        const behavior = command.params?.["behavior"] === "deny" ? "deny" : "default";
         // Browser-scoped behavior targets Electron's app session; preview paths belong to will-download.
-        const result = await target.send(
-          "Page.setDownloadBehavior",
-          { behavior: command.params?.["behavior"] === "deny" ? "deny" : "default" },
-          undefined,
-        );
+        const result = await target.send("Page.setDownloadBehavior", { behavior }, undefined);
         target.setDownloadDirectory(allowed ? directory : null);
+        target.setDownloadPolicy?.(behavior, allowed ? directory : null);
         downloadEventsEnabled = command.params?.["eventsEnabled"] === true;
         return result;
       }
