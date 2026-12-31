@@ -3182,7 +3182,19 @@ export const make = Effect.gen(function* () {
       status.upstreamRef,
       headContext,
     );
-    const baseBranch = requestedBaseBranch ?? resolvedBaseBranch;
+    const requestedBase = requestedBaseBranch
+      ? yield* gitCore.resolveBranchName(cwd, trimAsciiWhitespace(requestedBaseBranch))
+      : null;
+    const baseBranch =
+      requestedBase !== null &&
+      requestedBase !== target.branchName &&
+      (yield* gitCore.remoteBranchExists({
+        cwd,
+        remoteName: target.remoteName,
+        refName: requestedBase,
+      }))
+        ? requestedBase
+        : resolvedBaseBranch;
     if (baseBranch !== target.branchName) return;
     if (yield* findOpenPr(cwd, headContext)) return;
     return yield* new GitManagerError({

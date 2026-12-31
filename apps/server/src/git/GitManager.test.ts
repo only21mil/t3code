@@ -4575,6 +4575,23 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         providerScenario: { prListSequence: [[], []] },
       });
 
+      const originMainBefore = (yield* runGit(repoDir, ["ls-remote", remoteDir, "refs/heads/main"]))
+        .stdout;
+      const error = yield* Effect.flip(
+        manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          baseBranch: "origin/main",
+          title: "Release",
+          body: "Body",
+        }),
+      );
+      expect(error.message).toContain("main is the base branch");
+      expect((yield* runGit(repoDir, ["ls-remote", remoteDir, "refs/heads/main"])).stdout).toBe(
+        originMainBefore,
+      );
+      expect(created(providerCalls)).toEqual([]);
+
       expect(
         yield* manager.createPullRequest({
           cwd: repoDir,
