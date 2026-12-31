@@ -3,6 +3,7 @@ import type { ComposerContextClipboardFragment } from "@t3tools/contracts/compos
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  COMPOSER_RICH_TEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
   decodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
@@ -32,7 +33,9 @@ export function readPastedComposerClipboard(
   plainTextOnly = false,
 ) {
   const plain = readPastedPlainText(clipboardData);
-  if (plainTextOnly || !plain) return { text: plain, context: null, hasCopiedContext: false };
+  const serialized = clipboardData.getData(COMPOSER_RICH_TEXT_CLIPBOARD_MIME) === "1";
+  if (plainTextOnly || !plain)
+    return { text: plain, context: null, hasCopiedContext: false, serialized };
   const html = clipboardData.getData("text/html");
   const text = restorePastedMarkdownLinks(plain, html);
   const copied =
@@ -42,7 +45,7 @@ export function readPastedComposerClipboard(
   const source =
     copied?.source ??
     (threads.records[0] ? { environmentId: threads.records[0].environmentId } : null);
-  if (source === null) return { text, context: null, hasCopiedContext: false };
+  if (source === null) return { text, context: null, hasCopiedContext: false, serialized };
   const pastedIds = new Set<string>(
     collectComposerContextReferences(threads.text).map((occurrence) => occurrence.contextId),
   );
@@ -65,7 +68,7 @@ export function readPastedComposerClipboard(
   };
   const hasCopiedContext =
     copied?.records.some((record) => pastedIds.has(record.contextId)) ?? false;
-  return { text, context, hasCopiedContext };
+  return { text, context, hasCopiedContext, serialized };
 }
 
 export type PastedComposerClipboard = ReturnType<typeof readPastedComposerClipboard>;

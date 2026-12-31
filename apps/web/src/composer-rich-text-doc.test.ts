@@ -467,8 +467,20 @@ describe("composer rich text document model", () => {
       ],
     });
     expect(serializeEditorDoc(doc).value).toBe(stored);
-    const reopened = buildDocJson(stored, (name) => ({ label: name, description: null }));
+    const reopened = buildDocJson(stored, (name) => ({ label: name, description: null }), {
+      serialized: stored.includes("\n \n---"),
+    });
     expect(ProseMirrorNode.fromJSON(schema, reopened).toJSON()).toEqual(doc.toJSON());
+  });
+
+  it("keeps a user-authored space paragraph when raw text becomes rich text", () => {
+    const content = buildDocJson("hello\n \n---", () => null, { serialized: false }).content;
+    expect(content.slice(0, 3)).toEqual([
+      { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+      { type: "paragraph", content: [{ type: "text", text: " " }] },
+      { type: "horizontalRule", attrs: { source: "---" } },
+    ]);
+    expect(content.at(-1)).toEqual({ type: "paragraph" });
   });
 
   it("keeps a rule when a chip is inserted on the empty line below it", () => {
