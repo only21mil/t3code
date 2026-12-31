@@ -503,6 +503,7 @@ private constructor(
       searchPlaceholder ?: "",
       onText = { onSearchTextChanged?.callAndForget(it) },
       onSubmit = { onSearchSubmitted?.callAndForget(it) },
+      onClosing = { onSearchActiveChanged?.callAndForget(false) },
       onClosed = { onSearchClosed(toolbar, opened) },
     )
     searchByToolbar[toolbar] = opened
@@ -524,7 +525,6 @@ private constructor(
     searchByToolbar.remove(toolbar)
     searchBack?.remove()
     searchBack = null
-    onSearchActiveChanged?.callAndForget(false)
     // The header rebuilds itself from the chrome listener once it is no longer searching.
     AndroidNavigationChrome.setSearchActive(false)
   }
