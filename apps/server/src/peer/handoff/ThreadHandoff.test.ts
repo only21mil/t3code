@@ -563,6 +563,37 @@ it.live("picks the active clone of the fork over its upstream and an archived cl
       const upstream = path.join(root, "upstream");
       const upstreamUrl = "https://github.com/company/handoff-app.git";
       yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
+      yield* git(root, ["clone", "--quiet", origin, upstream]);
+      yield* git(upstream, ["remote", "set-url", "origin", upstreamUrl]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const active = projectAt("project:box", boxRepo);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
+        projectAt("project:upstream", upstream),
+        active,
+        { ...projectAt("project:old", oldRepo), title: "old", archivedAt: active.updatedAt },
+      ]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopRepo);
+
+      expect((yield* a.handoff.options(threadId)).options).toMatchObject([
+        { environmentId: box.environmentId, projectId: active.id, reason: null },
+      ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("honors an explicitly selected fork remote over its upstream", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+      const oldRepo = path.join(root, "old");
+      yield* git(root, ["clone", "--quiet", origin, oldRepo]);
+      yield* git(oldRepo, ["remote", "set-url", "origin", forgeUrl]);
+      const upstream = path.join(root, "upstream");
+      const upstreamUrl = "https://github.com/company/handoff-app.git";
+      yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
       yield* git(laptopRepo, ["remote", "set-url", "origin", upstreamUrl]);
       yield* git(laptopRepo, ["remote", "add", "fork", forgeUrl]);
       yield* git(laptopRepo, ["config", "remote.fork.gh-resolved", "base"]);
