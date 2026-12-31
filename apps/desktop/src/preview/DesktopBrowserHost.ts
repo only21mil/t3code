@@ -165,6 +165,11 @@ interface AttachedTab {
     held: boolean;
   }>;
   downloadDirectory: string | null;
+  downloadPolicy: {
+    readonly behavior: "default" | "deny";
+    readonly directory: string | null;
+    readonly sequence: number;
+  } | null;
   pendingDownloadGuid: string | null;
   readonly downloadCompletions: Map<string, (() => void) | null>;
   agentInputAt: number;
@@ -302,6 +307,7 @@ export const make = Effect.gen(function* () {
   }>();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const tabs = new Map<string, AttachedTab>();
+  let downloadPolicySequence = 0;
   /** Threads whose agent turn runs, by the server's account. */
   const agentTurns = new Set<string>();
   // Kept apart from attachment: the renderer can show a webview before its debugger attaches,
@@ -600,9 +606,17 @@ export const make = Effect.gen(function* () {
       tab.relay !== null ||
       tab.screencasts.size > 0 ||
       tab.downloadDirectory !== null ||
+      tab.downloadPolicy !== null ||
       tab.pendingDownloadGuid !== null ||
       tab.leave !== null;
     const hadScreencast = tab.screencasts.size > 0;
+    const remainingPolicy = [...tabs.values()]
+      .filter(
+        (candidate) =>
+          candidate !== tab && candidate.relay !== null && candidate.downloadPolicy !== null,
+      )
+      .map((candidate) => ({ tab: candidate, policy: candidate.downloadPolicy! }))
+      .sort((left, right) => right.policy.sequence - left.policy.sequence)[0];
     if (hadRelayState) {
       void tab.debuggee.debugger
         .sendCommand("Target.setAutoAttach", {
@@ -614,8 +628,11 @@ export const make = Effect.gen(function* () {
       if (hadScreencast) {
         void tab.debuggee.debugger.sendCommand("Page.stopScreencast").catch(() => {});
       }
-      void tab.debuggee.debugger
-        .sendCommand("Page.setDownloadBehavior", { behavior: "default" })
+      const downloadTarget = remainingPolicy?.tab ?? tab;
+      void downloadTarget.debuggee.debugger
+        .sendCommand("Page.setDownloadBehavior", {
+          behavior: remainingPolicy?.policy.behavior ?? "default",
+        })
         .catch(() => {});
       void tab.debuggee.debugger.sendCommand("Fetch.disable").catch(() => {});
     }
@@ -623,6 +640,7 @@ export const make = Effect.gen(function* () {
     tab.downloadCompletions.clear();
     tab.screencasts.clear();
     tab.downloadDirectory = null;
+    tab.downloadPolicy = null;
     tab.pendingDownloadGuid = null;
     tab.leave = null;
     tab.agentUsed = false;
@@ -876,6 +894,10 @@ export const make = Effect.gen(function* () {
         setDownloadDirectory: (directory) => {
           if (tab.relay === relay) tab.downloadDirectory = directory;
         },
+        setDownloadPolicy: (behavior, directory) => {
+          if (tab.relay !== relay) return;
+          tab.downloadPolicy = { behavior, directory, sequence: ++downloadPolicySequence };
+        },
       },
       (message) => {
         if (tab.relay === relay && tabs.get(keyOf(tab.key)) === tab) {
@@ -980,6 +1002,7 @@ export const make = Effect.gen(function* () {
       screenshotTurn: null,
       waitingScreenshots: [],
       downloadDirectory: null,
+      downloadPolicy: null,
       pendingDownloadGuid: null,
       downloadCompletions: new Map(),
       agentInputAt: Number.NEGATIVE_INFINITY,
@@ -1235,19 +1258,16 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(outbox);
         const subscriptionToken = ++eventsSubscription;
-        yield* announceAll;
-        return Stream.fromSubscription(subscription).pipe(
-          Stream.ensuring(
-            Effect.sync(() => {
-              if (eventsSubscription !== subscriptionToken) return;
-              agentTurns.clear();
-              for (const tab of tabs.values()) {
-                dropRelay(tab);
-                setViewerSize(tab, null);
-              }
-            }),
-          ),
-        );
+        const cleanup = Effect.sync(() => {
+          if (eventsSubscription !== subscriptionToken) return;
+          agentTurns.clear();
+          for (const tab of tabs.values()) {
+            dropRelay(tab);
+            setViewerSize(tab, null);
+          }
+        });
+        yield* announceAll.pipe(Effect.onInterrupt(() => cleanup));
+        return Stream.fromSubscription(subscription).pipe(Stream.ensuring(cleanup));
       }),
     ).pipe(Stream.map((event) => lineEncoder.encode(`${encodeEvent(event)}\n`))),
     handleCommandLine,
