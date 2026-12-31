@@ -125,7 +125,7 @@ describe("readImageDimensions", () => {
     ).toEqual({ width: 800, height: 600 });
   });
 
-  it("swaps axes for an extended WebP whose EXIF orientation rotates it 90 degrees", () => {
+  it("ignores EXIF orientation for an extended WebP", () => {
     const tiff = [
       0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01,
       0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
@@ -144,6 +144,6 @@ describe("readImageDimensions", () => {
       [...exif],
       [0],
     );
-    expect(readImageDimensions(webp)).toEqual({ width: 300, height: 400 });
+    expect(readImageDimensions(webp)).toEqual({ width: 400, height: 300 });
   });
 });
