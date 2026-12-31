@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPortForward } from "@t3tools/contracts/ipc";
 import { allowsPreviewTunnel } from "@t3tools/contracts/managedPolicy";
+import { isLocalhostSubdomain } from "@t3tools/shared/preview";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -174,7 +175,9 @@ export function stopPortForward(environmentId: EnvironmentId, remotePort: number
 /** `url` with its host and port moved to the forward's end on this machine. */
 export function forwardedUrl(forward: DesktopPortForward, url?: string): string {
   const local = new URL(url ?? "http://localhost/");
-  local.hostname = "localhost";
+  if (!isLocalhostSubdomain(local.hostname)) {
+    local.hostname = "localhost";
+  }
   local.port = String(forward.localPort);
   return local.toString();
 }

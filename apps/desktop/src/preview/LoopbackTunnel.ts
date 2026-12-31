@@ -9,6 +9,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPortForward, DesktopPreviewTunnelAccessRequest } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { isLocalhostSubdomain } from "@t3tools/shared/preview";
 import type * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -49,20 +50,14 @@ const socksReply = (code: number) => Uint8Array.of(5, code, 0, 1, 0, 0, 0, 0, 0,
 // qualified `localhost.` keeps its trailing dot.
 const isLoopbackName = (typed: string) => {
   const name = typed.replace(/\.$/, "");
-  if (name === "localhost") return true;
-  if (name.endsWith(".localhost")) {
-    const prefix = name.slice(0, -".localhost".length);
-    return (
-      prefix.length > 0 &&
-      !prefix.startsWith(".") &&
-      !prefix.endsWith(".") &&
-      !prefix.includes("..")
-    );
-  }
-  return Result.match(NetAddress.ipFromString(name), {
-    onSuccess: NetAddress.isLoopback,
-    onFailure: () => false,
-  });
+  return (
+    name === "localhost" ||
+    isLocalhostSubdomain(typed) ||
+    Result.match(NetAddress.ipFromString(name), {
+      onSuccess: NetAddress.isLoopback,
+      onFailure: () => false,
+    })
+  );
 };
 
 // `*://` matches only http and https, so WebSocket schemes are listed separately.

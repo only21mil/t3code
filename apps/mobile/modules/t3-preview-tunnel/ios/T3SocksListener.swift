@@ -109,9 +109,7 @@ private func socksReply(_ code: UInt8) -> Data { Data([5, code, 0, 1, 0, 0, 0, 0
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
 private func isLoopbackName(_ name: String) -> Bool {
-  let lower = name.lowercased()
-  if lower == T3Loopback.standInHost { return true }
-  return T3Loopback.isLoopbackHost(lower)
+  T3Loopback.isStandInHost(name) || T3Loopback.isLoopbackHost(name)
 }
 
 private enum SocksRequest {
@@ -392,5 +390,73 @@ final class T3TunnelDiagnostics {
     lock.withLock {
       "accepted \(counts.accepted), asked \(counts.asked), granted \(counts.granted), denied \(counts.denied), refused \(counts.refused), tunnel \(counts.tunnelError)"
     }
+  }
+}
+
+/// Real iPhones never send loopback addresses to a webview's proxy (the simulator does), so the
+/// view loads them under a stand-in host the proxy does carry, and shows `localhost` instead.
+/// `t3lo.test` is as long as `localhost`, so the proxy can swap the two in plain HTTP without
+/// changing a message's length, preserving any `*.localhost` subdomain prefix.
+enum T3Loopback {
+  static let standInHost = "t3lo.test"
+  private static let localhostSuffix = ".localhost"
+  private static let standInSuffix = ".\(standInHost)"
+
+  private static func stripTrailingDot(_ host: String) -> String {
+    host.hasSuffix(".") ? String(host.dropLast()) : host
+  }
+
+  private static func subdomainPrefix(of host: String, suffix: String) -> Substring? {
+    guard !host.contains("["), !host.contains("]"), host.hasSuffix(suffix) else { return nil }
+    let prefix = host.dropLast(suffix.count)
+    guard !prefix.isEmpty, !prefix.hasPrefix("."), !prefix.hasSuffix("."), !prefix.contains("..")
+    else { return nil }
+    return prefix
+  }
+
+  static func isLoopbackHost(_ host: String) -> Bool {
+    let lower = host.lowercased()
+    let name = stripTrailingDot(lower)
+    if name == "localhost" || subdomainPrefix(of: name, suffix: localhostSuffix) != nil {
+      return true
+    }
+    let literal = lower.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    if let address = IPv4Address(literal) { return address.rawValue.first == 127 }
+    if let address = IPv6Address(literal) { return address.isLoopback }
+    return false
+  }
+
+  static func isStandInHost(_ host: String) -> Bool {
+    let name = stripTrailingDot(host.lowercased())
+    return name == standInHost || subdomainPrefix(of: name, suffix: standInSuffix) != nil
+  }
+
+  static func standIn(_ url: URL) -> URL {
+    guard let host = url.host(percentEncoded: false), isLoopbackHost(host) else { return url }
+    let name = stripTrailingDot(host.lowercased())
+    if let prefix = subdomainPrefix(of: name, suffix: localhostSuffix) {
+      return replacingHost(url, with: "\(prefix)\(standInSuffix)")
+    }
+    return replacingHost(url, with: standInHost)
+  }
+
+  static func shown(_ url: URL) -> URL {
+    guard let host = url.host(percentEncoded: false) else { return url }
+    let name = stripTrailingDot(host.lowercased())
+    if name == standInHost {
+      return replacingHost(url, with: "localhost")
+    }
+    if let prefix = subdomainPrefix(of: name, suffix: standInSuffix) {
+      return replacingHost(url, with: "\(prefix)\(localhostSuffix)")
+    }
+    return url
+  }
+
+  private static func replacingHost(_ url: URL, with host: String) -> URL {
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      return url
+    }
+    components.host = host
+    return components.url ?? url
   }
 }

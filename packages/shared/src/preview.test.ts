@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isLocalhostSubdomain,
   isLoopbackHost,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
@@ -90,6 +91,18 @@ describe("isLoopbackHost", () => {
     "example.com",
   ])("rejects non-loopback or malformed host %s", (host) => {
     expect(isLoopbackHost(host)).toBe(false);
+  });
+
+  it.each([
+    ["app.localhost", true],
+    ["api.dev.localhost", true],
+    ["app.localhost.", true],
+    ["localhost", false],
+    ["127.0.0.1", false],
+    [".localhost", false],
+    ["[app.localhost]", false],
+  ])("classifies *.localhost subdomain %s as %s", (host, expected) => {
+    expect(isLocalhostSubdomain(host)).toBe(expected);
   });
 });
 

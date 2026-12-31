@@ -129,9 +129,54 @@ describe("browser target resolver", () => {
       expect(
         resolveExternalServerUrl(EnvironmentId.make("environment-1"), "http://[::1]:8081/config"),
       ).toBe("http://localhost:8081/config");
+      expect(
+        resolveExternalServerUrl(
+          EnvironmentId.make("environment-1"),
+          "http://app.localhost:5173/assets?x=1#top",
+        ),
+      ).toBe("http://app.localhost:5173/assets?x=1#top");
+      expect(
+        resolveExternalServerUrl(EnvironmentId.make("environment-1"), "http://0.0.0.0:8081/config"),
+      ).toBe("http://localhost:8081/config");
     } finally {
       env.isElectron = false;
     }
+  });
+
+  it("preserves *.localhost subdomains in forwardedUrl while normalizing other loopback hosts", async () => {
+    const { forwardedUrl } = await import("~/state/portForwards");
+    const samePort = {
+      environmentId: EnvironmentId.make("environment-1"),
+      remotePort: 5173,
+      localPort: 5173,
+    };
+    const remappedPort = {
+      environmentId: EnvironmentId.make("environment-1"),
+      remotePort: 5173,
+      localPort: 54321,
+    };
+    expect(forwardedUrl(samePort, "http://app.localhost:5173/assets?x=1#top")).toBe(
+      "http://app.localhost:5173/assets?x=1#top",
+    );
+    expect(forwardedUrl(remappedPort, "http://api.dev.localhost:5173/assets")).toBe(
+      "http://api.dev.localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort, "http://127.0.0.1:5173/assets")).toBe(
+      "http://localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort, "http://127.0.0.2:5173/assets")).toBe(
+      "http://localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort, "http://[::1]:5173/assets")).toBe(
+      "http://localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort, "http://0.0.0.0:5173/assets")).toBe(
+      "http://localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort, "http://[::]:5173/assets")).toBe(
+      "http://localhost:54321/assets",
+    );
+    expect(forwardedUrl(remappedPort)).toBe("http://localhost:54321/");
   });
 
   it("extracts loopback web ports for .localhost subdomains and rejects non-loopback hosts", async () => {

@@ -53,17 +53,23 @@ export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
 
 const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
 
-// RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
-export function isLoopbackHost(host: string): boolean {
-  if (host.length === 0 || host.endsWith("..")) return false;
-  if (isWildcardHost(host) || isLocalLoopbackHost(host)) return true;
-  if (host.includes("[") || host.includes("]")) return false;
+/** Whether `host` is a valid RFC 6761 `*.localhost` subdomain (excluding bare `localhost`). */
+export function isLocalhostSubdomain(host: string): boolean {
+  if (host.length === 0 || host.endsWith("..") || host.includes("[") || host.includes("]")) {
+    return false;
+  }
   const normalized = normalizeHostname(host);
   if (!normalized.endsWith(".localhost")) return false;
   const prefix = normalized.slice(0, -".localhost".length);
   return (
     prefix.length > 0 && !prefix.startsWith(".") && !prefix.endsWith(".") && !prefix.includes("..")
   );
+}
+
+// RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
+export function isLoopbackHost(host: string): boolean {
+  if (host.length === 0 || host.endsWith("..")) return false;
+  return isWildcardHost(host) || isLocalLoopbackHost(host) || isLocalhostSubdomain(host);
 }
 
 export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlNormalizationError>()(

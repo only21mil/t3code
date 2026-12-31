@@ -3,7 +3,7 @@ import type {
   BrowserNavigationTarget,
   PreviewUrlResolution,
 } from "@t3tools/contracts/previewAutomation";
-import { isLoopbackHost, normalizePreviewUrl } from "@t3tools/shared/preview";
+import { isLocalhostSubdomain, isLoopbackHost, normalizePreviewUrl } from "@t3tools/shared/preview";
 import { isPrivateNetworkHost, isWildcardHost } from "@t3tools/shared/hostClassification";
 
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
@@ -37,12 +37,14 @@ const resolveEnvironmentPortTarget = (
   const normalizedEnvironmentHost = environmentUrl.hostname.replace(/^\[|\]$/g, "");
   const environmentIsLoopback =
     isLoopbackHost(normalizedEnvironmentHost) && !isWildcardHost(normalizedEnvironmentHost);
-  // Keep explicit loopback hosts on web; fall back to localhost so Chromium reaches IPv4 or IPv6.
+  // Keep *.localhost subdomains so name-routed servers keep their Host header; on web also keep
+  // explicit loopback literals, while Electron falls back to localhost for IPv4/IPv6.
+  const keepSourceHost =
+    sourceUrl !== undefined &&
+    (isLocalhostSubdomain(sourceUrl.hostname) ||
+      (!isElectron && isLoopbackHost(sourceUrl.hostname) && !isWildcardHost(sourceUrl.hostname)));
   const resolvedHost = environmentIsLoopback
-    ? !isElectron &&
-      sourceUrl &&
-      isLoopbackHost(sourceUrl.hostname) &&
-      !isWildcardHost(sourceUrl.hostname)
+    ? keepSourceHost
       ? sourceUrl.hostname
       : "localhost"
     : normalizedEnvironmentHost.includes(":")
