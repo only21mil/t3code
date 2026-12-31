@@ -56,6 +56,16 @@ describe("token formatting", () => {
     ]);
   });
 
+  it("uses locale digits below one thousand", () => {
+    expect([0, 42, 999, 1_500].map((n) => formatTokens(n, "ar-EG"))).toEqual([
+      "٠",
+      "٤٢",
+      "٩٩٩",
+      "١٫٥٠K",
+    ]);
+    expect(formatTokens(999, "en")).toBe("999");
+  });
+
   it("rounds halfway values up in every unit", () => {
     expect(
       [2_665, 2_675, 10_350, 100_500, 10_350_000, 999_500, -10_350].map((n) => formatTokens(n)),
