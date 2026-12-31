@@ -1518,6 +1518,11 @@ export const layerWithOptions = (
                     turnItemStatuses: activeTurnItemStatuses,
                   })).turnItems
                 : [];
+            const openRuns = openItems.some(
+              (item) => item.type === "subagent" && item.origin === "provider_native",
+            )
+              ? (yield* projectionStore.getThreadRecords(threadId, ["runs"])).runs
+              : [];
             for (const providerThread of sessionThreads) {
               const noteLostWork =
                 input.reason === "runtime_error" && providerThread.ownerNodeId === null;
@@ -1533,7 +1538,7 @@ export const layerWithOptions = (
                 lostItems: noteLostWork
                   ? openItems.filter(
                       (item) =>
-                        item.providerThreadId === providerThread.id &&
+                        awaitingProviderThreadId(item, openRuns) === providerThread.id &&
                         (item.type !== "subagent" || item.origin === "provider_native"),
                     )
                   : [],
@@ -1686,9 +1691,9 @@ export const layerWithOptions = (
       ) {
         const { threadId, providerSessionId, providerThreadId, driver } = released;
         const readCutOff = Effect.gen(function* () {
-          const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
+          const { runs, subagents, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
-            ["subagents", "turnItems"],
+            ["runs", "subagents", "turnItems"],
             {
               omitSettledSubagents: true,
               turnItemTypes: ["subagent"],
@@ -1712,7 +1717,7 @@ export const layerWithOptions = (
             const item = turnItems.find(
               (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
             );
-            return item === undefined || item.providerThreadId === providerThreadId;
+            return item === undefined || awaitingProviderThreadId(item, runs) === providerThreadId;
           });
           if (cutOff.length === 0) return { subagents: [], turnItems, nodes: [] };
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
@@ -1723,7 +1728,11 @@ export const layerWithOptions = (
             (subagent) =>
               !subagent.parked ||
               nodes.some(
-                (node) => node.id === subagent.id && node.providerThreadId === providerThreadId,
+                (node) =>
+                  node.id === subagent.id &&
+                  node.providerThreadId ===
+                    (runs.find((run) => run.id === subagent.runId)?.providerThreadId ??
+                      providerThreadId),
               ),
           );
           return { subagents: owned, turnItems, nodes };
