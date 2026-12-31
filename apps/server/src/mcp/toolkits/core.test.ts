@@ -22,6 +22,7 @@ import {
   OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -61,6 +62,8 @@ import {
   OrchestratorThreadMovedError,
 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
@@ -71,6 +74,7 @@ import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import { dispatchFailure } from "../threadAccess.ts";
 import * as ToolFailures from "../ToolFailures.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
@@ -129,6 +133,8 @@ const client = McpSchema.McpServerClient.of({
 
 interface CoreSupportOptions {
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
+  readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly prefix?: string;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly wrapThreads?: (
@@ -166,6 +172,8 @@ const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
 const layerCoreSupport = (options: CoreSupportOptions = {}) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
+    ...(options.providerRegistry ? { providerRegistry: options.providerRegistry } : {}),
+    ...(options.settings ? { settings: options.settings } : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
     environmentDescriptor: {
@@ -848,7 +856,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
           arguments: {
             threadId: agentThreadId,
             modelSelection: {
-              instanceId: "acp-agent",
+              instanceId: "codex",
               model: "default",
               options: [{ id: "_t3/session-mode", value: mode }],
             },
@@ -879,9 +887,9 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
               activeRunId: null,
             }),
             projectId: ProjectId.make("project"),
-            providerInstanceId: ProviderInstanceId.make("acp-agent"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
             modelSelection: {
-              instanceId: ProviderInstanceId.make("acp-agent"),
+              instanceId: ProviderInstanceId.make("codex"),
               model: "default",
               options: [{ id: "_t3/session-mode", value: "ask" }],
             },
@@ -900,6 +908,182 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
     ),
   );
 });
+
+const configureProvider = (options?: {
+  readonly enabled?: boolean;
+  readonly capabilities?: ServerProvider["models"][number]["capabilities"];
+  readonly workspaceCapabilities?: ServerProvider["models"][number]["capabilities"];
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: options?.enabled ?? true,
+  installed: true,
+  status: "ready",
+  version: null,
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00Z",
+  models: [
+    {
+      slug: "gpt-5.4",
+      name: "GPT",
+      isCustom: false,
+      capabilities: options?.capabilities ?? null,
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+  ...(options?.workspaceCapabilities === undefined
+    ? {}
+    : {
+        workspaceSnapshots: [
+          {
+            cwd: process.cwd(),
+            checkedAt: "2026-01-01T00:00:00Z",
+            slashCommands: [],
+            skills: [],
+            models: [
+              {
+                slug: "gpt-5.4",
+                name: "GPT",
+                isCustom: false,
+                capabilities: options.workspaceCapabilities,
+              },
+            ],
+          },
+        ],
+      }),
+});
+
+it.effect("t3_thread_configure validates provider, model, options, and workspace modes", () =>
+  Effect.gen(function* () {
+    const run = (input: {
+      readonly provider: ServerProvider;
+      readonly selection: {
+        readonly instanceId: string;
+        readonly model: string;
+        readonly options?: ReadonlyArray<{ id: string; value: string | boolean }>;
+      };
+      readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+      readonly worktreePath?: string | null;
+      readonly access?: "approval-required" | "full-access";
+    }) => {
+      const dispatched: Array<unknown> = [];
+      const threadId = ThreadId.make(
+        `configure-validation-${dispatched.length}-${input.selection.model}`,
+      );
+      return Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({
+            name: "t3_thread_configure",
+            arguments: { threadId, modelSelection: input.selection },
+          })
+          .pipe(
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              clientScope(input.access ?? "full-access"),
+            ),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        return { result, dispatched };
+      }).pipe(
+        Effect.provide(
+          layerThreadServer({
+            providerRegistry: ProviderRegistryMock.layer([input.provider]),
+            ...(input.settings === undefined ? {} : { settings: input.settings }),
+            seedThreads: [
+              {
+                ...McpToolAccessTestkit.liveThreadShell(threadId),
+                projectId: ProjectId.make("configure-validation-project"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                ...(input.worktreePath === undefined ? {} : { worktreePath: input.worktreePath }),
+              },
+            ],
+            wrapThreads: (real) => ({
+              dispatch: (command) => {
+                if ("modelSelection" in command) {
+                  dispatched.push(command);
+                  return Effect.succeed({ sequence: 1, storedEvents: [] });
+                }
+                return real.dispatch(command);
+              },
+            }),
+          }),
+        ),
+      );
+    };
+
+    const invalidModel = yield* run({
+      provider: configureProvider(),
+      selection: { instanceId: "codex", model: "typo-model" },
+    });
+    expect(declaredFailure(invalidModel.result)).toMatchObject({ code: "model_unavailable" });
+    expect(invalidModel.dispatched).toEqual([]);
+
+    const optionDescriptor = {
+      id: "serviceTier",
+      label: "Service tier",
+      type: "select" as const,
+      options: [{ id: "standard", label: "Standard" }],
+    };
+    const invalidOption = yield* run({
+      provider: configureProvider({ capabilities: { optionDescriptors: [optionDescriptor] } }),
+      selection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "serviceTier", value: "invalid" }],
+      },
+    });
+    expect(declaredFailure(invalidOption.result)).toMatchObject({ code: "invalid_request" });
+    expect(invalidOption.dispatched).toEqual([]);
+
+    const disabled = yield* run({
+      provider: configureProvider(),
+      settings: {
+        providerInstances: {
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          },
+        },
+      },
+      selection: { instanceId: "codex", model: "gpt-5.4" },
+    });
+    expect(declaredFailure(disabled.result)).toMatchObject({ code: "invalid_request" });
+    expect(disabled.dispatched).toEqual([]);
+
+    const workspaceMode = yield* run({
+      provider: configureProvider({
+        workspaceCapabilities: {
+          optionDescriptors: [
+            {
+              id: "workspaceMode",
+              label: "Workspace mode",
+              type: "select",
+              role: "mode",
+              options: [
+                { id: "safe", label: "Safe" },
+                { id: "yolo", label: "Yolo" },
+              ],
+            },
+          ],
+        },
+      }),
+      worktreePath: process.cwd(),
+      access: "approval-required",
+      selection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "workspaceMode", value: "yolo" }],
+      },
+    });
+    expect(declaredFailure(workspaceMode.result)).toMatchObject({
+      code: "runtime_mode_escalation_denied",
+    });
+    expect(workspaceMode.dispatched).toEqual([]);
+  }),
+);
 
 it.effect("hides act-as-caller tools from a client caller", () =>
   Effect.gen(function* () {

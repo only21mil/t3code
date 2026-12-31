@@ -11,6 +11,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2Command,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
@@ -37,8 +38,10 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as Project from "../../../project/ProjectService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function cutQueuedText(text: string, limit: number) {
@@ -322,21 +325,85 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-        yield* refuseAgentModePick({
-          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
-          picked: modelSelection.options,
-          descriptors: providerOptionDescriptors(
-            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
-          ),
-          held:
-            thread.modelSelection.instanceId === modelSelection.instanceId
-              ? thread.modelSelection.options
-              : undefined,
+        const registry = yield* ProviderRegistry.ProviderRegistry;
+        const projects = yield* Project.ProjectService;
+        const project = yield* projects
+          .getById(thread.projectId)
+          .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
+        const cwd = thread.worktreePath ?? project?.workspaceRoot;
+        const caller = yield* readCaller();
+        const commandId = yield* newCommandId();
+
+        const validateSelection = Effect.fn("mcp.validateThreadConfigureModelSelection")(function* (
+          providers: ReadonlyArray<ServerProvider>,
+        ) {
+          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
+            (candidate) => candidate.instanceId === modelSelection.instanceId,
+          );
+          yield* refuseAgentModePick({
+            callerRuntimeMode: caller.limits.runtimeMode,
+            picked: modelSelection.options,
+            descriptors: providerOptionDescriptors(provider),
+            held:
+              thread.modelSelection.instanceId === modelSelection.instanceId
+                ? thread.modelSelection.options
+                : undefined,
+          });
+          if (provider === undefined) return modelSelection;
+          const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+            provider,
+            modelSelection.model,
+            modelSelection.options,
+          );
+          if (optionCatalogModel === undefined) {
+            yield* OrchestrationMcp.requireAdvertisedModel(provider, modelSelection.model);
+          }
+          const options = yield* OrchestrationMcp.validateModelOptions(
+            provider,
+            modelSelection.model,
+            modelSelection.options,
+            optionCatalogModel,
+          );
+          return options === undefined || options === modelSelection.options
+            ? modelSelection
+            : { ...modelSelection, options };
         });
-        const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
+        const providers = yield* registry.getProviders;
+        const validatedModelSelection = yield* validateSelection(providers).pipe(
+          Effect.catchIf(
+            (error) =>
+              cwd !== undefined &&
+              (error.code === "model_unavailable" || error.code === "invalid_request"),
+            (error) =>
+              cwd === undefined
+                ? Effect.fail(error)
+                : projects.workspaceScanDirectory(cwd).pipe(
+                    Effect.flatMap((scanCwd) =>
+                      registry.refreshWorkspaceSnapshot({
+                        instanceId: modelSelection.instanceId,
+                        cwd,
+                        scanCwd,
+                      }),
+                    ),
+                    Effect.flatMap(validateSelection),
+                  ),
+          ),
+        );
+        yield* threads
+          .assertProviderInstanceEnabled({
+            projectId: thread.projectId,
+            commandId,
+            instanceId: validatedModelSelection.instanceId,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        const type = modelSelectionCommandType(thread.providerInstanceId, validatedModelSelection);
         const result = yield* threads
-          .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
+          .dispatch({
+            type,
+            threadId: thread.id,
+            commandId,
+            modelSelection: validatedModelSelection,
+          })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
       }),
