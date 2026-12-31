@@ -3995,6 +3995,82 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("allows an unpushed default branch promotion into an explicit base", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["branch", "production"]);
+      yield* runGit(repoDir, ["push", "origin", "production"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "promotion.txt"), "promotion\n");
+      yield* runGit(repoDir, ["add", "promotion.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Promote change"]);
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { prListSequence: [[], []] },
+      });
+
+      yield* manager.createPullRequest({
+        cwd: repoDir,
+        projectId: ProjectId.make("project-1"),
+        title: "Promote change",
+        body: "Body",
+        baseBranch: "production",
+      });
+
+      expect(created(providerCalls)).toContainEqual({
+        baseRefName: "production",
+        headSelector: "main",
+      });
+      expect((yield* runGit(repoDir, ["ls-remote", "origin", "refs/heads/main"])).stdout).toContain(
+        (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+      );
+    }),
+  );
+
+  it.effect("rejects an explicit same-branch base before pushing", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "topic"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Topic"]);
+      const open = {
+        number: 7,
+        title: "Topic",
+        url: "https://github.com/pingdotgg/codething-mvp/pull/7",
+        baseRefName: "main",
+        headRefName: "topic",
+      };
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { prListSequence: [[open]] },
+      });
+
+      const error = yield* Effect.flip(
+        manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Topic",
+          body: "Body",
+          baseBranch: "topic",
+        }),
+      );
+
+      expect(error).toMatchObject({ reason: "head-is-base" });
+      expect(providerCalls).toContainEqual({
+        operation: "listChangeRequests",
+        headSelector: "topic",
+        state: "open",
+        limit: 100,
+      });
+      expect(created(providerCalls)).toEqual([]);
+      expect((yield* runGit(repoDir, ["ls-remote", "origin", "refs/heads/topic"])).stdout).toBe("");
+    }),
+  );
+
   it.effect("createPullRequest requires the expected remote ref without an upstream", () =>
     Effect.gen(function* () {
       const cwd = yield* makeTempDir("t3code-git-manager-");
