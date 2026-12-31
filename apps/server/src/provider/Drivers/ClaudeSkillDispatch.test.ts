@@ -36,8 +36,12 @@ const expandedCitation = (comment?: string) =>
     serializeAssistantCitation(comment === undefined ? citation : { ...citation, comment }),
   );
 
-const expandedSecondCitation = () =>
-  expandAssistantCitationsForProvider(serializeAssistantCitation(secondCitation));
+const expandedSecondCitation = (comment?: string) =>
+  expandAssistantCitationsForProvider(
+    serializeAssistantCitation(
+      comment === undefined ? secondCitation : { ...secondCitation, comment },
+    ),
+  );
 
 describe("planClaudeSkillDispatch", () => {
   // regression: #9128 skills picked from the composer did not run
@@ -122,6 +126,25 @@ describe("planClaudeSkillDispatch", () => {
     expect(result?.commandText).toBe("/review check this");
     expect(result?.leadingText).toContain("<assistant_citations>");
     expect(result?.leadingText).toContain("You can run $review to check this.");
+  });
+
+  it("keeps citation comments' Markdown state independent", () => {
+    const first = expandedCitation("```sh\nexample");
+    const second = expandedSecondCitation("$review this");
+    const prompt = `${first}\n\n${second}`;
+    expect(planClaudeSkillDispatch(prompt, SKILLS)?.commandText).toBe("/review this");
+  });
+
+  it("does not dispatch a skill in a fenced citation comment", () => {
+    expect(
+      planClaudeSkillDispatch(expandedCitation("```sh\n$review\n```"), SKILLS),
+    ).toBeUndefined();
+  });
+
+  it("keeps citation comment mentions in inline order", () => {
+    const marker = serializeAssistantCitation({ ...citation, comment: "$review this" });
+    const prompt = expandAssistantCitationsForProvider(`${marker} then $implement now`);
+    expect(planClaudeSkillDispatch(prompt, SKILLS)?.commandText).toBe("/implement now");
   });
 
   it("keeps every expanded citation block when dispatching across joined steers", () => {

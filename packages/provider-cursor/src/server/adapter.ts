@@ -11,7 +11,7 @@ import type {
 import {
   rewriteOutsideExpandedAssistantCitations,
   splitsSurrogatePair,
-  userTextOfExpandedCitations,
+  userTextPartsOfExpandedCitations,
 } from "@t3tools/shared/assistantCitations";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
@@ -3083,15 +3083,41 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         ) {
           // Mentions in inline handoff history are history, not this turn's skill.
           const ownText = rawText.slice(inlineContextLength);
-          const userText = userTextOfExpandedCitations(ownText);
-          if (!hasCursorSkillMention(userText) && cursorSlashSkillNames(userText).size === 0)
+          const userTextParts = userTextPartsOfExpandedCitations(ownText);
+          const normalUserText = userTextParts
+            .map(({ text, citationComment }) => (citationComment ? " ".repeat(text.length) : text))
+            .join("");
+          const commentSlashNames = new Set(
+            userTextParts
+              .filter(({ citationComment }) => citationComment)
+              .flatMap(({ text }) => [...cursorSlashSkillNames(text)]),
+          );
+          if (
+            !hasCursorSkillMention(normalUserText) &&
+            !userTextParts.some(
+              ({ text, citationComment }) => citationComment && hasCursorSkillMention(text),
+            ) &&
+            cursorSlashSkillNames(normalUserText).size === 0 &&
+            commentSlashNames.size === 0
+          )
             return rawText;
           const skillsByName = yield* Cache.get(cursorSkills, cwd);
           const text = rewriteOutsideExpandedAssistantCitations(ownText, (segment) =>
             rewriteCursorSkillMentions(segment, new Set(skillsByName.keys())),
           );
+          const rewrittenParts = userTextPartsOfExpandedCitations(text);
+          const rewrittenNormalText = rewrittenParts
+            .map(({ text: part, citationComment }) =>
+              citationComment ? " ".repeat(part.length) : part,
+            )
+            .join("");
           const invoked = yield* Effect.forEach(
-            cursorSlashSkillNames(userTextOfExpandedCitations(text)),
+            new Set([
+              ...cursorSlashSkillNames(rewrittenNormalText),
+              ...rewrittenParts
+                .filter(({ citationComment }) => citationComment)
+                .flatMap(({ text: part }) => [...cursorSlashSkillNames(part)]),
+            ]),
             (name) => {
               const skill = skillsByName.get(name);
               return skill?.userInvocationOnly === true

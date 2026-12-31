@@ -1,7 +1,7 @@
 import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import {
   expandedAssistantCitationRanges,
-  userTextOfExpandedCitations,
+  userTextPartsOfExpandedCitations,
 } from "@t3tools/shared/assistantCitations";
 import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 
@@ -11,8 +11,30 @@ import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
  * https://github.com/anthropics/claude-code/issues/87113
  */
 
+function userSkillMentions(text: string) {
+  const parts = userTextPartsOfExpandedCitations(text);
+  const joined = parts
+    .map(({ text: part, citationComment }) => (citationComment ? " ".repeat(part.length) : part))
+    .join("");
+  const mentions = matchSkillMentions(joined);
+  let offset = 0;
+  for (const part of parts) {
+    if (part.citationComment) {
+      mentions.push(
+        ...matchSkillMentions(part.text).map(({ name, start, end }) => ({
+          name,
+          start: offset + start,
+          end: offset + end,
+        })),
+      );
+    }
+    offset += part.text.length;
+  }
+  return mentions.toSorted((a, b) => a.start - b.start);
+}
+
 export function hasClaudeSkillMention(text: string): boolean {
-  return matchSkillMentions(userTextOfExpandedCitations(text)).length > 0;
+  return userSkillMentions(text).length > 0;
 }
 
 export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
@@ -39,8 +61,10 @@ export function planClaudeSkillDispatch(
   mentionsFrom = 0,
 ): ClaudeSkillDispatch | undefined {
   const history = prompt.slice(0, mentionsFrom);
-  const userPrompt = userTextOfExpandedCitations(prompt.slice(mentionsFrom));
-  const mentions = matchSkillMentions(userPrompt).flatMap(({ name, start, end }) => {
+  const userPrompt = userTextPartsOfExpandedCitations(prompt.slice(mentionsFrom))
+    .map(({ text }) => text)
+    .join("");
+  const mentions = userSkillMentions(prompt.slice(mentionsFrom)).flatMap(({ name, start, end }) => {
     const skill = skills.get(name);
     return skill ? [{ name, skill, start, end }] : [];
   });

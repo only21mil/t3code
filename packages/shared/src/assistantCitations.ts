@@ -210,7 +210,17 @@ const decodeExpandedCitations = Schema.decodeUnknownOption(
 export type ExpandedAssistantCitationRange = {
   readonly start: number;
   readonly end: number;
+  readonly citations: ReadonlyArray<{
+    readonly id: string;
+    readonly comment: string;
+  }>;
   readonly comments: ReadonlyArray<string>;
+};
+
+export type ExpandedAssistantCitationTextPart = {
+  readonly text: string;
+  /** Citation comments are parsed independently from the surrounding prompt text. */
+  readonly citationComment: boolean;
 };
 
 /** The source range and user-authored comments for each provider citation block. */
@@ -225,10 +235,50 @@ export function expandedAssistantCitationRanges(
           {
             start: match.index,
             end: match.index + match[0].length,
+            citations: citations.map(({ id, citation }) => ({
+              id,
+              comment: citation.comment ?? "",
+            })),
             comments: citations.map(({ citation }) => citation.comment ?? ""),
           },
         ];
   });
+}
+
+/** Splits user-authored prompt text so each citation comment has independent Markdown state. */
+export function userTextPartsOfExpandedCitations(
+  prompt: string,
+): ReadonlyArray<ExpandedAssistantCitationTextPart> {
+  const parts: ExpandedAssistantCitationTextPart[] = [];
+  const append = (text: string, citationComment: boolean) => {
+    if (text !== "") parts.push({ text, citationComment });
+  };
+  let cursor = 0;
+  for (const range of expandedAssistantCitationRanges(prompt)) {
+    const before = prompt.slice(cursor, range.start);
+    const comments = new Map(range.citations.map(({ id, comment }) => [id, comment]));
+    const inserted = new Set<string>();
+    const markers = /\[assistant-quote-[^\]]+\]/g;
+    let markerCursor = 0;
+    for (const marker of before.matchAll(markers)) {
+      append(before.slice(markerCursor, marker.index), false);
+      append(marker[0], false);
+      const id = marker[0].slice(1, -1);
+      const comment = comments.get(id);
+      if (comment !== undefined && !inserted.has(id)) {
+        append(`\n\n${comment}`, true);
+        inserted.add(id);
+      }
+      markerCursor = marker.index + marker[0].length;
+    }
+    append(before.slice(markerCursor), false);
+    for (const { id, comment } of range.citations) {
+      if (!inserted.has(id)) append(`\n\n${comment}`, true);
+    }
+    cursor = range.end;
+  }
+  append(prompt.slice(cursor), false);
+  return parts;
 }
 
 /** What the user wrote in an expanded prompt: its citations keep their comments, not their quotes. */

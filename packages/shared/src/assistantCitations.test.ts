@@ -11,6 +11,7 @@ import {
   reindexExpandedAssistantCitationIds,
   rewriteOutsideExpandedAssistantCitations,
   serializeAssistantCitation,
+  userTextPartsOfExpandedCitations,
   withAssistantCitationComment,
 } from "./assistantCitations.ts";
 
@@ -148,6 +149,21 @@ describe("assistant citation references", () => {
     expect(range).toBeDefined();
     expect(expanded.slice(range!.start, range!.end)).toContain("<assistant_citations>");
     expect(range?.comments).toStrictEqual(["$review this"]);
+  });
+
+  it("places citation comments at their markers as independent text parts", () => {
+    const marker = serializeAssistantCitation({ ...citation, comment: "$review this" });
+    const expanded = expandAssistantCitationsForProvider(`${marker} then $implement now`);
+    expect(
+      userTextPartsOfExpandedCitations(expanded).map(({ text, citationComment }) => [
+        text,
+        citationComment,
+      ]),
+    ).toEqual([
+      ["[assistant-quote-1]", false],
+      ["\n\n$review this", true],
+      [" then $implement now", false],
+    ]);
   });
 
   it("rewrites citation comments without touching quoted fields", () => {
