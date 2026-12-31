@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -21,6 +22,12 @@ import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+
+const childProcessMocks = vi.hoisted(() => ({
+  spawn: vi.fn(() => ({ unref: vi.fn() })),
+}));
+
+vi.mock("node:child_process", () => childProcessMocks);
 
 function layerElectronApp(
   appListeners: Map<string, (...args: readonly unknown[]) => void>,
@@ -326,9 +333,10 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
-  it.effect("relaunches without the app link that launched it", () =>
+  it.effect("relaunches AppImages after the current process exits", () =>
     Effect.gen(function* () {
-      const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
+      childProcessMocks.spawn.mockClear();
+      const exited = yield* Deferred.make<number>();
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
         platform: "linux",
         isDevelopment: false,
@@ -339,8 +347,8 @@ describe("DesktopLifecycle", () => {
           layerElectronApp(
             new Map(),
             Effect.void,
-            () => Effect.void,
-            (options) => Deferred.succeed(relaunched, options).pipe(Effect.asVoid),
+            (code) => Deferred.succeed(exited, code).pipe(Effect.asVoid),
+            () => Effect.die("AppImages must not use Electron's relaunch API"),
           ),
         ),
         Layer.provideMerge(layerElectronTheme),
@@ -351,11 +359,11 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(DesktopState.layer),
       );
 
-      const options = yield* Effect.gen(function* () {
+      yield* Effect.gen(function* () {
         const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
         yield* (yield* DesktopShutdown.DesktopShutdown).markComplete;
         yield* lifecycle.relaunch("network access changed");
-        return yield* Deferred.await(relaunched);
+        return yield* Deferred.await(exited);
       }).pipe(
         Effect.provide(layer),
         Effect.provideService(HostProcess.ExecutablePath, "/opt/T3 Code/t3code"),
@@ -367,17 +375,20 @@ describe("DesktopLifecycle", () => {
         ]),
       );
 
-      assert.deepEqual(options, {
-        execPath: "bash",
-        args: [
-          "-p",
-          "-c",
-          CLOSE_INHERITED_FDS_THEN_EXEC,
+      assert.deepEqual(childProcessMocks.spawn.mock.calls, [
+        [
           "bash",
-          "/home/alice/T3-Code.AppImage",
-          "--no-sandbox",
+          [
+            "-p",
+            "-c",
+            `read -r; exec </dev/null; ${CLOSE_INHERITED_FDS_THEN_EXEC}`,
+            "t3code",
+            "/home/alice/T3-Code.AppImage",
+            "--no-sandbox",
+          ],
+          { detached: true, stdio: ["pipe", "ignore", "ignore"] },
         ],
-      });
+      ]);
     }),
   );
 
