@@ -28,6 +28,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -749,6 +750,72 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       yield* Fiber.join(lateClaim);
       assert.isDefined(joinedGroup);
       assert.deepEqual(yield* groupOf(parent), joinedGroup);
+
+      // aroundLinkedLaunch undoes a newly minted group on a pre-send transport error,
+      // and keeps it when the request already left for the peer (replyLost).
+      yield* setGroup(parent, null);
+      const beforeSendError = PeerMcpClient.PeerTransportFailure.from({
+        kind: "sessionNotStarted",
+      });
+      yield* SpawnGroup.aroundLinkedLaunch(
+        agent(true),
+        threads,
+        parent,
+        (): Effect.Effect<{ readonly result: void }, PeerMcpClient.PeerTransportFailure> =>
+          Effect.fail(beforeSendError),
+        PeerMcpClient.mayHaveRunOnPeer,
+      ).pipe(Effect.flip);
+      assert.equal(yield* groupOf(parent), null);
+
+      // Cancelling while the peer is still resolving never sends its tools/call request,
+      // so the newly minted local group is undone too.
+      yield* setGroup(parent, null);
+      const cancelled = yield* SpawnGroup.aroundLinkedLaunch(
+        agent(true),
+        threads,
+        parent,
+        (): Effect.Effect<never, never> => Effect.interrupt,
+        PeerMcpClient.mayHaveRunOnPeer,
+      ).pipe(Effect.forkChild);
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(cancelled)));
+      assert.equal(yield* groupOf(parent), null);
+
+      const afterSendError = PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" });
+      let sentGroup: ThreadGroup | undefined;
+      yield* SpawnGroup.aroundLinkedLaunch(
+        agent(true),
+        threads,
+        parent,
+        (group): Effect.Effect<{ readonly result: void }, PeerMcpClient.PeerTransportFailure> => {
+          sentGroup = group;
+          return Effect.fail(afterSendError);
+        },
+        PeerMcpClient.mayHaveRunOnPeer,
+      ).pipe(Effect.flip);
+      assert.isDefined(sentGroup);
+      assert.deepEqual(yield* groupOf(parent), sentGroup);
+
+      // A legacy peer may apply the fallback group request before its reply is lost.
+      yield* setGroup(parent, null);
+      let fallbackGroup: ThreadGroup | undefined;
+      yield* SpawnGroup.aroundLinkedLaunch(
+        agent(true),
+        threads,
+        parent,
+        () =>
+          Effect.succeed({
+            result: undefined,
+            fallbackJoin: (group: ThreadGroup, onRequest?: () => void) => {
+              fallbackGroup = group;
+              onRequest?.();
+              return Effect.fail(afterSendError);
+            },
+          }),
+        PeerMcpClient.mayHaveRunOnPeer,
+      );
+      assert.isDefined(fallbackGroup);
+      assert.deepEqual(yield* groupOf(parent), fallbackGroup);
+
       yield* setGroup(parent, shared);
 
       // Off again: the threads keep their group, and no result shows it.

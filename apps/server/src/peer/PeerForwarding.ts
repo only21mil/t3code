@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptInput,
@@ -38,6 +39,14 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
 
+export interface PeerForwardCallOptions {
+  readonly launchGroup?: ThreadGroup | undefined;
+  readonly onLaunchGroupRequest?: () => void;
+  readonly onLaunchGroupStatus?: (
+    status: McpInvocationContext.LaunchGroupHeaderStatus | undefined,
+  ) => void;
+}
+
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
  * declaration checks the agent here first; the linked environment then holds
@@ -56,6 +65,7 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      options?: PeerForwardCallOptions,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
@@ -186,6 +196,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     params: unknown,
     questionCursor?: string,
+    options?: PeerForwardCallOptions,
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
@@ -219,6 +230,13 @@ const make = Effect.gen(function* () {
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
+      ...(options?.launchGroup === undefined ? {} : { launchGroup: options.launchGroup }),
+      ...(options?.onLaunchGroupRequest === undefined
+        ? {}
+        : { onLaunchGroupRequest: options.onLaunchGroupRequest }),
+      ...(options?.onLaunchGroupStatus === undefined
+        ? {}
+        : { onLaunchGroupStatus: options.onLaunchGroupStatus }),
       success: success as Schema.Decoder<A>,
     });
   });
@@ -283,11 +301,20 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(
+        scope,
+        tool.name,
+        tool.parametersSchema,
+        tool.successSchema,
+        environmentId,
+        args,
+        undefined,
+        options,
+      );
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

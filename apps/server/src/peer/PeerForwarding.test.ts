@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -20,19 +21,23 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
 import { Project } from "@t3tools/contracts/project";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -49,6 +54,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -107,8 +113,16 @@ const makeRun = (threadId: ThreadId, status: OrchestrationV2Run["status"]): Orch
   contextHandoffId: null,
 });
 
+const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("No provider process needed for these commands"),
+};
+
 /** Real OrchestrationV2 + SQLite core for either the box or the laptop. */
-const layerOrchestrationCore = (name: string) => {
+const layerOrchestrationCore = (name: string, threadGroupsEnabled = false) => {
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerStores = Layer.mergeAll(
     layerDatabase,
@@ -117,10 +131,11 @@ const layerOrchestrationCore = (name: string) => {
   );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name },
-    ProviderAdapterRegistry.layerFromAdapters([]),
+    ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
     {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
+      threadGroupsEnabled,
       continuationRequests: Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,
         { offer: () => Effect.void, take: Effect.never },
@@ -129,7 +144,9 @@ const layerOrchestrationCore = (name: string) => {
   );
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+    Layer.provideMerge(
+      Layer.merge(layerOrchestrator, ServerSettings.layerTest({ threadGroupsEnabled })),
+    ),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -1132,6 +1149,512 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const setupGroupedPeers = (options?: {
+  readonly boxThreadGroupsEnabled?: boolean;
+  readonly olderPeer?: boolean;
+}) =>
+  Effect.gen(function* () {
+    const boxThreadGroupsEnabled = options?.boxThreadGroupsEnabled ?? true;
+    const layerBoxConfig = ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-peer-group-box-",
+    }).pipe(Layer.provide(NodeServices.layer));
+    const layerBoxSecrets = ServerSecretStore.layer.pipe(
+      Layer.provideMerge(layerBoxConfig),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const boxCoreContext = yield* Layer.build(
+      layerOrchestrationCore("peer-group-box", boxThreadGroupsEnabled).pipe(
+        Layer.provideMerge(layerBoxSecrets),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    );
+    const boxEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(box.environmentId),
+      getDescriptor: Effect.succeed(box),
+    });
+    const boxPeerLinks = PeerMcpClient.layer.pipe(
+      Layer.provideMerge(PeerLinks.layer),
+      Layer.provide(FetchHttpClient.layer),
+    );
+    const boxSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
+      Layer.provideMerge(seedBoxState),
+      Layer.provide(boxPeerLinks),
+      Layer.provide(boxEnv),
+      Layer.provide(FetchHttpClient.layer),
+    );
+    const boxTools = Layer.mergeAll(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerProjectRegistration,
+      McpHttpServer.layerThreadToolkit,
+    ).pipe(
+      Layer.provide(DocumentText.layer),
+      Layer.provide(layerNamedProjectsRoot),
+      Layer.provide(boxSupport),
+      Layer.provide(Layer.succeedContext(boxCoreContext)),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const b = yield* servePeer(box, boxTools);
+    yield* b.settings.updateSettings({ threadGroupsEnabled: boxThreadGroupsEnabled });
+
+    const peerHttpClient: Layer.Layer<HttpClient.HttpClient> =
+      options?.olderPeer === true
+        ? Layer.effect(
+            HttpClient.HttpClient,
+            Effect.map(HttpClient.HttpClient, (real) =>
+              HttpClient.make((request) =>
+                real.execute(
+                  HttpClientRequest.removeHeader(request, McpInvocationContext.LAUNCH_GROUP_HEADER),
+                ),
+              ),
+            ),
+          ).pipe(Layer.provide(FetchHttpClient.layer))
+        : FetchHttpClient.layer;
+
+    const linking = yield* Layer.build(
+      layerLinkingEnvironment(
+        laptop,
+        ServerSecretStore.layer,
+        SqlitePersistence.layerMemory,
+        ServerSettings.layerTest({ threadGroupsEnabled: true }),
+        peerHttpClient,
+      ),
+    );
+    const laptopCoreContext = yield* Layer.build(
+      layerOrchestrationCore("peer-group-laptop", true).pipe(
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    );
+    const laptopHere = yield* Layer.build(
+      Layer.mergeAll(
+        McpHttpServer.layerOrchestratorToolkit,
+        McpHttpServer.layerProjectRegistration,
+        McpHttpServer.layerThreadToolkit,
+      ).pipe(
+        Layer.provide(DocumentText.layer),
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(layerNamedProjectsRoot),
+        Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+        Layer.provide(seedLaptopThreads),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(Layer.succeedContext(laptopCoreContext)),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-group-laptop-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.fresh,
+      ),
+    );
+    yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b, "full-access");
+
+    const laptopThreads = Context.get(laptopCoreContext, ThreadManagement.ThreadManagementService);
+    const boxThreads = Context.get(boxCoreContext, ThreadManagement.ThreadManagementService);
+    const boxEvents = Context.get(boxCoreContext, EventStore.EventStoreV2);
+    const boxSettings = Context.get(boxCoreContext, ServerSettings.ServerSettingsService);
+    const server = Context.get(laptopHere, McpServer.McpServer);
+    const scopeOf = (caller: string): McpInvocationContext.McpInvocationScope => ({
+      environmentId: laptop.environmentId,
+      requestNamespace: `provider-session:${caller}`,
+      thread: {
+        threadId: ThreadId.make(caller),
+        providerSessionId: `provider-session:${caller}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      threadGroups: true,
+      issuedAt: 1,
+    });
+    const call = (caller: string, name: string, args: Record<string, unknown>) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(caller)),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+    // Warm the MCP session handshake so bearer count reflects only tool calls.
+    yield* call("thread:laptop-full", "t3_project_list", { environmentId: box.environmentId });
+    yield* Ref.set(b.bearers, []);
+    return {
+      b,
+      laptopThreads,
+      boxThreads,
+      boxEvents,
+      boxSettings,
+      call,
+      peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
+    };
+  });
+
+it.effect(
+  "creates a linked launch directly inside the caller's thread group without a second grouping call",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { b, laptopThreads, boxThreads, boxEvents, call } = yield* setupGroupedPeers();
+        const group = {
+          id: "grp-launch",
+          name: "Launch work",
+          icon: { kind: "lucide" as const, name: "rocket" as const, color: "violet" as const },
+        };
+        yield* laptopThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("seed:laptop:group"),
+          threadId: ThreadId.make("thread:laptop-full"),
+          group,
+        });
+
+        const launchArgs = {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Remote worker",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          clientRequestId: "launch-grouped-1",
+        };
+        const launched = yield* call("thread:laptop-full", "t3_thread_launch", launchArgs);
+        expect(launched.isError).toBe(false);
+        // The internal peer-confirmation group field is stripped before returning to the agent.
+        expect(launched.structuredContent).not.toHaveProperty("group");
+        const remoteThreadId = (launched.structuredContent as { readonly threadId: ThreadId })
+          .threadId;
+
+        // Only one forwarded HTTP call should hit Box (no post-launch t3_thread_group call).
+        expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+        // The remote thread.created event itself must already carry the caller's group.
+        const [created] = yield* Stream.runCollect(
+          boxEvents.read({ threadId: remoteThreadId, eventType: "thread.created" }),
+        );
+        expect(
+          created?.event.type === "thread.created" ? created.event.payload.group : null,
+        ).toEqual(group);
+        expect((yield* boxThreads.getThreadShell(remoteThreadId))?.group).toEqual(group);
+
+        // Retrying after the user ungroups the remote worker leaves it ungrouped in one call.
+        yield* boxThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("box:ungroup-worker"),
+          threadId: remoteThreadId,
+          group: null,
+        });
+        yield* Ref.set(b.bearers, []);
+        const retried = yield* call("thread:laptop-full", "t3_thread_launch", launchArgs);
+        expect(retried.isError).toBe(false);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+        expect((yield* boxThreads.getThreadShell(remoteThreadId))?.group ?? null).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "coordinates ungrouped parents, retries, disabled peers, failures, and races across linked launches",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { b, laptopThreads, boxThreads, boxEvents, boxSettings, call } =
+          yield* setupGroupedPeers();
+        const parentId = ThreadId.make("thread:laptop-full");
+        const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+
+        // Two racing linked launches from an ungrouped parent share one new group in one call each.
+        const [first, second] = yield* Effect.all(
+          [
+            call("thread:laptop-full", "t3_thread_launch", {
+              environmentId: box.environmentId,
+              projectId: boxProject,
+              title: "Raced worker A",
+              modelSelection: codex,
+              clientRequestId: "raced-a",
+            }),
+            call("thread:laptop-full", "t3_thread_launch", {
+              environmentId: box.environmentId,
+              projectId: boxProject,
+              title: "Raced worker B",
+              modelSelection: codex,
+              clientRequestId: "raced-b",
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(first.isError).toBe(false);
+        expect(second.isError).toBe(false);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(2);
+        const parentGroup = (yield* laptopThreads.getThreadShell(parentId))?.group;
+        expect(parentGroup).toBeDefined();
+        const firstId = (first.structuredContent as { readonly threadId: ThreadId }).threadId;
+        const secondId = (second.structuredContent as { readonly threadId: ThreadId }).threadId;
+        for (const id of [firstId, secondId]) {
+          const [created] = yield* Stream.runCollect(
+            boxEvents.read({ threadId: id, eventType: "thread.created" }),
+          );
+          expect(
+            created?.event.type === "thread.created" ? created.event.payload.group : null,
+          ).toEqual(parentGroup);
+        }
+
+        // Retrying after the user ungroups both parent and remote worker leaves both ungrouped.
+        yield* laptopThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("laptop:ungroup-both"),
+          threadId: parentId,
+          group: null,
+        });
+        yield* boxThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("box:ungroup-both"),
+          threadId: firstId,
+          group: null,
+        });
+        yield* Ref.set(b.bearers, []);
+        const replayed = yield* call("thread:laptop-full", "t3_thread_launch", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Raced worker A",
+          modelSelection: codex,
+          clientRequestId: "raced-a",
+        });
+        expect(replayed.isError).toBe(false);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+        expect((yield* laptopThreads.getThreadShell(parentId))?.group ?? null).toBeNull();
+        expect((yield* boxThreads.getThreadShell(firstId))?.group ?? null).toBeNull();
+
+        // A failed launch rolls back the newly minted group on an ungrouped parent.
+        const badProject = yield* call("thread:laptop-full", "t3_thread_launch", {
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:missing"),
+          title: "Will fail",
+          modelSelection: codex,
+        });
+        expect(failureOf(badProject)).toMatchObject({ code: "invalid_request" });
+        expect((yield* laptopThreads.getThreadShell(parentId))?.group ?? null).toBeNull();
+
+        // A modern peer with Thread groups off reports disabled in one call and rolls back parent.
+        yield* b.settings.updateSettings({ threadGroupsEnabled: false });
+        yield* boxSettings.updateSettings({ threadGroupsEnabled: false });
+        yield* Ref.set(b.bearers, []);
+        const disabledLaunch = yield* call("thread:laptop-full", "t3_thread_launch", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Peer groups off",
+          modelSelection: codex,
+        });
+        expect(disabledLaunch.isError).toBe(false);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+        const disabledId = (disabledLaunch.structuredContent as { readonly threadId: ThreadId })
+          .threadId;
+        expect((yield* boxThreads.getThreadShell(disabledId))?.group ?? null).toBeNull();
+        expect((yield* laptopThreads.getThreadShell(parentId))?.group ?? null).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("inherits a snoozed group on the peer atomically at linked launch without waking", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { b, laptopThreads, boxThreads, boxEvents, call } = yield* setupGroupedPeers();
+      const sleepers = { id: "grp-sleepers", name: "Sleeping" };
+      yield* laptopThreads.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("laptop:sleepers"),
+        threadId: ThreadId.make("thread:laptop-full"),
+        group: sleepers,
+      });
+      const sleeperId = ThreadId.make("thread:box-sleeper");
+      yield* boxThreads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("box:create-sleeper"),
+        threadId: sleeperId,
+        projectId: boxProject,
+        title: "Existing sleeper",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        group: sleepers,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* boxThreads.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("box:snooze-sleeper"),
+        threadId: sleeperId,
+        snoozedUntil: "2099-07-25T09:00:00.000Z",
+      });
+      yield* Ref.set(b.bearers, []);
+
+      const launched = yield* call("thread:laptop-full", "t3_thread_launch", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+        title: "Snoozed remote worker",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        message: "Start quietly.",
+      });
+      expect(launched.isError, JSON.stringify(launched.content)).toBe(false);
+      expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+      const workerId = (launched.structuredContent as { readonly threadId: ThreadId }).threadId;
+      const [created] = yield* Stream.runCollect(
+        boxEvents.read({ threadId: workerId, eventType: "thread.created" }),
+      );
+      const unsnoozed = yield* Stream.runCollect(
+        boxEvents.read({ threadId: workerId, eventType: "thread.unsnoozed" }),
+      );
+      expect(created?.event.type === "thread.created" ? created.event.payload.group : null).toEqual(
+        sleepers,
+      );
+      expect(
+        created?.event.type === "thread.created" && created.event.payload.snoozedUntil
+          ? DateTime.formatIso(created.event.payload.snoozedUntil)
+          : null,
+      ).toBe("2099-07-25T09:00:00.000Z");
+      expect(unsnoozed).toHaveLength(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "falls back to once-guarded t3_thread_group on older peers without T3-Launch-Group support",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { b, laptopThreads, boxThreads, boxSettings, call } = yield* setupGroupedPeers({
+          olderPeer: true,
+        });
+        const parentId = ThreadId.make("thread:laptop-full");
+        const group = { id: "grp-older", name: "Older peer" };
+        yield* laptopThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("laptop:older-group"),
+          threadId: parentId,
+          group,
+        });
+
+        const args = {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Older peer worker",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          clientRequestId: "older-1",
+        };
+        const launched = yield* call("thread:laptop-full", "t3_thread_launch", args);
+        expect(launched.isError).toBe(false);
+        // Older peer requires the fallback t3_thread_group call (2 total requests).
+        expect(yield* Ref.get(b.bearers)).toHaveLength(2);
+        const workerId = (launched.structuredContent as { readonly threadId: ThreadId }).threadId;
+        expect((yield* boxThreads.getThreadShell(workerId))?.group).toEqual(group);
+
+        // Retry after user ungroups the remote thread does not re-group it on an older peer.
+        yield* boxThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("box:ungroup-older"),
+          threadId: workerId,
+          group: null,
+        });
+        yield* Ref.set(b.bearers, []);
+        const retried = yield* call("thread:laptop-full", "t3_thread_launch", args);
+        expect(retried.isError).toBe(false);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+        expect((yield* boxThreads.getThreadShell(workerId))?.group ?? null).toBeNull();
+
+        // Ungrouped parent rolls back when older peer rejects t3_thread_group (setting off).
+        yield* laptopThreads.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("laptop:ungroup-older-parent"),
+          threadId: parentId,
+          group: null,
+        });
+        yield* b.settings.updateSettings({ threadGroupsEnabled: false });
+        yield* boxSettings.updateSettings({ threadGroupsEnabled: false });
+        const off = yield* call("thread:laptop-full", "t3_thread_launch", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Older peer off",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        });
+        expect(off.isError).toBe(false);
+        expect((yield* laptopThreads.getThreadShell(parentId))?.group ?? null).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("ignores T3-Launch-Group for delegated tasks and malformed group icons", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { b, laptopThreads, boxThreads, call, peers } = yield* setupGroupedPeers();
+      const group = { id: "grp-parent", name: "Parent group" };
+      yield* laptopThreads.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("laptop:delegated-parent"),
+        threadId: ThreadId.make("thread:laptop-full"),
+        group,
+      });
+
+      // Delegated launches never carry or apply a launch group, even if a header is sent directly.
+      const delegated = yield* peers.call({
+        environmentId: box.environmentId,
+        tool: "t3_thread_launch",
+        arguments: {
+          projectId: boxProject,
+          title: "Delegated child",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          delegatedFrom: {
+            environmentId: laptop.environmentId,
+            threadId: ThreadId.make("thread:laptop-full"),
+            title: "Parent",
+          },
+        },
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        launchGroup: group,
+        success: Schema.Struct({ threadId: ThreadId }),
+      });
+      expect((yield* boxThreads.getThreadShell(delegated.threadId))?.group ?? null).toBeNull();
+
+      // An overlong monogram icon in T3-Launch-Group is ignored without failing the launch.
+      let status: McpInvocationContext.LaunchGroupHeaderStatus | undefined;
+      const badIcon = yield* peers.call({
+        environmentId: box.environmentId,
+        tool: "t3_thread_launch",
+        arguments: {
+          projectId: boxProject,
+          title: "Bad icon header",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        },
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        launchGroup: {
+          id: "grp-bad",
+          name: "Bad icon",
+          icon: { kind: "monogram", text: "ABC", color: "violet" },
+        },
+        onLaunchGroupStatus: (next) => {
+          status = next;
+        },
+        success: Schema.Struct({ threadId: ThreadId }),
+      });
+      expect(status).toBeUndefined();
+      expect((yield* boxThreads.getThreadShell(badIcon.threadId))?.group ?? null).toBeNull();
+
+      // Delegated launch through t3_thread_launch itself skips grouping in one call.
+      yield* Ref.set(b.bearers, []);
+      const viaTool = yield* call("thread:laptop-full", "t3_thread_launch", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+        title: "Delegated via tool",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        delegatedFrom: {
+          environmentId: laptop.environmentId,
+          threadId: ThreadId.make("thread:laptop-full"),
+          title: "Parent",
+        },
+      });
+      expect(viaTool.isError).toBe(false);
+      expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+      const viaToolId = (viaTool.structuredContent as { readonly threadId: ThreadId }).threadId;
+      expect((yield* boxThreads.getThreadShell(viaToolId))?.group ?? null).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

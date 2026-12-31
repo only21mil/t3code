@@ -5476,10 +5476,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       launcher.settledAt === null &&
       (launcher.snoozedUntil == null || DateTime.isLessThanOrEqualTo(launcher.snoozedUntil, now));
     const snoozedUntil =
-      launcher !== undefined && group !== undefined && !launcherIsAwake
+      group !== undefined &&
+      ((launcher !== undefined && !launcherIsAwake) ||
+        (launcher === undefined && command.launchedFrom?.environmentId !== undefined))
         ? yield* groupWakeTime(
             command,
-            madeGroup === undefined ? { groupId: group.id } : { threadIds: [launcher.id] },
+            madeGroup === undefined ? { groupId: group.id } : { threadIds: [launcher!.id] },
             now,
           )
         : null;

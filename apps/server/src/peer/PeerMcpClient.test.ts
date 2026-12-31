@@ -88,6 +88,7 @@ const layerFixedPeerLink = (
 const probeThrough = Effect.fn(function* (
   http: HttpClient.HttpClient,
   links: Partial<PeerLinks.PeerLinks["Service"]> = {},
+  onLaunchGroupRequest?: () => void,
 ) {
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
@@ -106,6 +107,7 @@ const probeThrough = Effect.fn(function* (
     tool: "probe",
     arguments: {},
     limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+    ...(onLaunchGroupRequest === undefined ? {} : { onLaunchGroupRequest }),
     success: Result,
   });
 });
@@ -310,7 +312,8 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
         );
       }),
     );
-    const probe = yield* probeThrough(http);
+    let sent = 0;
+    const probe = yield* probeThrough(http, {}, () => void sent++);
 
     for (const requestsBeforeStall of [1, 2]) {
       const stalled = yield* probe.pipe(Effect.flip, Effect.forkScoped);
@@ -327,7 +330,28 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
     yield* TestClock.adjust(Duration.minutes(1));
     yield* Deferred.succeed(answer, undefined);
     expect(yield* Fiber.join(waiting)).toEqual({ modes: "approval-required/plan" });
+    expect(sent).toBe(1);
   }),
+);
+
+it.effect("does not report a launch request when resolving is interrupted", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const resolving = yield* Deferred.make<void>();
+      let sent = 0;
+      const probe = yield* probeThrough(
+        answering([]),
+        {
+          resolve: () => Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+        () => void sent++,
+      );
+      const pending = yield* Effect.forkScoped(probe);
+      yield* Deferred.await(resolving);
+      yield* Fiber.interrupt(pending);
+      expect(sent).toBe(0);
+    }),
+  ),
 );
 
 /** Answers each request in order with a status, or drops the connection for "drop". */

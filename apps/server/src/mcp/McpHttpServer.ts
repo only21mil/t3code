@@ -1,5 +1,6 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { graphemePrefix, graphemeSegmenter } from "@t3tools/shared/graphemes";
+import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { hasThreadLinks } from "@t3tools/shared/threadLinks";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -41,7 +42,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
-import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationV2LinkedSender, ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   type PreviewAutomationConsoleEntry,
@@ -326,6 +327,7 @@ const withModeLimit = (
 };
 
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
+const decodeLaunchGroup = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadGroup));
 
 /** Records the thread a linked environment calls for; a malformed header only loses the name. */
 const withSenderThread = (
@@ -351,6 +353,37 @@ const withSenderThread = (
   return Option.isNone(decoded)
     ? invocation
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+};
+
+const MAX_LAUNCH_GROUP_HEADER_LENGTH = 2_048;
+
+/** Records the group a linked environment launches a thread into; malformed headers are ignored. */
+const withLaunchGroup = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope => {
+  const header = request.headers[McpInvocationContext.LAUNCH_GROUP_HEADER];
+  if (
+    header === undefined ||
+    header.length > MAX_LAUNCH_GROUP_HEADER_LENGTH ||
+    invocation.client?.linked !== true
+  )
+    return invocation;
+  let decoded: Option.Option<ThreadGroup>;
+  try {
+    decoded = decodeLaunchGroup(decodeURIComponent(header.trim()));
+  } catch {
+    return invocation;
+  }
+  if (Option.isNone(decoded)) return invocation;
+  const group = decoded.value;
+  if (
+    group.icon?.kind === "monogram" &&
+    countProjectMonogramGraphemes(group.icon.text, graphemeSegmenter()) > 2
+  ) {
+    return invocation;
+  }
+  return { ...invocation, client: { ...invocation.client, launchGroup: group } };
 };
 
 /** Same bound as a client name at registration (`McpOAuth`). */
@@ -553,7 +586,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
     }
     const asked = withModeLimit(
-      withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),
+      withLaunchGroup(
+        withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),
+        request,
+      ),
       request,
     );
     if (asked === undefined) return invalidModeLimit;
@@ -590,6 +626,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const launchGroupStatus: McpInvocationContext.LaunchGroupHeaderStatus | undefined =
+      admitted.client?.launchGroup === undefined
+        ? undefined
+        : admitted.threadGroups === true
+          ? "enabled"
+          : "disabled";
     const requestScope = yield* Effect.scope;
     const pending = new Set<McpSchema.RequestId>();
     return yield* httpEffect.pipe(
@@ -629,6 +671,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               response,
               McpInvocationContext.LINK_EXPIRES_AT_HEADER,
               DateTime.formatIso(linkExpiresAt),
+            ),
+      ),
+      Effect.map((response) =>
+        launchGroupStatus === undefined
+          ? response
+          : HttpServerResponse.setHeader(
+              response,
+              McpInvocationContext.LAUNCH_GROUP_HEADER,
+              launchGroupStatus,
             ),
       ),
     );

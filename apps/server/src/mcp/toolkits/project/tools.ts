@@ -13,6 +13,7 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2RunStatus,
+  ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   clampedPositiveInt,
@@ -258,6 +259,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
     next: Schema.optional(Schema.String),
+    /** Returned to linked peers so the caller confirms the group persisted at creation. */
+    group: Schema.optional(ThreadGroup),
   }),
   dependencies: [
     ...shared.dependencies,

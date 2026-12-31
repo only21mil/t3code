@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
+import { type OrchestrationV2LinkedSender, ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -49,6 +49,14 @@ export class PeerMcpClient extends Context.Service<
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** The group a linked launch joins at creation, sent as `T3-Launch-Group`. */
+      readonly launchGroup?: ThreadGroup | undefined;
+      /** Reports immediately before a launch's `tools/call` request leaves for the peer. */
+      readonly onLaunchGroupRequest?: () => void;
+      /** Reports the peer's `T3-Launch-Group` response header ("enabled" | "disabled" | undefined). */
+      readonly onLaunchGroupStatus?: (
+        status: McpInvocationContext.LaunchGroupHeaderStatus | undefined,
+      ) => void;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -66,6 +74,8 @@ const ToolCallResponse = Schema.Struct({
   ),
   error: Schema.optional(Schema.Struct({ code: Schema.Number, message: Schema.String })),
 });
+const encodeLaunchGroup = Schema.encodeSync(Schema.fromJsonString(ThreadGroup));
+
 const decodeToolCallResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(ToolCallResponse));
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -151,6 +161,12 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
   }
 }
 export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
+
+/** True when the tool request already left for the peer before the transport failed. */
+export const mayHaveRunOnPeer = (error: unknown): boolean =>
+  isPeerTransportFailure(error) &&
+  (error.loss.kind === "replyLost" ||
+    (error.loss.kind === "gateway" && error.loss.toolRequestSent));
 
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
@@ -320,6 +336,14 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
             };
+      const launchGroupHeader =
+        input.launchGroup === undefined
+          ? {}
+          : {
+              [McpInvocationContext.LAUNCH_GROUP_HEADER]: encodeURIComponent(
+                encodeLaunchGroup(input.launchGroup).toWellFormed(),
+              ),
+            };
       // The peer keeps the name this environment paired with; this one follows a rename.
       const labelHeader = {
         [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
@@ -340,6 +364,7 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
+            ...launchGroupHeader,
             ...(input.questionCursor === undefined
               ? {}
               : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
@@ -348,17 +373,21 @@ const make = Effect.gen(function* () {
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
         );
+      const sendToolRequest = (sessionId: string) => {
+        input.onLaunchGroupRequest?.();
+        return callOnce(sessionId);
+      };
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
       const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
       // The initialized session outlives a tool request, including a long wait or cancellation.
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      let response = yield* sendToolRequest(sessionId);
       if (response.status === 404) {
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        response = yield* sendToolRequest(renewed);
       }
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({
@@ -378,6 +407,12 @@ const make = Effect.gen(function* () {
         );
       }
       yield* recordLinkExpiry(resolved.link, response.headers);
+      if (input.onLaunchGroupStatus !== undefined) {
+        const status = response.headers[McpInvocationContext.LAUNCH_GROUP_HEADER];
+        input.onLaunchGroupStatus(
+          status === "enabled" || status === "disabled" ? status : undefined,
+        );
+      }
       const body = yield* decodeToolCallResponse(
         responseJson(response.headers["content-type"], yield* response.text),
       ).pipe(
