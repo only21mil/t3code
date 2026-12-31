@@ -422,16 +422,19 @@ describe("desktop-local media fallback", () => {
     const load = (source: string) => {
       const media = resolveMediaSource(source, { threadId, workspaceRoot: "/tmp/repo" });
       if (media?.access !== "environment") throw new Error(`${source} is not host media`);
+      return loadResource(media.resource);
+    };
+    const loadResource = (resource: Extract<AssetResource, { _tag: "media-file" }>) => {
       calls.length = 0;
       return AtomRegistry.getResult(
         registry,
-        atoms.createUrl({ environmentId: remote, input: { resource: media.resource } }),
+        atoms.createUrl({ environmentId: remote, input: { resource } }),
       ).pipe(
         Effect.result,
         Effect.map((result) => ({ loaded: result._tag === "Success", calls: [...calls] })),
       );
     };
-    return { load };
+    return { load, loadResource };
   });
 
   it.effect("keeps a relative Markdown image on the thread's environment", () =>
@@ -443,6 +446,19 @@ describe("desktop-local media fallback", () => {
         loaded: true,
         calls: [remote, local],
       });
+    }),
+  );
+
+  it.effect("falls back to the desktop for absolute audio files", () =>
+    Effect.gen(function* () {
+      const { loadResource } = yield* makeFallback();
+      expect(
+        yield* loadResource({
+          _tag: "media-file",
+          threadId,
+          path: "/tmp/repo/audio/clip.mp3",
+        }),
+      ).toEqual({ loaded: true, calls: [remote, local] });
     }),
   );
 });

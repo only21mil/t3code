@@ -121,7 +121,7 @@ export function resolveMessageMedia(
     const basename = fileBasename(classified.path);
     const dot = basename.lastIndexOf(".");
     const ext = dot >= 0 ? basename.slice(dot).toLowerCase() : "";
-    if (mediaMimeTypeFromExtension(ext) === null) {
+    if (mediaMimeTypeFromExtension(ext) === null || audioMimeTypeFromExtension(ext) !== null) {
       const link = { kind: "file-link", href: normalized, label: alt || basename } as const;
       if (audioMimeTypeFromExtension(ext) === null) return link;
       const { path } = splitFilePathPosition(classified.path);

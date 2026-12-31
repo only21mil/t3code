@@ -12,8 +12,17 @@ import {
   mediaKindFromPath,
   officePreviewKind,
 } from "./filePreview.ts";
+import { mediaMimeTypeFromExtension } from "./mediaPreview.ts";
 
 describe("workspace file previews", () => {
+  it.each([
+    [".mp3", "audio/mpeg"],
+    [".wav", "audio/wav"],
+    [".m4a", "audio/mp4"],
+  ])("classifies %s as a media MIME type", (extension, mimeType) => {
+    expect(mediaMimeTypeFromExtension(extension)).toBe(mimeType);
+  });
+
   it("passes only a same-origin signed file to the EPUB reader", () => {
     const source = "https://code.example/api/assets/signed/Example.epub?version=1";
     const viewer = new URL(epubPreviewUrl(source, "Example #1.epub")!);

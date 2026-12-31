@@ -83,7 +83,8 @@ export function mediaMimeTypeFromExtension(extension: string): string | null {
   if (!/^\.[a-z0-9]+$/i.test(extension)) return null;
   return (
     IMAGE_MIME_TYPE_BY_EXTENSION.get(extension.toLowerCase()) ??
-    videoMimeType({ name: `media${extension}`, mimeType: "" })
+    videoMimeType({ name: `media${extension}`, mimeType: "" }) ??
+    audioMimeTypeFromExtension(extension)
   );
 }
 
@@ -107,10 +108,7 @@ export function mediaMimeType(path: string): string | null {
   } catch {}
   const basename = sourcePath.split(/[\\/]/).at(-1) ?? "";
   const extensionIndex = basename.lastIndexOf(".");
-  return extensionIndex < 0
-    ? null
-    : (mediaMimeTypeFromExtension(basename.slice(extensionIndex)) ??
-        audioMimeTypeFromExtension(basename.slice(extensionIndex)));
+  return extensionIndex < 0 ? null : mediaMimeTypeFromExtension(basename.slice(extensionIndex));
 }
 
 export function mediaKindFromPath(path: string): "image" | "video" | "audio" | null {

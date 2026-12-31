@@ -71,7 +71,8 @@ export function resolveMarkdownMediaPreview(
     if (
       name &&
       isFile &&
-      mediaMimeTypeFromExtension(extension) === null &&
+      (mediaMimeTypeFromExtension(extension) === null ||
+        audioMimeTypeFromExtension(extension) !== null) &&
       (classified._tag !== "Direct" ||
         Object.hasOwn(DOCUMENT_MIME_TYPES, extension) ||
         audioMimeTypeFromExtension(extension) !== null)

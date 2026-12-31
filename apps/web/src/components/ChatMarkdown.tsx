@@ -2120,6 +2120,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
     if (mediaKind === "audio") {
       const filePath = imageSource._tag === "WorkspaceFile" ? imageSource.path : null;
+      const hostOnly = imageSource._tag === "WorkspaceFile" && imageSource.relative;
       const segment = (filePath ?? classifiedSrc.split(/[?#]/, 1)[0] ?? "").split(/[\\/]/).at(-1);
       const name =
         (segment && filePath === null ? safeDecodeURIComponent(segment) : segment) ||
@@ -2140,6 +2141,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   _tag: "media-file" as const,
                   threadId: threadRef.threadId,
                   path: filePath,
+                  ...(hostOnly ? { hostOnly: true as const } : {}),
                 },
                 onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
                 workspaceMutationId,
