@@ -618,38 +618,33 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         state: "all",
         sort: "created",
         limit: LOOK_AT_MOST,
-        labels: trigger.labels,
+        purpose: "poll",
         query: trigger.query,
         ...(cursors === undefined ? {} : { cursors }),
       });
-      read.push(...page.entries);
       incomplete ||= page.incomplete;
-      const oldestByScope = new Map<string, number>();
+      const oldestByCursor = new Map<string, number>();
       for (const entry of page.entries) {
         const created = millisOf(entry.createdAt);
-        const key = `${entry.tracker}\n${entry.host}\n${entry.scope}`;
+        const key = page.cursorKeys[entry.url];
+        if (key === undefined) continue;
         const oldest = created ?? Number.POSITIVE_INFINITY;
-        oldestByScope.set(key, Math.min(oldestByScope.get(key) ?? oldest, oldest));
+        oldestByCursor.set(key, Math.min(oldestByCursor.get(key) ?? oldest, oldest));
       }
+      const matchesLabels = (entry: Issue) =>
+        (trigger.labels ?? []).every((label) =>
+          entry.labels.some((held) => held.name.toLowerCase() === label.toLowerCase()),
+        );
+      read.push(...page.entries.filter(matchesLabels));
       const nextCursors = Object.fromEntries(
         Object.entries(page.cursors ?? {}).filter(([key, cursor]) => cursor !== cursors?.[key]),
       );
-      const readOn = Object.keys(nextCursors).some((key) => {
-        const oldest = [...oldestByScope.entries()]
-          .filter(([scopeKey]) => {
-            const [, host, scope] = scopeKey.split("\n");
-            const normalizedScope = scope?.toLowerCase();
-            return (
-              normalizedScope !== undefined &&
-              (key === `${host} ${normalizedScope}` || key.endsWith(`/${normalizedScope}`))
-            );
-          })
-          .map(([, value]) => value)
-          .at(0);
-        // A filtered page can have no rows for a scope while its tracker still has more pages.
-        return oldest === undefined || oldest >= sinceMillis;
-      });
-      cursors = readOn && Object.keys(nextCursors).length > 0 ? nextCursors : undefined;
+      cursors = Object.fromEntries(
+        Object.entries(nextCursors).filter(
+          ([key]) => (oldestByCursor.get(key) ?? Number.NEGATIVE_INFINITY) >= sinceMillis,
+        ),
+      );
+      if (Object.keys(cursors).length === 0) cursors = undefined;
     } while (cursors !== undefined);
     return { entries: read, incomplete };
   });

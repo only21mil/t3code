@@ -956,7 +956,7 @@ const issueAt = (key: string, createdAt: string) =>
     updatedAt: createdAt,
     closedAt: null,
     assignees: [],
-    labels: [],
+    labels: [{ name: "bug", color: null, description: null }],
     commentCount: 0,
   });
 const decodePullRequest = Schema.decodeSync(PullRequest);
@@ -1011,15 +1011,25 @@ const fakeForge = () => {
         }
         entries.push(issue);
       }
-      const sorted =
-        query.sort === "created"
-          ? entries.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-          : entries;
-      const from = Number(query.cursors?.["github.com me/app"] ?? 0);
-      const to = from + (query.limit ?? sorted.length);
+      const byScope = Map.groupBy(entries, (issue) => `${issue.host} ${issue.scope.toLowerCase()}`);
+      const cursors: Record<string, string> = {};
+      const paged = [...byScope].flatMap(([key, scoped]) => {
+        if (query.cursors !== undefined && !(key in query.cursors)) return [];
+        const sorted =
+          query.sort === "created"
+            ? scoped.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+            : scoped;
+        const from = Number(query.cursors?.[key] ?? 0);
+        const to = from + (query.limit ?? sorted.length);
+        if (to < sorted.length) cursors[key] = String(to);
+        return sorted.slice(from, to);
+      });
       return {
-        entries: sorted.slice(from, to),
-        cursors: to < sorted.length ? { "github.com me/app": String(to) } : undefined,
+        entries: paged.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+        cursors: Object.keys(cursors).length > 0 ? cursors : undefined,
+        cursorKeys: Object.fromEntries(
+          paged.map((issue) => [issue.url, `${issue.host} ${issue.scope.toLowerCase()}`]),
+        ),
         incomplete,
       };
     });
@@ -2827,7 +2837,7 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
           state: "all",
           sort: "created",
           limit: 100,
-          labels: ["bug"],
+          purpose: "poll",
           query: undefined,
         });
       }),
@@ -2875,6 +2885,94 @@ it.effect("an issue trigger drains a backlog larger than one tracker page", () =
         yield* TestClock.adjust("1 minute");
         yield* workflows.sweep;
         assert.equal(forge.asked.length - beforeIdlePoll, 1);
+      }),
+      [triage],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an issue trigger keeps colliding tracker scopes on their own cursors", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triageCollidingScopes",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    const linearIssue = (key: string, createdAt: string) =>
+      decodeIssue({
+        ...issueAt(key, createdAt),
+        tracker: "linear",
+        host: "linear.app",
+        scope: "WEB",
+        displayKey: `WEB-${key}`,
+        url: `https://linear.app/acme/issue/WEB-${key}`,
+      });
+    forge.open.push(issueAt("baseline", "1969-12-31T23:00:00.000Z"));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        forge.open.push(
+          linearIssue("new", "1970-01-01T00:01:45.000Z"),
+          linearIssue("old", "1969-12-31T23:59:00.000Z"),
+        );
+        for (let index = 0; index < 101; index++) {
+          forge.open.push(
+            issueAt(String(index + 1), `1970-01-01T00:01:${String(index % 60).padStart(2, "0")}Z`),
+          );
+        }
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        const results = yield* Effect.forEach(runs, (run) =>
+          Effect.map(workflows.waitFor(run.runId, status("completed")), (done) => done.result),
+        );
+        assert.deepStrictEqual(
+          results.toSorted(),
+          ["new", ...Array.from({ length: 101 }, (_, index) => String(index + 1))].toSorted(),
+        );
+      }),
+      [triage],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an issue trigger stops after a raw page crosses the mark", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triageFilteredHistory",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT, labels: ["bug"] })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    forge.open.push(issueAt("baseline", "1969-12-31T23:00:00.000Z"));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        for (let index = 0; index < 101; index++) {
+          forge.open.push({ ...issueAt(`old-${index}`, "1969-12-31T23:30:00.000Z"), labels: [] });
+        }
+        yield* workflows.sweep;
+        const afterHistory = forge.asked.length;
+        yield* TestClock.adjust("1 minute");
+        yield* workflows.sweep;
+        assert.equal(forge.asked.length - afterHistory, 1);
+        assert.lengthOf(yield* workflows.list(), 0);
       }),
       [triage],
     );

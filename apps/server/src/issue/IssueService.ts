@@ -234,6 +234,8 @@ export class IssueService extends Context.Service<
       },
     ) => Effect.Effect<
       IssueListResult & {
+        /** The exact cursor key for each returned issue, kept for server-side workflow pagination. */
+        readonly cursorKeys?: Readonly<Record<string, string>>;
         /** Scopes with more rows that `nextCursors` cannot reach. */
         readonly ended?: ReadonlyArray<{
           readonly projectId: ProjectId;
@@ -648,6 +650,7 @@ const make = Effect.gen(function* () {
             from,
             rows: page.success.items.map((item) => ({
               ...item,
+              cursorKey: key,
               tracker: project.tracker,
               host: project.host,
               scope: project.scope,
@@ -698,6 +701,12 @@ const make = Effect.gen(function* () {
       entries: merged.rows,
       errors,
       nextCursors,
+      cursorKeys: Object.fromEntries(
+        merged.rows.map((entry) => [
+          entry.url,
+          (entry as IssueListEntry & { readonly cursorKey: string }).cursorKey,
+        ]),
+      ),
       scopes: [...scopes.values()].map((project) => ({
         projectId: project.project.id,
         tracker: project.tracker,
