@@ -472,7 +472,7 @@ export function windowsEnvironmentValueCommand(name: string): string {
     `[Environment]::GetEnvironmentVariable('${name}','Process'),` +
     `[Environment]::GetEnvironmentVariable('${name}','User'),` +
     `[Environment]::GetEnvironmentVariable('${name}','Machine')` +
-    ") | Where-Object { $_ } | Select-Object -First 1"
+    ") | Where-Object { $_ -ne $null } | Select-Object -First 1"
   );
 }
 

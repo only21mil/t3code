@@ -760,6 +760,46 @@ describe("DesktopShellEnvironment", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("preserves empty and whitespace-only no_proxy shell overrides", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+      const emptyEnv: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+
+      yield* runShellEnvironment({
+        env: emptyEnv,
+        stateDir,
+        platform: "darwin",
+        handler: () =>
+          envOutput({
+            PATH: "/opt/homebrew/bin:/usr/bin",
+            NO_PROXY: "localhost,127.0.0.1",
+            no_proxy: "",
+          }),
+      });
+
+      assert.equal(emptyEnv.NO_PROXY, "localhost,127.0.0.1");
+      assert.equal(emptyEnv.no_proxy, "");
+      const cached = yield* fs
+        .readFileString(`${stateDir}/shell-environment-cache.json`)
+        .pipe(Effect.flatMap(decodeCache));
+      assert.equal(cached.environment.no_proxy, "");
+
+      const whitespaceEnv: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+      yield* runShellEnvironment({
+        env: whitespaceEnv,
+        platform: "darwin",
+        handler: () =>
+          envOutput({
+            PATH: "/opt/homebrew/bin:/usr/bin",
+            NO_PROXY: "localhost,127.0.0.1",
+            no_proxy: "   ",
+          }),
+      });
+      assert.equal(whitespaceEnv.no_proxy, "   ");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("retries the user's shell when only the fallback shell answered", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/usr/bin/fish", PATH: "/usr/bin" };
@@ -1134,6 +1174,17 @@ describe("DesktopShellEnvironment", () => {
           }),
       });
       assert.equal(fromProfile.NO_PROXY, "localhost,127.0.0.1,internal.local");
+
+      const emptyProfile: NodeJS.ProcessEnv = { PATH: "C:\\Windows\\System32" };
+      yield* runShellEnvironment({
+        env: emptyProfile,
+        platform: "win32",
+        handler: (command) =>
+          command._tag === "StandardCommand" && !command.args.includes("-NoProfile")
+            ? envOutput({ PATH: "C:\\Windows\\System32", NO_PROXY: "" })
+            : envOutput({ PATH: "C:\\Windows\\System32" }),
+      });
+      assert.equal(emptyProfile.NO_PROXY, "");
 
       const inheritedVariant: NodeJS.ProcessEnv = {
         PATH: "C:\\Windows\\System32",

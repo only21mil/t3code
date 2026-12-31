@@ -76,6 +76,7 @@ const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export interface AcpRegistryAdapterOptions {
   readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
+  readonly generation?: number;
   readonly settings: AcpRegistrySettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly selfInvocation: SelfInvocation;
@@ -366,6 +367,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             runtimeCoordinator.publishAvailableCommands(
               options.instanceId,
               normalizeAcpRegistryCommands(commands),
+              options.generation,
             ),
           ...(isDevin
             ? {
@@ -418,11 +420,15 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             const includeCatalog =
               catalogKey.length > 0 && catalogKey !== updateOptions?.lastCatalogKey;
             return runtimeCoordinator
-              .publishLiveConfiguration(options.instanceId, {
-                ...normalized,
-                ...(includeCatalog ? {} : { models: [], modelsFromModelSelect: false }),
-                supportsAudioInput: updateOptions?.supportsAudioInput === true,
-              })
+              .publishLiveConfiguration(
+                options.instanceId,
+                {
+                  ...normalized,
+                  ...(includeCatalog ? {} : { models: [], modelsFromModelSelect: false }),
+                  supportsAudioInput: updateOptions?.supportsAudioInput === true,
+                },
+                options.generation,
+              )
               .pipe(Effect.as(catalogKey.length > 0 ? catalogKey : null));
           },
           onUrlElicitation: ({ elicitationId, url, message }) => {
