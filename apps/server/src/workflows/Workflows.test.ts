@@ -2871,6 +2871,10 @@ it.effect("an issue trigger drains a backlog larger than one tracker page", () =
           results.toSorted(),
           Array.from({ length: 101 }, (_, i) => String(i + 1)).toSorted(),
         );
+        const beforeIdlePoll = forge.asked.length;
+        yield* TestClock.adjust("1 minute");
+        yield* workflows.sweep;
+        assert.equal(forge.asked.length - beforeIdlePoll, 1);
       }),
       [triage],
     );

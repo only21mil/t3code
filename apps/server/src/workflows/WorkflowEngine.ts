@@ -624,11 +624,32 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       });
       read.push(...page.entries);
       incomplete ||= page.incomplete;
-      const hasFresh = page.entries.some((entry) => {
+      const oldestByScope = new Map<string, number>();
+      for (const entry of page.entries) {
         const created = millisOf(entry.createdAt);
-        return created !== undefined && created >= sinceMillis;
+        const key = `${entry.tracker}\n${entry.host}\n${entry.scope}`;
+        const oldest = created ?? Number.POSITIVE_INFINITY;
+        oldestByScope.set(key, Math.min(oldestByScope.get(key) ?? oldest, oldest));
+      }
+      const nextCursors = Object.fromEntries(
+        Object.entries(page.cursors ?? {}).filter(([key, cursor]) => cursor !== cursors?.[key]),
+      );
+      const readOn = Object.keys(nextCursors).some((key) => {
+        const oldest = [...oldestByScope.entries()]
+          .filter(([scopeKey]) => {
+            const [, host, scope] = scopeKey.split("\n");
+            const normalizedScope = scope?.toLowerCase();
+            return (
+              normalizedScope !== undefined &&
+              (key === `${host} ${normalizedScope}` || key.endsWith(`/${normalizedScope}`))
+            );
+          })
+          .map(([, value]) => value)
+          .at(0);
+        // A filtered page can have no rows for a scope while its tracker still has more pages.
+        return oldest === undefined || oldest >= sinceMillis;
       });
-      cursors = hasFresh ? page.cursors : undefined;
+      cursors = readOn && Object.keys(nextCursors).length > 0 ? nextCursors : undefined;
     } while (cursors !== undefined);
     return { entries: read, incomplete };
   });
