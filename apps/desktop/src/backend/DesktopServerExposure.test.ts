@@ -474,6 +474,25 @@ describe("DesktopServerExposure", () => {
     ),
   );
 
+  it.effect("omits the Tailscale IP when Serve is enabled for local-only access", () =>
+    withHarness(
+      tailnetNetworkInterfaces,
+      Effect.gen(function* () {
+        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setTailscaleServe({ enabled: true, port: Option.some(443) });
+        const state = yield* serverExposure.configureFromSettings({ port: 4173 });
+
+        assert.equal(state.mode, "local-only");
+        assert.isTrue(state.tailscaleServeEnabled);
+        assert.deepEqual(
+          (yield* serverExposure.getAdvertisedEndpoints).map((endpoint) => endpoint.httpBaseUrl),
+          ["http://127.0.0.1:4173/"],
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "refreshes Tailscale status when addresses change and caches unchanged addresses",
     () => {

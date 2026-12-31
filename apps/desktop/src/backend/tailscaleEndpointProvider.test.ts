@@ -28,6 +28,7 @@ describe("tailscale endpoint provider", () => {
     Effect.gen(function* () {
       const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
         port: 3773,
+        networkAccessible: true,
         networkInterfaces: protonAndTailscaleInterfaces,
         statusJson: `{"Self":{"TailscaleIPs":["100.74.126.34"]}}`,
       });
@@ -44,6 +45,7 @@ describe("tailscale endpoint provider", () => {
       Effect.gen(function* () {
         const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: true,
           networkInterfaces: {
             utun3: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
             utun4: [
@@ -65,6 +67,7 @@ describe("tailscale endpoint provider", () => {
       const magicDnsStatus = (servedEnvironmentId: string) =>
         resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: true,
           serveEnabled: true,
           networkInterfaces: {},
           statusJson: `{"Self":{"DNSName":"desktop.example.ts.net.","TailscaleIPs":[]}}`,
@@ -97,6 +100,24 @@ describe("tailscale endpoint provider", () => {
     }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
   );
 
+  it.effect("keeps Tailscale HTTPS for a local-only backend without its IP endpoint", () =>
+    Effect.gen(function* () {
+      const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
+        port: 3773,
+        networkAccessible: false,
+        serveEnabled: true,
+        networkInterfaces: protonAndTailscaleInterfaces,
+        statusJson: `{"Self":{"DNSName":"desktop.example.ts.net.","TailscaleIPs":["100.74.126.34"]}}`,
+        probe: () => Effect.succeed("matched" as const),
+      });
+
+      assert.deepEqual(
+        endpoints.map((endpoint) => endpoint.httpBaseUrl),
+        ["https://desktop.example.ts.net/"],
+      );
+    }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
+  );
+
   it.effect("omits the HTTP Tailscale IP only while Serve answers HTTPS on the backend port", () =>
     Effect.gen(function* () {
       const availableUrls = (
@@ -105,6 +126,7 @@ describe("tailscale endpoint provider", () => {
       ) =>
         resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: true,
           serveEnabled: true,
           servePort,
           networkInterfaces: protonAndTailscaleInterfaces,

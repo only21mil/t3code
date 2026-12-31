@@ -178,6 +178,8 @@ const resolveTailscaleMagicDnsAdvertisedEndpoint = Effect.fn(
 export const resolveTailscaleAdvertisedEndpoints = Effect.fn("resolveTailscaleAdvertisedEndpoints")(
   function* (input: {
     readonly port: number;
+    /** Whether the desktop backend accepts connections from non-loopback interfaces. */
+    readonly networkAccessible: boolean;
     readonly serveEnabled?: boolean;
     readonly servePort?: number;
     readonly networkInterfaces: NetworkInterfaces;
@@ -211,14 +213,16 @@ export const resolveTailscaleAdvertisedEndpoints = Effect.fn("resolveTailscaleAd
         ...(input.servePort === undefined ? {} : { servePort: input.servePort }),
         ...(input.probe === undefined ? {} : { probe: input.probe }),
       });
-    const ipEndpoints = resolveTailscaleIpAdvertisedEndpoints({
-      ...input,
-      status,
-      // Serve answers plain HTTP on its HTTPS port with a 400, so the IP link cannot pair.
-      httpsOwnsPort:
-        probeResult !== "unreachable" &&
-        (input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT) === input.port,
-    });
+    const ipEndpoints = input.networkAccessible
+      ? resolveTailscaleIpAdvertisedEndpoints({
+          ...input,
+          status,
+          // Serve answers plain HTTP on its HTTPS port with a 400, so the IP link cannot pair.
+          httpsOwnsPort:
+            probeResult !== "unreachable" &&
+            (input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT) === input.port,
+        })
+      : [];
 
     return Option.match(magicDnsEndpoint, {
       onNone: () => ipEndpoints,

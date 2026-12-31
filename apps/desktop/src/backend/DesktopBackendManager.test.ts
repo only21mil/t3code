@@ -550,6 +550,7 @@ describe("DesktopBackendManager", () => {
         const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
           networkInterfaces: {},
           port: 3773,
+          networkAccessible: true,
           serveEnabled: true,
           servePort: 8443,
         });
