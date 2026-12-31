@@ -102,7 +102,7 @@ export const buildWslCliCommandScript = (action: WslCliCommandAction) =>
           "path=$(login_path)",
           "target=$(installed_at)",
           'first=$(first_t3 "$path")',
-          'if [ -n "$first" ] && [ ! "$first" -ef "$target" ] && ! is_ours "$first"; then',
+          'if [ -n "$first" ] && ! is_ours "$first" && { [ -z "$target" ] || [ ! "$first" -ef "$target" ]; }; then',
           '  fail "Another t3 at $first runs first in a new terminal. Remove it, then install again."',
           "fi",
           // Prefer a folder a new terminal already searches; never replace a t3 the app did not write.

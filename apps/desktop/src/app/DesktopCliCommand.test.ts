@@ -416,6 +416,38 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         expect(yield* fs.exists(path.join(home, ".t3", "bin", "t3.cmd"))).toBe(false);
       }),
   );
+  it.effect.skipIf(!hasPosixShell)("in WSL-only mode refuses a foreign t3 earlier on PATH", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const linuxHome = yield* fs.makeTempDirectoryScoped();
+      const foreignDir = path.join(linuxHome, "other-t3");
+      const foreign = path.join(foreignDir, "t3");
+      yield* fs.makeDirectory(foreignDir, { recursive: true });
+      yield* fs.writeFileString(foreign, "#!/bin/sh\necho foreign\n", { mode: 0o755 });
+      const distroEnv = {
+        HOME: linuxHome,
+        PATH: `${foreignDir}:${linuxHome}/.local/bin:/usr/bin:/bin`,
+        WSL_DISTRO_NAME: "Ubuntu",
+      };
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawner = ChildProcessSpawner.make((command) => {
+        const { command: file, options } = command as ChildProcess.StandardCommand;
+        if (file !== "wsl.exe") return Effect.die(`spawned ${file}`);
+        return real.spawn(
+          ChildProcess.make("sh", ["-s"], { ...options, env: distroEnv, extendEnv: false }),
+        );
+      });
+      const command = yield* commandIn({ home, platform: "win32", wslOnly: "Ubuntu" }, spawner);
+
+      expect(yield* command.state).toMatchObject({ shadowedBy: foreign, installedPath: null });
+      const error = yield* Effect.flip(command.install);
+      expect(error.message).toContain("Another t3 at");
+      expect(yield* fs.exists(path.join(linuxHome, ".local/bin/t3"))).toBe(false);
+      expect(yield* fs.readFileString(foreign)).toContain("foreign");
+    }),
+  );
   it.effect.skipIf(!hasPosixShell)(
     "in WSL-only mode keeps the Windows launcher when WSL is off or does not answer",
     () =>
