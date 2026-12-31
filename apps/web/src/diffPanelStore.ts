@@ -113,7 +113,9 @@ function withScope(
   const baseRef = switching ? null : branchBaseRef(state, threadKey);
   const previous = state.byThreadKey[threadKey];
   const previousTurnRepository =
-    previous?.kind === "turn" || previous?.kind === "latest-turn" ? previous.repository : undefined;
+    repositoryPath === undefined && (previous?.kind === "turn" || previous?.kind === "latest-turn")
+      ? previous.repository
+      : undefined;
   return {
     byThreadKey: {
       ...state.byThreadKey,

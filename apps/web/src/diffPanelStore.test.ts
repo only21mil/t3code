@@ -319,4 +319,23 @@ describe("diffPanelStore", () => {
       repository: "packages/web",
     });
   });
+
+  it("drops a turn repository filter when an explicit checkout opens Latest turn", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const store = useDiffPanelStore.getState();
+
+    store.selectTurn(ref, previousTurnId);
+    store.selectTurnRepository(ref, previousTurnId, "packages/api");
+    store.setDefaultScope("latest-turn");
+    store.selectDefaultScope(ref);
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "latest-turn",
+      repository: "packages/api",
+    });
+
+    store.selectDefaultScope(ref, null);
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "latest-turn",
+    });
+  });
 });
