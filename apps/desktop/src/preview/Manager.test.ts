@@ -29,9 +29,13 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as IpcChannels from "../ipc/channels.ts";
+import * as PreviewIpc from "../ipc/methods/preview.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import * as LoopbackTunnel from "./LoopbackTunnel.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
@@ -95,6 +99,7 @@ const {
   webviewSend,
   writeFile,
   writeClipboard,
+  getAllWindows,
 } = vi.hoisted(() => ({
   /** The Leave/Stay box; 0 is Leave. */
   showMessageBoxSync: vi.fn((_options: Electron.MessageBoxSyncOptions) => 0),
@@ -112,11 +117,12 @@ const {
   webviewSend: vi.fn(),
   writeFile: vi.fn((_path: string, _data: Uint8Array) => undefined),
   writeClipboard: vi.fn(async () => undefined),
+  getAllWindows: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
   app: { getPath: vi.fn() },
-  BrowserWindow: browserWindowConstructor,
+  BrowserWindow: Object.assign(browserWindowConstructor, { getAllWindows }),
   // oxlint-disable-next-line typescript/no-extraneous-class -- This constructor-only mock implements the browser ClipboardItem API.
   ClipboardItem: class {
     constructor(data: Record<string, unknown>) {
@@ -574,6 +580,7 @@ const makeTestPictureInPictureWindow = (loadURL: () => Promise<void> = async () 
 describe("PreviewManager", () => {
   beforeEach(() => {
     browserWindowConstructor.mockReset();
+    getAllWindows.mockReset();
     fromId.mockClear();
     getFocusedWebContents.mockReset();
     getFocusedWebContents.mockReturnValue(null);
@@ -587,6 +594,46 @@ describe("PreviewManager", () => {
     createFromPath.mockClear();
     webviewSend.mockClear();
   });
+
+  effectIt.effect("continues preview broadcasts when a window closes during send", () =>
+    Effect.gen(function* () {
+      let destroyed = false;
+      const closing = {
+        id: 1,
+        isDestroyed: () => destroyed,
+        webContents: {
+          send: () => {
+            destroyed = true;
+            throw new Error("window closed during send");
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const sent: string[] = [];
+      const open = {
+        id: 2,
+        isDestroyed: () => false,
+        webContents: { send: (channel: string) => sent.push(channel) },
+      } as unknown as Electron.BrowserWindow;
+      getAllWindows.mockReturnValue([closing, open]);
+
+      const manager = yield* PreviewManager.PreviewManager;
+      yield* PreviewIpc.installPreviewEventForwarding();
+      yield* manager.createTab("preview-tab");
+
+      expect(sent).toEqual([IpcChannels.PREVIEW_STATE_CHANGE_CHANNEL]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ElectronWindow.layer,
+          managerLayer("linux"),
+          Layer.mock(LoopbackTunnel.LoopbackTunnel)({
+            subscribeForwards: () => Effect.void,
+          }),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  );
 
   effectIt.effect.each([
     ["linux", "ctrl+alt+[", "[", "BracketLeft", false],

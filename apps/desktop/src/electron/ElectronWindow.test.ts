@@ -7,11 +7,6 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as Electron from "electron";
 import { beforeEach, vi } from "vite-plus/test";
 
-import * as IpcChannels from "../ipc/channels.ts";
-import * as LoopbackTunnel from "../preview/LoopbackTunnel.ts";
-import * as PreviewManager from "../preview/Manager.ts";
-import * as PreviewIpc from "../ipc/methods/preview.ts";
-
 const {
   activateWindowsForegroundMock,
   appFocusMock,
@@ -111,54 +106,6 @@ describe("ElectronWindow", () => {
       getAllWindowsMock.mockReturnValue([auxiliary, ordinary]);
       const current = yield* electronWindow.currentMainOrFirst;
       assert.isTrue(current._tag === "Some" && current.value === ordinary);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("continues preview broadcasts when a window closes during send", () =>
-    Effect.gen(function* () {
-      let destroyed = false;
-      const closing = {
-        id: 1,
-        isDestroyed: () => destroyed,
-        webContents: {
-          send: () => {
-            destroyed = true;
-            throw new Error("window closed during send");
-          },
-        },
-      } as unknown as Electron.BrowserWindow;
-      const sent: string[] = [];
-      const open = {
-        id: 2,
-        isDestroyed: () => false,
-        webContents: { send: (channel: string) => sent.push(channel) },
-      } as unknown as Electron.BrowserWindow;
-      getAllWindowsMock.mockReturnValue([closing, open]);
-
-      let stateListener:
-        | ((tabId: string, state: PreviewManager.PreviewTabState) => Effect.Effect<void>)
-        | undefined;
-      const layerPreviewEvents = Layer.mergeAll(
-        Layer.mock(PreviewManager.PreviewManager, {
-          isBrowserPartition: () => false,
-          subscribeStateChanges: (
-            listener: (tabId: string, state: PreviewManager.PreviewTabState) => Effect.Effect<void>,
-          ) =>
-            Effect.sync(() => {
-              stateListener = listener;
-            }),
-          subscribeRecordingInputs: () => Effect.void,
-          subscribePointerEvents: () => Effect.void,
-          subscribeOpenLinks: () => Effect.void,
-          subscribeFindResults: () => Effect.void,
-        }),
-        Layer.mock(LoopbackTunnel.LoopbackTunnel, {
-          subscribeForwards: () => Effect.void,
-        }),
-      );
-      yield* PreviewIpc.installPreviewEventForwarding().pipe(Effect.provide(layerPreviewEvents));
-      yield* stateListener!("preview-tab", {} as PreviewManager.PreviewTabState);
-      assert.deepEqual(sent, [IpcChannels.PREVIEW_STATE_CHANGE_CHANNEL]);
     }).pipe(Effect.provide(layerTest)),
   );
 
