@@ -2180,7 +2180,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const { thread, controller, nativeThreadId } = yield* openCodexHarness({
           scenario,
           runtimePolicy: {
-            environment: { GH_TOKEN: Redacted.make("workspace-token") },
+            environment: { GH_TOKEN: Redacted.make("first-workspace-token") },
           },
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
@@ -2203,7 +2203,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const id = nativeThreadId();
         yield* thread.turn("Read.");
         role = "sender";
-        yield* thread.turn("Wait.");
+        yield* thread.turn("Wait.", {
+          runtimePolicy: {
+            environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
+          },
+        });
         // New routes would drop the MCP sessions the running work holds.
         assert.equal(
           (yield* sessions.read(ThreadId.make(`thread-${scenario}`)))?.tools?.fingerprint,
@@ -2215,8 +2219,16 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           turnId: "fake-codex-turn-1",
           status: "completed",
         });
-        yield* thread.turn("Write.");
-        yield* thread.turn("Continue.");
+        yield* thread.turn("Write.", {
+          runtimePolicy: {
+            environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
+          },
+        });
+        yield* thread.turn("Continue.", {
+          runtimePolicy: {
+            environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
+          },
+        });
         const requests = controller
           .requests()
           .filter(({ method }) =>
@@ -2242,7 +2254,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         assert.nestedPropertyVal(
           requests[3]?.params,
           "config.shell_environment_policy\\.set\\.GH_TOKEN",
-          "workspace-token",
+          "second-workspace-token",
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -2265,6 +2277,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         },
       });
       yield* thread.turn("First.");
+      yield* thread.resume({
+        runtimePolicy: {
+          environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
+        },
+      });
       yield* thread.turn("Second.", {
         runtimePolicy: {
           environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
@@ -2277,10 +2294,10 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         );
       assert.deepEqual(
         requests.map(({ method }) => method),
-        ["turn/start", "thread/unsubscribe", "thread/resume", "turn/start"],
+        ["turn/start", "thread/resume", "thread/unsubscribe", "thread/resume", "turn/start"],
       );
       assert.nestedPropertyVal(
-        requests[2]?.params,
+        requests[3]?.params,
         "config.shell_environment_policy\\.set\\.GH_TOKEN",
         "second-workspace-token",
       );

@@ -3125,7 +3125,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? mcpSession !== undefined,
             toolsFingerprint: previous?.toolsFingerprint ?? mcpSession?.tools?.fingerprint ?? "",
-            runtimePolicyEnvironmentKey: ProviderAdapter.runtimePolicyEnvironmentKey(runtimePolicy),
+            // An in-place resume keeps the environment its shells already have.
+            runtimePolicyEnvironmentKey:
+              previous?.runtimePolicyEnvironmentKey ??
+              ProviderAdapter.runtimePolicyEnvironmentKey(runtimePolicy),
             // An in-place resume keeps the listener owner its shells already have.
             loadId: previous?.loadId ?? loadId,
           });
@@ -9650,6 +9653,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
+            const environmentChanged =
+              pinned !== undefined &&
+              pinned.runtimePolicyEnvironmentKey !==
+                ProviderAdapter.runtimePolicyEnvironmentKey(turnInput.runtimePolicy);
+            const canReloadEnvironment =
+              environmentChanged &&
+              turnInput.resume !== true &&
+              turnInput.restartContinuationOfRunId === undefined &&
+              !turnContinuations.has(threadId) &&
+              // Unloading ends commands and subagents that still run between turns.
+              !(yield* runtime.hasPendingBackgroundWorkForThread!(turnInput.providerThread));
             let reloadTools = false;
             if (
               pinned?.hasT3Mcp &&
@@ -9676,8 +9690,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               (pinned.backgroundCompaction !== asyncCompaction ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)) ||
                 reloadTools ||
-                pinned.runtimePolicyEnvironmentKey !==
-                  ProviderAdapter.runtimePolicyEnvironmentKey(turnInput.runtimePolicy))
+                canReloadEnvironment)
             ) {
               // Only a fresh load replaces the pinned MCP routes or changes async compaction.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
@@ -11880,17 +11893,26 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   cwd,
                   mcpServerNames,
                 );
-                yield* resumeNativeThread(threadId, mcpServerNames, mcpSession, {
-                  excludeTurns: true,
-                  ...codexThreadRuntimeParams({
-                    backgroundCompaction: asyncCompaction,
-                    lateBackgroundCompaction: supportsCompactionThreshold,
-                    mcpToolRefresh: supportsMcpToolRefresh,
-                    threadId: threadInput.providerThread.appThreadId,
-                    mcpSession,
-                    mcpServerNames,
-                  }),
-                });
+                yield* resumeNativeThread(
+                  threadId,
+                  mcpServerNames,
+                  mcpSession,
+                  {
+                    excludeTurns: true,
+                    ...codexThreadRuntimeParams({
+                      backgroundCompaction: asyncCompaction,
+                      lateBackgroundCompaction: supportsCompactionThreshold,
+                      mcpToolRefresh: supportsMcpToolRefresh,
+                      threadId: threadInput.providerThread.appThreadId,
+                      mcpSession,
+                      mcpServerNames,
+                      ...(threadInput.runtimePolicy === undefined
+                        ? {}
+                        : { runtimePolicy: threadInput.runtimePolicy }),
+                    }),
+                  },
+                  threadInput.runtimePolicy,
+                );
               }
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(
