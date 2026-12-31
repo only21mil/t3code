@@ -58,9 +58,18 @@ export function FittedImage(props: { readonly url: string | null }) {
         paddingRight: insets.right,
       }}
     >
-      {props.url === null ? null : <ImageGalleryView urls={[props.url]} layout={{ flex: 1 }} />}
+      {props.url === null ? (
+        <ImageUnavailable />
+      ) : (
+        <ImageGalleryView urls={[props.url]} layout={{ flex: 1 }} />
+      )}
     </View>
   );
+}
+
+function ImageUnavailable() {
+  const m = useMessages();
+  return <ListMessage icon="exclamationmark.triangle" title={m(msg("Image unavailable"))} />;
 }
 
 /** A file this app cannot draw: it opens in Safari or the share sheet from its signed URL. */
@@ -672,12 +681,16 @@ function GalleryPreview(props: {
           paddingRight: insets.right,
         }}
       >
-        <ImageGalleryView
-          urls={resolvedUrls.map((url) => url ?? "")}
-          initialIndex={clampedInitial}
-          onPageChange={setPage}
-          layout={{ flex: 1 }}
-        />
+        {currentUrl === null ? (
+          <ImageUnavailable />
+        ) : (
+          <ImageGalleryView
+            urls={resolvedUrls.map((url) => url ?? "")}
+            initialIndex={clampedInitial}
+            onPageChange={setPage}
+            layout={{ flex: 1 }}
+          />
+        )}
       </View>
     </View>
   );
