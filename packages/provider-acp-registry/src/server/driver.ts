@@ -678,13 +678,16 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const runtimeCoordinator = yield* Effect.serviceOption(
       AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
     );
+    const generation = Option.isSome(runtimeCoordinator)
+      ? yield* runtimeCoordinator.value.beginGeneration(instanceId)
+      : undefined;
     if (Option.isSome(runtimeCoordinator)) {
-      yield* runtimeCoordinator.value.clearAvailableCommands(instanceId);
-      yield* runtimeCoordinator.value.clearLiveConfiguration(instanceId);
       yield* Effect.addFinalizer(() =>
         runtimeCoordinator.value
-          .clearAvailableCommands(instanceId)
-          .pipe(Effect.andThen(runtimeCoordinator.value.clearLiveConfiguration(instanceId))),
+          .clearAvailableCommands(instanceId, generation)
+          .pipe(
+            Effect.andThen(runtimeCoordinator.value.clearLiveConfiguration(instanceId, generation)),
+          ),
       );
     }
     const random = yield* SecureRandom.SecureRandom;
@@ -721,6 +724,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           environment,
           enabled,
           config,
+          ...(generation === undefined ? {} : { generation }),
         }),
     });
     const readinessInput = {
@@ -927,8 +931,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
-            .clearLiveConfiguration(instanceId)
-            .pipe(Effect.andThen(runtimeCoordinator.value.clearAvailableCommands(instanceId)))
+            .clearLiveConfiguration(instanceId, generation)
+            .pipe(
+              Effect.andThen(
+                runtimeCoordinator.value.clearAvailableCommands(instanceId, generation),
+              ),
+            )
         : Effect.void
     ).pipe(Effect.andThen(clearLearnedModels), Effect.andThen(forgetAcceptedCatalog));
     const liveSnapshotSemaphore = yield* Semaphore.make(1);
@@ -1125,6 +1133,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                     ? yield* runtimeCoordinator.value.clearLiveConfigurationIfRevision(
                         instanceId,
                         probeStartLiveRevision,
+                        generation,
                       )
                     : true;
                   if (
@@ -1332,7 +1341,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       invalidateCaches: liveSnapshotSemaphore
         .withPermit(
           (Option.isSome(runtimeCoordinator)
-            ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)
+            ? runtimeCoordinator.value.clearLiveConfiguration(instanceId, generation)
             : Effect.void
           ).pipe(
             Effect.andThen(clearLearnedModels),
@@ -1418,7 +1427,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             Effect.tap(() =>
               liveSnapshotSemaphore.withPermit(
                 (Option.isSome(runtimeCoordinator)
-                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)
+                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId, generation)
                   : Effect.void
                 ).pipe(
                   Effect.andThen(forgetAcceptedCatalog),
@@ -1444,7 +1453,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             Effect.tap(() =>
               liveSnapshotSemaphore.withPermit(
                 (Option.isSome(runtimeCoordinator)
-                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId)
+                  ? runtimeCoordinator.value.clearLiveConfiguration(instanceId, generation)
                   : Effect.void
                 ).pipe(
                   Effect.andThen(forgetAcceptedCatalog),
@@ -1475,8 +1484,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                     Option.isSome(runtimeCoordinator)
                       ? Effect.all(
                           [
-                            runtimeCoordinator.value.clearAvailableCommands(instanceId),
-                            runtimeCoordinator.value.clearLiveConfiguration(instanceId),
+                            runtimeCoordinator.value.clearAvailableCommands(instanceId, generation),
+                            runtimeCoordinator.value.clearLiveConfiguration(instanceId, generation),
                           ],
                           { concurrency: "unbounded", discard: true },
                         )

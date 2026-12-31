@@ -22,6 +22,7 @@ import type { AcpRegistryAvailableCommands, AcpRegistryLiveConfiguration } from 
 interface LiveConfigurationEntry {
   readonly configuration: AcpRegistryLiveConfiguration;
   readonly revision: number;
+  readonly generation: number;
 }
 
 interface LiveConfigurationState {
@@ -56,10 +57,16 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
     readonly withSessionMutation: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
-    readonly clearAvailableCommands: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+    /** Starts an ownership generation and discards any older generation's publications. */
+    readonly beginGeneration: (instanceId: ProviderInstanceId) => Effect.Effect<number>;
+    readonly clearAvailableCommands: (
+      instanceId: ProviderInstanceId,
+      generation?: number,
+    ) => Effect.Effect<void>;
     readonly publishAvailableCommands: (
       instanceId: ProviderInstanceId,
       commands: AcpRegistryAvailableCommands,
+      generation?: number,
     ) => Effect.Effect<void>;
     readonly getAvailableCommands: (
       instanceId: ProviderInstanceId,
@@ -68,14 +75,19 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
       instanceId: ProviderInstanceId,
       onUpdate: (commands: AcpRegistryAvailableCommands) => Effect.Effect<void>,
     ) => Effect.Effect<void>;
-    readonly clearLiveConfiguration: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+    readonly clearLiveConfiguration: (
+      instanceId: ProviderInstanceId,
+      generation?: number,
+    ) => Effect.Effect<void>;
     readonly clearLiveConfigurationIfRevision: (
       instanceId: ProviderInstanceId,
       revision: number,
+      generation?: number,
     ) => Effect.Effect<boolean>;
     readonly publishLiveConfiguration: (
       instanceId: ProviderInstanceId,
       configuration: AcpRegistryLiveConfiguration,
+      generation?: number,
     ) => Effect.Effect<void>;
     readonly getLiveConfiguration: (
       instanceId: ProviderInstanceId,
@@ -127,9 +139,14 @@ const selectedChanges = <S, A>(
 const make = Effect.gen(function* () {
   const foregroundStarts = yield* PubSub.unbounded<string>();
   const activeForegroundCounts = yield* Ref.make(new Map<string, number>());
+  const activeGenerations = yield* Ref.make(new Map<ProviderInstanceId, number>());
+  const nextGeneration = yield* Ref.make(0);
   // Each publish stores a new object, so a repeated advertisement still reaches the watchers.
   const availableCommands = yield* SubscriptionRef.make<
-    ReadonlyMap<ProviderInstanceId, { readonly commands: AcpRegistryAvailableCommands }>
+    ReadonlyMap<
+      ProviderInstanceId,
+      { readonly commands: AcpRegistryAvailableCommands; readonly generation: number }
+    >
   >(new Map());
   const liveConfigurations = yield* SubscriptionRef.make<LiveConfigurationState>({
     nextRevision: 0,
@@ -185,14 +202,52 @@ const make = Effect.gen(function* () {
     effect,
   ) => sessionMutationPermit.withPermit(effect);
 
+  const beginGeneration: AcpRegistryRuntimeCoordinator["Service"]["beginGeneration"] = Effect.fn(
+    "AcpRegistryRuntimeCoordinator.beginGeneration",
+  )(function* (instanceId) {
+    const generation = yield* Ref.updateAndGet(nextGeneration, (current) => current + 1);
+    yield* Ref.update(activeGenerations, (current) => new Map(current).set(instanceId, generation));
+    yield* SubscriptionRef.update(availableCommands, (current) =>
+      withoutEntry(current, instanceId),
+    );
+    yield* SubscriptionRef.update(liveConfigurations, (current) => ({
+      ...current,
+      entries: withoutEntry(current.entries, instanceId),
+    }));
+    return generation;
+  });
+
+  const ownsGeneration = (
+    current: ReadonlyMap<ProviderInstanceId, number>,
+    instanceId: ProviderInstanceId,
+    generation?: number,
+  ) => generation === undefined || current.get(instanceId) === generation;
+
   const clearAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["clearAvailableCommands"] =
-    (instanceId) =>
-      SubscriptionRef.update(availableCommands, (current) => withoutEntry(current, instanceId));
+    (instanceId, generation) =>
+      Ref.get(activeGenerations).pipe(
+        Effect.flatMap((current) =>
+          ownsGeneration(current, instanceId, generation)
+            ? SubscriptionRef.update(availableCommands, (entries) =>
+                withoutEntry(entries, instanceId),
+              )
+            : Effect.void,
+        ),
+      );
 
   const publishAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["publishAvailableCommands"] =
-    (instanceId, commands) =>
-      SubscriptionRef.update(availableCommands, (current) =>
-        new Map(current).set(instanceId, { commands }),
+    (instanceId, commands, generation) =>
+      Ref.get(activeGenerations).pipe(
+        Effect.flatMap((current) =>
+          ownsGeneration(current, instanceId, generation)
+            ? SubscriptionRef.update(availableCommands, (entries) =>
+                new Map(entries).set(instanceId, {
+                  commands,
+                  generation: generation ?? current.get(instanceId) ?? 0,
+                }),
+              )
+            : Effect.void,
+        ),
       );
 
   const getAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["getAvailableCommands"] =
@@ -209,31 +264,56 @@ const make = Effect.gen(function* () {
       );
 
   const clearLiveConfiguration: AcpRegistryRuntimeCoordinator["Service"]["clearLiveConfiguration"] =
-    (instanceId) =>
-      SubscriptionRef.update(liveConfigurations, (current) => ({
-        ...current,
-        entries: withoutEntry(current.entries, instanceId),
-      }));
+    (instanceId, generation) =>
+      Ref.get(activeGenerations).pipe(
+        Effect.flatMap((current) =>
+          ownsGeneration(current, instanceId, generation)
+            ? SubscriptionRef.update(liveConfigurations, (entries) => ({
+                ...entries,
+                entries: withoutEntry(entries.entries, instanceId),
+              }))
+            : Effect.void,
+        ),
+      );
 
   const clearLiveConfigurationIfRevision: AcpRegistryRuntimeCoordinator["Service"]["clearLiveConfigurationIfRevision"] =
     Effect.fn("AcpRegistryRuntimeCoordinator.clearLiveConfigurationIfRevision")(
-      (instanceId, revision) =>
-        SubscriptionRef.modify(liveConfigurations, (current) => {
-          const entry = current.entries.get(instanceId);
-          if (entry !== undefined && entry.revision !== revision) return [false, current];
-          return [true, { ...current, entries: withoutEntry(current.entries, instanceId) }];
+      (instanceId, revision, generation) =>
+        Effect.gen(function* () {
+          if (!ownsGeneration(yield* Ref.get(activeGenerations), instanceId, generation))
+            return false;
+          return yield* SubscriptionRef.modify(liveConfigurations, (current) => {
+            const entry = current.entries.get(instanceId);
+            if (
+              entry !== undefined &&
+              (entry.revision !== revision ||
+                (generation !== undefined && entry.generation !== generation))
+            )
+              return [false, current];
+            return [true, { ...current, entries: withoutEntry(current.entries, instanceId) }];
+          });
         }),
     );
 
   const publishLiveConfiguration: AcpRegistryRuntimeCoordinator["Service"]["publishLiveConfiguration"] =
-    (instanceId, configuration) =>
-      SubscriptionRef.update(liveConfigurations, (current) => {
-        const revision = current.nextRevision + 1;
-        return {
-          nextRevision: revision,
-          entries: new Map(current.entries).set(instanceId, { configuration, revision }),
-        };
-      });
+    (instanceId, configuration, generation) =>
+      Ref.get(activeGenerations).pipe(
+        Effect.flatMap((active) =>
+          ownsGeneration(active, instanceId, generation)
+            ? SubscriptionRef.update(liveConfigurations, (current) => {
+                const revision = current.nextRevision + 1;
+                return {
+                  nextRevision: revision,
+                  entries: new Map(current.entries).set(instanceId, {
+                    configuration,
+                    revision,
+                    generation: generation ?? active.get(instanceId) ?? 0,
+                  }),
+                };
+              })
+            : Effect.void,
+        ),
+      );
 
   const getLiveConfigurationWithRevision: AcpRegistryRuntimeCoordinator["Service"]["getLiveConfigurationWithRevision"] =
     Effect.fn("AcpRegistryRuntimeCoordinator.getLiveConfigurationWithRevision")(
@@ -323,6 +403,7 @@ const make = Effect.gen(function* () {
     withForegroundStartup,
     runBackgroundProbe,
     withSessionMutation,
+    beginGeneration,
     clearAvailableCommands,
     publishAvailableCommands,
     getAvailableCommands,

@@ -301,7 +301,7 @@ const captureWindowsEnvironmentCommand = (names: ReadonlyArray<string>) =>
       return [
         `Write-Output '${startMarker(name)}'`,
         windowsEnvironmentValueCommand(name),
-        "if ($null -ne $value -and $value.Length -gt 0) { Write-Output $value }",
+        "if ($null -ne $value) { Write-Output $value }",
         `Write-Output '${endMarker(name)}'`,
       ];
     }),
@@ -321,9 +321,9 @@ const extractEnvironment = (output: string, names: ReadonlyArray<string>): Envir
     if (endMatch === null) continue;
 
     const value = output.slice(valueStart, endMatch.index).replace(/^\r?\n/, "");
-    if (value.length > 0) {
-      environment[name] = value;
-    }
+    // A set-but-empty variable prints a blank line between the framing markers. An unset
+    // variable has no line, so keep the former while omitting the latter.
+    if (value.length > 0 || endMatch.index > valueStart) environment[name] = value;
   }
 
   return environment;
@@ -559,8 +559,7 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
     if (!config.env.FNM_MULTISHELL_PATH && profile.FNM_MULTISHELL_PATH) {
       config.env.FNM_MULTISHELL_PATH = profile.FNM_MULTISHELL_PATH;
     }
-    const noProxy =
-      readWindowsNoProxyRaw(config.env) ?? Option.getOrUndefined(trimNonEmpty(profile.NO_PROXY));
+    const noProxy = readWindowsNoProxyRaw(config.env) ?? profile.NO_PROXY;
     if (noProxy !== undefined) setWindowsEnvVariable(config.env, "NO_PROXY", noProxy);
     for (const name of [
       "T3CODE_TELEMETRY_ENABLED",
@@ -698,8 +697,8 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
 
     if (NO_PROXY_ENV_NAMES.every((name) => config.env[name] === undefined)) {
       for (const name of NO_PROXY_ENV_NAMES) {
-        const value = trimNonEmpty(shellEnvironment[name]);
-        if (Option.isSome(value)) config.env[name] = value.value;
+        const value = shellEnvironment[name];
+        if (value !== undefined) config.env[name] = value;
       }
     }
 
@@ -920,7 +919,7 @@ export const make = Effect.gen(function* () {
         const cached = Object.fromEntries(
           CACHED_ENV_NAMES.flatMap((name) => {
             const value = next[name];
-            return value ? [[name, value]] : [];
+            return value != null ? [[name, value]] : [];
           }),
         );
         // An older cache's other values stay unmarked, so they survive until the user's shell answers.
