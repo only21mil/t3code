@@ -1728,11 +1728,7 @@ export const layerWithOptions = (
             (subagent) =>
               !subagent.parked ||
               nodes.some(
-                (node) =>
-                  node.id === subagent.id &&
-                  node.providerThreadId ===
-                    (runs.find((run) => run.id === subagent.runId)?.providerThreadId ??
-                      providerThreadId),
+                (node) => node.id === subagent.id && node.providerThreadId === providerThreadId,
               ),
           );
           return { subagents: owned, turnItems, nodes };
@@ -1754,10 +1750,14 @@ export const layerWithOptions = (
             });
             if (!subagent.parked && subagent.childThreadId !== null) {
               const child = yield* projectionStore
-                .getThreadRecords(subagent.childThreadId, ["nodes", "providerTurns", "turnItems"], {
-                  turnItemRunIds: [null],
-                  turnItemStatuses: activeTurnItemStatuses,
-                })
+                .getThreadRecords(
+                  subagent.childThreadId,
+                  ["nodes", "providerTurns", "subagents", "turnItems"],
+                  {
+                    turnItemRunIds: [null],
+                    turnItemStatuses: activeTurnItemStatuses,
+                  },
+                )
                 .pipe(
                   Effect.catchTags({
                     ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
@@ -1787,6 +1787,31 @@ export const layerWithOptions = (
                     allocateEventId,
                   })),
                 );
+                if (ended === undefined) {
+                  const childSubagents = child.subagents.filter(
+                    (nested) =>
+                      nested.origin === "provider_native" &&
+                      nested.driver === driver &&
+                      nested.runId === null &&
+                      (nested.parked === true || isOrchestrationV2WorkActive(nested.status)) &&
+                      !DateTime.isGreaterThan(
+                        nested.parked ? nested.updatedAt : (nested.startedAt ?? nested.updatedAt),
+                        releasedAt,
+                      ),
+                  );
+                  for (const nested of childSubagents) {
+                    events.push(
+                      ...(yield* endOrphanedNativeSubagent({
+                        projection: child,
+                        subagentId: nested.id,
+                        status: "interrupted",
+                        now,
+                        emitted: events,
+                        allocateEventId,
+                      })),
+                    );
+                  }
+                }
               }
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
