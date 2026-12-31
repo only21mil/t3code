@@ -1375,7 +1375,10 @@ export const make = Effect.gen(function* () {
       );
     } else {
       const accelerator = toElectronAccelerator(shortcut);
-      registered = Electron.globalShortcut.register(accelerator, onCurrentShortcut);
+      registered = yield* Effect.try({
+        try: () => Electron.globalShortcut.register(accelerator, onCurrentShortcut),
+        catch: shortcutFailure,
+      }).pipe(Effect.orElseSucceed(() => false));
       if (registered) registeredAccelerator = accelerator;
     }
 
