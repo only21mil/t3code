@@ -15,6 +15,7 @@ import type * as Electron from "electron";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { CLOSE_INHERITED_FDS_THEN_EXEC } from "../electron/appImageRelaunch.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
@@ -331,6 +332,7 @@ describe("DesktopLifecycle", () => {
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
         platform: "linux",
         isDevelopment: false,
+        appImagePath: Option.some("/home/alice/T3-Code.AppImage"),
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer(() => {}).pipe(
         Layer.provideMerge(
@@ -365,7 +367,17 @@ describe("DesktopLifecycle", () => {
         ]),
       );
 
-      assert.deepEqual(options, { execPath: "/opt/T3 Code/t3code", args: ["--no-sandbox"] });
+      assert.deepEqual(options, {
+        execPath: "bash",
+        args: [
+          "-p",
+          "-c",
+          CLOSE_INHERITED_FDS_THEN_EXEC,
+          "bash",
+          "/home/alice/T3-Code.AppImage",
+          "--no-sandbox",
+        ],
+      });
     }),
   );
 

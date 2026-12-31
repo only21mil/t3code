@@ -21,6 +21,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { CLOSE_INHERITED_FDS_THEN_EXEC } from "../electron/appImageRelaunch.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
@@ -318,11 +319,24 @@ const make = (
       // Startup already acted on the app link that launched it; passing it on replays it.
       const appLinkPrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`;
       const args = yield* HostProcess.Arguments;
+      const appImagePath =
+        environment.platform === "linux" && !channelSwitch
+          ? Option.getOrUndefined(environment.appImagePath)
+          : undefined;
+      const relaunchArgs = args
+        .slice(1)
+        .filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix));
       yield* electronApp.relaunch({
-        execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
-        args: channelSwitch
-          ? []
-          : args.slice(1).filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix)),
+        execPath:
+          appImagePath === undefined
+            ? (channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath))
+            : "bash",
+        args:
+          appImagePath === undefined
+            ? channelSwitch
+              ? []
+              : relaunchArgs
+            : ["-p", "-c", CLOSE_INHERITED_FDS_THEN_EXEC, "bash", appImagePath, ...relaunchArgs],
       });
       yield* electronApp.exit(0);
     }).pipe(
