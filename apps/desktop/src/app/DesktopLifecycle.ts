@@ -23,7 +23,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { CLOSE_INHERITED_FDS_THEN_EXEC } from "../electron/appImageRelaunch.ts";
+import { CLOSE_INHERITED_FDS } from "../electron/appImageRelaunch.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
@@ -132,7 +132,7 @@ const relaunchAppImage = Effect.fn("desktop.lifecycle.relaunchAppImage")(functio
       [
         "-p",
         "-c",
-        `read -r; exec </dev/null; ${CLOSE_INHERITED_FDS_THEN_EXEC}`,
+        `${CLOSE_INHERITED_FDS} read -r; exec </dev/null; exec "$@"`,
         "t3code",
         appImagePath,
         ...args,
