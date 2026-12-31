@@ -324,6 +324,38 @@ describe("BrowserSession", () => {
     }
   });
 
+  it("limits Windows device proof to Microsoft Entra authorities", () => {
+    assert.isTrue(
+      BrowserSession.isMicrosoftEntraAuthUrl(
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      ),
+    );
+    assert.isTrue(
+      BrowserSession.isMicrosoftEntraAuthUrl("https://login.windows.net/tenant/oauth2/authorize"),
+    );
+    assert.isFalse(
+      BrowserSession.isMicrosoftEntraAuthUrl("https://login.microsoftonline.com.evil.example/"),
+    );
+    assert.isFalse(
+      BrowserSession.isMicrosoftEntraAuthUrl("http://login.microsoftonline.com/common/authorize"),
+    );
+    assert.isFalse(BrowserSession.isMicrosoftEntraAuthUrl("https://teams.microsoft.com/"));
+  });
+
+  it("merges Windows device proof without discarding existing cookies", () => {
+    assert.deepStrictEqual(
+      BrowserSession.mergeWindowsEntraAuthHeaders(
+        { Cookie: "existing=1", Accept: "text/html" },
+        { "x-ms-RefreshTokenCredential": "proof", Cookie: "prt=2" },
+      ),
+      {
+        Cookie: "existing=1; prt=2",
+        Accept: "text/html",
+        "x-ms-RefreshTokenCredential": "proof",
+      },
+    );
+  });
+
   it.effect("adds the renderer's client hints to secure navigations, which Electron omits", () =>
     Effect.gen(function* () {
       const browserSessions = yield* BrowserSession.BrowserSession;

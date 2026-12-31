@@ -1,6 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { Certificate, Session, WebContents } from "electron";
 import { app, BrowserWindow, session, systemPreferences } from "electron";
+import type * as Koffi from "koffi";
 import { msg } from "gt-i18n";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -67,6 +68,175 @@ const externalProtocolPromptUrl = (rawUrl: string | undefined): string | null =>
 // A Chrome User-Agent from a browser without Chrome's brands gets Google's full sign-in flow, which
 // rejects this browser as embedded after the email step. The Electron User-Agent gets the lite flow.
 const isGoogleSignInUrl = (url: string): boolean => url.startsWith("https://accounts.google.com/");
+
+const MICROSOFT_ENTRA_AUTH_HOSTS = new Set([
+  "login.microsoft.com",
+  "login.microsoftonline.com",
+  "login.microsoftonline.de",
+  "login.microsoftonline.us",
+  "login.partner.microsoftonline.cn",
+  "login.chinacloudapi.cn",
+  "login.windows.net",
+]);
+
+/** PRT proof is only safe to attach to Microsoft's known Entra authorities. */
+export const isMicrosoftEntraAuthUrl = (rawUrl: string): boolean => {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "https:" && MICROSOFT_ENTRA_AUTH_HOSTS.has(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+};
+
+type WindowsEntraAuthHeaders = Readonly<Record<string, string>>;
+
+class WindowsEntraAuthSetupError extends Schema.TaggedError<WindowsEntraAuthSetupError>()(
+  "WindowsEntraAuthSetupError",
+  { cause: Schema.Defect() },
+) {}
+
+const setHeader = (headers: Record<string, string>, name: string, value: string): void => {
+  const existing = Object.keys(headers).find((key) => key.toLowerCase() === name.toLowerCase());
+  headers[existing ?? name] = value;
+};
+
+/** Combines OS-issued PoP cookies with the request without exposing them to another origin. */
+export const mergeWindowsEntraAuthHeaders = (
+  requestHeaders: Readonly<Record<string, string>>,
+  authHeaders: WindowsEntraAuthHeaders,
+): Record<string, string> => {
+  const next = { ...requestHeaders };
+  const authCookies: string[] = [];
+  for (const [name, value] of Object.entries(authHeaders)) {
+    if (name.toLowerCase() === "cookie") {
+      if (value) authCookies.push(value);
+    } else {
+      setHeader(next, name, value);
+    }
+  }
+  if (authCookies.length > 0) {
+    const cookieName = Object.keys(next).find((key) => key.toLowerCase() === "cookie");
+    const existing = cookieName === undefined ? "" : next[cookieName];
+    setHeader(next, "Cookie", [existing, ...authCookies].filter(Boolean).join("; "));
+  }
+  return next;
+};
+
+type ProofOfPossessionCookieInfo = {
+  readonly name: bigint;
+  readonly data: bigint;
+};
+
+const makeWindowsEntraAuthHeaderProvider = (
+  koffi: typeof Koffi,
+): ((url: string) => WindowsEntraAuthHeaders) => {
+  const ole32 = koffi.load("ole32.dll");
+  const tokenProvider = koffi.load("MicrosoftAccountTokenProvider.dll");
+  const guid = koffi.struct("GUID", {
+    data1: "uint32_t",
+    data2: "uint16_t",
+    data3: "uint16_t",
+    data4: koffi.array("uint8_t", 8),
+  });
+  const guidPointer = koffi.pointer(guid);
+  const coInitializeEx = ole32.func("__stdcall", "CoInitializeEx", "int32", ["void *", "uint32"]);
+  const coCreateInstance = ole32.func("__stdcall", "CoCreateInstance", "int32", [
+    guidPointer,
+    "void *",
+    "uint32",
+    guidPointer,
+    koffi.out(koffi.pointer("void *")),
+  ]);
+  const freeCookieInfo = tokenProvider.func(
+    "__stdcall",
+    "FreeProofOfPossessionCookieInfoArray",
+    "void",
+    ["void *", "uint32"],
+  );
+  const cookieInfo = koffi.struct("ProofOfPossessionCookieInfo", {
+    name: "void *",
+    data: "void *",
+    flags: "uint32",
+    p3pHeader: "void *",
+  });
+  const getCookieInfo = koffi.proto("__stdcall", "int32", [
+    "void *",
+    "str16",
+    koffi.out(koffi.pointer("uint32")),
+    koffi.out(koffi.pointer("void *")),
+  ]);
+  const pointerSize = koffi.sizeof("void *");
+
+  // Electron normally initializes COM on its main thread. Calling this is harmless when it has
+  // already chosen another apartment, and makes the fallback usable in a plain Electron host too.
+  const comStatus = coInitializeEx(null, 0x2);
+  if (comStatus < 0 && comStatus !== -2_147_417_850) {
+    throw new Error(`CoInitializeEx failed with HRESULT ${comStatus}`);
+  }
+
+  const makeGuid = (data1: number, data2: number, data3: number, data4: number[]) => ({
+    data1,
+    data2,
+    data3,
+    data4,
+  });
+  const clsid = makeGuid(
+    0xa9927f85,
+    0xa304,
+    0x4390,
+    [0x8b, 0x23, 0xa7, 0x5f, 0x1c, 0x66, 0x86, 0x00],
+  );
+  const iid = makeGuid(
+    0xcdaece56,
+    0x4edf,
+    0x43df,
+    [0xb1, 0x13, 0x88, 0xe4, 0x55, 0x6f, 0xa1, 0xbb],
+  );
+  const managerOut: [bigint | null] = [null];
+  const createStatus = coCreateInstance(clsid, null, 0x10, iid, managerOut);
+  if (createStatus < 0 || managerOut[0] === null) {
+    throw new Error(`CoCreateInstance failed with HRESULT ${createStatus}`);
+  }
+  const manager = managerOut[0];
+  const vtable = koffi.decode(manager, "void *") as bigint;
+  const getCookieInfoPointer = koffi.decode(vtable, 3 * pointerSize, "void *") as bigint;
+
+  return (url: string): WindowsEntraAuthHeaders => {
+    const countOut: [number] = [0];
+    const infoOut: [bigint | null] = [null];
+    let status: number;
+    try {
+      status = koffi.call(getCookieInfoPointer, getCookieInfo, manager, url, countOut, infoOut);
+    } catch {
+      return {};
+    }
+    if (status < 0 || countOut[0] === 0 || infoOut[0] === null) return {};
+    try {
+      const cookies = koffi.decode(
+        infoOut[0],
+        cookieInfo,
+        countOut[0],
+      ) as ReadonlyArray<ProofOfPossessionCookieInfo>;
+      const headers: Record<string, string> = {};
+      const cookieValues: string[] = [];
+      for (const cookie of cookies) {
+        const name = koffi.decode(cookie.name, "str16") as string;
+        const data = koffi.decode(cookie.data, "str16") as string;
+        if (name.toLowerCase().startsWith("x-ms-")) setHeader(headers, name, data);
+        else cookieValues.push(`${name}=${data}`);
+      }
+      if (cookieValues.length > 0) headers.Cookie = cookieValues.join("; ");
+      return headers;
+    } finally {
+      try {
+        freeCookieInfo(infoOut[0], countOut[0]);
+      } catch {
+        // The request already has its copied values, so a cleanup failure is harmless here.
+      }
+    }
+  };
+};
 
 const GREASE_CHARS = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
 const GREASE_VERSIONS = ["8", "99", "24"];
@@ -356,6 +526,18 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const windowsEntraAuthHeaders =
+    platform === "win32"
+      ? yield* Effect.tryPromise({
+          try: async () => makeWindowsEntraAuthHeaderProvider(await import("koffi")),
+          catch: (cause) => new WindowsEntraAuthSetupError({ cause }),
+        }).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Windows Entra device proof is unavailable.", { cause }),
+          ),
+          Effect.orElseSucceed(() => null),
+        )
+      : null;
   // One prompt at a time, so a page cannot stack dialogs by looping a deep link.
   let permissionPromptOpen = false;
   let mediaRecoveryOpen = false;
@@ -935,6 +1117,9 @@ ${{ url: truncateForPrompt(url) }}`),
                 isPotentiallyTrustworthy(url)
               ) {
                 next = { ...next, ...clientHints };
+              }
+              if (windowsEntraAuthHeaders !== null && isMicrosoftEntraAuthUrl(url)) {
+                next = mergeWindowsEntraAuthHeaders(next, windowsEntraAuthHeaders(url));
               }
               if (isGoogleSignInUrl(url)) {
                 const name = Object.keys(next).find((key) => key.toLowerCase() === "user-agent");
