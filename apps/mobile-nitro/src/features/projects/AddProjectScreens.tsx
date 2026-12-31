@@ -222,13 +222,9 @@ export function AddProjectScreen() {
               key="new"
               icon="plus"
               title={m(msg("New project"))}
-              subtitle={
-                canCreate
-                  ? m(msg("Start a new Git repository from a name"))
-                  : m(msg("This connection cannot add projects."))
-              }
+              subtitle={m(msg("Start a new Git repository from a name"))}
               chevron
-              disabled={!connected || !canCreate}
+              disabled={!connected}
               onPress={() =>
                 navigation.push("AddProjectNew", { environmentId: selected.environmentId })
               }
@@ -949,10 +945,6 @@ export function AddProjectNewScreen() {
   const [publishes, setPublishes] = useState(false);
   const [publishKind, setPublishKind] = useState<SourceControlProviderKind | null>(null);
   const publishTarget = getNewProjectPublishTarget(publishTargets, publishKind);
-  const canCreate = useEnvironmentScope(
-    environment?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const trimmed = name.trim();
@@ -965,15 +957,7 @@ export function AddProjectNewScreen() {
   const submittingRef = useRef(false);
 
   const submit = async () => {
-    if (
-      environment === null ||
-      !canCreate ||
-      !readEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope) ||
-      trimmed.length === 0 ||
-      submittingRef.current
-    ) {
-      return;
-    }
+    if (environment === null || trimmed.length === 0 || submittingRef.current) return;
     dismissKeyboard();
     submittingRef.current = true;
     setError(null);
@@ -1052,9 +1036,6 @@ export function AddProjectNewScreen() {
         (machines ?? <EmptyEnvironmentState key="empty" />)
       ) : (
         <>
-          {canCreate ? null : (
-            <Note key="permission">{m(msg("This connection cannot add projects."))}</Note>
-          )}
           <View key="name" layout={{ gap: 8 }}>
             <Field placeholder={m(msg("Project name"))} defaultValue="" onChange={setName} />
             {pathPreview === null ? null : (
@@ -1128,7 +1109,7 @@ export function AddProjectNewScreen() {
             label={submitting ? m(msg("Creating…")) : m(msg("Create project"))}
             tone="primary"
             fullWidth
-            disabled={!canCreate || submitting || trimmed.length === 0}
+            disabled={submitting || trimmed.length === 0}
             onPress={() => void submit()}
           />
           <GroupedSection key="existing">

@@ -1312,10 +1312,7 @@ function OpenCommandPaletteDialog(props: {
       },
     ];
 
-    if (
-      newProjectsRootFor(environmentId) !== null &&
-      !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope)
-    ) {
+    if (newProjectsRootFor(environmentId) !== null) {
       sourceItems.unshift({
         kind: "action",
         value: `action:add-project:${environmentId}:new`,
@@ -1794,13 +1791,6 @@ function OpenCommandPaletteDialog(props: {
         openLinkPullRequestDialog(threadRef);
       },
     });
-  }
-
-  if (
-    activeThread != null &&
-    threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
-  ) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
       kind: "action",
       value: "action:open-thread-pull-requests",
@@ -2607,24 +2597,14 @@ function OpenCommandPaletteDialog(props: {
     newProjectPublishKind,
   );
   const newProjectName = query.trim();
-  const canCreateNewProject = useEnvironmentScope(
-    newProjectFlow?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
   const canSubmitNewProject =
     newProjectFlow !== null &&
     newProjectName.length > 0 &&
     !isCreatingNewProject &&
-    canCreateNewProject &&
     canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
 
   async function submitNewProject(): Promise<void> {
-    if (
-      newProjectFlow === null ||
-      !canSubmitNewProject ||
-      !readEnvironmentScope(newProjectFlow.environmentId, AuthOrchestrationOperateScope) ||
-      newProjectSubmittingRef.current
-    ) {
+    if (newProjectFlow === null || !canSubmitNewProject || newProjectSubmittingRef.current) {
       return;
     }
     const closeProjectView = captureProjectViewClose();
