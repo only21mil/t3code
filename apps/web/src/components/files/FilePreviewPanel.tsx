@@ -448,7 +448,7 @@ export function WorkspaceBrowserPreview(props: {
   return (
     <BrowserDocumentFrame
       src={`${url}${revisionSuffix}`}
-      documentKey={`${documentId}:${revision}${pdf ? "" : `:${frame?.renewAt}:${frame?.reconnects}`}`}
+      documentKey={`${documentId}:${revision}${pdf ? `:${reconnects}` : `:${frame?.renewAt}:${frame?.reconnects}`}`}
       documentId={documentId}
       reconnects={reconnects}
       title={props.title}
