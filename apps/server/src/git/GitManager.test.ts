@@ -4016,7 +4016,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         projectId: ProjectId.make("project-1"),
         title: "Promote change",
         body: "Body",
-        baseBranch: "production",
+        baseBranch: "origin/production",
       });
 
       expect(created(providerCalls)).toContainEqual({

@@ -3184,45 +3184,22 @@ export const make = Effect.gen(function* () {
     );
 
     if (requestedBase !== undefined) {
-      const remoteNames = yield* readLookupRemotes(cwd, "GitManager.ensurePrHeadIsNotBase.remotes");
-      const ref = requestedBase.startsWith("refs/heads/")
-        ? { remoteName: target.remoteName, branchName: requestedBase.slice("refs/heads/".length) }
-        : (() => {
-            const remoteRef = requestedBase.startsWith("refs/remotes/")
-              ? requestedBase.slice("refs/remotes/".length)
-              : requestedBase;
-            const remoteName = remoteNames
-              .toSorted((left, right) => right.length - left.length)
-              .find((name) => remoteRef.startsWith(`${name}/`));
-            if (remoteName === undefined) {
-              return requestedBase.startsWith("refs/remotes/")
-                ? null
-                : { remoteName: target.remoteName, branchName: requestedBase };
-            }
-            return {
-              remoteName,
-              branchName: remoteRef.slice(remoteName.length + 1),
-            };
-          })();
-
-      if (ref?.branchName === target.branchName) {
+      if (requestedBase === target.branchName) {
         if (yield* findOpenPr(cwd, headContext, undefined, requestedBase)) return;
         return yield* new GitManagerError({
           operation: "runStackedAction",
           cwd,
           reason: "head-is-base",
-          detail: `${ref.branchName} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+          detail: `${requestedBase} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
         });
       }
 
       // An explicit base may relax the default-branch guard only when it names an existing branch
-      // on the push remote. This keeps malformed or remote-qualified copies of the head branch
-      // from pushing commits to the default branch before the host rejects the base.
+      // on the push remote. This keeps malformed copies of the head branch from pushing commits
+      // to the default branch before the host rejects the base.
       if (resolvedBaseBranch !== target.branchName) return;
       const explicitBaseExists =
-        ref !== null &&
-        ref.remoteName === target.remoteName &&
-        ref.branchName.length > 0 &&
+        requestedBase.length > 0 &&
         (yield* gitCore
           .execute({
             operation: "GitManager.ensurePrHeadIsNotBase.baseExists",
@@ -3232,8 +3209,8 @@ export const make = Effect.gen(function* () {
               "--exit-code",
               "--heads",
               "--",
-              ref.remoteName,
-              `refs/heads/${ref.branchName}`,
+              target.remoteName,
+              `refs/heads/${requestedBase}`,
             ],
             allowNonZeroExit: true,
             timeoutMs: 20_000,
@@ -3245,7 +3222,7 @@ export const make = Effect.gen(function* () {
                 !result.stdoutTruncated &&
                 result.stdout
                   .split("\n")
-                  .some((line) => line.endsWith(`\trefs/heads/${ref.branchName}`)),
+                  .some((line) => line.endsWith(`\trefs/heads/${requestedBase}`)),
             ),
             Effect.orElseSucceed(() => false),
           ));
@@ -3261,6 +3238,24 @@ export const make = Effect.gen(function* () {
       reason: "head-is-base",
       detail: `${requestedBase ?? resolvedBaseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
     });
+  });
+
+  const normalizeRequestedPrBase = Effect.fn("normalizeRequestedPrBase")(function* (
+    cwd: string,
+    requestedBase: string | undefined,
+  ) {
+    if (requestedBase === undefined || requestedBase.startsWith("refs/heads/")) {
+      return requestedBase?.slice("refs/heads/".length) ?? requestedBase;
+    }
+    const remoteRef = requestedBase.startsWith("refs/remotes/")
+      ? requestedBase.slice("refs/remotes/".length)
+      : requestedBase;
+    const remoteNames = yield* readLookupRemotes(
+      cwd,
+      "GitManager.normalizeRequestedPrBase.remotes",
+    );
+    const remoteName = remoteNames.find((name) => remoteRef.startsWith(`${name}/`));
+    return remoteName === undefined ? requestedBase : remoteRef.slice(remoteName.length + 1);
   });
 
   const verifyPublishedPrHead = Effect.fn("GitManager.verifyPublishedPrHead")(function* (
@@ -3757,6 +3752,7 @@ export const make = Effect.gen(function* () {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
+    const requestedBase = yield* normalizeRequestedPrBase(input.cwd, input.baseBranch);
     const status = yield* gitCore.statusDetailsRemote(input.cwd, {
       includeAheadOfDefault: false,
       requireUpstreamDivergence: true,
@@ -3771,7 +3767,7 @@ export const make = Effect.gen(function* () {
         input.cwd,
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
-        input.baseBranch,
+        requestedBase,
       );
       yield* Fiber.join(hooks);
     }
@@ -3807,7 +3803,7 @@ export const make = Effect.gen(function* () {
         push && "pushRemote" in push && push.pushRemote && push.upstreamBranch
           ? { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch }
           : undefined,
-        input.baseBranch,
+        requestedBase,
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
