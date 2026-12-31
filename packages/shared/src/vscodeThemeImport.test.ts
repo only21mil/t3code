@@ -182,7 +182,7 @@ describe("VS Code theme import", () => {
     expect(parseThemeFile(JSON.parse(JSON.stringify(file))).syntax).toEqual(theme.syntax);
   });
 
-  it("does not let broad ancestor scopes shadow exact fallback scopes", () => {
+  it("keeps inherited primary scopes ahead of exact fallback scopes", () => {
     const theme = parseThemeImport(
       JSON.stringify({
         name: "Ancestor fallback",
@@ -190,6 +190,7 @@ describe("VS Code theme import", () => {
         colors: { "editor.background": "#101820", "editor.foreground": "#aabbcc" },
         tokenColors: [
           { scope: "variable", settings: { foreground: "#268bd2" } },
+          { scope: "variable.other", settings: { foreground: "#2aa198" } },
           { scope: "constant", settings: { foreground: "#cb4b16" } },
           { scope: "support.type.property-name", settings: { foreground: "#859900" } },
           { scope: "entity.name", settings: { fontStyle: "bold" } },
@@ -197,9 +198,10 @@ describe("VS Code theme import", () => {
         ],
       }),
     );
-    expect(theme.syntax?.dark?.constant).toEqual({ color: "#cb4b16" });
-    expect(theme.syntax?.dark?.property).toEqual({ color: "#859900" });
-    expect(theme.syntax?.dark?.type).toEqual({ color: "#b58900" });
+    expect(theme.syntax?.dark?.variable).toEqual({ color: "#2aa198" });
+    expect(theme.syntax?.dark?.constant).toEqual({ color: "#2aa198" });
+    expect(theme.syntax?.dark?.property).toEqual({ color: "#2aa198" });
+    expect(theme.syntax?.dark?.type).toEqual({ font_weight: 700 });
   });
 
   it("pairs light and dark files from one family into dual-mode themes", () => {

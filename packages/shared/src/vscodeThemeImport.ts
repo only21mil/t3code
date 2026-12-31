@@ -197,45 +197,34 @@ function parseTokenColors(
   // TextMate precedence: the longest matching selector wins, then the later rule.
   const lookup = (scope: string, key: "foreground" | "fontStyle") => {
     let value: unknown;
-    let selectorDepth = 0,
-      matchSelector: string | undefined;
+    let depth = 0;
     for (const { selectors, settings } of rules) {
       if (settings[key] === undefined) continue;
-      for (const candidateSelector of selectors) {
-        if (scope !== candidateSelector && !scope.startsWith(`${candidateSelector}.`)) continue;
-        const depth = candidateSelector.split(".").length;
-        if (depth < selectorDepth) continue;
-        selectorDepth = depth;
+      for (const selector of selectors) {
+        if (scope !== selector && !scope.startsWith(`${selector}.`)) continue;
+        if (selector.split(".").length < depth) continue;
+        depth = selector.split(".").length;
         value = settings[key];
-        matchSelector = candidateSelector;
       }
     }
-    return matchSelector === undefined ? undefined : { value, exact: matchSelector === scope };
+    return value;
   };
   const syntax: Record<string, ThemeSyntax[string]> = {};
   for (const [tokenType, ...scopes] of SYNTAX_SCOPES) {
-    let inheritedStyle: ThemeSyntax[string] | undefined;
     for (const scope of scopes) {
-      const foreground = lookup(scope, "foreground");
+      const color = parseVsCodeColor(lookup(scope, "foreground"));
       const fontStyle = lookup(scope, "fontStyle");
-      const color = parseVsCodeColor(foreground?.value);
-      const fontStyles = typeof fontStyle?.value === "string" ? fontStyle.value.split(/\s+/) : [];
+      const fontStyles = typeof fontStyle === "string" ? fontStyle.split(/\s+/) : [];
       const style = {
         ...(color ? { color: flattenOver(color, canvas) } : {}),
-        ...(fontStyle?.value === ""
-          ? { font_style: "normal" as const, font_weight: 400 as const }
-          : {}),
+        ...(fontStyle === "" ? { font_style: "normal" as const, font_weight: 400 as const } : {}),
         ...(fontStyles.includes("italic") ? { font_style: "italic" as const } : {}),
         ...(fontStyles.includes("bold") ? { font_weight: 700 as const } : {}),
       };
       if (Object.keys(style).length === 0) continue;
-      if (foreground?.exact || fontStyle?.exact) {
-        syntax[tokenType] = style;
-        break;
-      }
-      inheritedStyle ??= style;
+      syntax[tokenType] = style;
+      break;
     }
-    if (!syntax[tokenType] && inheritedStyle) syntax[tokenType] = inheritedStyle;
   }
   if (Object.keys(syntax).length === 0) return undefined;
   // Unscoped code takes the editor's text color, as it does in VS Code.
