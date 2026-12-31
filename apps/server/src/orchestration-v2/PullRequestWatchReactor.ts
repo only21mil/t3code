@@ -731,7 +731,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   // Other agents and people can post as the same account, so the thread's own remarks are told
   // apart by its tool calls. Those are read only when the account has a new remark.
   const ownRemarkIds = Effect.fn("PullRequestWatchReactor.ownRemarkIds")(function* (
-    { thread, watch }: WatchTarget,
+    { thread, watch, link }: WatchTarget,
     detail: PullRequestDetail,
     remarks: ReadonlyArray<PullRequestComment> | null,
   ) {
@@ -742,7 +742,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       candidates.map(remarkPostWindow),
     );
     return new Set(
-      candidates.filter((remark) => isRemarkPostedBy(remark, calls)).map((remark) => remark.id),
+      candidates
+        .filter((remark) => isRemarkPostedBy(remark, calls, link.number))
+        .map((remark) => remark.id),
     );
   });
 

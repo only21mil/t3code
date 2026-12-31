@@ -268,6 +268,37 @@ export const remarkPostWindow = (remark: PullRequestComment) => {
 const lettersOf = (text: string) =>
   text.replaceAll(/\\+(?:u[0-9a-fA-F]{4}|[nrt])?|[^\p{L}\p{N}\\]+/gu, "");
 
+const pullRequestNumberIn = (text: string) =>
+  /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#\s]|$)/u.exec(text)?.[1];
+
+const pullRequestNumberFromCall = (
+  call: Extract<OrchestrationV2TurnItem, { type: "command_execution" | "dynamic_tool" }>,
+) => {
+  if (call.type === "dynamic_tool") {
+    const input = call.input;
+    if (typeof input !== "object" || input === null) return undefined;
+    const fields =
+      typeof (input as Record<string, unknown>).args === "object" &&
+      (input as Record<string, unknown>).args !== null
+        ? (input as Record<string, unknown>).args
+        : input;
+    return typeof (fields as Record<string, unknown>).number === "number"
+      ? String((fields as Record<string, unknown>).number)
+      : undefined;
+  }
+  const fromUrl = pullRequestNumberIn(call.input);
+  if (fromUrl !== undefined) return fromUrl;
+  const command =
+    /\b(?:gh\s+pr\s+(?:comment|review)|glab\s+mr\s+(?:note|comment|approve))\b([^;&|\n]*)/iu.exec(
+      call.input,
+    )?.[1];
+  return command === undefined
+    ? undefined
+    : /(?:^|\s)(?:#)?(\d+)(?=\s|$)/u.exec(
+        command.split(/\s--(?:body|body-file|raw-field|field|input)\b/u, 1)[0]!,
+      )?.[1];
+};
+
 /**
  * Whether one of the thread's tool calls posted the remark. Output is no evidence: a call that
  * reads the pull request prints other people's remarks too.
@@ -275,11 +306,25 @@ const lettersOf = (text: string) =>
 export function isRemarkPostedBy(
   remark: PullRequestComment,
   calls: ReadonlyArray<OrchestrationV2TurnItem>,
+  expectedPullRequestNumber?: number,
 ): boolean {
   const { from, to } = remarkPostWindow(remark);
   const body = lettersOf(remark.body);
+  const remarkNumber =
+    expectedPullRequestNumber === undefined
+      ? remark.url === null
+        ? undefined
+        : pullRequestNumberIn(remark.url)
+      : String(expectedPullRequestNumber);
   return calls.some((call) => {
     if (call.type !== "command_execution" && call.type !== "dynamic_tool") return false;
+    if (
+      call.status !== "completed" ||
+      (call.type === "command_execution" &&
+        ((call.exitCode !== undefined && call.exitCode !== 0) ||
+          call.outputIndicatesFailure === true))
+    )
+      return false;
     const startedAt = DateTime.toEpochMillis(call.startedAt ?? call.updatedAt);
     const endedAt = isOrchestrationV2WorkActive(call.status)
       ? Infinity
@@ -291,6 +336,10 @@ export function isRemarkPostedBy(
         ? isChangeRequestRemarkCommand(call.input)
         : tool === "pull_request_review"
     ) {
+      const callNumber = pullRequestNumberFromCall(call);
+      if (remarkNumber !== undefined && callNumber !== undefined && callNumber !== remarkNumber) {
+        return false;
+      }
       return true;
     }
     if (body === "" || (body.length < DISTINCT_BODY_LENGTH && tool !== "pull_request_respond")) {
@@ -530,8 +579,12 @@ export function evaluatePullRequestWatch(
     else if (reportedPreMergeFailures?.remarkId === remark.id) reportedPreMergeFailures = undefined;
   }
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
-  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
-  const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
+  // A shared account can receive a human's draft after this thread posts. Own remarks are not
+  // part of the base watermark, so they must not hide a later-published comment with an earlier
+  // createdAt timestamp.
+  const watermarkFresh = fresh.filter((remark) => !ownRemarkIds.has(remark.id));
+  const latest = Math.max(through, ...watermarkFresh.map((remark) => Date.parse(activeAt(remark))));
+  const atLatest = watermarkFresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
   const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
   const remarkIds = [
     ...(latest === through ? watch.remarkIds : []),

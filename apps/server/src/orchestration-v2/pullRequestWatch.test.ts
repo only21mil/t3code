@@ -1,12 +1,15 @@
 import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { type PullRequestCheck, PullRequestComment } from "@t3tools/contracts/pullRequest";
 import { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import { assert, describe, it } from "@effect/vitest";
 import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
+import * as DateTime from "effect/DateTime";
 
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
+  isRemarkPostedBy,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
 
@@ -79,6 +82,39 @@ const remark = (
 });
 
 const noRemarks: ReadonlyArray<PullRequestComment> = [];
+
+const commandCall = (
+  input: string,
+  startedAt = "2026-10-02T12:05:00.000Z",
+  overrides: Record<string, unknown> = {},
+) =>
+  ({
+    type: "command_execution",
+    id: "call",
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    input,
+    startedAt: DateTime.makeUnsafe(Date.parse(startedAt)),
+    completedAt: DateTime.makeUnsafe(Date.parse(startedAt) + 1_000),
+    updatedAt: DateTime.makeUnsafe(Date.parse(startedAt) + 1_000),
+    ...overrides,
+  }) as unknown as OrchestrationV2TurnItem;
+
+const dynamicReviewCall = (number: number, status: "completed" | "failed" = "completed") =>
+  commandCall("", "2026-10-02T12:05:00.000Z", {
+    type: "dynamic_tool",
+    toolName: "pull_request_review",
+    input: { number, verdict: "comment", body: "Done." },
+    status,
+  });
 
 const codeRabbitReply = (status: string, action = "Action performed") =>
   `<!-- coderabbit-ai-generated:v1 -->
@@ -907,6 +943,42 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(report.changes, [{ kind: "remarks", remarks: [comments[1]!] }]);
     assert.equal(report.next.remarksThrough, "2026-10-02T12:06:00Z");
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
+  });
+
+  it("does not advance the watermark for an own remark", () => {
+    const own = remark("agent-user", "2026-10-02T12:05:00Z", "Posted by this thread.");
+    const first = evaluatePullRequestWatch(watch(), detail(), [own], new Set([own.id]));
+    assert.deepEqual(first.changes, []);
+    assert.equal(first.next.remarksThrough, STARTED);
+
+    const lateDraft = remark("agent-user", "2026-10-02T12:02:00Z", "Drafted by a reviewer.");
+    const second = evaluatePullRequestWatch(
+      first.next,
+      detail(),
+      [own, lateDraft],
+      new Set([own.id]),
+    );
+    assert.deepEqual(second.changes, [{ kind: "remarks", remarks: [lateDraft] }]);
+  });
+
+  it("attributes only successful remarks calls for the same pull request", () => {
+    const ownRemark: PullRequestComment = {
+      ...remark("agent-user", "2026-10-02T12:05:00Z", "Done."),
+      url: "https://github.com/o/r/pull/7#issuecomment-1",
+    };
+    assert.isFalse(
+      isRemarkPostedBy(ownRemark, [commandCall("gh pr comment 8 --body-file note.md")]),
+    );
+    assert.isFalse(
+      isRemarkPostedBy(ownRemark, [
+        commandCall("gh pr review 7 --comment --body Done", "2026-10-02T12:05:00.000Z", {
+          status: "failed",
+        }),
+      ]),
+    );
+    assert.isTrue(isRemarkPostedBy(ownRemark, [commandCall("gh pr comment 7 --body Done")]));
+    assert.isFalse(isRemarkPostedBy(ownRemark, [dynamicReviewCall(8)]));
+    assert.isTrue(isRemarkPostedBy(ownRemark, [dynamicReviewCall(7)]));
   });
 
   it("skips routine Vercel deployments but reports actionable edits to the same table", () => {
