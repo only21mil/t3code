@@ -153,7 +153,7 @@ function parseRemoteFetchUrls(
 function pickMarkedRemote(
   remotes: ReadonlyMap<string, string>,
   resolved: string,
-): { readonly remoteName: string; readonly remoteUrl: string } | null {
+): { readonly remoteName: string; readonly remoteUrl: string; readonly explicit: boolean } | null {
   const marks = resolved.split("\n").flatMap((line) => {
     const match = /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim());
     const remoteUrl = match?.[1] === undefined ? undefined : remotes.get(match[1]);
@@ -164,7 +164,9 @@ function pickMarkedRemote(
   // gh's choice is ambiguous with several marks; GitHubSourceControlProvider ignores them too.
   const [mark, ...others] = marks;
   if (!mark || others.length > 0) return null;
-  if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
+  if (mark.value === "base") {
+    return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl, explicit: false };
+  }
   // Compare hosts with HTTP ports kept: one hostname can serve separate forges on two ports.
   const host = parseGitRemoteHost(mark.remoteUrl)?.host;
   const markedPath = mark.value.toLowerCase();
@@ -174,26 +176,26 @@ function pickMarkedRemote(
         parseGitRemoteHost(url)?.host === host &&
         normalizeGitRemoteUrl(url).split("/").slice(1).join("/") === markedPath,
     ) ?? [];
-  return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
+  return remoteName && remoteUrl ? { remoteName, remoteUrl, explicit: true } : null;
 }
 
 function pickPrimaryRemote(
   remotes: ReadonlyMap<string, string>,
   resolved: string,
-): { readonly remoteName: string; readonly remoteUrl: string } | null {
+): { readonly remoteName: string; readonly remoteUrl: string; readonly explicit: boolean } | null {
   const marked = pickMarkedRemote(remotes, resolved);
   if (marked) return marked;
 
   for (const preferredRemoteName of ["upstream", "origin"] as const) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
-      return { remoteName: preferredRemoteName, remoteUrl };
+      return { remoteName: preferredRemoteName, remoteUrl, explicit: false };
     }
   }
 
   const [remoteName, remoteUrl] =
     [...remotes.entries()].toSorted(([left], [right]) => left.localeCompare(right))[0] ?? [];
-  return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
+  return remoteName && remoteUrl ? { remoteName, remoteUrl, explicit: false } : null;
 }
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
@@ -272,6 +274,7 @@ function buildRepositoryOrigin(
 function buildRepositoryIdentity(input: {
   readonly remoteName: string;
   readonly remoteUrl: string;
+  readonly explicit: boolean;
   readonly keyUrl: string;
   readonly originUrl: string | undefined;
   readonly originKeyUrl: string | undefined;
@@ -291,6 +294,7 @@ function buildRepositoryIdentity(input: {
       source: "git-remote",
       remoteName: input.remoteName,
       remoteUrl: input.remoteUrl,
+      ...(input.explicit ? { selection: "explicit" as const } : {}),
     },
     rootPath: input.rootPath,
     ...(repositoryPath ? { displayName: repositoryPath } : {}),

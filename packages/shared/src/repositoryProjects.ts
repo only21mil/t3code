@@ -1,7 +1,7 @@
 import { type RepositoryIdentity, repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 
 type Repository = Pick<RepositoryIdentity, "canonicalKey" | "origin"> & {
-  readonly locator?: Pick<RepositoryIdentity["locator"], "remoteName"> | undefined;
+  readonly locator?: Pick<RepositoryIdentity["locator"], "selection"> | undefined;
 };
 
 /** Prefer the same fork, then a shared upstream. Active projects win over archived clones. */
@@ -24,9 +24,9 @@ export function projectsWithRepository<
     ({ repositoryIdentity }) => repositoryIdentity?.canonicalKey === source.canonicalKey,
   );
   const grouped = candidates.filter(sameGroup);
-  // An explicitly selected remote is the user's repository, even when its origin points at the
-  // shared upstream. The resolver's ordinary upstream preference should keep the fork grouping.
-  if (source.locator?.remoteName !== undefined && source.locator.remoteName !== "upstream") {
+  // An explicitly selected repository is the user's repository, even when its origin points at
+  // the shared upstream. Default and PR-base remotes keep the fork grouping.
+  if (source.locator?.selection === "explicit") {
     return exact.length > 0 ? exact : grouped.length > 0 ? grouped : candidates;
   }
   return grouped.length > 0 ? grouped : candidates;

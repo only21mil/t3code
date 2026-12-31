@@ -596,7 +596,7 @@ it.live("honors an explicitly selected fork remote over its upstream", () =>
       yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
       yield* git(laptopRepo, ["remote", "set-url", "origin", upstreamUrl]);
       yield* git(laptopRepo, ["remote", "add", "fork", forgeUrl]);
-      yield* git(laptopRepo, ["config", "remote.fork.gh-resolved", "base"]);
+      yield* git(laptopRepo, ["config", "remote.fork.gh-resolved", "acme/handoff-app"]);
       yield* git(root, ["clone", "--quiet", origin, upstream]);
       yield* git(upstream, ["remote", "set-url", "origin", upstreamUrl]);
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);

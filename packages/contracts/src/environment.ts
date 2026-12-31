@@ -319,6 +319,8 @@ export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescript
 export const RepositoryIdentityLocator = Schema.Struct({
   source: Schema.Literal("git-remote"),
   remoteName: GitRefName,
+  /** Whether gh selected this remote as the repository, rather than as the PR base. */
+  selection: Schema.optionalKey(Schema.Literal("explicit")),
   remoteUrl: TrimmedNonEmptyString,
 });
 export type RepositoryIdentityLocator = typeof RepositoryIdentityLocator.Type;
