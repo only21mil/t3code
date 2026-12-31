@@ -68,6 +68,8 @@ const makeDebuggee = (
     readonly refuse?: (method: string, sessionId: string | undefined) => boolean;
     /** Answers a command at once with this value, unless it returns undefined. */
     readonly answer?: (method: string, sessionId: string | undefined) => unknown;
+    /** Electron session identity used to model browser-context-scoped policies. */
+    readonly session?: object;
   } = {},
 ) => {
   const emitter = new NodeEvents.EventEmitter();
@@ -138,6 +140,7 @@ const makeDebuggee = (
     getURL: () => "http://localhost/",
     getTitle: () => "Page",
     getUserAgent: () => "Electron",
+    session: options.session ?? {},
     isLoadingMainFrame: () => options.loading === true,
     isDestroyed: () => destroyed,
   });
@@ -480,8 +483,9 @@ describe("DesktopBrowserHost", () => {
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
       const otherKey = { threadId: "thread-2", tabId: "tab-2" };
-      const released = makeDebuggee({ answer: () => ({}) });
-      const remaining = makeDebuggee({ answer: () => ({}) });
+      const session = {};
+      const released = makeDebuggee({ answer: () => ({}), session });
+      const remaining = makeDebuggee({ answer: () => ({}), session });
       host.attach(key, released.tab);
       host.attach(otherKey, remaining.tab);
       const raw = (tabKey: typeof key, message: Record<string, unknown>) =>
@@ -505,6 +509,47 @@ describe("DesktopBrowserHost", () => {
           .filter(({ method }) => method === "Page.setDownloadBehavior")
           .map(({ params }) => params),
       ).toEqual([{ behavior: "deny" }, { behavior: "deny" }]);
+    }),
+  );
+
+  it.effect("does not restore a different browser session's download policy", () =>
+    Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const otherKey = { threadId: "thread-2", tabId: "tab-2" };
+      const released = makeDebuggee({ answer: () => ({}), session: {} });
+      const remaining = makeDebuggee({ answer: () => ({}), session: {} });
+      host.attach(key, released.tab);
+      host.attach(otherKey, remaining.tab);
+      const raw = (tabKey: typeof key, message: Record<string, unknown>) =>
+        host.handleCommandLine(
+          encodeJson({ type: "cdp", ...tabKey, message: encodeJson(message) }),
+        );
+
+      yield* raw(key, {
+        id: 1,
+        method: "Browser.setDownloadBehavior",
+        params: { behavior: "deny" },
+      });
+      yield* settle;
+      yield* raw(otherKey, {
+        id: 2,
+        method: "Browser.setDownloadBehavior",
+        params: { behavior: "deny" },
+      });
+      yield* settle;
+      yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
+      yield* settle;
+
+      expect(
+        released.callParams
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "deny" }, { behavior: "default" }]);
+      expect(
+        remaining.callParams
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "deny" }]);
     }),
   );
 

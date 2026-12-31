@@ -609,7 +609,10 @@ export const make = Effect.gen(function* () {
     const remainingPolicy = [...tabs.values()]
       .filter(
         (candidate) =>
-          candidate !== tab && candidate.relay !== null && candidate.downloadPolicy !== null,
+          candidate !== tab &&
+          candidate.debuggee.webContents.session === tab.debuggee.webContents.session &&
+          candidate.relay !== null &&
+          candidate.downloadPolicy !== null,
       )
       .map((candidate) => ({ tab: candidate, policy: candidate.downloadPolicy! }))
       .sort((left, right) => right.policy.sequence - left.policy.sequence)[0];
