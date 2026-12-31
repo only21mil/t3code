@@ -558,6 +558,10 @@ describe("DesktopBrowserHost", () => {
       const host = yield* makeDrawnHost;
       const debuggee = makeDebuggee({ answer: () => ({}) });
       host.attach(key, debuggee.tab);
+      host.attach(
+        { threadId: "thread-2", tabId: "tab-2" },
+        makeDebuggee({ answer: () => ({}) }).tab,
+      );
       yield* host.handleCommandLine(
         encodeJson({
           type: "cdp",
