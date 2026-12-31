@@ -801,31 +801,35 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  const makeTestSubagent = (
+    status: OrchestrationV2Subagent["status"],
+    at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z"),
+  ): OrchestrationV2Subagent => ({
+    id: NodeId.make("subagent"),
+    threadId: THREAD_ID,
+    runId: null,
+    parentNodeId: NodeId.make("parent-node"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("opencode"),
+    providerInstanceId: ProviderInstanceId.make("opencode"),
+    providerThreadId: null,
+    childThreadId: ThreadId.make("thread:child"),
+    nativeTaskRef: null,
+    prompt: "Reply pong",
+    title: "Pong response",
+    model: null,
+    status,
+    result: null,
+    startedAt: at,
+    completedAt: status === "completed" ? at : null,
+    updatedAt: at,
+  });
+
   it.effect("opens a cached live subagent with a snapshot instead of resuming (#44183)", () =>
     Effect.gen(function* () {
-      const at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
-      const waiting: OrchestrationV2Subagent = {
-        id: NodeId.make("subagent"),
-        threadId: THREAD_ID,
-        runId: null,
-        parentNodeId: NodeId.make("parent-node"),
-        origin: "app_owned",
-        createdBy: "agent",
-        driver: ProviderDriverKind.make("opencode"),
-        providerInstanceId: ProviderInstanceId.make("opencode"),
-        providerThreadId: null,
-        childThreadId: ThreadId.make("thread:child"),
-        nativeTaskRef: null,
-        prompt: "Reply pong",
-        title: "Pong response",
-        model: null,
-        status: "waiting",
-        result: null,
-        startedAt: at,
-        completedAt: null,
-        updatedAt: at,
-      };
-      const completed = { ...waiting, status: "completed" as const, completedAt: at };
+      const waiting = makeTestSubagent("waiting");
+      const completed = makeTestSubagent("completed");
       const harness = yield* makeHarness({
         cached: { ...BASE_PROJECTION, subagents: [waiting] },
         completionMarker: true,
@@ -846,6 +850,97 @@ describe("EnvironmentThreads", () => {
         "completed",
       ]);
     }),
+  );
+
+  it.effect.each(["waiting", "running"] as const)(
+    "reopens a warm-retained %s subagent with a fresh snapshot instead of resuming",
+    (activeStatus) =>
+      Effect.gen(function* () {
+        const active = makeTestSubagent(activeStatus);
+        const completed = makeTestSubagent("completed");
+        const reopenInputs = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+        const harness = yield* makeHarness({
+          httpSnapshot: { _tag: "unavailable" },
+          streamFor: (subscription) => {
+            if (subscription === 1) return Stream.never;
+            if (subscription === 2) {
+              return Stream.fromArray<OrchestrationV2ThreadStreamItem>([
+                snapshot({ ...BASE_PROJECTION, subagents: [active] }, CACHED_SNAPSHOT_SEQUENCE),
+                synchronized(),
+              ]).pipe(Stream.concat(Stream.never));
+            }
+            if (subscription === 3) return Stream.fromQueue(reopenInputs);
+            return Stream.make(synchronized()).pipe(Stream.concat(Stream.never));
+          },
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+        const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
+        const threads = yield* harness.threads;
+
+        // First open populates the in-memory resume cache with an active subagent, then leaves.
+        const firstLive = yield* threads.changes(ref).pipe(
+          Stream.filter((value) => value.status === "live" && Option.isSome(value.data)),
+          Stream.runHead,
+        );
+        expect(
+          Option.getOrThrow(Option.getOrThrow(firstLive).data).subagents.map((s) => s.status),
+        ).toEqual([activeStatus]);
+
+        // Reopen within the idle TTL while the subagent settled on the server without an event.
+        const observed = yield* Queue.unbounded<EnvironmentThreadState>();
+        const sawLiveBeforeSnapshot = yield* Ref.make(false);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* threads.changes(ref).pipe(
+              Stream.runForEach((value) =>
+                Effect.gen(function* () {
+                  if (
+                    value.status === "live" &&
+                    Option.exists(value.data, (thread) =>
+                      thread.subagents.some((s) => s.status === activeStatus),
+                    )
+                  ) {
+                    yield* Ref.set(sawLiveBeforeSnapshot, true);
+                  }
+                  yield* Queue.offer(observed, value);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+
+            yield* awaitSubscriptionCount(harness, 3);
+            expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBeUndefined();
+            yield* awaitThreadState(
+              observed,
+              (value) => value.status === "synchronizing" && Option.isSome(value.data),
+            );
+            expect(yield* Ref.get(sawLiveBeforeSnapshot)).toBe(false);
+
+            yield* Queue.offerAll(reopenInputs, [
+              snapshot({ ...BASE_PROJECTION, subagents: [completed] }, CACHED_SNAPSHOT_SEQUENCE),
+              synchronized(),
+            ]);
+            const reopenedLive = yield* awaitThreadState(
+              observed,
+              (value) => value.status === "live" && Option.isSome(value.data),
+            );
+            expect(Option.getOrThrow(reopenedLive.data).subagents.map((s) => s.status)).toEqual([
+              "completed",
+            ]);
+          }),
+        );
+
+        // Once settled, leaving and reopening within the idle TTL resumes via afterSequence.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* threads.changes(ref).pipe(Stream.runDrain, Effect.forkScoped);
+            yield* awaitSubscriptionCount(harness, 4);
+            expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(
+              CACHED_SNAPSHOT_SEQUENCE,
+            );
+          }),
+        );
+      }),
   );
 
   describe("cached work (#18188)", () => {

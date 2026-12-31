@@ -320,14 +320,22 @@ function onlyOpenStatsChanged(
   );
 }
 
+function hasActiveSubagent(data: Option.Option<OrchestrationV2ThreadProjection>): boolean {
+  return Option.exists(data, (thread) =>
+    thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
+  );
+}
+
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
+  const data = Option.map(value.data, restoreCachedProjectionVisibility);
   return {
     ...value,
-    data: Option.map(value.data, restoreCachedProjectionVisibility),
+    data,
     status:
-      value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
+      value.status === "deleted" ||
+      (value.status === "live" && Option.isSome(data) && !hasActiveSubagent(data))
         ? value.status
-        : statusWithoutLiveData(value.data),
+        : statusWithoutLiveData(data),
     error: Option.none(),
     history: { ...value.history, loading: false, error: null },
   };
@@ -1785,11 +1793,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const resuming = yield* Ref.make(false);
   // A subagent can settle on the server without an event a replay would carry, so a cached
   // live subagent opens with a snapshot rather than resuming from the saved cursor.
-  const forceSnapshot = yield* Ref.make(
-    Option.exists(cachedThread, (thread) =>
-      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
-    ),
-  );
+  const forceSnapshot = yield* Ref.make(hasActiveSubagent(initialState.data));
   const deltaResyncs = yield* Ref.make(0);
   const pendingDeltaResyncDelay = yield* Ref.make<Duration.Duration | undefined>(undefined);
   // Retries run several times a second, so a thread that never loaded keeps its error through
