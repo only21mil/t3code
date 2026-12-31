@@ -12,6 +12,7 @@ import {
   storedThreadIsOlderThan,
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
+import { createEnvironmentQueryStore } from "@t3tools/client-runtime/state/environment-query-store";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -28,7 +29,6 @@ import { t3Platform, toArrayBuffer } from "../platform/native.ts";
 import { onLiveThreadShellDrawn } from "../platform/startupTrace.ts";
 import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
 import { createImageStore } from "./imageStore.ts";
-import { createEnvironmentQueryStore } from "./queryCache.ts";
 
 const waitUntilScrollIdle = Effect.suspend(() =>
   isListScrolling()

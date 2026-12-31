@@ -17,7 +17,7 @@ export function hashQueryKey(key: string): string {
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
-export const queryCachePath = (environmentId: EnvironmentId, key: string) =>
+const queryCachePath = (environmentId: EnvironmentId, key: string) =>
   `${encodeURIComponent(environmentId)}/queries/${hashQueryKey(key)}.json`;
 const queryCacheDirectoryPath = (environmentId: EnvironmentId) =>
   `${encodeURIComponent(environmentId)}/queries`;
@@ -38,9 +38,8 @@ export interface QueryStoreBackend {
 }
 
 /**
- * Memory + disk backing for client-runtime's `EnvironmentQueryStore` (PR lists, details, diffs,
- * stats, activity). Memory hits serve tab switches and back-navigation immediately while disk
- * files survive cold restarts.
+ * Memory + disk backing for `EnvironmentQueryStore`. Memory hits serve tab switches and
+ * back-navigation immediately while disk files survive cold restarts.
  */
 export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
   const maxEntries = backend.maxEntries ?? MAX_MEMORY_QUERY_ENTRIES;

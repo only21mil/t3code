@@ -1,11 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
+import {
+  createEnvironmentQueryStore,
+  hashQueryKey,
+} from "@t3tools/client-runtime/state/environment-query-store";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { createImageStore } from "./imageStore.ts";
-import { createEnvironmentQueryStore, hashQueryKey } from "./queryCache.ts";
 
 describe("createEnvironmentQueryStore", () => {
   const envA = EnvironmentId.make("env-a");
