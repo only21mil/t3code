@@ -32,6 +32,7 @@ import type {
   KeybindingRule,
   KeybindingShortcut,
   KeybindingWhenNode,
+  ResolvedKeybindingRule,
 } from "@t3tools/contracts/keybindings";
 import type {
   ServerConfigIssue,
@@ -39,6 +40,7 @@ import type {
   ServerUpsertKeybindingInput,
 } from "@t3tools/contracts/server";
 import {
+  compileResolvedKeybindingRule,
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
 } from "@t3tools/shared/keybindings";
@@ -107,6 +109,7 @@ import {
   type KeybindingGroup,
   type KeybindingRow,
   type WhenVariableOption,
+  shortcutToKeybindingInput,
   unknownWhenVariables,
   whenAstToExpression,
   whenNodeRemoveLabel,
@@ -1624,6 +1627,9 @@ function useKeybindingCatalog() {
   };
 }
 
+const bindingId = (b: ResolvedKeybindingRule) =>
+  `${b.command}\0${shortcutToKeybindingInput(b.shortcut)}\0${whenAstToExpression(b.whenAst)}`;
+
 export function KeybindingsSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1722,8 +1728,28 @@ export function KeybindingsSettingsPanel() {
           upsertKeybinding({ environmentId: target.environmentId, input: payload }),
         ),
       );
+      const failures = results.filter((r) => r._tag === "Failure");
+      const failed = failures.find((r) => !isAtomCommandInterrupted(r)) ?? failures[0];
+      if (failed) {
+        const { replace, ...rule } = payload;
+        const written = compileResolvedKeybindingRule(rule);
+        const prev = replace ? compileResolvedKeybindingRule(replace) : null;
+        await Promise.all(
+          connectedEnvironments.map(({ environmentId, serverConfig }, index) => {
+            if (results[index]?._tag !== "Success" || !written) return;
+            const before = new Set(
+              mergeWithDefaultKeybindings(serverConfig?.keybindings ?? []).map(bindingId),
+            );
+            const hadRule = before.has(bindingId(written));
+            if (replace && prev && before.has(bindingId(prev))) {
+              const rollback = hadRule ? replace : { ...replace, replace: rule };
+              return upsertKeybinding({ environmentId, input: rollback });
+            }
+            if (!hadRule) return removeKeybindingMutation({ environmentId, input: rule });
+          }),
+        );
+      }
       setSavingCommand(null);
-      const failed = results.find((result) => result._tag === "Failure");
       if (!failed) {
         if (closesNewRow) setIsAddingBinding(false);
         return;
