@@ -1137,73 +1137,35 @@ export function rewriteInlineMarkdownImageUrls(
     : result;
 }
 
-const identityUrl = (url: string) => url;
-
-/**
- * Rewrites inline image destinations with `replacements` and maps rendered URLs back to their
- * original markdown hrefs. Colliding signed base URLs get a query parameter before `#` so native
- * image callbacks still distinguish hrefs that share a resource even when fragments are stripped.
- */
+/** Rewrites inline image destinations and maps rendered URLs back to their original hrefs. */
 export function inlineImageLinks(
   markdown: string,
   replacements: ReadonlyMap<string, string>,
   hrefs: Iterable<string> = replacements.keys(),
-): {
-  readonly text: string;
-  readonly resolveUrl: (url: string) => string;
-} {
-  if (replacements.size === 0) {
-    return {
-      text: rewriteInlineMarkdownImageUrls(markdown, NO_REPLACEMENTS),
-      resolveUrl: identityUrl,
-    };
-  }
+) {
   const renderedByHref = new Map<string, string>();
   const targets = new Map<string, string>();
-  const usedBases = new Set<string>();
+  const isTaken = (url: string) => targets.has(url) || targets.has(mediaDestination(url));
   for (const href of hrefs) {
-    if (renderedByHref.has(href)) continue;
-    const signed = replacements.get(href);
+    const signed = renderedByHref.has(href) ? undefined : replacements.get(href);
     if (signed === undefined) continue;
-    const hashIndex = signed.indexOf("#");
-    const rawBase = hashIndex >= 0 ? signed.slice(0, hashIndex) : signed;
-    const fragment = hashIndex >= 0 ? signed.slice(hashIndex) : "";
+    const hash = signed.indexOf("#");
+    const rawBase = hash < 0 ? signed : signed.slice(0, hash);
     let base = rawBase;
-    if (
-      (usedBases.has(base) || usedBases.has(mediaDestination(base))) &&
-      WEB_DESTINATION.test(rawBase)
-    ) {
-      const separator = rawBase.includes("?") ? "&" : "?";
-      let suffix = 1;
-      do {
-        base = `${rawBase}${separator}t3-inline=${suffix++}`;
-      } while (
-        usedBases.has(base) ||
-        usedBases.has(mediaDestination(base)) ||
-        markdown.includes(base)
-      );
+    if (WEB_DESTINATION.test(rawBase) && isTaken(base)) {
+      let n = 1;
+      do base = `${rawBase}${rawBase.includes("?") ? "&" : "?"}t3-inline=${n++}`;
+      while (isTaken(base) || markdown.includes(base));
     }
-    const encodedBase = mediaDestination(base);
-    usedBases.add(base);
-    usedBases.add(encodedBase);
-    const rendered = base + fragment;
+    const rendered = base + (hash < 0 ? "" : signed.slice(hash));
     renderedByHref.set(href, rendered);
-    targets.set(rendered, href);
-    targets.set(mediaDestination(rendered), href);
-    if (!targets.has(base)) targets.set(base, href);
-    if (!targets.has(encodedBase)) targets.set(encodedBase, href);
+    for (const key of [rendered, mediaDestination(rendered), base, mediaDestination(base)]) {
+      if (!targets.has(key)) targets.set(key, href);
+    }
   }
   return {
     text: rewriteInlineMarkdownImageUrls(markdown, renderedByHref),
-    resolveUrl:
-      targets.size === 0
-        ? identityUrl
-        : (url) => {
-            const direct = targets.get(url);
-            if (direct !== undefined) return direct;
-            const hashIndex = url.indexOf("#");
-            return hashIndex >= 0 ? (targets.get(url.slice(0, hashIndex)) ?? url) : url;
-          },
+    resolveUrl: (url: string) => targets.get(url) ?? targets.get(url.split("#", 1)[0]!) ?? url,
   };
 }
 

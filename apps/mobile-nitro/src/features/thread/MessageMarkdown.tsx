@@ -871,30 +871,24 @@ function InlineResolvedMarkdown(props: {
     });
   }, []);
 
-  const { inlineAssets, onImagePress, renderImage } = props;
-  const inlineImages = useMemo(
+  const { inlineAssets, onImagePress, renderImage, text } = props;
+  const { text: rewrittenText, resolveUrl } = useMemo(
     () =>
       inlineImageLinks(
-        props.text,
+        text,
         signedByHref,
         inlineAssets.map((entry) => entry.href),
       ),
-    [inlineAssets, props.text, signedByHref],
+    [inlineAssets, signedByHref, text],
   );
-
   const handleImagePress = useCallback(
-    (url: string) => {
-      onImagePress(inlineImages.resolveUrl(url));
-    },
-    [inlineImages, onImagePress],
+    (url: string) => onImagePress(resolveUrl(url)),
+    [onImagePress, resolveUrl],
   );
-
   const handleRenderImage = useCallback(
-    (image: MarkdownImage, index: number) => {
-      const url = inlineImages.resolveUrl(image.url);
-      return renderImage(url === image.url ? image : { ...image, url }, index);
-    },
-    [inlineImages, renderImage],
+    (image: MarkdownImage, index: number) =>
+      renderImage({ ...image, url: resolveUrl(image.url) }, index),
+    [renderImage, resolveUrl],
   );
 
   return (
@@ -910,7 +904,7 @@ function InlineResolvedMarkdown(props: {
         />
       ))}
       <Markdown
-        text={inlineImages.text}
+        text={rewrittenText}
         mathScrollKey={props.mathScrollKey}
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
