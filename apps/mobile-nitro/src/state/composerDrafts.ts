@@ -17,8 +17,11 @@ import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   createDraftSaveReporter,
   mergeSavedDraftAttachments,
+  mergeSavedDraft,
+  mergeSavedDraftPicks,
   readSavedDrafts,
   UnreadableSavedDraft,
+  type DraftField,
 } from "@t3tools/client-runtime/state/saved-drafts";
 import {
   collectComposerContextReferences,
@@ -153,7 +156,6 @@ let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let retryNeeded = false;
-type DraftField = "text" | "records" | "files" | "newChat" | "newChatPicks";
 const editedBeforeLoad = new Map<string, Set<DraftField>>();
 const reportDraftSave = createDraftSaveReporter(() => {
   void import("../ui/uikit.ts").then(({ showAlert }) =>
@@ -164,18 +166,6 @@ const reportDraftSave = createDraftSaveReporter(() => {
   );
 });
 
-function mergeNewChatPicks(
-  existing: ComposerDraft["newChatPicks"],
-  recovered: ComposerDraft["newChatPicks"],
-): ComposerDraft["newChatPicks"] {
-  if (!existing || !recovered) return existing ?? recovered;
-  return {
-    ...recovered,
-    ...existing,
-    attachments: mergeSavedDraftAttachments(existing.attachments, recovered.attachments),
-  };
-}
-
 function keepDraftFiles(drafts: ReadonlyArray<Pick<ComposerDraft, "files" | "newChatPicks">>) {
   void keepAttachmentFiles(drafts.flatMap(draftFiles));
 }
@@ -185,54 +175,6 @@ function unreadableFiles(draft: UnreadableSavedDraft["draft"]) {
   return Option.isSome(files)
     ? [...(files.value.files?.attachments ?? []), ...(files.value.newChatPicks?.attachments ?? [])]
     : [];
-}
-
-function mergeDraft(
-  saved: ComposerDraft,
-  current: ComposerDraft,
-  changed: ReadonlySet<DraftField> | undefined,
-): ComposerDraft {
-  if (changed === undefined) return { ...saved, ...current };
-  let merged: ComposerDraft = { ...saved };
-  for (const field of changed) {
-    if (field === "files") {
-      if (current.files === undefined) {
-        // The composer cannot show saved files until hydration finishes, so an empty live list
-        // before then is not an instruction to discard files the user has not seen.
-      } else {
-        Object.assign(merged, {
-          files: saved.files
-            ? {
-                ...current.files,
-                attachments: mergeSavedDraftAttachments(
-                  current.files.attachments,
-                  saved.files.attachments,
-                ),
-              }
-            : current.files,
-        });
-      }
-    } else if (field === "newChatPicks") {
-      if (current.newChatPicks === undefined) {
-        const { newChatPicks: _newChatPicks, ...withoutNewChatPicks } = merged;
-        merged = withoutNewChatPicks;
-      } else {
-        Object.assign(merged, {
-          newChatPicks: mergeNewChatPicks(current.newChatPicks, saved.newChatPicks),
-        });
-      }
-    } else if (field === "newChat") {
-      if (current.newChat === undefined) {
-        const { newChat: _newChat, ...withoutNewChat } = merged;
-        merged = withoutNewChat;
-      } else Object.assign(merged, { newChat: current.newChat });
-    } else if (field === "text") {
-      Object.assign(merged, { text: current.text });
-    } else {
-      Object.assign(merged, { records: current.records });
-    }
-  }
-  return merged;
 }
 
 function load() {
@@ -258,7 +200,7 @@ function load() {
                   ),
                 }
               : (existing?.files ?? draft.files);
-          const newChatPicks = mergeNewChatPicks(existing?.newChatPicks, draft.newChatPicks);
+          const newChatPicks = mergeSavedDraftPicks(existing?.newChatPicks, draft.newChatPicks);
           saved[key] = {
             ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
             ...(files ? { files } : {}),
@@ -272,7 +214,7 @@ function load() {
       const drafts: Record<string, ComposerDraft> = { ...saved };
       for (const [key, draft] of Object.entries(current)) {
         drafts[key] =
-          key in saved ? mergeDraft(saved[key]!, draft, editedBeforeLoad.get(key)) : draft;
+          key in saved ? mergeSavedDraft(saved[key]!, draft, editedBeforeLoad.get(key)) : draft;
       }
       // An edit of a queued message ends with the app, so the draft it left goes back to its
       // thread's composer when that is empty and is dropped otherwise.

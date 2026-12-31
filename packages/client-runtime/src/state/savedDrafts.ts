@@ -52,3 +52,78 @@ export function mergeSavedDraftAttachments<Attachment extends { readonly id: str
   const ids = new Set(current.map((attachment) => attachment.id));
   return [...current, ...saved.filter((attachment) => !ids.has(attachment.id))];
 }
+
+export type DraftField = "text" | "records" | "files" | "newChat" | "newChatPicks";
+
+type DraftWithAttachments<Attachment extends { readonly id: string }> = {
+  readonly attachments: ReadonlyArray<Attachment>;
+};
+
+type DraftMergeShape<Attachment extends { readonly id: string }> = {
+  readonly text: string;
+  readonly records: ReadonlyArray<unknown>;
+  readonly files?: DraftWithAttachments<Attachment>;
+  readonly newChat?: unknown;
+  readonly newChatPicks?: DraftWithAttachments<Attachment>;
+};
+
+/** Merges picks while keeping the current pick order and adding saved-only attachments. */
+export function mergeSavedDraftPicks<
+  Picks extends DraftWithAttachments<Attachment>,
+  Attachment extends { readonly id: string },
+>(existing: Picks | undefined, recovered: Picks | undefined): Picks | undefined {
+  if (!existing || !recovered) return existing ?? recovered;
+  return {
+    ...recovered,
+    ...existing,
+    attachments: mergeSavedDraftAttachments(existing.attachments, recovered.attachments),
+  } as Picks;
+}
+
+/** Reconciles a saved draft with edits made while the saved-drafts file was loading. */
+export function mergeSavedDraft<
+  Draft extends DraftMergeShape<Attachment>,
+  Attachment extends { readonly id: string },
+>(saved: Draft, current: Draft, changed: ReadonlySet<DraftField> | undefined): Draft {
+  if (changed === undefined) return { ...saved, ...current } as Draft;
+  let merged: Draft = { ...saved } as Draft;
+  for (const field of changed) {
+    if (field === "files") {
+      if (current.files === undefined) {
+        // The composer cannot show saved files until hydration finishes, so an empty live list
+        // before then is not an instruction to discard files the user has not seen.
+      } else {
+        Object.assign(merged, {
+          files: saved.files
+            ? {
+                ...current.files,
+                attachments: mergeSavedDraftAttachments(
+                  current.files.attachments,
+                  saved.files.attachments,
+                ),
+              }
+            : current.files,
+        });
+      }
+    } else if (field === "newChatPicks") {
+      if (current.newChatPicks === undefined) {
+        const { newChatPicks: _newChatPicks, ...withoutNewChatPicks } = merged;
+        merged = withoutNewChatPicks as Draft;
+      } else {
+        Object.assign(merged, {
+          newChatPicks: mergeSavedDraftPicks(current.newChatPicks, saved.newChatPicks),
+        });
+      }
+    } else if (field === "newChat") {
+      if (current.newChat === undefined) {
+        const { newChat: _newChat, ...withoutNewChat } = merged;
+        merged = withoutNewChat as Draft;
+      } else Object.assign(merged, { newChat: current.newChat });
+    } else if (field === "text") {
+      Object.assign(merged, { text: current.text });
+    } else {
+      Object.assign(merged, { records: current.records });
+    }
+  }
+  return merged;
+}
