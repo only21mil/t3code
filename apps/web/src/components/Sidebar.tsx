@@ -1821,6 +1821,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     suppressSearchFocusRef.current = true;
     input.focus();
   };
+  const handleSearchFocus = () => {
+    if (suppressSearchFocusRef.current) {
+      suppressSearchFocusRef.current = false;
+      return;
+    }
+    setSearchFocused(true);
+  };
+  const handleSearchClick = () => setSearchFocused(true);
+  const handleClearSearch = () => {
+    clearThreadSearch();
+    focusSearchInput();
+  };
+  const stableSearchFocus = useStableCallback(handleSearchFocus);
+  const stableSearchClick = useStableCallback(handleSearchClick);
+  const stableClearSearch = useStableCallback(handleClearSearch);
   const selectThreadSearchResult = useStableCallback((thread: EnvironmentThreadShell) => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     const ref = scopeThreadRef(thread.environmentId, thread.id);
@@ -3933,22 +3948,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchInputRef={threadSearchInputRef}
               searchQuery={threadSearchQuery}
               onSearchQueryChange={changeThreadSearch}
-              onSearchFocus={() => {
-                if (suppressSearchFocusRef.current) {
-                  suppressSearchFocusRef.current = false;
-                  return;
-                }
-                setSearchFocused(true);
-              }}
-              onSearchClick={() => setSearchFocused(true)}
+              onSearchFocus={stableSearchFocus}
+              onSearchClick={stableSearchClick}
               onSearchKeyDown={handleThreadSearchKeyDown}
               isSearching={isSearchingThreads}
               searchResultKeys={searchResultKeys}
               searchHighlight={searchHighlight}
-              onClearSearch={() => {
-                clearThreadSearch();
-                focusSearchInput();
-              }}
+              onClearSearch={stableClearSearch}
             />
             {scopedProjectGroups.length > 0 && !showEmptyState ? (
               <div className="mt-1 flex px-2">
