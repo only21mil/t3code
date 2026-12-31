@@ -174,6 +174,11 @@ export const copyFile = makeIpcMethod({
         Effect.succeed(error._tag === "CopyFileError" ? error.reason : ("write-failed" as const)),
       ),
       Effect.raceFirst(Deferred.await(superseded)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (latestCopy === superseded) latestCopy = null;
+        }),
+      ),
     );
   }),
 });
