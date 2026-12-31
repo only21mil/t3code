@@ -355,7 +355,6 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(failed("Could not wait for the thread")));
           if (latest.run === null || latest.run.id === run.id) break;
           if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
-          run = latest.run;
           quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
         }
         yield* noteLinked(threadId, turn.startedAt);
