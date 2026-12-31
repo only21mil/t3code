@@ -85,6 +85,47 @@ describe("AcpRegistryRuntimeCoordinator", () => {
     }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
   );
 
+  it.effect("does not let an older generation clear newer runtime state", () =>
+    Effect.gen(function* () {
+      const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
+      const instanceId = ProviderInstanceId.make("acpRegistry_devin");
+      const oldGeneration = yield* coordinator.beginGeneration(instanceId);
+      yield* coordinator.publishAvailableCommands(
+        instanceId,
+        { slashCommands: [], skills: [{ name: "old", path: "acp://skill/old", enabled: true }] },
+        oldGeneration,
+      );
+      yield* coordinator.publishLiveConfiguration(
+        instanceId,
+        { models: [], currentModelId: null, configOptions: [] },
+        oldGeneration,
+      );
+      const newGeneration = yield* coordinator.beginGeneration(instanceId);
+      yield* coordinator.publishAvailableCommands(
+        instanceId,
+        { slashCommands: [], skills: [{ name: "new", path: "acp://skill/new", enabled: true }] },
+        newGeneration,
+      );
+      yield* coordinator.publishLiveConfiguration(
+        instanceId,
+        { models: [], currentModelId: "new-model", configOptions: [] },
+        newGeneration,
+      );
+
+      yield* coordinator.clearAvailableCommands(instanceId, oldGeneration);
+      yield* coordinator.clearLiveConfiguration(instanceId, oldGeneration);
+      expect(yield* coordinator.getAvailableCommands(instanceId)).toEqual(
+        Option.some({
+          slashCommands: [],
+          skills: [{ name: "new", path: "acp://skill/new", enabled: true }],
+        }),
+      );
+      expect(yield* coordinator.getLiveConfiguration(instanceId)).toEqual(
+        Option.some({ models: [], currentModelId: "new-model", configOptions: [] }),
+      );
+    }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
+  );
+
   it.effect("requires matching user consent before accepting URL authentication", () =>
     Effect.gen(function* () {
       const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
