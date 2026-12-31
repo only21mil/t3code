@@ -3182,14 +3182,84 @@ export const make = Effect.gen(function* () {
       status.upstreamRef,
       headContext,
     );
-    const baseBranch = requestedBase ?? resolvedBaseBranch;
-    if (baseBranch !== target.branchName) return;
-    if (yield* findOpenPr(cwd, headContext, undefined, requestedBase)) return;
+
+    if (requestedBase !== undefined) {
+      const remoteNames = yield* readLookupRemotes(cwd, "GitManager.ensurePrHeadIsNotBase.remotes");
+      const ref = requestedBase.startsWith("refs/heads/")
+        ? { remoteName: target.remoteName, branchName: requestedBase.slice("refs/heads/".length) }
+        : (() => {
+            const remoteRef = requestedBase.startsWith("refs/remotes/")
+              ? requestedBase.slice("refs/remotes/".length)
+              : requestedBase;
+            const remoteName = remoteNames
+              .toSorted((left, right) => right.length - left.length)
+              .find((name) => remoteRef.startsWith(`${name}/`));
+            if (remoteName === undefined) {
+              return requestedBase.startsWith("refs/remotes/")
+                ? null
+                : { remoteName: target.remoteName, branchName: requestedBase };
+            }
+            return {
+              remoteName,
+              branchName: remoteRef.slice(remoteName.length + 1),
+            };
+          })();
+
+      if (ref?.branchName === target.branchName) {
+        if (yield* findOpenPr(cwd, headContext, undefined, requestedBase)) return;
+        return yield* new GitManagerError({
+          operation: "runStackedAction",
+          cwd,
+          reason: "head-is-base",
+          detail: `${ref.branchName} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+        });
+      }
+
+      // An explicit base may relax the default-branch guard only when it names an existing branch
+      // on the push remote. This keeps malformed or remote-qualified copies of the head branch
+      // from pushing commits to the default branch before the host rejects the base.
+      if (resolvedBaseBranch !== target.branchName) return;
+      const explicitBaseExists =
+        ref !== null &&
+        ref.remoteName === target.remoteName &&
+        ref.branchName.length > 0 &&
+        (yield* gitCore
+          .execute({
+            operation: "GitManager.ensurePrHeadIsNotBase.baseExists",
+            cwd,
+            args: [
+              "ls-remote",
+              "--exit-code",
+              "--heads",
+              "--",
+              ref.remoteName,
+              `refs/heads/${ref.branchName}`,
+            ],
+            allowNonZeroExit: true,
+            timeoutMs: 20_000,
+          })
+          .pipe(
+            Effect.map(
+              (result) =>
+                result.exitCode === 0 &&
+                !result.stdoutTruncated &&
+                result.stdout
+                  .split("\n")
+                  .some((line) => line.endsWith(`\trefs/heads/${ref.branchName}`)),
+            ),
+            Effect.orElseSucceed(() => false),
+          ));
+      if (explicitBaseExists) return;
+    } else if (resolvedBaseBranch !== target.branchName) {
+      return;
+    } else if (yield* findOpenPr(cwd, headContext, undefined, requestedBase)) {
+      return;
+    }
     return yield* new GitManagerError({
       operation: "runStackedAction",
       cwd,
       reason: "head-is-base",
-      detail: `${baseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+      detail: `${requestedBase ?? resolvedBaseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
     });
   });
 

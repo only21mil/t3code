@@ -4663,6 +4663,23 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           body: "Body",
         });
 
+      // A remote-qualified copy of the default branch is still the default branch.
+      yield* commit("explicit-main.txt");
+      const explicitOriginMain = yield* readOrigin("main");
+      const explicitBase = yield* makeManager({ providerScenario: { prListSequence: [[]] } });
+      const explicitError = yield* Effect.flip(
+        explicitBase.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+          baseBranch: "origin/main",
+        }),
+      );
+      expect(explicitError.message).toContain("main is the base branch");
+      expect(yield* readOrigin("main")).toBe(explicitOriginMain);
+      expect(created(explicitBase.providerCalls)).toEqual([]);
+
       // Commits on the base branch are never pushed to it.
       yield* commit("on-main.txt");
       const originMain = yield* readOrigin("main");
