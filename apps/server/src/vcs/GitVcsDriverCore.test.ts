@@ -2155,7 +2155,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== subcommand) {
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes(subcommand)) {
               return handle;
             }
             yield* Deferred.succeed(checkoutStarted, undefined);
@@ -2200,7 +2200,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "read-tree") {
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("read-tree")) {
               return handle;
             }
             yield* Deferred.succeed(moveStarted, undefined);
