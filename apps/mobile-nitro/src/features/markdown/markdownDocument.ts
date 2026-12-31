@@ -1137,21 +1137,74 @@ export function rewriteInlineMarkdownImageUrls(
     : result;
 }
 
-/** Maps a rewritten inline image URL back to its original markdown href. */
-export function resolveRewrittenInlineImageUrl(
-  url: string,
+const identityUrl = (url: string) => url;
+
+/**
+ * Rewrites inline image destinations with `replacements` and maps rendered URLs back to their
+ * original markdown hrefs. Colliding signed base URLs get a query parameter before `#` so native
+ * image callbacks still distinguish hrefs that share a resource even when fragments are stripped.
+ */
+export function inlineImageLinks(
+  markdown: string,
   replacements: ReadonlyMap<string, string>,
   hrefs: Iterable<string> = replacements.keys(),
-): string {
-  if (replacements.size === 0) return url;
-  const base = url.split("#", 1)[0]!;
-  let fallback: string | undefined;
-  for (const href of hrefs) {
-    const signed = replacements.get(href);
-    if (signed === url || (signed !== undefined && mediaDestination(signed) === url)) return href;
-    if (fallback === undefined && signed?.split("#", 1)[0] === base) fallback = href;
+): {
+  readonly text: string;
+  readonly resolveUrl: (url: string) => string;
+} {
+  if (replacements.size === 0) {
+    return {
+      text: rewriteInlineMarkdownImageUrls(markdown, NO_REPLACEMENTS),
+      resolveUrl: identityUrl,
+    };
   }
-  return fallback ?? url;
+  const renderedByHref = new Map<string, string>();
+  const targets = new Map<string, string>();
+  const usedBases = new Set<string>();
+  for (const href of hrefs) {
+    if (renderedByHref.has(href)) continue;
+    const signed = replacements.get(href);
+    if (signed === undefined) continue;
+    const hashIndex = signed.indexOf("#");
+    const rawBase = hashIndex >= 0 ? signed.slice(0, hashIndex) : signed;
+    const fragment = hashIndex >= 0 ? signed.slice(hashIndex) : "";
+    let base = rawBase;
+    if (
+      (usedBases.has(base) || usedBases.has(mediaDestination(base))) &&
+      WEB_DESTINATION.test(rawBase)
+    ) {
+      const separator = rawBase.includes("?") ? "&" : "?";
+      let suffix = 1;
+      do {
+        base = `${rawBase}${separator}t3-inline=${suffix++}`;
+      } while (
+        usedBases.has(base) ||
+        usedBases.has(mediaDestination(base)) ||
+        markdown.includes(base)
+      );
+    }
+    const encodedBase = mediaDestination(base);
+    usedBases.add(base);
+    usedBases.add(encodedBase);
+    const rendered = base + fragment;
+    renderedByHref.set(href, rendered);
+    targets.set(rendered, href);
+    targets.set(mediaDestination(rendered), href);
+    if (!targets.has(base)) targets.set(base, href);
+    if (!targets.has(encodedBase)) targets.set(encodedBase, href);
+  }
+  return {
+    text: rewriteInlineMarkdownImageUrls(markdown, renderedByHref),
+    resolveUrl:
+      targets.size === 0
+        ? identityUrl
+        : (url) => {
+            const direct = targets.get(url);
+            if (direct !== undefined) return direct;
+            const hashIndex = url.indexOf("#");
+            return hashIndex >= 0 ? (targets.get(url.slice(0, hashIndex)) ?? url) : url;
+          },
+  };
 }
 
 const NO_REPLACEMENTS: ReadonlyMap<string, string> = new Map();

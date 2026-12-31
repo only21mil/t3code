@@ -101,13 +101,12 @@ import { fileLinkColor, type MarkdownStyleVariant } from "../markdown/markdownSt
 import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import {
   extractInlineMarkdownImageUrls,
+  inlineImageLinks,
   inlineVideoLinks,
   joinLinksJson,
   markdownAppLink,
   markdownLinkUrls,
   markdownParts,
-  resolveRewrittenInlineImageUrl,
-  rewriteInlineMarkdownImageUrls,
 } from "../markdown/markdownDocument.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { openThreadPullRequest } from "./git/threadGit.ts";
@@ -872,18 +871,30 @@ function InlineResolvedMarkdown(props: {
     });
   }, []);
 
-  const rewrittenText = useMemo(
-    () => rewriteInlineMarkdownImageUrls(props.text, signedByHref),
-    [props.text, signedByHref],
+  const { inlineAssets, onImagePress, renderImage } = props;
+  const inlineImages = useMemo(
+    () =>
+      inlineImageLinks(
+        props.text,
+        signedByHref,
+        inlineAssets.map((entry) => entry.href),
+      ),
+    [inlineAssets, props.text, signedByHref],
   );
 
-  const { inlineAssets, onImagePress } = props;
   const handleImagePress = useCallback(
     (url: string) => {
-      const hrefs = inlineAssets.map((entry) => entry.href);
-      onImagePress(resolveRewrittenInlineImageUrl(url, signedByHref, hrefs));
+      onImagePress(inlineImages.resolveUrl(url));
     },
-    [inlineAssets, onImagePress, signedByHref],
+    [inlineImages, onImagePress],
+  );
+
+  const handleRenderImage = useCallback(
+    (image: MarkdownImage, index: number) => {
+      const url = inlineImages.resolveUrl(image.url);
+      return renderImage(url === image.url ? image : { ...image, url }, index);
+    },
+    [inlineImages, renderImage],
   );
 
   return (
@@ -899,7 +910,7 @@ function InlineResolvedMarkdown(props: {
         />
       ))}
       <Markdown
-        text={rewrittenText}
+        text={inlineImages.text}
         mathScrollKey={props.mathScrollKey}
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
@@ -910,7 +921,7 @@ function InlineResolvedMarkdown(props: {
         variant={props.variant}
         windowsDrivePaths={props.windowsDrivePaths}
         onImagePress={handleImagePress}
-        renderImage={props.renderImage}
+        renderImage={handleRenderImage}
         renderTemplate={props.renderTemplate}
       />
     </>

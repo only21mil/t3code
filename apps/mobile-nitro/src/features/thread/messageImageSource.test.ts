@@ -3,11 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decodeDataImageUri, decodeInlineSvgDataUrl } from "../../ui/dataImageUri.ts";
-import {
-  extractInlineMarkdownImageUrls,
-  resolveRewrittenInlineImageUrl,
-  rewriteInlineMarkdownImageUrls,
-} from "../markdown/markdownDocument.ts";
+import { extractInlineMarkdownImageUrls, inlineImageLinks } from "../markdown/markdownDocument.ts";
 import { buildMessageImageGallery, resolveMessageMedia } from "./messageImageSource.ts";
 
 const baseContext = {
@@ -229,8 +225,10 @@ describe("buildMessageImageGallery", () => {
       "https://github.com/user-attachments/assets/12345678-1234-1234-1234-1234567890ab";
     const markdown = [
       "- ![before](screenshots/before.png)",
-      "- ![after](screenshots/after.png#dark)",
-      `- ![forge](${forgeHref})`,
+      "- ![light](screenshots/diagram.svg#light)",
+      "- ![dark](screenshots/diagram.svg#dark)",
+      `- ![forge light](${forgeHref}#light)`,
+      `- ![forge dark](${forgeHref}#dark)`,
     ].join("\n");
     const hrefs = extractInlineMarkdownImageUrls(markdown);
     const gallery = buildMessageImageGallery(
@@ -239,17 +237,22 @@ describe("buildMessageImageGallery", () => {
     );
     const signedByHref = new Map([
       ["screenshots/before.png", "http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a"],
-      ["screenshots/after.png#dark", "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b#dark"],
-      [forgeHref, "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c"],
+      ["screenshots/diagram.svg#light", "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b#light"],
+      ["screenshots/diagram.svg#dark", "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b#dark"],
+      [`${forgeHref}#light`, "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c"],
+      [`${forgeHref}#dark`, "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c"],
     ]);
-    const rewritten = rewriteInlineMarkdownImageUrls(markdown, signedByHref);
-    expect(rewritten).toContain("http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a");
-
-    const tappedLocal = resolveRewrittenInlineImageUrl(
+    const rewritten = inlineImageLinks(markdown, signedByHref, hrefs);
+    const renderedUrls = extractInlineMarkdownImageUrls(rewritten.text);
+    expect(renderedUrls).toEqual([
       "http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a",
-      signedByHref,
-      hrefs,
-    );
+      "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b#light",
+      "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b&t3-inline=1#dark",
+      "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c",
+      "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c&t3-inline=1",
+    ]);
+
+    const tappedLocal = rewritten.resolveUrl(renderedUrls[0]!);
     expect(gallery.indexByUrl.get(tappedLocal)).toBe(0);
     expect(resolveMessageMedia(tappedLocal, "", baseContext)).toMatchObject({
       kind: "environment-image",
@@ -261,25 +264,37 @@ describe("buildMessageImageGallery", () => {
       },
     });
 
-    const tappedFragmentStripped = resolveRewrittenInlineImageUrl(
-      "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b",
-      signedByHref,
-      hrefs,
-    );
-    expect(gallery.indexByUrl.get(tappedFragmentStripped)).toBe(1);
-    expect(resolveMessageMedia(tappedFragmentStripped, "", baseContext)).toMatchObject({
+    // Simulate a native image callback stripping `#light` / `#dark` fragments.
+    const tappedLightStripped = rewritten.resolveUrl(renderedUrls[1]!.split("#", 1)[0]!);
+    expect(gallery.indexByUrl.get(tappedLightStripped)).toBe(1);
+    expect(resolveMessageMedia(tappedLightStripped, "", baseContext)).toMatchObject({
       kind: "environment-image",
-      title: "after.png",
+      title: "diagram.svg",
+      srcFragment: "#light",
+    });
+
+    const tappedDarkStripped = rewritten.resolveUrl(renderedUrls[2]!.split("#", 1)[0]!);
+    expect(gallery.indexByUrl.get(tappedDarkStripped)).toBe(2);
+    expect(resolveMessageMedia(tappedDarkStripped, "", baseContext)).toMatchObject({
+      kind: "environment-image",
+      title: "diagram.svg",
       srcFragment: "#dark",
     });
 
-    const tappedForge = resolveRewrittenInlineImageUrl(
-      "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c",
-      signedByHref,
-      hrefs,
-    );
-    expect(gallery.indexByUrl.get(tappedForge)).toBe(2);
-    expect(resolveMessageMedia(tappedForge, "", baseContext)).toMatchObject({
+    const tappedForgeLight = rewritten.resolveUrl(renderedUrls[3]!);
+    expect(gallery.indexByUrl.get(tappedForgeLight)).toBe(3);
+    expect(resolveMessageMedia(tappedForgeLight, "", baseContext)).toMatchObject({
+      kind: "direct-image",
+      forgeResource: {
+        _tag: SOURCE_CONTROL_MEDIA_ASSET,
+        cwd: baseContext.workspaceRoot,
+        url: forgeHref,
+      },
+    });
+
+    const tappedForgeDark = rewritten.resolveUrl(renderedUrls[4]!);
+    expect(gallery.indexByUrl.get(tappedForgeDark)).toBe(4);
+    expect(resolveMessageMedia(tappedForgeDark, "", baseContext)).toMatchObject({
       kind: "direct-image",
       forgeResource: {
         _tag: SOURCE_CONTROL_MEDIA_ASSET,
