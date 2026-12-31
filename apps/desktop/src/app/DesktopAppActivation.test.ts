@@ -114,6 +114,7 @@ describe("desktop app control server", () => {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-app-watch-test-"));
         const target = makeTarget(NodePath.join(root, "userdata"), platform, undefined);
         const replaced = `${target.directory!}-replaced`;
+        const replacement = `${target.directory!}-replacement`;
         const server = await startOkServer(target, undefined, platform);
         const waitForSocket = () =>
           new Promise<void>((resolve) => {
@@ -136,9 +137,14 @@ describe("desktop app control server", () => {
             );
           });
         try {
+          await NodeFSP.mkdir(replacement, { mode: 0o700, recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(replacement, NodePath.basename(target.address)),
+            "",
+          );
           await NodeFSP.rename(target.directory!, replaced);
-          await NodeFSP.mkdir(target.directory!, { mode: 0o700, recursive: true });
-          await waitForSocket();
+          await NodeFSP.rename(replacement, target.directory!);
+          await server.reclaim();
           await NodeFSP.unlink(target.address);
           await waitForSocket();
           await expect(
@@ -148,6 +154,7 @@ describe("desktop app control server", () => {
           await server.close();
           await NodeFSP.rm(root, { recursive: true, force: true });
           await NodeFSP.rm(replaced, { recursive: true, force: true });
+          await NodeFSP.rm(replacement, { recursive: true, force: true });
         }
       });
     }),
