@@ -516,6 +516,55 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "keeps sandbox checks on decoded and missing symlink paths",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-roots-" });
+        const workspace = path.join(parent, "workspace");
+        const outside = path.join(parent, "outside");
+        yield* fileSystem.makeDirectory(workspace);
+        yield* fileSystem.makeDirectory(outside);
+        const outsidePage = path.join(outside, "page.html");
+        yield* fileSystem.writeFileString(outsidePage, "<!doctype html><html>outside</html>");
+        const missingSymlink = path.join(workspace, "link");
+        yield* fileSystem.symlink(outside, missingSymlink);
+        const workspacePage = path.join(workspace, "page.html");
+        yield* fileSystem.writeFileString(workspacePage, "<!doctype html><html>workspace</html>");
+        const workspaceLink = path.join(parent, "workspace-link");
+        yield* fileSystem.symlink(workspace, workspaceLink);
+        const publish = (file: string) =>
+          htmlRender
+            .publish({
+              localImages: true,
+              threadId: ThreadId.make("thread-html-path-roots"),
+              path: file,
+              pathRoots: [workspace],
+              title: "X",
+              height: 200,
+            })
+            .pipe(Effect.flip);
+
+        expect((yield* publish(path.join(workspace, "link", "missing.html")))._tag).toBe(
+          "HtmlRenderPathDeniedError",
+        );
+        expect((yield* publish(path.join(workspace, "%2e%2e", "outside", "page.html")))._tag).toBe(
+          "HtmlRenderPathDeniedError",
+        );
+        yield* htmlRender.publish({
+          localImages: true,
+          threadId: ThreadId.make("thread-html-path-symlink-root"),
+          path: workspacePage,
+          pathRoots: [workspaceLink],
+          title: "X",
+          height: 200,
+        });
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("keeps every local file but the page itself out of the browser", (ctx) =>
     Effect.gen(function* () {
       const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];

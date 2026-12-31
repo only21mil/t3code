@@ -1,11 +1,14 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Path from "effect/Path";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import { claudeTaskOutputRoot } from "../../../orchestration-v2/Adapters/ClaudeTaskOutputTail.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -101,17 +104,42 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
         : (yield* workspaceFolders.value
             .forThread({ projectId: caller.projectId, worktreePath: caller.worktreePath })
             .pipe(Effect.orElseSucceed(() => ({ folders: [], extraRoots: [] })))).extraRoots;
-    const isClaude = caller?.providerInstanceId === "claudeAgent";
-    const environment = yield* HostProcess.Environment;
+    const providerInstances = yield* Effect.serviceOption(
+      ProviderInstanceRegistry.ProviderInstanceRegistry,
+    );
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const providerInstance =
+      caller === undefined || Option.isNone(providerInstances)
+        ? undefined
+        : yield* providerInstances.value.getInstance(caller.providerInstanceId);
+    const isClaude =
+      providerInstance?.driverKind === "claudeAgent" ||
+      (Option.isNone(providerInstances) && caller?.providerInstanceId === "claudeAgent");
+    const environment = { ...(yield* HostProcess.Environment) };
+    if (caller !== undefined && Option.isSome(serverSettings)) {
+      const settings = yield* serverSettings.value.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      for (const variable of settings?.providerInstances[caller.providerInstanceId]?.environment ??
+        []) {
+        if (typeof variable.value === "string") environment[variable.name] = variable.value;
+      }
+    }
     const platform = yield* HostProcess.Platform;
+    const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const resolvedWorkspaceRoot = Option.isNone(fileSystem)
+      ? path.resolve(workspaceRoot)
+      : yield* fileSystem.value
+          .realPath(path.resolve(workspaceRoot))
+          .pipe(Effect.orElseSucceed(() => path.resolve(workspaceRoot)));
     const taskOutputRoot =
       isClaude && workspaceRoot !== undefined
-        ? claudeTaskOutputRoot(environment, path, workspaceRoot, platform)
+        ? claudeTaskOutputRoot(environment, path, resolvedWorkspaceRoot, platform)
         : undefined;
     const scratchRoot =
       taskOutputRoot === undefined || workspaceRoot === undefined
         ? undefined
-        : path.join(taskOutputRoot, path.resolve(workspaceRoot).replace(/[^a-zA-Z0-9]/g, "-"));
+        : path.join(taskOutputRoot, resolvedWorkspaceRoot.replace(/[^a-zA-Z0-9]/g, "-"));
     return {
       path: input.path,
       pathRoots: [

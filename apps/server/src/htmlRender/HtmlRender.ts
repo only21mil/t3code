@@ -663,9 +663,45 @@ const make = Effect.gen(function* () {
     );
     if (primary === undefined) return yield* unreadable;
     const roots = pathRoots?.map((root) => path.resolve(root)) ?? [];
+    const realRoots = yield* Effect.forEach(roots, (root) =>
+      fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root)),
+    );
+    const isWithinTrustedRoot = (candidate: string) =>
+      roots.some(
+        (root, index) =>
+          isWithinRoot(path, candidate, root) || isWithinRoot(path, candidate, realRoots[index]!),
+      );
     if (
       roots.length > 0 &&
-      !roots.some((root) => isWithinRoot(path, path.resolve(primary), root))
+      [primary, fallback].some(
+        (candidate) => candidate !== undefined && !isWithinTrustedRoot(candidate),
+      )
+    ) {
+      return yield* new HtmlRenderPathDeniedError({ path: filePath });
+    }
+    // A missing target can still escape through an existing symlinked parent. Resolve the nearest
+    // existing ancestor before trying the candidate so that missing outside files do not become
+    // an existence oracle.
+    const hasTrustedRealAncestor = Effect.fn("HtmlRender.hasTrustedRealAncestor")(function* (
+      candidate: string,
+    ) {
+      let current = path.dirname(candidate);
+      while (true) {
+        const resolved = yield* fileSystem.realPath(current).pipe(Effect.option);
+        if (Option.isSome(resolved)) return isWithinTrustedRoot(resolved.value);
+        if (roots.some((root) => root === current)) return true;
+        const parent = path.dirname(current);
+        if (parent === current) return true;
+        current = parent;
+      }
+    });
+    if (roots.length > 0 && (yield* hasTrustedRealAncestor(primary)) === false) {
+      return yield* new HtmlRenderPathDeniedError({ path: filePath });
+    }
+    if (
+      roots.length > 0 &&
+      fallback !== undefined &&
+      (yield* hasTrustedRealAncestor(fallback)) === false
     ) {
       return yield* new HtmlRenderPathDeniedError({ path: filePath });
     }
@@ -686,13 +722,8 @@ const make = Effect.gen(function* () {
           : new HtmlRenderFileError({ path: filePath, cause }),
       ),
     );
-    if (roots.length > 0) {
-      const realRoots = yield* Effect.forEach(roots, (root) =>
-        fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root)),
-      );
-      if (!realRoots.some((root) => isWithinRoot(path, realPath, root))) {
-        return yield* new HtmlRenderPathDeniedError({ path: filePath });
-      }
+    if (roots.length > 0 && !isWithinTrustedRoot(realPath)) {
+      return yield* new HtmlRenderPathDeniedError({ path: filePath });
     }
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
