@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
@@ -14,8 +15,25 @@ export function secretRequestPageUrl(value: string): URL | null {
   }
 }
 
-// Not trimmed: leading, trailing, and space-only passwords are valid credentials.
-const SecretAnswerValue = Schema.NonEmptyString;
+const stripLineBreaks = (value: string) =>
+  value.includes("\n") || value.includes("\r") ? value.replace(/[\r\n]+/g, "") : value;
+
+/** Secret inputs keep spaces/tabs without CR/LF (matching `<input>`); plain inputs trim edges. */
+export const normalizeSecretRequestValue = (value: string, secret: boolean): string =>
+  secret ? stripLineBreaks(value) : value.trim();
+
+const SecretAnswerValue = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transform({ decode: stripLineBreaks, encode: stripLineBreaks }),
+  ),
+).check(
+  Schema.makeFilter((value: string) => stripLineBreaks(value).length > 0, {
+    expected: "a non-empty string",
+    toJsonSchema: () => [{ minLength: 1 }, true],
+    arbitraryConstraint: { minLength: 1 },
+  }),
+);
 
 /** Server stores the value under a one-use SecretRef; the thread learns only status. */
 export const SecretRequestAnswerInput = Schema.Struct({

@@ -2,6 +2,7 @@ import { errorDisplayMessage } from "./errors/translatable.ts";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { SecretReference, type SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
+  normalizeSecretRequestValue,
   secretRequestPageUrl,
   type SecretRequestAnswerInput,
 } from "@t3tools/contracts/secretRequest";
@@ -421,14 +422,11 @@ export const secretForUrlOrSaved = (
 export const secretRequestValue = (values: Readonly<Record<string, string>>, key: string) =>
   Object.hasOwn(values, key) ? (values[key] ?? "") : "";
 
-/** Normalized value for one card input: secret inputs keep edge whitespace, plain inputs trim it. */
+/** Normalized value for one card input: secret inputs keep spaces/tabs without CR/LF, plain inputs trim whitespace. */
 export const secretRequestFieldValue = (
   input: Pick<SecretRequestInput, "key" | "secret">,
   values: Readonly<Record<string, string>>,
-) => {
-  const value = secretRequestValue(values, input.key);
-  return input.secret ? value : value.trim();
-};
+) => normalizeSecretRequestValue(secretRequestValue(values, input.key), input.secret);
 
 export type SecretRequestReply =
   /** Keyed by `SecretRequestInput.key`. */

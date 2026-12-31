@@ -11,6 +11,7 @@ import {
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import {
+  normalizeSecretRequestValue,
   SecretRequestError,
   type SecretRequestAnswerInput,
 } from "@t3tools/contracts/secretRequest";
@@ -53,22 +54,30 @@ const fieldNames = (item: SecretRequestItem): ReadonlyArray<FieldName> =>
   item.fields?.map((field) => field.name) ?? [undefined];
 
 /**
- * The answer's value per answered field, or undefined unless it answers every required field,
- * no unknown ones, and at least one.
+ * The normalized answer per answered field, or undefined unless it answers every required field,
+ * no unknown ones, and at least one (plain fields are trimmed; secret fields keep spaces/tabs without CR/LF).
  */
 function answerValues(
   item: SecretRequestItem,
   answer: Exclude<SecretRequestAnswerInput["answer"], { readonly type: "decline" }>,
 ): ReadonlyArray<readonly [FieldName, string]> | undefined {
-  if (item.fields === undefined)
-    return "secret" in answer ? [[undefined, answer.secret]] : undefined;
+  if (item.fields === undefined) {
+    if (!("secret" in answer)) return undefined;
+    const value = normalizeSecretRequestValue(answer.secret, true);
+    return value.length > 0 ? [[undefined, value]] : undefined;
+  }
   if (!("values" in answer)) return undefined;
   const { values } = answer;
   const entries: Array<readonly [string, string]> = [];
   for (const field of item.fields) {
-    const value = Object.hasOwn(values, field.name) ? values[field.name] : undefined;
-    if (value !== undefined) entries.push([field.name, value]);
-    else if (field.optional !== true) return undefined;
+    const raw = Object.hasOwn(values, field.name) ? values[field.name] : undefined;
+    if (raw !== undefined) {
+      const value = normalizeSecretRequestValue(raw, field.secret !== false);
+      if (value.length === 0) return undefined;
+      entries.push([field.name, value]);
+    } else if (field.optional !== true) {
+      return undefined;
+    }
   }
   return entries.length > 0 && entries.length === Object.keys(values).length ? entries : undefined;
 }

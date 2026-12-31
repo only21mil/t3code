@@ -23,20 +23,37 @@ describe("SecretRequestAnswerInput", () => {
     turnItemId: TurnItemId.make("item-1"),
   };
 
-  it("preserves leading, trailing, and space-only values on decode and encode", () => {
-    for (const secret of [" pass ", "   ", "\tkey\t"]) {
-      const single = { ...base, answer: { type: "save" as const, secret } };
-      expect(decode(single)).toEqual(single);
-      expect(encode(single)).toEqual(single);
+  it("strips CR/LF while preserving spaces and tabs on decode and encode", () => {
+    for (const [raw, expected] of [
+      [" pass ", " pass "],
+      ["   ", "   "],
+      ["\tkey\t", "\tkey\t"],
+      ["whsec_abc\n", "whsec_abc"],
+      ["\r\n pass \r\n", " pass "],
+    ] as const) {
+      const single = { ...base, answer: { type: "save" as const, secret: raw } };
+      const singleExpected = { ...base, answer: { type: "save" as const, secret: expected } };
+      expect(decode(single)).toEqual(singleExpected);
+      expect(encode(single)).toEqual(singleExpected);
 
-      const fields = { ...base, answer: { type: "save" as const, values: { password: secret } } };
-      expect(decode(fields)).toEqual(fields);
-      expect(encode(fields)).toEqual(fields);
+      const fields = { ...base, answer: { type: "save" as const, values: { password: raw } } };
+      const fieldsExpected = {
+        ...base,
+        answer: { type: "save" as const, values: { password: expected } },
+      };
+      expect(decode(fields)).toEqual(fieldsExpected);
+      expect(encode(fields)).toEqual(fieldsExpected);
     }
   });
 
-  it("rejects empty values", () => {
-    expect(() => decode({ ...base, answer: { type: "save", secret: "" } })).toThrow();
-    expect(() => decode({ ...base, answer: { type: "save", values: { password: "" } } })).toThrow();
+  it("rejects empty and line-break-only values", () => {
+    for (const empty of ["", "\n", "\r\n"]) {
+      const single = { ...base, answer: { type: "save" as const, secret: empty } };
+      const fields = { ...base, answer: { type: "save" as const, values: { password: empty } } };
+      expect(() => decode(single)).toThrow();
+      expect(() => encode(single)).toThrow();
+      expect(() => decode(fields)).toThrow();
+      expect(() => encode(fields)).toThrow();
+    }
   });
 });

@@ -357,7 +357,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
           confirm?.isEnabled = zip(textFields, fields).allSatisfy { textField, field in
             let text = textField.text ?? ""
             return field.secure
-              ? !text.isEmpty
+              ? text.unicodeScalars.contains { $0 != "\r" && $0 != "\n" }
               : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           }
         }

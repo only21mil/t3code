@@ -126,6 +126,7 @@ const withService = <A, E>(
     readonly fields?: ReadonlyArray<{
       readonly name: string;
       readonly label: string;
+      readonly secret?: boolean;
       readonly optional?: boolean;
     }>;
     readonly directory?: string;
@@ -448,18 +449,33 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
   ),
 );
 
-it.effect("a space-only or space-padded answer round-trips without trimming", () =>
-  Effect.gen(function* () {
-    for (const secret of [" pass ", "   "]) {
-      yield* withService(({ service }) =>
+it.effect(
+  "a single answer preserves spaces/tabs, strips CR/LF, and rejects line-break-only values",
+  () =>
+    Effect.gen(function* () {
+      for (const [secret, expected] of [
+        [" pass ", " pass "],
+        ["   ", "   "],
+        ["whsec_abc\r\n", "whsec_abc"],
+      ] as const) {
+        yield* withService(({ service }) =>
+          Effect.gen(function* () {
+            yield* service.answer({ threadId, turnItemId, answer: { type: "save", secret } });
+            const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+            assert.equal(yield* service.consume({ ref, projectId }), expected);
+          }),
+        );
+      }
+      yield* withService(({ service, storedValues }) =>
         Effect.gen(function* () {
-          yield* service.answer({ threadId, turnItemId, answer: { type: "save", secret } });
-          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
-          assert.equal(yield* service.consume({ ref, projectId }), secret);
+          const failed = yield* service
+            .answer({ threadId, turnItemId, answer: { type: "save", secret: "\r\n" } })
+            .pipe(Effect.flip);
+          assert.equal(failed.reason, "fields_mismatch");
+          assert.deepEqual(yield* storedValues, []);
         }),
       );
-    }
-  }),
+    }),
 );
 
 it.effect("a secret provider reference is read once and saved like a typed value", () =>
@@ -708,10 +724,13 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         Effect.gen(function* () {
           const answer = (values: Record<string, string>) =>
             service.answer({ threadId, turnItemId, answer: { type: "save", values } });
-          // An older client answers with one secret; a partial answer is just as wrong.
+          // An older client answers with one secret; a partial or blank answer is just as wrong.
           for (const wrong of [
             service.answer({ threadId, turnItemId, answer: { type: "save", secret: "pw" } }),
             answer({ email: "qa@acme.dev" }),
+            answer({ email: "   ", password: "pw" }),
+            answer({ email: "qa@acme.dev", password: "\r\n" }),
+            answer({ email: "qa@acme.dev", password: "pw", host: "   " }),
             answer({ email: "qa@acme.dev", password: "pw", extra: "x" }),
           ]) {
             assert.equal((yield* wrong.pipe(Effect.flip)).reason, "fields_mismatch");
@@ -722,13 +741,13 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.equal(failed.reason, "record_failed");
           assert.deepEqual(yield* storedValues, []);
 
-          yield* answer({ email: "qa@acme.dev", password: " hunter2 " });
+          yield* answer({ email: " qa@acme.dev ", password: " hunter2 \n" });
           const record = firstSecretRecord(dispatched);
           assert.include(record, { secretStatus: "saved", delivery: "file" });
           assert.deepEqual(record.fields, [
-            { name: "email", label: "Email" },
+            { name: "email", label: "Email", secret: false },
             { name: "password", label: "Password" },
-            { name: "host", label: "Host", optional: true },
+            { name: "host", label: "Host", secret: false, optional: true },
           ]);
           assert.notInclude(JSON.stringify(dispatched), "hunter2");
           const saved = yield* service.saveToFile({ threadId, turnItemId });
@@ -744,10 +763,10 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         directory,
         failedRecords: 1,
         fields: [
-          { name: "email", label: "Email" },
+          { name: "email", label: "Email", secret: false },
           { name: "password", label: "Password" },
           // Left empty: no value is stored and `files` leaves it out.
-          { name: "host", label: "Host", optional: true },
+          { name: "host", label: "Host", secret: false, optional: true },
         ],
       },
     );
