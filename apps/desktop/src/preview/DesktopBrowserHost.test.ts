@@ -553,6 +553,32 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
+  it.effect("does not read a destroyed tab's session during release", () =>
+    Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee({ answer: () => ({}) });
+      host.attach(key, debuggee.tab);
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "cdp",
+          ...key,
+          message: encodeJson({ id: 1, method: "Target.setAutoAttach", params: {} }),
+        }),
+      );
+      yield* settle;
+
+      debuggee.destroy();
+      Object.defineProperty(debuggee.tab.webContents, "session", {
+        configurable: true,
+        get: () => {
+          throw new Error("Object has been destroyed");
+        },
+      });
+
+      yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
+    }),
+  );
+
   it.effect(
     "does not restore a released relay's download directory after its command settles",
     () =>

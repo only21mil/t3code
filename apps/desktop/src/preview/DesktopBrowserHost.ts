@@ -155,6 +155,7 @@ type DownloadCopy = (source: string, fileName: string) => Effect.Effect<void>;
 interface AttachedTab {
   readonly key: DesktopBrowserTabKey;
   readonly debuggee: DesktopBrowserTabDebugger;
+  readonly session: Electron.Session;
   relay: CdpRelayConnection | null;
   navigation: number;
   screenshotTurn: object | null;
@@ -610,7 +611,7 @@ export const make = Effect.gen(function* () {
       .filter(
         (candidate) =>
           candidate !== tab &&
-          candidate.debuggee.webContents.session === tab.debuggee.webContents.session &&
+          candidate.session === tab.session &&
           candidate.relay !== null &&
           candidate.downloadPolicy !== null,
       )
@@ -996,6 +997,7 @@ export const make = Effect.gen(function* () {
     const tab: AttachedTab = {
       key,
       debuggee,
+      session: debuggee.webContents.session,
       relay: null,
       navigation: 0,
       screenshotTurn: null,
