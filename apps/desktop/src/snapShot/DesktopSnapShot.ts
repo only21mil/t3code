@@ -1054,29 +1054,30 @@ export const make = Effect.gen(function* () {
     if (!settings.snapShotEnabled) {
       return yield* new DesktopSnapShotError({ operation: "disabled" });
     }
-    const prepared = yield* prepareCapture(settings).pipe(
-      Effect.tapError((error) =>
-        (error.captureId ? discardCapture(error.captureId) : Effect.void).pipe(
-          Effect.andThen(setFailure(error.message, error.captureId)),
+    const acquired = yield* snapshotMutex.takeIfAvailable(1);
+    if (!acquired) return;
+    yield* Effect.gen(function* () {
+      const capture = yield* prepareCapture(settings).pipe(
+        Effect.tapError((error) =>
+          (error.captureId ? discardCapture(error.captureId) : Effect.void).pipe(
+            Effect.andThen(setFailure(error.message, error.captureId)),
+          ),
         ),
-      ),
-      snapshotMutex.withPermitsIfAvailable(1),
-    );
-    if (Option.isNone(prepared)) return;
-    const capture = prepared.value;
-    yield* persistCapture(capture).pipe(
-      Effect.tap(() =>
-        Ref.update(stateRef, (state) => ({ ...state, message: null })).pipe(
-          Effect.andThen(emit({ type: "ready", id: capture.id as DesktopSnapShotId })),
+      );
+      yield* persistCapture(capture).pipe(
+        Effect.tap(() =>
+          Ref.update(stateRef, (state) => ({ ...state, message: null })).pipe(
+            Effect.andThen(emit({ type: "ready", id: capture.id as DesktopSnapShotId })),
+          ),
         ),
-      ),
-      Effect.tapError((error) =>
-        discardCapture(capture.id).pipe(
-          Effect.andThen(Ref.update(stateRef, (state) => ({ ...state, message: error.message }))),
-          Effect.andThen(emit({ type: "failed", id: capture.id as DesktopSnapShotId })),
+        Effect.tapError((error) =>
+          discardCapture(capture.id).pipe(
+            Effect.andThen(Ref.update(stateRef, (state) => ({ ...state, message: error.message }))),
+            Effect.andThen(emit({ type: "failed", id: capture.id as DesktopSnapShotId })),
+          ),
         ),
-      ),
-    );
+      );
+    }).pipe(Effect.ensuring(snapshotMutex.release(1)));
   }).pipe(Effect.withSpan("desktop.snapShot.capture"));
 
   const captureFromShortcut = Effect.gen(function* () {
