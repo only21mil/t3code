@@ -1008,22 +1008,23 @@ describe("sparse ServerSettings wire encoding", () => {
       }),
     ).not.toBe(baseDigest);
 
-    const rebuilt = expandSnapshotUnchangedConfig(
-      clientCachedConfig,
-      serverConfigSnapshotUnchangedEvent({
-        ...baseConfig,
-        serverTime: "2026-06-01T12:10:00.000Z",
-        providers: [
-          {
-            ...provider,
-            checkedAt: "2026-06-01T12:10:00.000Z",
-            usageLimits: { ...provider.usageLimits!, checkedAt: "2026-06-01T12:10:00.000Z" },
-            versionAdvisory: { ...provider.versionAdvisory!, checkedAt: null },
-          },
-        ],
-      }),
-    );
+    const unchangedEvent = serverConfigSnapshotUnchangedEvent({
+      ...baseConfig,
+      serverTime: "2026-06-01T12:10:00.000Z",
+      providers: [
+        {
+          ...provider,
+          checkedAt: "2026-06-01T12:10:00.000Z",
+          usageLimits: { ...provider.usageLimits!, checkedAt: "2026-06-01T12:10:00.000Z" },
+          versionAdvisory: { ...provider.versionAdvisory!, checkedAt: null },
+        },
+      ],
+    });
+    expect(unchangedEvent.environmentId).toBe(baseConfig.environment.environmentId);
+
+    const rebuilt = expandSnapshotUnchangedConfig(clientCachedConfig, unchangedEvent);
     expect(rebuilt.serverTime).toBe("2026-06-01T12:10:00.000Z");
+    expect(rebuilt.environment.environmentId).toBe(baseConfig.environment.environmentId);
     expect(rebuilt.lastEventLoopStall).toBeUndefined();
     expect(rebuilt.providers[0]).toMatchObject({
       checkedAt: "2026-06-01T12:10:00.000Z",

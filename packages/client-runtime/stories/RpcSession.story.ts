@@ -1019,4 +1019,48 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
       );
     },
   );
+
+  it.effect("does not accept snapshotUnchanged from a different environment on reconnect", () => {
+    const host = Rpc.box("rpc-unchanged-wrong-environment-host");
+    const answers: Array<"snapshot" | "snapshotUnchanged"> = [];
+    const wrongEnvironmentId = EnvironmentId.make("replacement-environment");
+    const wrongServerTime = "2026-04-10T00:05:00.000Z";
+
+    return Story.make({ name: "rpc-unchanged-wrong-environment", hosts: [host] })(
+      Rpc.serveConfig(host, ({ config, index }) => {
+        if (index === 1) {
+          answers.push("snapshotUnchanged");
+          return serverConfigSnapshotUnchangedEvent({
+            ...config,
+            environment: { ...config.environment, environmentId: wrongEnvironmentId },
+            serverTime: wrongServerTime,
+          });
+        }
+        answers.push("snapshot");
+        return Rpc.snapshot(config);
+      }),
+      Story.Client.registerBearer(host, { bearerToken: "wrong-environment-token" }),
+      Story.Client.awaitConnected(host, { minGeneration: 1 }),
+      Rpc.openDurableConfig(host, DELTA_OPTS),
+      Rpc.expectDurableConfig(
+        host,
+        "seeds the cached config",
+        (config) => config.environment.environmentId === host.environmentId,
+        (config) => expect(config.environment.environmentId).toBe(host.environmentId),
+      ),
+      Story.Host.dropSockets(host, { code: 1006 }),
+      Story.Client.awaitPhase(host, "backoff"),
+      Story.advance("5 seconds"),
+      Story.Client.awaitConnected(host, { minGeneration: 2 }),
+      Rpc.expectSession(
+        host,
+        "retries after the mismatched unchanged event",
+        ({ initialConfig }) => {
+          expect(answers).toContain("snapshotUnchanged");
+          expect(initialConfig.environment.environmentId).toBe(host.environmentId);
+          expect(initialConfig.serverTime).toBeUndefined();
+        },
+      ),
+    );
+  });
 });

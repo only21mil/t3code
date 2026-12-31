@@ -9,6 +9,7 @@ import {
 import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -1445,6 +1446,8 @@ export type ServerConfigStreamCompactSnapshotEvent =
 export const ServerConfigStreamSnapshotUnchangedEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("snapshotUnchanged"),
+  /** Older servers omitted the identity, which clients must treat as untrusted. */
+  environmentId: Schema.optionalKey(EnvironmentId),
   serverTime: Schema.optionalKey(IsoDateTime),
   lastEventLoopStall: Schema.optionalKey(ServerEventLoopStall),
   providerCheckStamps: Schema.optionalKey(ForwardCompatibleArray(ServerProviderCheckStamp)),
@@ -1520,6 +1523,7 @@ export function serverConfigSnapshotUnchangedEvent(
   return {
     version: 1,
     type: "snapshotUnchanged",
+    environmentId: config.environment.environmentId,
     ...(config.serverTime === undefined ? {} : { serverTime: config.serverTime }),
     ...(config.lastEventLoopStall === undefined
       ? {}
@@ -1547,6 +1551,9 @@ export function expandSnapshotUnchangedConfig(
       : base.providers;
   return {
     ...base,
+    ...(event.environmentId === undefined
+      ? {}
+      : { environment: { ...base.environment, environmentId: event.environmentId } }),
     providers,
     ...(event.lastEventLoopStall === undefined
       ? {}
