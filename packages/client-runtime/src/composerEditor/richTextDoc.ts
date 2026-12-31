@@ -1364,9 +1364,14 @@ export function endsWithDividerOrClosedCodeBlock(value: string): boolean {
 export function buildDocJson(
   value: string,
   skillLabelFor: (name: string) => SkillMeta | null,
-  options?: { styling?: boolean; literalText?: boolean; isKnownModel?: IsKnownModel },
+  options?: {
+    styling?: boolean;
+    literalText?: boolean;
+    isKnownModel?: IsKnownModel;
+    serialized?: boolean;
+  },
 ) {
-  const content = buildTiptapContent(value, skillLabelFor, { ...options, serialized: true });
+  const content = buildTiptapContent(value, skillLabelFor, options);
   if (content.at(-1)?.type === "horizontalRule") content.push({ type: "paragraph" });
   return { type: "doc", content };
 }

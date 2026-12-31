@@ -3,6 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComposerContextClipboardFragment } from "@t3tools/contracts/composerContextClipboard";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  COMPOSER_RICH_TEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
@@ -28,6 +29,16 @@ const importAll =
   };
 
 describe("importPastedComposerText", () => {
+  it("keeps provenance for text copied from the rich-text composer", () => {
+    expect(
+      clipboard({
+        "text/plain": "hello\n \n---",
+        [COMPOSER_RICH_TEXT_CLIPBOARD_MIME]: "1",
+      }).serialized,
+    ).toBe(true);
+    expect(clipboard({ "text/plain": "hello\n \n---" }).serialized).toBe(false);
+  });
+
   it("pastes a copied thread link back as the chip it was copied from", () => {
     const target = threadChipCopyTarget(thread, "Fix the login flow");
     const imported: Array<ComposerContextClipboardFragment> = [];
