@@ -1063,6 +1063,22 @@ export async function writeAgentMcpServerOff<A>(
   }
 }
 
+export function refreshProvidersSingleFlightKey(
+  target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverRefreshProviders>;
+  },
+  omitRefreshedProviders: boolean,
+) {
+  const { environmentId, input } = target;
+  // prettier-ignore
+  return JSON.stringify([
+    environmentId, input.instanceId ?? null, input.cwd ?? null, input.fresh ?? false,
+    input.refreshModels ?? false, input.modelCatalogOnly ?? false, input.limitsOnly ?? false,
+    input.omitProviders ?? omitRefreshedProviders, input.reloadSecrets ?? false,
+  ]);
+}
+
 /**
  * The config subscription's options come from `EnvironmentServers.layer`, which takes the
  * session's own options so only one config subscription opens per environment.
@@ -2054,17 +2070,8 @@ export function createServerEnvironmentAtoms<R, E>(
       }),
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([
-            environmentId,
-            input.instanceId ?? null,
-            input.cwd ?? null,
-            input.fresh ?? false,
-            input.refreshModels ?? false,
-            input.modelCatalogOnly ?? false,
-            input.limitsOnly ?? false,
-            input.omitProviders ?? options.omitRefreshedProviders === true,
-          ]),
+        key: (target) =>
+          refreshProvidersSingleFlightKey(target, options.omitRefreshedProviders === true),
       },
     }),
     updateProvider: createEnvironmentRpcCommand(runtime, {
