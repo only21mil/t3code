@@ -331,6 +331,34 @@ describe("createEnvironmentQueryStore", () => {
     }),
   );
 
+  it.effect("keeps a newer save current when an older save yields before registration", () =>
+    Effect.gen(function* () {
+      const files = new Map<string, string>();
+      const queryStore = createEnvironmentQueryStore({
+        readFile: async (file) => files.get(file),
+        writeFile: async (file, contents) => {
+          files.set(file, contents);
+        },
+        removeFiles: async () => {},
+      });
+      const key = "key";
+
+      const schedulerBudget = 2_040;
+      for (let i = 0; i < schedulerBudget; i += 1) {
+        yield* Effect.sync(() => {});
+      }
+
+      const olderSave = yield* Effect.forkChild(queryStore.store.save(envA, key, "old"));
+      const newerSave = yield* Effect.forkChild(queryStore.store.save(envA, key, "new"));
+
+      yield* Fiber.join(olderSave);
+      yield* Fiber.join(newerSave);
+
+      expect(files.get(queryCachePath(envA, key))).toBe(JSON.stringify({ key, payload: "new" }));
+      expect(yield* queryStore.store.load(envA, key)).toEqual(Option.some("new"));
+    }),
+  );
+
   it.effect(
     "persists queued saves even after LRU eviction beyond maxEntries and blocks stale disk reads after save+eviction",
     () =>
