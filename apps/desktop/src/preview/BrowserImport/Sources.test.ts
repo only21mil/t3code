@@ -118,6 +118,59 @@ describe("isSourceInstalled", () => {
 });
 
 const firefox = BROWSER_IMPORT_SOURCES.find((source) => source.id === "firefox")!;
+const chrome = BROWSER_IMPORT_SOURCES.find((source) => source.id === "chrome")!;
+
+describe("listSourceProfiles Chromium fallback", () => {
+  it.effect("filters unbacked Local State profiles and scans the directory when needed", () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3code-chromium-profiles-",
+        });
+        const context = yield* sourcePathContext.pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        const root = chrome.userDataDirectory(context)!;
+        const cookieDatabase = path.join(root, "Default", "Network", "Cookies");
+        yield* fileSystem.makeDirectory(path.dirname(cookieDatabase), { recursive: true });
+        yield* writeCookieDatabase(cookieDatabase, 2);
+        yield* fileSystem.writeFileString(
+          path.join(root, "Local State"),
+          JSON.stringify({
+            profile: {
+              info_cache: {
+                "Guest Profile": { name: "Guest" },
+                Default: { name: "Personal" },
+              },
+            },
+          }),
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(chrome, context), [
+          { directory: "Default", name: "Personal", cookieCount: 2 },
+        ]);
+
+        yield* fileSystem.remove(path.join(root, "Local State"));
+        yield* fileSystem.remove(cookieDatabase);
+        const fallbackDatabase = path.join(root, "Profile 1", "Network", "Cookies");
+        yield* fileSystem.makeDirectory(path.dirname(fallbackDatabase), { recursive: true });
+        yield* writeCookieDatabase(fallbackDatabase, 3);
+        yield* fileSystem.writeFileString(
+          path.join(root, "Local State"),
+          JSON.stringify({ profile: { info_cache: { Guest: { name: "Guest" } } } }),
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(chrome, context), [
+          { directory: "Profile 1", name: "Profile 1", cookieCount: 3 },
+        ]);
+        assert.isTrue(yield* isSourceInstalled(chrome, context));
+      }),
+    ),
+  );
+});
 
 describe("Firefox Snap profiles", () => {
   it.effect.skipIf(!symlinksSupported)(

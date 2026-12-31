@@ -512,7 +512,17 @@ const listSourceProfilesInDirectory = Effect.fnUntraced(function* (
     ),
     Effect.orElseSucceed(() => [] as ReadonlyArray<BrowserImportSourceProfile>),
   );
-  if (declared.length > 0) return yield* withCookieCounts(definition, context, declared);
+  if (declared.length > 0) {
+    const found = yield* Effect.forEach(declared, (profile) =>
+      resolveCookieDatabase(definition, context, profile.directory).pipe(
+        Effect.map((database) => (database === undefined ? undefined : profile)),
+      ),
+    );
+    const withDatabase = found.filter((profile) => profile !== undefined);
+    if (withDatabase.length > 0) {
+      return yield* withCookieCounts(definition, context, withDatabase);
+    }
+  }
 
   const entries = yield* fileSystem.readDirectoryEntries(root).pipe(
     Effect.map(directoryCandidateNames),
