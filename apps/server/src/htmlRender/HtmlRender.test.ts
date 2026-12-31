@@ -330,6 +330,15 @@ describe("HtmlRender", () => {
         title: "Revenue",
         height: 2_000,
       });
+      const boundaryReference = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        html: "<p>Long title</p>",
+        title: "a".repeat(199) + "😀",
+        height: 420,
+      });
+      expect(boundaryReference.title.isWellFormed()).toBe(true);
+      expect(boundaryReference.title).toBe("a".repeat(199));
       const stored = resolveAttachmentPathById({
         attachmentsDir: config.attachmentsDir,
         attachmentId: reference.attachmentId,

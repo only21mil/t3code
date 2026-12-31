@@ -28,7 +28,7 @@ import {
   selection,
   filePreviewScroll,
 } from "./htmlRender/assets.generated.ts";
-import { graphemeCutIndex } from "./String.ts";
+import { graphemeCutIndex, trimToCodeUnits } from "./String.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
 export const HTML_RENDER_MIN_HEIGHT = 80;
@@ -87,7 +87,7 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
   const measured = readMeasuredHeights(heights);
   return {
     attachmentId,
-    title: title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
+    title: trimToCodeUnits(title, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
   };

@@ -7,7 +7,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
-import { htmlRenderFromToolItem } from "./toolOutput.ts";
+import { compactDynamicToolOutput, htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
 
@@ -189,6 +189,24 @@ describe("htmlRenderFromToolItem", () => {
       ],
     ] as const) {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
+    }
+  });
+
+  it("truncates long titles at the limit without splitting surrogates or grapheme clusters", () => {
+    for (const [title, expected] of [
+      ["a".repeat(199) + "😀", "a".repeat(199)],
+      ["a".repeat(197) + "👍🏽", "a".repeat(197)],
+      ["a".repeat(198) + "🇺🇸", "a".repeat(198)],
+      ["a".repeat(198) + "😀", "a".repeat(198) + "😀"],
+      ["   ", "HTML"],
+    ] as const) {
+      const output = { htmlRender: { ...reference, title } };
+      const parsed = htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output });
+      expect(parsed?.title.isWellFormed()).toBe(true);
+      expect(parsed?.title).toBe(expected);
+      expect(compactDynamicToolOutput(output, "mcp__t3-code__html_render")?.htmlRender?.title).toBe(
+        expected,
+      );
     }
   });
 });
