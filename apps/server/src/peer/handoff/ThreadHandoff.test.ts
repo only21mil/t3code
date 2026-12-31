@@ -563,6 +563,9 @@ it.live("picks the active clone of the fork over its upstream and an archived cl
       const upstream = path.join(root, "upstream");
       const upstreamUrl = "https://github.com/company/handoff-app.git";
       yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
+      yield* git(laptopRepo, ["remote", "set-url", "origin", upstreamUrl]);
+      yield* git(laptopRepo, ["remote", "add", "fork", forgeUrl]);
+      yield* git(laptopRepo, ["config", "remote.fork.gh-resolved", "base"]);
       yield* git(root, ["clone", "--quiet", origin, upstream]);
       yield* git(upstream, ["remote", "set-url", "origin", upstreamUrl]);
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);

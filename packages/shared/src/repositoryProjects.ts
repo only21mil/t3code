@@ -18,6 +18,9 @@ export function projectsWithRepository<
   );
   const active = matches.filter((project) => project.archivedAt == null);
   const candidates = active.length > 0 ? active : matches;
+  const exact = candidates.filter(
+    ({ repositoryIdentity }) => repositoryIdentity?.canonicalKey === source.canonicalKey,
+  );
   const grouped = candidates.filter(sameGroup);
-  return grouped.length > 0 ? grouped : candidates;
+  return exact.length > 0 ? exact : grouped.length > 0 ? grouped : candidates;
 }
