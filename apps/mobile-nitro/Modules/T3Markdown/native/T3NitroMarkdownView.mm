@@ -90,80 +90,17 @@ static BOOL T3MarkdownWhitespace(unichar character)
   return character == ' ' || character == '\t' || character == '\r' || character == '\n';
 }
 
-static NSString *T3ComparableTaskText(NSString *text)
+static NSUInteger T3AdvanceMarkdownColumn(NSUInteger column, unichar character)
 {
-  NSMutableString *result = [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] mutableCopy];
-  if (result.length == 0) {
-    return result;
-  }
-
-  NSRegularExpression *linkRegex =
-      [NSRegularExpression regularExpressionWithPattern:@"\\[([^]]+)\\]\\([^)]*\\)" options:0 error:nil];
-  [linkRegex replaceMatchesInString:result options:0 range:NSMakeRange(0, result.length) withTemplate:@"$1"];
-
-  NSMutableString *unescaped = [NSMutableString stringWithCapacity:result.length];
-  for (NSUInteger index = 0; index < result.length; index++) {
-    unichar character = [result characterAtIndex:index];
-    if (character == '\\' && index + 1 < result.length) {
-      index++;
-      character = [result characterAtIndex:index];
-    }
-    if (character != '*' && character != '_' && character != '~' && character != '`') {
-      [unescaped appendFormat:@"%C", character];
-    }
-  }
-
-  [unescaped replaceOccurrencesOfString:@"&amp;"
-                             withString:@"&"
-                                options:0
-                                  range:NSMakeRange(0, unescaped.length)];
-  [unescaped replaceOccurrencesOfString:@"&lt;"
-                             withString:@"<"
-                                options:0
-                                  range:NSMakeRange(0, unescaped.length)];
-  [unescaped replaceOccurrencesOfString:@"&gt;"
-                             withString:@">"
-                                options:0
-                                  range:NSMakeRange(0, unescaped.length)];
-  [unescaped replaceOccurrencesOfString:@"&quot;"
-                             withString:@"\""
-                                options:0
-                                  range:NSMakeRange(0, unescaped.length)];
-  [unescaped replaceOccurrencesOfString:@"&#39;"
-                             withString:@"'"
-                                options:0
-                                  range:NSMakeRange(0, unescaped.length)];
-
-  NSMutableString *collapsed = [NSMutableString stringWithCapacity:unescaped.length];
-  BOOL pendingSpace = NO;
-  for (NSUInteger index = 0; index < unescaped.length; index++) {
-    unichar character = [unescaped characterAtIndex:index];
-    if (T3MarkdownWhitespace(character)) {
-      pendingSpace = collapsed.length > 0;
-      continue;
-    }
-    if (pendingSpace) {
-      [collapsed appendString:@" "];
-      pendingSpace = NO;
-    }
-    [collapsed appendFormat:@"%C", character];
-  }
-  return collapsed;
-}
-
-static BOOL T3TaskTextMatches(NSString *sourceText, NSString *renderedText)
-{
-  NSString *source = T3ComparableTaskText(sourceText ?: @"");
-  NSString *rendered = T3ComparableTaskText(renderedText ?: @"");
-  return [source isEqualToString:rendered];
+  return character == '\t' ? column + (4 - (column % 4)) : column + 1;
 }
 
 static NSUInteger T3SkipMarkdownBlockquotePrefix(NSString *markdown, NSUInteger start, NSUInteger end,
-                                                 BOOL *hasBlockquote)
+                                                 BOOL *hasBlockquote, NSUInteger *quoteDepth)
 {
   NSUInteger position = start;
   NSUInteger leadingSpaces = 0;
-  while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
+  while (position < end && [markdown characterAtIndex:position] == ' ') {
     position++;
     leadingSpaces++;
   }
@@ -171,91 +108,116 @@ static NSUInteger T3SkipMarkdownBlockquotePrefix(NSString *markdown, NSUInteger 
     if (hasBlockquote) {
       *hasBlockquote = NO;
     }
+    if (quoteDepth) {
+      *quoteDepth = 0;
+    }
     return start;
   }
 
   if (hasBlockquote) {
     *hasBlockquote = YES;
   }
-  while (position < end) {
-    if ([markdown characterAtIndex:position] != '>') {
-      break;
-    }
+  NSUInteger depth = 0;
+  while (position < end && [markdown characterAtIndex:position] == '>') {
+    depth++;
     position++;
-    while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
-      position++;
-    }
-    NSUInteger beforeNextQuote = position;
-    while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
+    if (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
       position++;
     }
     if (position >= end || [markdown characterAtIndex:position] != '>') {
-      position = beforeNextQuote;
       break;
     }
+  }
+  if (quoteDepth) {
+    *quoteDepth = depth;
   }
   return position;
 }
 
 static BOOL T3ParseListItemPrefix(NSString *markdown, NSUInteger start, NSUInteger end, BOOL requireTask,
-                                  NSRange *markerRange, NSRange *contentRange, NSUInteger *indentation)
+                                  NSRange *markerRange, NSRange *contentRange, NSUInteger *indentation,
+                                  NSUInteger *contentColumn)
 {
-  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL);
-  NSUInteger indent = position - start;
+  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL, NULL);
+  NSUInteger column = 0;
   while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
+    column = T3AdvanceMarkdownColumn(column, [markdown characterAtIndex:position]);
     position++;
-    indent++;
   }
+  NSUInteger indent = column;
+  NSUInteger finalContentColumn = column;
+  NSRange foundMarker = NSMakeRange(NSNotFound, 0);
+  NSRange foundContent = NSMakeRange(NSNotFound, 0);
+  BOOL foundTask = NO;
 
-  if (position < end && ([markdown characterAtIndex:position] == '-' || [markdown characterAtIndex:position] == '*' ||
-                         [markdown characterAtIndex:position] == '+')) {
-    position++;
-  } else {
-    NSUInteger digitStart = position;
-    while (position < end && [markdown characterAtIndex:position] >= '0' && [markdown characterAtIndex:position] <= '9' &&
-           position - digitStart < 9) {
+  while (position < end) {
+    if (position < end && ([markdown characterAtIndex:position] == '-' || [markdown characterAtIndex:position] == '*' ||
+                           [markdown characterAtIndex:position] == '+')) {
+      position++;
+      column++;
+    } else {
+      NSUInteger digitStart = position;
+      while (position < end && [markdown characterAtIndex:position] >= '0' && [markdown characterAtIndex:position] <= '9' &&
+             position - digitStart < 9) {
+        position++;
+        column++;
+      }
+      if (position == digitStart || position >= end ||
+          ([markdown characterAtIndex:position] != '.' && [markdown characterAtIndex:position] != ')')) {
+        break;
+      }
+      position++;
+      column++;
+    }
+    if (position >= end || !T3MarkdownWhitespace([markdown characterAtIndex:position])) {
+      break;
+    }
+    while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
+      column = T3AdvanceMarkdownColumn(column, [markdown characterAtIndex:position]);
       position++;
     }
-    if (position == digitStart || position >= end ||
-        ([markdown characterAtIndex:position] != '.' && [markdown characterAtIndex:position] != ')')) {
-      return NO;
+    finalContentColumn = column;
+
+    if (position + 2 < end && [markdown characterAtIndex:position] == '[' &&
+        ([markdown characterAtIndex:position + 1] == ' ' || [markdown characterAtIndex:position + 1] == 'x' ||
+         [markdown characterAtIndex:position + 1] == 'X') && [markdown characterAtIndex:position + 2] == ']') {
+      NSUInteger checkboxStart = position;
+      position += 3;
+      if (position < end && !T3MarkdownWhitespace([markdown characterAtIndex:position])) {
+        break;
+      }
+      while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
+        position++;
+      }
+      foundMarker = NSMakeRange(checkboxStart, 3);
+      foundContent = NSMakeRange(position, end - position);
+      foundTask = YES;
+      break;
     }
-    position++;
-  }
-  if (position >= end || !T3MarkdownWhitespace([markdown characterAtIndex:position])) {
-    return NO;
-  }
-  while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
-    position++;
-  }
-  if (!requireTask) {
-    if (indentation) {
-      *indentation = indent;
+    if (position >= end || ([markdown characterAtIndex:position] != '-' && [markdown characterAtIndex:position] != '*' &&
+                            [markdown characterAtIndex:position] != '+' &&
+                            !([markdown characterAtIndex:position] >= '0' && [markdown characterAtIndex:position] <= '9'))) {
+      break;
     }
-    return YES;
   }
-  if (position + 2 >= end || [markdown characterAtIndex:position] != '[' ||
-      ([markdown characterAtIndex:position + 1] != ' ' && [markdown characterAtIndex:position + 1] != 'x' &&
-       [markdown characterAtIndex:position + 1] != 'X') ||
-      [markdown characterAtIndex:position + 2] != ']') {
-    return NO;
-  }
-  NSUInteger checkboxStart = position;
-  position += 3;
-  if (position < end && !T3MarkdownWhitespace([markdown characterAtIndex:position])) {
-    return NO;
-  }
-  while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
-    position++;
-  }
-  if (markerRange) {
-    *markerRange = NSMakeRange(checkboxStart, 3);
-  }
-  if (contentRange) {
-    *contentRange = NSMakeRange(position, end - position);
-  }
+
   if (indentation) {
     *indentation = indent;
+  }
+  if (contentColumn) {
+    *contentColumn = finalContentColumn;
+  }
+  if (!requireTask) {
+    return finalContentColumn != indent;
+  }
+  if (!foundTask) {
+    return NO;
+  }
+  if (markerRange) {
+    *markerRange = foundMarker;
+  }
+  if (contentRange) {
+    *contentRange = foundContent;
   }
   return YES;
 }
@@ -264,7 +226,7 @@ static BOOL T3FenceAtLine(NSString *markdown, NSUInteger start, NSUInteger end, 
                           NSUInteger *fenceLength)
 {
   BOOL hasBlockquote = NO;
-  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, &hasBlockquote);
+  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, &hasBlockquote, NULL);
   NSUInteger spaces = 0;
   while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
     position++;
@@ -285,6 +247,9 @@ static BOOL T3FenceAtLine(NSString *markdown, NSUInteger start, NSUInteger end, 
   if (length < 3) {
     return NO;
   }
+  if (character == '`' && [[markdown substringWithRange:NSMakeRange(position, end - position)] rangeOfString:@"`"].location != NSNotFound) {
+    return NO;
+  }
   if (fenceCharacter) {
     *fenceCharacter = character;
   }
@@ -303,7 +268,7 @@ static BOOL T3IsFenceClose(NSString *markdown, NSUInteger start, NSUInteger end,
       foundLength < fenceLength) {
     return NO;
   }
-  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL);
+  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL, NULL);
   while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
     position++;
   }
@@ -317,7 +282,7 @@ static BOOL T3IsFenceClose(NSString *markdown, NSUInteger start, NSUInteger end,
 static BOOL T3HTMLBlockStart(NSString *markdown, NSUInteger start, NSUInteger end, NSString **tagName,
                              BOOL *commentBlock)
 {
-  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL);
+  NSUInteger position = T3SkipMarkdownBlockquotePrefix(markdown, start, end, NULL, NULL);
   while (position < end && ([markdown characterAtIndex:position] == ' ' || [markdown characterAtIndex:position] == '\t')) {
     position++;
   }
@@ -325,20 +290,29 @@ static BOOL T3HTMLBlockStart(NSString *markdown, NSUInteger start, NSUInteger en
     return NO;
   }
   NSString *line = [markdown substringWithRange:NSMakeRange(position, end - position)];
-  if ([line hasPrefix:@"<!--"] || [line hasPrefix:@"<?"] || [line hasPrefix:@"<![CDATA["] ||
-      [line hasPrefix:@"<!DOCTYPE"] || [line hasPrefix:@"<!doctype"]) {
+  if ([line hasPrefix:@"<!--"]) {
     if (commentBlock) {
-      *commentBlock = [line hasPrefix:@"<!--"];
-    }
-    if (tagName && ![line hasPrefix:@"<!--"]) {
-      *tagName = @"";
+      *commentBlock = YES;
     }
     return YES;
   }
-  NSRegularExpression *tagRegex = [NSRegularExpression regularExpressionWithPattern:
-                                                          @"^</?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|ol|p|pre|script|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \\t/>]|$)"
-                                                          options:NSRegularExpressionCaseInsensitive
-                                                            error:nil];
+  if ([line hasPrefix:@"<?"] || [line hasPrefix:@"<![CDATA["]) {
+    if (tagName) {
+      *tagName = @"";
+    }
+    if (commentBlock) {
+      *commentBlock = NO;
+    }
+    return YES;
+  }
+  if ([line.lowercaseString hasPrefix:@"<!doctype"]) {
+    return NO;
+  }
+  NSRegularExpression *tagRegex = [NSRegularExpression
+      regularExpressionWithPattern:
+          @"^</?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|ol|p|pre|script|section|style|summary|table|tbody|td|tfoot|th|thead|title|track|ul|video|audio|textarea)(?:[ \\t/>]|$)"
+          options:NSRegularExpressionCaseInsensitive
+            error:nil];
   NSTextCheckingResult *match = [tagRegex firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
   if (!match) {
     return NO;
@@ -355,50 +329,84 @@ static BOOL T3HTMLBlockStart(NSString *markdown, NSUInteger start, NSUInteger en
 static BOOL T3ResolveTaskMarker(NSString *markdown, NSInteger targetIndex, BOOL checked, NSString *itemText,
                                 NSRange *markerRange)
 {
+  (void)itemText;
   if (markdown.length == 0 || targetIndex < 0 || markerRange == NULL) {
     return NO;
   }
 
   unichar fenceCharacter = 0;
   NSUInteger fenceLength = 0;
+  BOOL fenceInBlockquote = NO;
   NSString *htmlTag = nil;
-  BOOL htmlComment = NO;
+  NSInteger htmlKind = 0; // 1 comment, 2 raw tag, 3 blank-line-terminated tag, 4 processing instruction.
   NSInteger taskIndex = 0;
   NSUInteger lineStart = 0;
-  BOOL previousWasListItem = NO;
-  NSUInteger previousIndentation = 0;
+  BOOL previousLineWasBlank = YES;
+  BOOL previousHasBlockquote = NO;
+  NSUInteger previousQuoteDepth = 0;
+  std::vector<NSUInteger> openListContentColumns;
+
   while (lineStart < markdown.length) {
     NSUInteger lineEnd = 0;
     NSUInteger contentsEnd = 0;
     [markdown getLineStart:NULL end:&lineEnd contentsEnd:&contentsEnd forRange:NSMakeRange(lineStart, 0)];
+    BOOL lineIsBlank = contentsEnd == lineStart;
+    BOOL hasBlockquote = NO;
+    NSUInteger quoteDepth = 0;
+    T3SkipMarkdownBlockquotePrefix(markdown, lineStart, contentsEnd, &hasBlockquote, &quoteDepth);
+
     if (fenceCharacter != 0) {
-      if (T3IsFenceClose(markdown, lineStart, contentsEnd, fenceCharacter, fenceLength)) {
+      if (fenceInBlockquote && (!hasBlockquote || quoteDepth < previousQuoteDepth)) {
         fenceCharacter = 0;
         fenceLength = 0;
+        fenceInBlockquote = NO;
+      } else {
+        if (T3IsFenceClose(markdown, lineStart, contentsEnd, fenceCharacter, fenceLength)) {
+          fenceCharacter = 0;
+          fenceLength = 0;
+          fenceInBlockquote = NO;
+        }
+        lineStart = lineEnd;
+        previousHasBlockquote = hasBlockquote;
+        previousQuoteDepth = quoteDepth;
+        previousLineWasBlank = lineIsBlank;
+        continue;
       }
-      lineStart = lineEnd;
-      continue;
     }
-    if (htmlTag != nil || htmlComment) {
+
+    if (htmlKind != 0) {
       NSString *line = [markdown substringWithRange:NSMakeRange(lineStart, contentsEnd - lineStart)];
-      BOOL closes = htmlComment ? [line rangeOfString:@"-->"].location != NSNotFound
-                                : (htmlTag.length == 0 ||
-                                   [[line lowercaseString] rangeOfString:[NSString stringWithFormat:@"</%@", htmlTag]].location != NSNotFound);
-      if (closes || contentsEnd == lineStart) {
+      NSString *lowercaseLine = line.lowercaseString;
+      BOOL quoteEnded = htmlKind != 1 && htmlTag != nil && previousHasBlockquote && (!hasBlockquote || quoteDepth < previousQuoteDepth);
+      BOOL closes = (htmlKind == 1 && [line rangeOfString:@"-->"].location != NSNotFound) ||
+                    (htmlKind == 2 && htmlTag != nil &&
+                     [lowercaseLine rangeOfString:[NSString stringWithFormat:@"</%@", htmlTag]].location != NSNotFound) ||
+                    (htmlKind == 3 && lineIsBlank) || htmlKind == 4;
+      if (quoteEnded || closes) {
+        htmlKind = 0;
         htmlTag = nil;
-        htmlComment = NO;
+      } else {
+        lineStart = lineEnd;
+        previousHasBlockquote = hasBlockquote;
+        previousQuoteDepth = quoteDepth;
+        previousLineWasBlank = lineIsBlank;
+        continue;
       }
-      lineStart = lineEnd;
-      continue;
     }
+
     unichar openedFenceCharacter = 0;
     NSUInteger openedFenceLength = 0;
     if (T3FenceAtLine(markdown, lineStart, contentsEnd, &openedFenceCharacter, &openedFenceLength)) {
       fenceCharacter = openedFenceCharacter;
       fenceLength = openedFenceLength;
+      fenceInBlockquote = hasBlockquote;
       lineStart = lineEnd;
+      previousHasBlockquote = hasBlockquote;
+      previousQuoteDepth = quoteDepth;
+      previousLineWasBlank = lineIsBlank;
       continue;
     }
+
     NSString *openedHTMLTag = nil;
     BOOL openedHTMLComment = NO;
     if (T3HTMLBlockStart(markdown, lineStart, contentsEnd, &openedHTMLTag, &openedHTMLComment)) {
@@ -407,48 +415,71 @@ static BOOL T3ResolveTaskMarker(NSString *markdown, NSInteger targetIndex, BOOL 
       BOOL closesOnSameLine = (openedHTMLComment && [line rangeOfString:@"-->"].location != NSNotFound) ||
                               (openedHTMLTag.length > 0 &&
                                [lowercaseLine rangeOfString:[NSString stringWithFormat:@"</%@", openedHTMLTag]].location != NSNotFound);
-      if (!closesOnSameLine && ![openedHTMLTag isEqualToString:@"hr"] && ![openedHTMLTag isEqualToString:@"link"] &&
-          ![openedHTMLTag isEqualToString:@"base"] && ![openedHTMLTag isEqualToString:@"basefont"] &&
-          ![openedHTMLTag isEqualToString:@"col"] && ![openedHTMLTag isEqualToString:@"input"] &&
-          ![openedHTMLTag isEqualToString:@"meta"] && ![openedHTMLTag isEqualToString:@"track"]) {
+      BOOL isRawTag = [openedHTMLTag isEqualToString:@"pre"] || [openedHTMLTag isEqualToString:@"script"] ||
+                      [openedHTMLTag isEqualToString:@"style"] || [openedHTMLTag isEqualToString:@"textarea"] ||
+                      [openedHTMLTag isEqualToString:@"video"] || [openedHTMLTag isEqualToString:@"audio"];
+      BOOL isOneLineTag = [openedHTMLTag isEqualToString:@"hr"] || [openedHTMLTag isEqualToString:@"link"] ||
+                          [openedHTMLTag isEqualToString:@"base"] || [openedHTMLTag isEqualToString:@"basefont"] ||
+                          [openedHTMLTag isEqualToString:@"col"] || [openedHTMLTag isEqualToString:@"input"] ||
+                          [openedHTMLTag isEqualToString:@"meta"] || [openedHTMLTag isEqualToString:@"track"];
+      if (!closesOnSameLine && !isOneLineTag) {
         htmlTag = openedHTMLTag;
-        htmlComment = openedHTMLComment;
+        htmlKind = openedHTMLComment ? 1 : (openedHTMLTag.length == 0 ? 4 : (isRawTag ? 2 : 3));
       }
       lineStart = lineEnd;
+      previousHasBlockquote = hasBlockquote;
+      previousQuoteDepth = quoteDepth;
+      previousLineWasBlank = lineIsBlank;
       continue;
     }
 
     NSRange candidateMarker = NSMakeRange(NSNotFound, 0);
     NSRange candidateContent = NSMakeRange(NSNotFound, 0);
     NSUInteger indentation = 0;
-    BOOL isTask = T3ParseListItemPrefix(markdown, lineStart, contentsEnd, YES, &candidateMarker, &candidateContent, &indentation);
-    BOOL skippedIndentedTask = isTask && indentation >= 4 && !previousWasListItem;
-    if (skippedIndentedTask) {
-      isTask = NO;
+    NSUInteger contentColumn = 0;
+    BOOL isTask = T3ParseListItemPrefix(markdown, lineStart, contentsEnd, YES, &candidateMarker, &candidateContent,
+                                        &indentation, &contentColumn);
+    BOOL hasAnyListPrefix = T3ParseListItemPrefix(markdown, lineStart, contentsEnd, NO, NULL, NULL, &indentation,
+                                                  &contentColumn);
+    if (hasBlockquote != previousHasBlockquote || quoteDepth != previousQuoteDepth) {
+      openListContentColumns.clear();
     }
-    if (isTask) {
-      NSInteger currentTaskIndex = taskIndex++;
-      BOOL sourceChecked = [markdown characterAtIndex:candidateMarker.location + 1] == 'x' ||
-                           [markdown characterAtIndex:candidateMarker.location + 1] == 'X';
-      NSString *sourceText = [markdown substringWithRange:candidateContent];
-      if (currentTaskIndex == targetIndex) {
-        if (sourceChecked == checked && T3TaskTextMatches(sourceText, itemText)) {
-          *markerRange = candidateMarker;
-          return YES;
+    while (!openListContentColumns.empty() && openListContentColumns.back() > indentation) {
+      openListContentColumns.pop_back();
+    }
+    BOOL isIndentedCode = isTask && indentation >= 4 &&
+                          (openListContentColumns.empty() || openListContentColumns.back() > indentation);
+    if (isTask && !isIndentedCode) {
+      // CommonMark keeps an ordered marker greater than one in a paragraph as paragraph text.
+      NSUInteger markerStart = T3SkipMarkdownBlockquotePrefix(markdown, lineStart, contentsEnd, NULL, NULL);
+      while (markerStart < contentsEnd && ([markdown characterAtIndex:markerStart] == ' ' ||
+                                           [markdown characterAtIndex:markerStart] == '\t')) {
+        markerStart++;
+      }
+      BOOL orderedMarker = markerStart < contentsEnd && [markdown characterAtIndex:markerStart] >= '0' &&
+                           [markdown characterAtIndex:markerStart] <= '9';
+      BOOL paragraphContinuation = !previousLineWasBlank && openListContentColumns.empty() && !hasBlockquote;
+      if (!(orderedMarker && paragraphContinuation)) {
+        NSInteger currentTaskIndex = taskIndex++;
+        BOOL sourceChecked = [markdown characterAtIndex:candidateMarker.location + 1] == 'x' ||
+                             [markdown characterAtIndex:candidateMarker.location + 1] == 'X';
+        if (currentTaskIndex == targetIndex) {
+          if (sourceChecked == checked) {
+            *markerRange = candidateMarker;
+            return YES;
+          }
+          return NO;
         }
-        return NO;
+        openListContentColumns.push_back(contentColumn);
       }
-      previousWasListItem = YES;
-      previousIndentation = indentation;
-    } else {
-      BOOL hasAnyListPrefix = T3ParseListItemPrefix(markdown, lineStart, contentsEnd, NO, NULL, NULL, &indentation);
-      if (skippedIndentedTask) {
-        previousWasListItem = NO;
-      } else if (contentsEnd != lineStart) {
-        previousWasListItem = hasAnyListPrefix && (indentation > previousIndentation || indentation == 0);
-      }
+    } else if (hasAnyListPrefix && !isIndentedCode) {
+      openListContentColumns.push_back(contentColumn);
     }
+
     lineStart = lineEnd;
+    previousHasBlockquote = hasBlockquote;
+    previousQuoteDepth = quoteDepth;
+    previousLineWasBlank = lineIsBlank;
   }
   return NO;
 }
