@@ -1009,6 +1009,13 @@ const fakeForge = () => {
           incomplete = true;
           continue;
         }
+        if (
+          query.labels !== undefined &&
+          !query.labels.every((label) =>
+            issue.labels.some((held) => held.name.toLowerCase() === label.toLowerCase()),
+          )
+        )
+          continue;
         entries.push(issue);
       }
       const byScope = Map.groupBy(entries, (issue) => `${issue.host} ${issue.scope.toLowerCase()}`);
@@ -2837,7 +2844,7 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
           state: "all",
           sort: "created",
           limit: 100,
-          purpose: "poll",
+          labels: ["bug"],
           query: undefined,
         });
       }),
@@ -2972,6 +2979,44 @@ it.effect("an issue trigger stops after a raw page crosses the mark", () =>
         yield* TestClock.adjust("1 minute");
         yield* workflows.sweep;
         assert.equal(forge.asked.length - afterHistory, 1);
+        assert.lengthOf(yield* workflows.list(), 0);
+      }),
+      [triage],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an issue trigger advances past a fresh page of nonmatching labels", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triageFreshFilteredHistory",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT, labels: ["bug"] })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    forge.open.push(issueAt("baseline", "1969-12-31T23:00:00.000Z"));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        for (let index = 0; index < 101; index++) {
+          const createdAt = DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe("1970-01-01T00:01:00.000Z"), { seconds: index }),
+          );
+          forge.open.push({ ...issueAt(`unmatched-${index}`, createdAt), labels: [] });
+        }
+        yield* workflows.sweep;
+        const afterFreshHistory = forge.asked.length;
+        yield* TestClock.adjust("1 minute");
+        yield* workflows.sweep;
+        assert.equal(forge.asked.length - afterFreshHistory, 1);
+        assert.deepStrictEqual(forge.asked.at(-1)?.labels, ["bug"]);
         assert.lengthOf(yield* workflows.list(), 0);
       }),
       [triage],

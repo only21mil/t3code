@@ -618,7 +618,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         state: "all",
         sort: "created",
         limit: LOOK_AT_MOST,
-        purpose: "poll",
+        labels: trigger.labels,
         query: trigger.query,
         ...(cursors === undefined ? {} : { cursors }),
       });
@@ -631,11 +631,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const oldest = created ?? Number.POSITIVE_INFINITY;
         oldestByCursor.set(key, Math.min(oldestByCursor.get(key) ?? oldest, oldest));
       }
-      const matchesLabels = (entry: Issue) =>
-        (trigger.labels ?? []).every((label) =>
-          entry.labels.some((held) => held.name.toLowerCase() === label.toLowerCase()),
-        );
-      read.push(...page.entries.filter(matchesLabels));
+      // Labels are sent to each tracker, so this page already contains only matching issues.
+      read.push(...page.entries);
       const nextCursors = Object.fromEntries(
         Object.entries(page.cursors ?? {}).filter(([key, cursor]) => cursor !== cursors?.[key]),
       );

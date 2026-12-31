@@ -145,8 +145,6 @@ export interface IssueQuery {
   readonly sort?: "updated" | "created" | undefined;
   readonly limit?: number | undefined;
   readonly cursors?: IssueListCursors | undefined;
-  /** Polling reads raw pages so post-page filters cannot hide the oldest row. */
-  readonly purpose?: "poll" | undefined;
 }
 export interface PullRequestQuery {
   readonly project: string;
@@ -499,9 +497,7 @@ export const layer = Layer.effect(
         .list({
           projectId: yield* projectIdOf(query.project),
           state: query.state ?? "open",
-          ...(query.purpose === "poll" || query.labels === undefined
-            ? {}
-            : { labels: [...query.labels] }),
+          ...(query.labels === undefined ? {} : { labels: [...query.labels] }),
           ...(query.query === undefined ? {} : { query: query.query }),
           ...(query.assignee === undefined ? {} : { assignee: query.assignee }),
           ...(query.sort === undefined ? {} : { sort: query.sort }),
