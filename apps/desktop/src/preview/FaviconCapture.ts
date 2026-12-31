@@ -556,10 +556,30 @@ function svgDimensions(buffer: Buffer): ImageDimensions | null {
   const root = /<svg\b([^>]*)>/i.exec(buffer.subarray(0, 8192).toString("utf8"));
   if (!root) return null;
   const read = (name: string, fallback: number): number => {
-    const value = new RegExp(`\\b${name}\\s*=\\s*["']([0-9]+(?:\\.[0-9]+)?)`, "i").exec(
-      root[1] ?? "",
-    );
-    const numeric = value ? Number(value[1]) : fallback;
+    const value = new RegExp(
+      `\\b${name}\\s*=\\s*["']([0-9]+(?:\\.[0-9]+)?)(px|pt|pc|mm|cm|in|q|%)?`,
+      "i",
+    ).exec(root[1] ?? "");
+    if (!value) return fallback;
+    const amount = Number(value[1]);
+    const unit = value[2]?.toLowerCase() ?? "px";
+    const scale =
+      unit === "in"
+        ? 96
+        : unit === "cm"
+          ? 96 / 2.54
+          : unit === "mm"
+            ? 96 / 25.4
+            : unit === "pt"
+              ? 96 / 72
+              : unit === "pc"
+                ? 16
+                : unit === "q"
+                  ? 96 / 101.6
+                  : unit === "%"
+                    ? Number.NaN
+                    : 1;
+    const numeric = amount * scale;
     return Number.isFinite(numeric) ? Math.ceil(numeric) : fallback;
   };
   return { width: read("width", 300), height: read("height", 150) };

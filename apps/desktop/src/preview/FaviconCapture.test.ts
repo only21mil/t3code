@@ -271,6 +271,15 @@ describe("captureFavicon", () => {
     });
   });
 
+  it("converts SVG physical units before applying the pixel limit", () => {
+    expect(
+      sourceDimensions(
+        Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2000mm" height="2000mm"/>'),
+        32 * 1024 * 1024,
+      ),
+    ).toEqual({ width: 7560, height: 7560 });
+  });
+
   it.each([
     ["GIF", "image/gif", sourceGif(4096, 4096)],
     ["JPEG", "image/jpeg", sourceJpeg(4096, 4096)],

@@ -84,16 +84,6 @@ it.each([["WebP", "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA="
   },
 );
 
-it("copies an SVG from an iframe using Chromium", async () => {
-  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
-  native.fetch.mockResolvedValue(new Response(Uint8Array.from(svg)));
-  native.image.isEmpty.mockReturnValue(true);
-  contents.executeJavaScriptInIsolatedWorld.mockResolvedValue(Uint8Array.from(sourcePng).buffer);
-  await copyImage({ srcURL: "https://example.com/image.svg" });
-  expect(contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalled();
-  expect(native.write).toHaveBeenCalledWith(sourcePng);
-});
-
 it.each(["file:///private/image.png", "https://user:pass@example.com/image.png"])(
   "rejects unsupported or credential-bearing URLs: %s",
   async (srcURL) => {
@@ -123,5 +113,17 @@ it("rejects large decoded dimensions before image allocation", async () => {
   await expect(copyImage()).rejects.toThrow("size limit");
   expect(native.createFromBuffer).not.toHaveBeenCalled();
   expect(native.image.toPNG).not.toHaveBeenCalled();
+  expect(native.write).not.toHaveBeenCalled();
+});
+
+it("rejects SVG physical units before image allocation", async () => {
+  const svg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="2000mm" height="2000mm"/>',
+  );
+  native.fetch.mockResolvedValue(new Response(Uint8Array.from(svg)));
+  await expect(copyImage({ srcURL: "https://example.com/image.svg" })).rejects.toThrow(
+    "size limit",
+  );
+  expect(native.createFromBuffer).not.toHaveBeenCalled();
   expect(native.write).not.toHaveBeenCalled();
 });

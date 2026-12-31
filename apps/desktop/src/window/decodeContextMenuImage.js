@@ -1,7 +1,22 @@
 (async (base64, maxBytes) => {
   const source = Uint8Array.fromBase64(base64);
-  const bitmap = await createImageBitmap(new Blob([source]));
+  const sourceText = new TextDecoder().decode(source.subarray(0, 8192));
+  const isSvg = /<svg\b/i.test(sourceText);
+  let bitmap;
+  let imageUrl;
   try {
+    if (isSvg) {
+      const image = new Image();
+      imageUrl = URL.createObjectURL(new Blob([source], { type: "image/svg+xml" }));
+      image.src = imageUrl;
+      await image.decode();
+      if (image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+        throw new Error("Image could not be decoded");
+      }
+      bitmap = image;
+    } else {
+      bitmap = await createImageBitmap(new Blob([source]));
+    }
     if (bitmap.width <= 0 || bitmap.height <= 0 || bitmap.width * bitmap.height > maxBytes / 4) {
       throw new Error("Image dimensions exceed the size limit");
     }
@@ -13,6 +28,7 @@
     if (output.size > maxBytes) throw new Error("PNG exceeded the size limit");
     return await output.arrayBuffer();
   } finally {
-    bitmap.close();
+    if (bitmap && "close" in bitmap) bitmap.close();
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
   }
 })("__base64__", __maxBytes__);
