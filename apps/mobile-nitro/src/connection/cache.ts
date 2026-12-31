@@ -13,6 +13,7 @@ import {
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
+import { createEnvironmentQueryStore } from "@t3tools/client-runtime/state/query-cache";
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ServerConfig, ServerProviders } from "@t3tools/contracts/server";
@@ -28,7 +29,6 @@ import { t3Platform, toArrayBuffer } from "../platform/native.ts";
 import { onLiveThreadShellDrawn } from "../platform/startupTrace.ts";
 import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
 import { createImageStore } from "./imageStore.ts";
-import { createEnvironmentQueryStore } from "./queryCache.ts";
 
 const waitUntilScrollIdle = Effect.suspend(() =>
   isListScrolling()
@@ -473,11 +473,20 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     clearVcsRefs: Effect.fn("NitroCache.clearVcsRefs")(() => Effect.void),
     clear: Effect.fn("NitroCache.clear")(function* (environmentId) {
       threadWriteOrder.clearEnvironment(environmentId);
-      const queryClear = sharedQueryStore.clearEnvironment(environmentId);
+      const environmentRemoval = Promise.withResolvers<void>();
+      const queryClear = sharedQueryStore.clearEnvironment(
+        environmentId,
+        environmentRemoval.promise,
+      );
       serverConfigReuse.forget(environmentId);
-      yield* Effect.promise(() => imageStore.clearEnvironment(environmentId));
-      yield* remove(paths.environment(environmentId), "clear-environment");
-      yield* Effect.promise(() => queryClear);
+      yield* Effect.gen(function* () {
+        yield* Effect.promise(() => imageStore.clearEnvironment(environmentId));
+        yield* remove(paths.environment(environmentId), "clear-environment");
+      }).pipe(
+        Effect.tap(() => Effect.sync(() => environmentRemoval.resolve())),
+        Effect.tapError((error) => Effect.sync(() => environmentRemoval.reject(error))),
+        Effect.ensuring(Effect.promise(() => queryClear)),
+      );
     }),
   });
 });

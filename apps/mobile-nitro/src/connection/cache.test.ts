@@ -108,6 +108,7 @@ describe("createEnvironmentQueryStore", () => {
     Effect.gen(function* () {
       const removeStarted = Promise.withResolvers<void>();
       const releaseRemove = Promise.withResolvers<void>();
+      const loadStarted = Promise.withResolvers<void>();
       const key = "key";
       const path = `${encodeURIComponent(envA)}/queries/${hashQueryKey(key)}.json`;
       const files = new Map([[path, JSON.stringify({ key, payload: "stale" })]]);
@@ -127,12 +128,59 @@ describe("createEnvironmentQueryStore", () => {
 
       const clearing = queryStore.clearEnvironment(envA);
       yield* Effect.promise(() => removeStarted.promise);
-      const loading = yield* Effect.forkChild(queryStore.store.load(envA, key));
+      const loading = yield* Effect.forkChild(
+        Effect.gen(function* () {
+          loadStarted.resolve();
+          return yield* queryStore.store.load(envA, key);
+        }),
+        { startImmediately: true },
+      );
+      yield* Effect.promise(() => loadStarted.promise);
+      expect(loading.pollUnsafe()).toBeUndefined();
       releaseRemove.resolve();
 
       yield* Effect.promise(() => clearing);
       expect(yield* Fiber.join(loading)).toEqual(Option.none());
       expect(files.has(path)).toBe(false);
+    }),
+  );
+
+  it.effect("queues saves that arrive during a clear", () =>
+    Effect.gen(function* () {
+      const removeStarted = Promise.withResolvers<void>();
+      const releaseRemove = Promise.withResolvers<void>();
+      const queryFilesRemoved = Promise.withResolvers<void>();
+      const environmentRemoved = Promise.withResolvers<void>();
+      const key = "key";
+      const path = `${encodeURIComponent(envA)}/queries/${hashQueryKey(key)}.json`;
+      const files = new Map<string, string>();
+      const queryStore = createEnvironmentQueryStore({
+        readFile: async (file) => files.get(file),
+        writeFile: async (file, contents) => {
+          files.set(file, contents);
+        },
+        removeFiles: async (directory) => {
+          removeStarted.resolve();
+          await releaseRemove.promise;
+          for (const file of files.keys()) {
+            if (file.startsWith(`${directory}/`)) files.delete(file);
+          }
+          queryFilesRemoved.resolve();
+        },
+      });
+
+      const clearing = queryStore.clearEnvironment(envA, environmentRemoved.promise);
+      yield* Effect.promise(() => removeStarted.promise);
+      const saving = yield* Effect.forkChild(queryStore.store.save(envA, key, "fresh"));
+      expect(saving.pollUnsafe()).toBeUndefined();
+      releaseRemove.resolve();
+      yield* Effect.promise(() => queryFilesRemoved.promise);
+      expect(saving.pollUnsafe()).toBeUndefined();
+      environmentRemoved.resolve();
+
+      yield* Effect.promise(() => clearing);
+      yield* Fiber.join(saving);
+      expect(files.get(path)).toBe(JSON.stringify({ key, payload: "fresh" }));
     }),
   );
 
@@ -197,6 +245,41 @@ describe("createEnvironmentQueryStore", () => {
       expect(yield* Fiber.join(loading)).toEqual(Option.some("new"));
       yield* Fiber.join(saving);
       expect(files.get(path)).toBe(JSON.stringify({ key, payload: "new" }));
+    }),
+  );
+
+  it.effect("keeps queued saves current after memory eviction", () =>
+    Effect.gen(function* () {
+      const firstWriteStarted = Promise.withResolvers<void>();
+      const releaseFirstWrite = Promise.withResolvers<void>();
+      const files = new Map<string, string>();
+      let firstWrite = true;
+      const queryStore = createEnvironmentQueryStore({
+        maxEntries: 1,
+        readFile: async (file) => files.get(file),
+        writeFile: async (file, contents) => {
+          if (firstWrite) {
+            firstWrite = false;
+            firstWriteStarted.resolve();
+            await releaseFirstWrite.promise;
+          }
+          files.set(file, contents);
+        },
+        removeFiles: async () => {},
+      });
+
+      const blocking = yield* Effect.forkChild(queryStore.store.save(envA, "block", "blocked"));
+      yield* Effect.promise(() => firstWriteStarted.promise);
+      const target = yield* Effect.forkChild(queryStore.store.save(envA, "target", "new"));
+      const evicting = yield* Effect.forkChild(queryStore.store.save(envA, "evict", "other"));
+      releaseFirstWrite.resolve();
+
+      yield* Fiber.join(blocking);
+      yield* Fiber.join(target);
+      yield* Fiber.join(evicting);
+      expect(files.get(`${encodeURIComponent(envA)}/queries/${hashQueryKey("target")}.json`)).toBe(
+        JSON.stringify({ key: "target", payload: "new" }),
+      );
     }),
   );
 });
