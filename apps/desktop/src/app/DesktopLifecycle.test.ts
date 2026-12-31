@@ -16,7 +16,7 @@ import type * as Electron from "electron";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { CLOSE_INHERITED_FDS } from "../electron/appImageRelaunch.ts";
+import { CLOSE_INHERITED_FDS_THEN_EXEC } from "../electron/appImageRelaunch.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
@@ -381,7 +381,7 @@ describe("DesktopLifecycle", () => {
           [
             "-p",
             "-c",
-            `${CLOSE_INHERITED_FDS} read -r; exec </dev/null; exec "$@"`,
+            `read -r; exec </dev/null; ${CLOSE_INHERITED_FDS_THEN_EXEC}`,
             "t3code",
             "/home/alice/T3-Code.AppImage",
             "--no-sandbox",

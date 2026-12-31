@@ -10,8 +10,6 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import type * as Electron from "electron";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- The detached helper must outlive the lifecycle fiber's scope.
-import * as NodeChildProcess from "node:child_process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -23,7 +21,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { CLOSE_INHERITED_FDS } from "../electron/appImageRelaunch.ts";
+import { relaunchAppImage } from "../electron/appImageRelaunch.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
@@ -121,27 +119,6 @@ interface QuitState {
 // so a double Cmd-Q at the start of a normal quit cannot cut the backend stop
 // short and orphan it.
 const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
-
-const relaunchAppImage = Effect.fn("desktop.lifecycle.relaunchAppImage")(function (
-  appImagePath: string,
-  args: ReadonlyArray<string>,
-) {
-  return Effect.sync(() => {
-    const child = NodeChildProcess.spawn(
-      "bash",
-      [
-        "-p",
-        "-c",
-        `${CLOSE_INHERITED_FDS} read -r; exec </dev/null; exec "$@"`,
-        "t3code",
-        appImagePath,
-        ...args,
-      ],
-      { detached: true, stdio: ["pipe", "ignore", "ignore"] },
-    );
-    child.unref();
-  });
-});
 
 const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
   quit: QuitState,
@@ -349,14 +326,12 @@ const make = (
       const relaunchArgs = args
         .slice(1)
         .filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix));
-      if (appImagePath === undefined) {
-        yield* electronApp.relaunch({
-          execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
-          args: channelSwitch ? [] : relaunchArgs,
-        });
-      } else {
-        yield* relaunchAppImage(appImagePath, relaunchArgs);
-      }
+      yield* appImagePath === undefined
+        ? electronApp.relaunch({
+            execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
+            args: channelSwitch ? [] : relaunchArgs,
+          })
+        : Effect.sync(() => relaunchAppImage(appImagePath, relaunchArgs).unref());
       yield* electronApp.exit(0);
     }).pipe(
       Effect.catchCause((cause) => {
