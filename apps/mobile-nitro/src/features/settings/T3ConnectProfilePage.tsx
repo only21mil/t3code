@@ -1,8 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage, findErrorTraceId } from "@t3tools/client-runtime/errors";
 import {
+  type AccountEnvironmentAvailability,
+  accountEnvironmentActionTitle,
+  accountEnvironmentDeregisterMessage,
   hostRequestObservedLabel,
   managedRelaySessionAtom,
+  presentAccountEnvironment,
   readManagedRelaySnapshotState,
   verifiedHostRequestCode,
   type HostRequestDecision,
@@ -20,7 +24,7 @@ import { msg } from "gt-i18n";
 import { type ReactNode, useRef, useState } from "react";
 import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
 
-import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { copyText } from "../../platform/native.ts";
 import { formatRelativeTimeSentence, requestedAgo } from "@t3tools/client-runtime/relative-time";
 import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
@@ -37,26 +41,20 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useAppearanceTypography } from "../../ui/fonts.ts";
-import { useTheme } from "../../ui/theme.ts";
+import { type Theme, useTheme } from "../../ui/theme.ts";
 import { requestConnectOnboarding } from "./connectOnboarding.ts";
 import { chooseOption, confirmAlert, showAlert } from "../../ui/uikit.ts";
 
-const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-
-function linkedAtLabel(value: string, resolve: MessageResolver): string {
-  const linkedAt = new Date(value);
-  return Number.isNaN(linkedAt.getTime())
-    ? resolve(msg("Link date unavailable"))
-    : resolve(msg`Linked ${{ date: linkedAtFormatter.format(linkedAt) }}`);
-}
-
-function endpointLabel(
-  environment: RelayClientEnvironmentRecord,
-  resolve: MessageResolver,
-): string {
-  return environment.endpoint.providerKind === "cloudflare_tunnel"
-    ? resolve(msg("Managed tunnel"))
-    : resolve(msg("Activity publishing only"));
+function availabilityDotColor(theme: Theme, availability: AccountEnvironmentAvailability): string {
+  switch (availability) {
+    case "online":
+      return theme.online;
+    case "checking":
+      return theme.warning;
+    case "offline":
+    case "unavailable":
+      return theme.clerkForegroundMuted;
+  }
 }
 
 const EMPTY_ENVIRONMENTS_ATOM = Atom.make(
@@ -233,6 +231,7 @@ function T3ConnectProfilePage() {
   const theme = useTheme();
   const m = useMessages();
   const environmentsState = useManagedRelayEnvironments();
+  const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const sheetOpen = useAtomValue(accountSheetOpenAtom);
   const [deregisteringId, setDeregisteringId] = useState<EnvironmentId | null>(null);
   const pending = useRef(false);
@@ -285,17 +284,34 @@ Trace ID: ${{ traceId }}`)
     if (traceId && choice === 0) copyText(traceId);
   };
 
-  const openActions = async (environment: RelayClientEnvironmentRecord) => {
+  const openActions = async (
+    environment: RelayClientEnvironmentRecord,
+    peerEnvironmentIds: ReadonlyArray<string>,
+  ) => {
     if (deregisteringId !== null) return;
-    const index = await chooseOption(environment.label, [
+    const latestPresentation = presentAccountEnvironment(
+      {
+        environment,
+        peerEnvironmentIds,
+        discovery: appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
+      },
+      mNow,
+    );
+    const index = await chooseOption(accountEnvironmentActionTitle(latestPresentation), [
       { title: mNow(msg("Deregister")), selected: false },
     ]);
     if (index !== 0) return;
+    const confirmPresentation = presentAccountEnvironment(
+      {
+        environment,
+        peerEnvironmentIds,
+        discovery: appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
+      },
+      mNow,
+    );
     const confirmed = await confirmAlert({
       title: mNow(msg("Deregister server?")),
-      message: mNow(
-        msg`“${{ environment: environment.label }}” will be removed from this account. ${{ product: "T3 Connect" }} access will be revoked, any managed tunnel will be removed, and a host space will become available. Local connections on your devices are not changed.`,
-      ),
+      message: accountEnvironmentDeregisterMessage(confirmPresentation, mNow),
       confirmTitle: mNow(msg("Deregister")),
       destructive: true,
     });
@@ -309,6 +325,7 @@ Trace ID: ${{ traceId }}`)
   const environments = (environmentsState.data ?? []).filter(
     (environment) => removedLinkedAt.get(environment.environmentId) !== environment.linkedAt,
   );
+  const peerEnvironmentIds = environments.map((environment) => environment.environmentId);
   const initialLoad =
     environmentsState.accountId === null ||
     (environmentsState.data === null && environmentsState.error === null);
@@ -355,11 +372,21 @@ Trace ID: ${{ traceId }}`)
   } else {
     for (const environment of environments) {
       const busy = deregisteringId === environment.environmentId;
+      const presentation = presentAccountEnvironment(
+        {
+          environment,
+          peerEnvironmentIds,
+          discovery,
+        },
+        m,
+      );
       rows.push(
         <ClerkRow
           key={environment.environmentId}
           title={environment.label}
-          subtitle={`${linkedAtLabel(environment.linkedAt, m)} · ${endpointLabel(environment, m)}`}
+          statusDotColor={availabilityDotColor(theme, presentation.availability)}
+          detail={presentation.summaryLabel}
+          subtitle={presentation.metadataLabel}
           accessory={
             busy ? (
               <Text fontSize={14} color={theme.clerkForegroundMuted}>
@@ -367,7 +394,7 @@ Trace ID: ${{ traceId }}`)
               </Text>
             ) : (
               <Pressable
-                onPress={() => void openActions(environment)}
+                onPress={() => void openActions(environment, peerEnvironmentIds)}
                 layout={{ width: 30, height: 30, alignItems: "center", justifyContent: "center" }}
                 style={{ opacity: deregisteringId === null ? 1 : 0.5 }}
               >
@@ -391,6 +418,7 @@ Trace ID: ${{ traceId }}`)
           if (environmentsState.accountId !== null) {
             managedRelayQueries.refreshHostRequests(appAtomRegistry, environmentsState.accountId);
           }
+          void runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined);
         },
       }}
     >
@@ -445,6 +473,8 @@ function ClerkCell(props: { readonly children: ReactNode }) {
 
 function ClerkRow(props: {
   readonly title: string;
+  readonly statusDotColor?: string;
+  readonly detail?: string;
   readonly subtitle: string;
   readonly accessory?: ReactNode;
 }) {
@@ -452,9 +482,28 @@ function ClerkRow(props: {
   return (
     <ClerkCell>
       <View layout={{ flex: 1, gap: 2 }}>
-        <Text fontSize={16} color={theme.clerkForeground} numberOfLines={1} iosRenderer="label">
-          {props.title}
-        </Text>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {props.statusDotColor === undefined ? null : (
+            <View
+              layout={{ width: 8, height: 8 }}
+              style={{ background: props.statusDotColor, cornerRadius: 4 }}
+            />
+          )}
+          <Text
+            fontSize={16}
+            color={theme.clerkForeground}
+            numberOfLines={1}
+            iosRenderer="label"
+            layout={{ flexShrink: 1 }}
+          >
+            {props.title}
+          </Text>
+        </View>
+        {props.detail === undefined ? null : (
+          <Text fontSize={14} color={theme.clerkForegroundMuted} numberOfLines={1}>
+            {props.detail}
+          </Text>
+        )}
         <Text fontSize={14} color={theme.clerkForegroundMuted} numberOfLines={2}>
           {props.subtitle}
         </Text>
@@ -481,6 +530,7 @@ export function openAccount(): void {
   if (accountId !== null) {
     managedRelayQueries.refreshHostRequests(appAtomRegistry, accountId);
     managedRelayQueries.refreshEnvironments(appAtomRegistry, accountId);
+    void runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined);
   }
   appAtomRegistry.set(accountSheetOpenAtom, true);
   void presentCloudAccount(

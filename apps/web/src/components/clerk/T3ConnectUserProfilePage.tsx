@@ -1,13 +1,19 @@
 import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  type AccountEnvironmentAvailability,
+  type Discovery,
+  presentAccountEnvironment,
+  relayFailureReason,
+} from "@t3tools/client-runtime/relay";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
 import { ServerIcon } from "lucide-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useRef, useState } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   deregisterManagedRelayEnvironmentCommand,
@@ -15,14 +21,17 @@ import {
   useManagedRelayHostRequests,
   useManagedTunnelUsage,
 } from "../../cloud/managedRelayState";
-import { relayFailureReason } from "@t3tools/client-runtime/relay";
+import { useIsClientHostEnvironment } from "../../state/clientHostEnvironment";
+import { useRelayEnvironmentDiscovery } from "../../state/environments";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { T3ConnectHostRequests } from "../cloud/HostRequests";
 import { T3CHAT_SUBSCRIPTION_URL, TunnelUsageMeter, tunnelUpgradeCopy } from "../cloud/TunnelUsage";
+import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { stackedThreadToast } from "../ui/toastHelpers";
 import {
@@ -30,34 +39,48 @@ import {
   ClerkUserProfileRefreshButton,
   ClerkUserProfileRow,
 } from "./ClerkUserProfilePage";
-import { type MessageResolver } from "../../i18n/messages";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { useT3ChatLink } from "./useT3ChatLink";
 
-function linkedAtLabel(
-  value: string,
-  locale: string | undefined,
-  resolve: MessageResolver,
-): string {
-  const linkedAt = new Date(value);
-  return Number.isNaN(linkedAt.getTime())
-    ? resolve(msg("Link date unavailable"))
-    : resolve(
-        msg`Linked ${{ date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(linkedAt) }}`,
+function T3ConnectAvailabilityBadge(props: {
+  readonly availability: AccountEnvironmentAvailability;
+  readonly label: string;
+}) {
+  switch (props.availability) {
+    case "online":
+      return (
+        <Badge variant="success" size="sm">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+          {props.label}
+        </Badge>
       );
-}
-
-function endpointLabel(
-  environment: RelayClientEnvironmentRecord,
-  resolve: MessageResolver,
-): string {
-  return environment.endpoint.providerKind === "cloudflare_tunnel"
-    ? resolve(msg("Managed tunnel"))
-    : resolve(msg("Activity publishing only"));
+    case "checking":
+      return (
+        <Badge variant="warning" size="sm">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
+          {props.label}
+        </Badge>
+      );
+    case "offline":
+      return (
+        <Badge variant="outline" size="sm">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
+          {props.label}
+        </Badge>
+      );
+    case "unavailable":
+      return (
+        <Badge variant="outline" size="sm">
+          {props.label}
+        </Badge>
+      );
+  }
 }
 
 function T3ConnectEnvironmentRow(props: {
   readonly environment: RelayClientEnvironmentRecord;
+  readonly peerEnvironmentIds: ReadonlyArray<string>;
+  readonly discovery: Discovery.RelayEnvironmentDiscoveryState;
   readonly confirmationOpen: boolean;
   readonly mutationPending: boolean;
   readonly onConfirmationChange: (open: boolean) => void;
@@ -67,16 +90,45 @@ function T3ConnectEnvironmentRow(props: {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
+  const isCurrentDevice = useIsClientHostEnvironment(environment.environmentId);
+  const presentation = presentAccountEnvironment(
+    {
+      environment,
+      peerEnvironmentIds: props.peerEnvironmentIds,
+      discovery: props.discovery,
+      isCurrentDevice,
+      locale,
+    },
+    m,
+  );
   return (
     <ClerkUserProfileRow icon={<ServerIcon className="size-4" />}>
       <Collapsible open={props.confirmationOpen} onOpenChange={props.onConfirmationChange}>
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
-            <h3 dir="auto" className="truncate text-sm leading-4.5 font-medium text-foreground">
-              {environment.label}
-            </h3>
-            <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
-              {linkedAtLabel(environment.linkedAt, locale, m)} · {endpointLabel(environment, m)}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 dir="auto" className="truncate text-sm leading-4.5 font-medium text-foreground">
+                {environment.label}
+              </h3>
+              <T3ConnectAvailabilityBadge
+                availability={presentation.availability}
+                label={presentation.availabilityLabel}
+              />
+              {presentation.currentDeviceLabel ? (
+                <Badge variant="info" size="sm">
+                  {presentation.currentDeviceLabel}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs leading-4.5 text-muted-foreground">
+              <SharedTooltipTrigger
+                render={<span className="font-mono text-2xs" />}
+                label={environment.environmentId}
+              >
+                {presentation.idLabel}
+              </SharedTooltipTrigger>
+              <span aria-hidden="true">·</span>
+              <span>{presentation.metadataLabel}</span>
             </p>
           </div>
           <CollapsibleTrigger
@@ -103,6 +155,28 @@ function T3ConnectEnvironmentRow(props: {
                   “<Var>{environment.label}</Var>” will be removed from this account.
                 </T>
               </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs leading-4.5 text-muted-foreground">
+                <T3ConnectAvailabilityBadge
+                  availability={presentation.availability}
+                  label={presentation.availabilityLabel}
+                />
+                {presentation.currentDeviceLabel ? (
+                  <Badge variant="info" size="sm">
+                    {presentation.currentDeviceLabel}
+                  </Badge>
+                ) : null}
+                <SharedTooltipTrigger
+                  render={<span className="font-mono text-2xs" />}
+                  label={environment.environmentId}
+                >
+                  {presentation.idLabel}
+                </SharedTooltipTrigger>
+              </div>
+              {presentation.isCurrentDevice ? (
+                <p className="mt-2 text-xs leading-4.5 font-medium text-foreground">
+                  <T>This is the server running on this device.</T>
+                </p>
+              ) : null}
               <p className="mt-4 max-w-xl text-xs leading-4.5 text-muted-foreground">
                 <T>
                   T3 Connect access will be revoked, any managed tunnel will be removed, and a host
@@ -187,8 +261,12 @@ function T3ConnectTunnelUsage() {
 export function T3ConnectUserProfilePage() {
   const m = useMessages();
   const environmentsState = useManagedRelayEnvironments();
+  const discovery = useRelayEnvironmentDiscovery();
   const gt = useGT();
   const deregisterEnvironment = useAtomCommand(deregisterManagedRelayEnvironmentCommand, {
+    reportFailure: false,
+  });
+  const refreshDiscovery = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
   });
   const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refreshAfterMutation, {
@@ -203,6 +281,12 @@ export function T3ConnectUserProfilePage() {
     readonly accountId: string | null;
     readonly linkedAtById: ReadonlyMap<EnvironmentId, string>;
   }>({ accountId: null, linkedAtById: new Map() });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes relay availability when the T3 Connect account page opens for a signed-in account
+  useEffect(() => {
+    if (!environmentsState.accountId) return;
+    void refreshDiscovery();
+  }, [environmentsState.accountId, refreshDiscovery]);
 
   const handleDeregister = async (environment: RelayClientEnvironmentRecord) => {
     const accountId = environmentsState.accountId;
@@ -273,11 +357,13 @@ export function T3ConnectUserProfilePage() {
     (environment) =>
       removedEnvironmentLinkedAt.get(environment.environmentId) !== environment.linkedAt,
   );
+  const peerEnvironmentIds = environments.map((environment) => environment.environmentId);
   const usage = useManagedTunnelUsage();
   const hostRequests = useManagedRelayHostRequests();
   const refreshAll = () => {
     usage.refresh();
     hostRequests.refresh();
+    void refreshDiscovery();
   };
   const isInitialLoad =
     !environmentsState.accountId || (environmentsState.data === null && !environmentsState.error);
@@ -289,7 +375,7 @@ export function T3ConnectUserProfilePage() {
       action={
         <ClerkUserProfileRefreshButton
           disabled={deregisteringEnvironmentId !== null}
-          isPending={environmentsState.isPending}
+          isPending={environmentsState.isPending || discovery.refreshing}
           onClick={refreshAll}
         />
       }
@@ -316,6 +402,8 @@ export function T3ConnectUserProfilePage() {
               <T3ConnectEnvironmentRow
                 key={environment.environmentId}
                 environment={environment}
+                peerEnvironmentIds={peerEnvironmentIds}
+                discovery={discovery}
                 confirmationOpen={
                   confirming?.environmentId === environment.environmentId &&
                   confirming.linkedAt === environment.linkedAt

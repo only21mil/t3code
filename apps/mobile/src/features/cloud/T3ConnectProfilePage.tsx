@@ -1,6 +1,12 @@
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage, findErrorTraceId } from "@t3tools/client-runtime/errors";
+import {
+  type AccountEnvironmentAvailability,
+  type AccountEnvironmentPresentation,
+  accountEnvironmentDeregisterMessage,
+  presentAccountEnvironment,
+} from "@t3tools/client-runtime/relay";
 import { msg, T, useGT, useMessages } from "gt-react-native";
-import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -8,7 +14,7 @@ import {
 import type { MenuAction } from "@react-native-menu/menu";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 
@@ -21,6 +27,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { HostRequestsSection } from "./HostRequestsSection";
 import {
   deregisterManagedRelayEnvironmentCommand,
@@ -28,33 +35,25 @@ import {
   useManagedRelayHostRequests,
 } from "./managedRelayState";
 
-function linkedAtLabel(value: string, locale: string, resolve: MessageResolver): string {
-  const linkedAt = new Date(value);
-  return Number.isNaN(linkedAt.getTime())
-    ? resolve(msg("Link date unavailable"))
-    : resolve(
-        msg`Linked ${{ date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(linkedAt) }}`,
-      );
-}
-
-function endpointLabel(
-  environment: RelayClientEnvironmentRecord,
-  resolve: MessageResolver,
-): string {
-  return environment.endpoint.providerKind === "cloudflare_tunnel"
-    ? resolve(msg("Managed tunnel"))
-    : resolve(msg("Activity publishing only"));
+function availabilityDotColor(availability: AccountEnvironmentAvailability, dark: boolean): string {
+  switch (availability) {
+    case "online":
+      return dark ? "#00d492" : "#009966";
+    case "checking":
+      return dark ? "#ffb86a" : "#bb4d00";
+    case "offline":
+    case "unavailable":
+      return dark ? "#818181" : "#71717b";
+  }
 }
 
 function confirmDeregister(
   m: MessageResolver,
-  environment: RelayClientEnvironmentRecord,
+  presentation: AccountEnvironmentPresentation,
   onConfirm: () => void,
 ) {
   const title = m(msg("Deregister server?"));
-  const message = m(
-    msg`“${{ environment: environment.label }}” will be removed from this account. ${{ product: "T3 Connect" }} access will be revoked, any managed tunnel will be removed, and a host space will become available. Local connections on your devices are not changed.`,
-  );
+  const message = accountEnvironmentDeregisterMessage(presentation, m);
   Dialog.confirm({
     title,
     message,
@@ -68,9 +67,15 @@ export function T3ConnectProfilePage() {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
+  const { themeAppearance } = useAppearancePreferences();
+  const dark = themeAppearance === "dark";
   const environmentsState = useManagedRelayEnvironments();
+  const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const hostRequests = useManagedRelayHostRequests();
   const deregisterEnvironment = useAtomCommand(deregisterManagedRelayEnvironmentCommand, {
+    reportFailure: false,
+  });
+  const refreshDiscovery = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
   });
   const refreshRelayEnvironments = useAtomCommand(relayEnvironmentDiscovery.refreshAfterMutation, {
@@ -84,6 +89,12 @@ export function T3ConnectProfilePage() {
     readonly accountId: string | null;
     readonly linkedAtById: ReadonlyMap<EnvironmentId, string>;
   }>({ accountId: null, linkedAtById: new Map() });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes relay availability when the T3 Connect account page opens for a signed-in account
+  useEffect(() => {
+    if (!environmentsState.accountId) return;
+    void refreshDiscovery();
+  }, [environmentsState.accountId, refreshDiscovery]);
 
   const handleDeregister = async (environment: RelayClientEnvironmentRecord) => {
     const accountId = environmentsState.accountId;
@@ -151,6 +162,7 @@ Trace ID: ${{ traceId }}`
     (environment) =>
       removedEnvironmentLinkedAt.get(environment.environmentId) !== environment.linkedAt,
   );
+  const peerEnvironmentIds = environments.map((environment) => environment.environmentId);
   const isInitialLoad =
     !environmentsState.accountId || (environmentsState.data === null && !environmentsState.error);
   const errorTraceId = environmentsState.errorTraceId;
@@ -174,6 +186,7 @@ Trace ID: ${{ traceId }}`
           onRefresh={() => {
             environmentsState.refresh();
             hostRequests.refresh();
+            void refreshDiscovery();
           }}
         />
       }
@@ -204,47 +217,60 @@ Trace ID: ${{ traceId }}`
           </Text>
         </View>
       ) : environments.length > 0 ? (
-        environments.map((environment) => (
-          <ClerkRow
-            key={environment.environmentId}
-            title={environment.label}
-            subtitle={`${linkedAtLabel(environment.linkedAt, locale, m)} · ${endpointLabel(environment, m)}`}
-            accessory={
-              deregisteringEnvironmentId === environment.environmentId ? (
-                <AppActivityIndicator
-                  colorClassName={"accent-clerk-foreground-muted"}
-                  size="small"
-                />
-              ) : (
-                <View pointerEvents={deregisteringEnvironmentId === null ? "auto" : "none"}>
-                  <Menu
-                    actions={environmentMenuActions}
-                    isAnchoredToRight
-                    onPressAction={() =>
-                      confirmDeregister(m, environment, () => void handleDeregister(environment))
-                    }
-                  >
-                    <Pressable
-                      accessibilityLabel={gt`Actions for ${{ environment: environment.label }}`}
-                      accessibilityRole="button"
-                      disabled={deregisteringEnvironmentId !== null}
-                      className="size-[30px] items-center justify-center active:opacity-60 disabled:opacity-50"
+        environments.map((environment) => {
+          const presentation = presentAccountEnvironment(
+            {
+              environment,
+              peerEnvironmentIds,
+              discovery,
+              locale,
+            },
+            m,
+          );
+          return (
+            <ClerkRow
+              key={environment.environmentId}
+              title={environment.label}
+              statusDotColor={availabilityDotColor(presentation.availability, dark)}
+              detail={presentation.summaryLabel}
+              subtitle={presentation.metadataLabel}
+              accessory={
+                deregisteringEnvironmentId === environment.environmentId ? (
+                  <AppActivityIndicator
+                    colorClassName={"accent-clerk-foreground-muted"}
+                    size="small"
+                  />
+                ) : (
+                  <View pointerEvents={deregisteringEnvironmentId === null ? "auto" : "none"}>
+                    <Menu
+                      actions={environmentMenuActions}
+                      isAnchoredToRight
+                      onPressAction={() =>
+                        confirmDeregister(m, presentation, () => void handleDeregister(environment))
+                      }
                     >
-                      <View className="rotate-90">
-                        <SymbolView
-                          name="ellipsis"
-                          size={18}
-                          tintColorClassName={"accent-clerk-foreground-muted"}
-                          type="monochrome"
-                        />
-                      </View>
-                    </Pressable>
-                  </Menu>
-                </View>
-              )
-            }
-          />
-        ))
+                      <Pressable
+                        accessibilityLabel={gt`Actions for ${{ environment: environment.label }}`}
+                        accessibilityRole="button"
+                        disabled={deregisteringEnvironmentId !== null}
+                        className="size-[30px] items-center justify-center active:opacity-60 disabled:opacity-50"
+                      >
+                        <View className="rotate-90">
+                          <SymbolView
+                            name="ellipsis"
+                            size={18}
+                            tintColorClassName={"accent-clerk-foreground-muted"}
+                            type="monochrome"
+                          />
+                        </View>
+                      </Pressable>
+                    </Menu>
+                  </View>
+                )
+              }
+            />
+          );
+        })
       ) : (
         <ClerkRow
           title={gt`No servers registered`}
@@ -269,6 +295,8 @@ function ClerkSectionHeader(props: { readonly children: string }) {
 
 function ClerkRow(props: {
   readonly title: string;
+  readonly statusDotColor?: string;
+  readonly detail?: string;
   readonly subtitle: string;
   readonly accessory?: ReactNode;
 }) {
@@ -278,9 +306,22 @@ function ClerkRow(props: {
       className="flex-row items-center gap-3 border-b border-clerk-border px-6 py-4"
     >
       <View className="min-w-0 flex-1 gap-0.5">
-        <Text className="min-h-[22px] text-base text-clerk-foreground" numberOfLines={1}>
-          {props.title}
-        </Text>
+        <View className="flex-row items-center gap-2">
+          {props.statusDotColor ? (
+            <View
+              className="size-2 shrink-0 rounded-full"
+              style={{ backgroundColor: props.statusDotColor }}
+            />
+          ) : null}
+          <Text className="min-h-[22px] shrink text-base text-clerk-foreground" numberOfLines={1}>
+            {props.title}
+          </Text>
+        </View>
+        {props.detail ? (
+          <Text className="min-h-5 text-sm text-clerk-foreground-muted" numberOfLines={1}>
+            {props.detail}
+          </Text>
+        ) : null}
         <Text className="min-h-5 text-sm text-clerk-foreground-muted" numberOfLines={2}>
           {props.subtitle}
         </Text>
