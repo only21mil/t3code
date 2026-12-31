@@ -80,7 +80,7 @@ private constructor(
   }
 
   override fun setOnLoadError(listener: Callback<(error: TunnelLoadError) -> Unit>?) {
-    hostView.onLoadError = listener?.let { cb -> { err -> cb.callAndForget(err) } }
+    hostView.setOnLoadError(listener?.let { cb -> { err -> cb.callAndForget(err) } })
   }
 
   override fun setOnPageScroll(listener: Callback<(y: Double) -> Unit>?) {
@@ -99,11 +99,12 @@ private constructor(
   }
 }
 
+private fun tunnelProfileName(environmentId: String) = "t3-preview-tunnel-$environmentId"
+
 @SuppressLint("SetJavaScriptEnabled")
 private class TunnelWebViewHost(context: Context) : FrameLayout(context) {
   var onAccessRequest: ((String) -> Unit)? = null
   var onNavigationChange: ((TunnelNavigation) -> Unit)? = null
-  var onLoadError: ((TunnelLoadError) -> Unit)? = null
   var onPageScroll: ((Double) -> Unit)? = null
 
   private val main = Handler(Looper.getMainLooper())
@@ -117,6 +118,18 @@ private class TunnelWebViewHost(context: Context) : FrameLayout(context) {
   private var environmentId: String? = null
   private var reportedScrollY = 0f
   private var lastPageColor = ""
+  private var onLoadError: ((TunnelLoadError) -> Unit)? = null
+  private var pendingLoadError: TunnelLoadError? = null
+
+  fun setOnLoadError(listener: ((TunnelLoadError) -> Unit)?) {
+    onLoadError = listener
+    if (listener != null) {
+      pendingLoadError?.let { error ->
+        pendingLoadError = null
+        main.post { listener(error) }
+      }
+    }
+  }
 
   fun setTopInsetDp(insetDp: Float) {
     val px = (insetDp.coerceAtLeast(0f) * resources.displayMetrics.density).toInt()
@@ -128,14 +141,31 @@ private class TunnelWebViewHost(context: Context) : FrameLayout(context) {
   fun setEnvironment(envId: String) {
     if (envId == this.environmentId) return
     destroyWebView()
+    pendingLoadError = null
     this.environmentId = envId
-    val wv = WebView(context)
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-      val profile = "t3-preview-tunnel-$envId"
-      runCatching {
-        ProfileStore.getInstance().getOrCreateProfile(profile)
-        WebViewCompat.setProfile(wv, profile)
-      }
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+      fail(
+        code = -1,
+        description = "This device cannot keep preview data separate between environments. Update Android System WebView.",
+        url = "",
+        failure = null,
+        debug = "MULTI_PROFILE unsupported",
+      )
+      return
+    }
+    val profile = tunnelProfileName(envId)
+    val wv = runCatching {
+      ProfileStore.getInstance().getOrCreateProfile(profile)
+      WebView(context).also { WebViewCompat.setProfile(it, profile) }
+    }.getOrElse { error ->
+      fail(
+        code = -1,
+        description = "This device could not create an isolated preview profile. Update Android System WebView.",
+        url = "",
+        failure = null,
+        debug = "profile setup failed: ${error.message ?: error::class.simpleName}",
+      )
+      return
     }
     // Keep the themed pane visible while the tunnel connects, without recoloring unstyled pages.
     wv.visibility = INVISIBLE
@@ -280,15 +310,15 @@ private class TunnelWebViewHost(context: Context) : FrameLayout(context) {
     failure: TunnelFailure?,
     debug: String,
   ) {
-    onLoadError?.invoke(
-      TunnelLoadError(
-        code = code.toDouble(),
-        description = description,
-        url = url,
-        debug = debug,
-        cause = failure?.cause ?: "",
-      ),
+    val error = TunnelLoadError(
+      code = code.toDouble(),
+      description = description,
+      url = url,
+      debug = debug,
+      cause = failure?.cause ?: "",
     )
+    val listener = onLoadError
+    if (listener == null) pendingLoadError = error else listener(error)
   }
 
   private fun reportScroll(scrollY: Int) {
