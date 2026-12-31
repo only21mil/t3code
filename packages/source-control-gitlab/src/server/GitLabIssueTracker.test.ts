@@ -392,19 +392,23 @@ describe("GitLabIssueTracker", () => {
     }),
   );
 
-  it.effect("pages a listing by GitLab's page number and stops on a short page", () =>
+  it.effect("pages a listing across limit changes and stops on a short page", () =>
     Effect.gen(function* () {
       const paths: string[] = [];
+      const rows = [40, 41, 42, 43, 44, 45, 46, 47].map((iid) => ({ ...ISSUE, iid }));
       const api = yield* tracker((args) => {
         const path = args[1]!;
         paths.push(path);
         if (path.startsWith("projects/acme%2Fweb/labels?")) {
           return encode([{ name: "bug" }, { name: "needs triage" }]);
         }
-        if (path.includes("labels=")) {
+        const params = new URLSearchParams(path.split("?")[1]);
+        const perPage = Number(params.get("per_page"));
+        const page = Number(params.get("page"));
+        if (params.has("labels")) {
           return encode([{ ...ISSUE, labels: ["bug", "needs triage"] }]);
         }
-        return encode([ISSUE]);
+        return encode(rows.slice((page - 1) * perPage, page * perPage));
       });
       const page = yield* api.listIssues({
         cwd: "/w",
@@ -420,6 +424,10 @@ describe("GitLabIssueTracker", () => {
       expect(paths[0]).toBe(
         "projects/acme%2Fweb/issues?state=opened&assignee_username=julius&order_by=updated_at&sort=desc&with_labels_details=true&per_page=1&page=3",
       );
+      expect(page.items[0]?.key).toBe("42");
+      expect(page.items[0]?.labels).toEqual([{ name: "bug", color: null }]);
+      expect(page.nextCursor).toBe("offset:3");
+
       // A named assignee takes the one parameter GitLab reads, so "assigned to me" drops rows here,
       // and merged candidate spellings resolve to the project's canonical label names.
       const both = yield* api.listIssues({
@@ -439,6 +447,7 @@ describe("GitLabIssueTracker", () => {
         "projects/acme%2Fweb/issues?state=opened&labels=bug%2Cneeds%20triage&assignee_username=theo&order_by=created_at&sort=desc&with_labels_details=true&per_page=1&page=1",
       ]);
       expect(both.items).toEqual([]);
+
       // A label absent from the full project label list short-circuits without hitting /issues.
       const missing = yield* api.listIssues({
         cwd: "/w",
@@ -457,10 +466,25 @@ describe("GitLabIssueTracker", () => {
         "projects/acme%2Fweb/issues?state=opened&labels=bug%2Cneeds%20triage&assignee_username=theo&order_by=created_at&sort=desc&with_labels_details=true&per_page=1&page=1",
         "projects/acme%2Fweb/labels?per_page=100&page=1",
       ]);
-      expect(page.items[0]?.key).toBe("42");
-      // A host that ignores with_labels_details still sends names, which keep their chips.
-      expect(page.items[0]?.labels).toEqual([{ name: "bug", color: null }]);
-      expect(page.nextCursor).toBe("4");
+
+      const keys: string[] = [];
+      let cursor = page.nextCursor;
+      for (const limit of [2, 5, 5]) {
+        const next = yield* api.listIssues({
+          cwd: "/w",
+          host: "gitlab.com",
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          sort: "updated",
+          limit,
+          cursor: cursor ?? undefined,
+        });
+        keys.push(...next.items.map((issue) => issue.key));
+        cursor = next.nextCursor;
+      }
+      expect(keys).toEqual(["43", "44", "45", "46", "47"]);
+      expect(cursor).toBeNull();
     }),
   );
 
