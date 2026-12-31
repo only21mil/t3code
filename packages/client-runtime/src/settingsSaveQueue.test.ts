@@ -62,4 +62,29 @@ describe("settings save queue", () => {
 
     expect(droppedSettingKeys({ previous, patch }, saved)).toEqual([]);
   });
+
+  it("reports a project MCP server removal that the server ignores", () => {
+    const projectId = ProjectId.make("project");
+    const previous = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+            },
+          },
+        },
+      },
+    };
+    const patch: ServerSettingsPatch = {
+      removeProjectMcpServer: { projectId, name: "docs" },
+    };
+
+    expect(droppedSettingKeys({ previous, patch }, previous)).toEqual(["removeProjectMcpServer"]);
+    expect(
+      droppedSettingKeys({ previous, patch }, applyServerSettingsPatch(previous, patch)),
+    ).toEqual([]);
+  });
 });
