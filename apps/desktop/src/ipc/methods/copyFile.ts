@@ -131,6 +131,7 @@ export const copyFile = makeIpcMethod({
     latestCopy = superseded;
     const fs = yield* FileSystem.FileSystem;
     const { path, platform, stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
+    let failed = false;
 
     const copy = Effect.gen(function* () {
       const hostEnvironmentId = yield* getHostEnvironmentId.handler(undefined);
@@ -171,14 +172,17 @@ export const copyFile = makeIpcMethod({
       return "copied" as const;
     });
     return yield* copy.pipe(
+      Effect.tapError(() => Effect.sync(() => (failed = true))),
       Effect.tapError((error) => Effect.logWarning("Could not copy a file.", error)),
       Effect.catch((error) =>
         Effect.succeed(error._tag === "CopyFileError" ? error.reason : ("write-failed" as const)),
       ),
       Effect.raceFirst(Deferred.await(superseded)),
       Effect.ensuring(
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (latestCopy === superseded) latestCopy = null;
+          // Startup cleanup may have skipped stale directories while this copy was active.
+          if (failed) yield* Effect.forkDetach(removeStaleCopies);
         }),
       ),
     );
