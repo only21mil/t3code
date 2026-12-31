@@ -337,10 +337,31 @@ export function rewriteOutsideExpandedAssistantCitations(
   prompt: string,
   rewrite: (text: string) => string,
 ): string {
+  const blocks = parsedExpandedCitationBlocks(prompt);
+  if (blocks.length === 0) return rewrite(prompt);
+
+  // Rewrite the surrounding prose as one string so Markdown state, including an open fence,
+  // carries across provider-only citation blocks. The separators are removed after rewriting and
+  // exist only to map each rewritten slice back to its original location.
+  let separator = "\u0000t3-expanded-citation-boundary\u0000";
+  while (prompt.includes(separator)) separator += "\u0000";
+  const prose: string[] = [];
   let cursor = 0;
+  for (const block of blocks) {
+    prose.push(prompt.slice(cursor, block.start));
+    cursor = block.end;
+  }
+  prose.push(prompt.slice(cursor));
+  const rewrittenProse = rewrite(prose.join(separator)).split(separator);
+  // All provider rewrites currently preserve this internal separator. If a caller rewrites it,
+  // retain the previous per-slice behavior instead of dropping any text.
+  const mappedProse =
+    rewrittenProse.length === prose.length ? rewrittenProse : prose.map((part) => rewrite(part));
+
   let text = "";
-  for (const block of parsedExpandedCitationBlocks(prompt)) {
-    text += rewrite(prompt.slice(cursor, block.start));
+  let proseIndex = 0;
+  for (const block of blocks) {
+    text += mappedProse[proseIndex++]!;
     const rewritten = block.entries.map(({ id, citation }) => ({
       id,
       citation:
@@ -351,7 +372,7 @@ export function rewriteOutsideExpandedAssistantCitations(
     text += `${prompt.slice(block.start, block.dataStart)}${encodeCitationJson(rewritten)}${prompt.slice(block.dataEnd, block.end)}`;
     cursor = block.end;
   }
-  return text + rewrite(prompt.slice(cursor));
+  return text + mappedProse[proseIndex]!;
 }
 
 /** Renumber independently expanded citation blocks so their inline IDs stay unambiguous. */
