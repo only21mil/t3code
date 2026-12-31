@@ -1,11 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
+import {
+  createEnvironmentQueryStore,
+  hashQueryKey,
+} from "@t3tools/client-runtime/state/query-persistence";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { createImageStore } from "./imageStore.ts";
-import { createEnvironmentQueryStore, hashQueryKey } from "./queryCache.ts";
 
 describe("createEnvironmentQueryStore", () => {
   const envA = EnvironmentId.make("env-a");
@@ -108,6 +111,7 @@ describe("createEnvironmentQueryStore", () => {
     Effect.gen(function* () {
       const removeStarted = Promise.withResolvers<void>();
       const releaseRemove = Promise.withResolvers<void>();
+      const loadStarted = Promise.withResolvers<void>();
       const key = "key";
       const path = `${encodeURIComponent(envA)}/queries/${hashQueryKey(key)}.json`;
       const files = new Map([[path, JSON.stringify({ key, payload: "stale" })]]);
@@ -127,12 +131,100 @@ describe("createEnvironmentQueryStore", () => {
 
       const clearing = queryStore.clearEnvironment(envA);
       yield* Effect.promise(() => removeStarted.promise);
-      const loading = yield* Effect.forkChild(queryStore.store.load(envA, key));
+      const loading = yield* Effect.forkChild(
+        Effect.sync(() => loadStarted.resolve()).pipe(
+          Effect.andThen(queryStore.store.load(envA, key)),
+        ),
+      );
+      yield* Effect.promise(() => loadStarted.promise);
       releaseRemove.resolve();
 
       yield* Effect.promise(() => clearing);
       expect(yield* Fiber.join(loading)).toEqual(Option.none());
       expect(files.has(path)).toBe(false);
+    }),
+  );
+
+  it.effect("queues a save started during clear until removal finishes", () =>
+    Effect.gen(function* () {
+      const removeStarted = Promise.withResolvers<void>();
+      const releaseRemove = Promise.withResolvers<void>();
+      const environmentRemoveStarted = Promise.withResolvers<void>();
+      const releaseEnvironmentRemove = Promise.withResolvers<void>();
+      const saveStarted = Promise.withResolvers<void>();
+      const files = new Map<string, string>();
+      let writes = 0;
+      const queryStore = createEnvironmentQueryStore({
+        readFile: async (path) => files.get(path),
+        writeFile: async (path, contents) => {
+          saveStarted.resolve();
+          writes += 1;
+          files.set(path, contents);
+        },
+        removeFiles: async (directory) => {
+          removeStarted.resolve();
+          await releaseRemove.promise;
+          for (const path of files.keys()) {
+            if (path.startsWith(`${directory}/`)) files.delete(path);
+          }
+        },
+      });
+
+      const clearing = queryStore.clearEnvironment(envA, async () => {
+        environmentRemoveStarted.resolve();
+        await releaseEnvironmentRemove.promise;
+      });
+      yield* Effect.promise(() => removeStarted.promise);
+      const saving = yield* Effect.forkChild(queryStore.store.save(envA, "key", "fresh"));
+      yield* Effect.yieldNow;
+      expect(writes).toBe(0);
+      releaseRemove.resolve();
+      yield* Effect.promise(() => environmentRemoveStarted.promise);
+      expect(writes).toBe(0);
+      releaseEnvironmentRemove.resolve();
+
+      yield* Fiber.join(saving);
+      yield* Effect.promise(() => clearing);
+      yield* Effect.promise(() => saveStarted.promise);
+      expect(writes).toBe(1);
+      expect(yield* queryStore.store.load(envA, "key")).toEqual(Option.some("fresh"));
+    }),
+  );
+
+  it.effect("writes a queued save even after memory eviction", () =>
+    Effect.gen(function* () {
+      const releaseWrite = Promise.withResolvers<void>();
+      const writeStarted = Promise.withResolvers<void>();
+      const files = new Map<string, string>();
+      let writes = 0;
+      const queryStore = createEnvironmentQueryStore({
+        maxEntries: 400,
+        readFile: async (path) => files.get(path),
+        writeFile: async (path, contents) => {
+          writes += 1;
+          if (writes === 1) {
+            writeStarted.resolve();
+            await releaseWrite.promise;
+          }
+          files.set(path, contents);
+        },
+        removeFiles: async () => {},
+      });
+
+      const first = yield* Effect.forkChild(queryStore.store.save(envA, "key-0", "old"));
+      yield* Effect.promise(() => writeStarted.promise);
+      const saves = [];
+      for (let i = 1; i <= 400; i++) {
+        saves.push(
+          yield* Effect.forkChild(queryStore.store.save(envA, `key-${i}`, `payload-${i}`)),
+        );
+      }
+      releaseWrite.resolve();
+      yield* Fiber.join(first);
+      for (const save of saves) yield* Fiber.join(save);
+
+      const path = `${encodeURIComponent(envA)}/queries/${hashQueryKey("key-0")}.json`;
+      expect(files.get(path)).toBe(JSON.stringify({ key: "key-0", payload: "old" }));
     }),
   );
 

@@ -12,7 +12,10 @@ import {
   storedThreadIsOlderThan,
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
-import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
+import {
+  createEnvironmentQueryStore,
+  EnvironmentQueryStore,
+} from "@t3tools/client-runtime/state/query-persistence";
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ServerConfig, ServerProviders } from "@t3tools/contracts/server";
@@ -28,7 +31,6 @@ import { t3Platform, toArrayBuffer } from "../platform/native.ts";
 import { onLiveThreadShellDrawn } from "../platform/startupTrace.ts";
 import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
 import { createImageStore } from "./imageStore.ts";
-import { createEnvironmentQueryStore } from "./queryCache.ts";
 
 const waitUntilScrollIdle = Effect.suspend(() =>
   isListScrolling()
@@ -316,6 +318,10 @@ const remove = (path: string, operation: Operation) =>
     try: () => t3Platform().removeCacheFiles(path),
     catch: persistenceError(operation),
   });
+const removeCacheFiles = (path: string, operation: Operation) =>
+  t3Platform()
+    .removeCacheFiles(path)
+    .catch((cause) => Promise.reject(persistenceError(operation)(cause)));
 
 /** Decodes a cached record, dropping the file when it no longer decodes (an older schema). */
 const loadRecord = <A, B, E>(input: {
@@ -473,10 +479,12 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     clearVcsRefs: Effect.fn("NitroCache.clearVcsRefs")(() => Effect.void),
     clear: Effect.fn("NitroCache.clear")(function* (environmentId) {
       threadWriteOrder.clearEnvironment(environmentId);
-      const queryClear = sharedQueryStore.clearEnvironment(environmentId);
       serverConfigReuse.forget(environmentId);
-      yield* Effect.promise(() => imageStore.clearEnvironment(environmentId));
-      yield* remove(paths.environment(environmentId), "clear-environment");
+      const imageClear = imageStore.clearEnvironment(environmentId);
+      const queryClear = sharedQueryStore.clearEnvironment(environmentId, async () => {
+        await imageClear;
+        await removeCacheFiles(paths.environment(environmentId), "clear-environment");
+      });
       yield* Effect.promise(() => queryClear);
     }),
   });
