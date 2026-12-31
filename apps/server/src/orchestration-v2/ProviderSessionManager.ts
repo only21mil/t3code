@@ -1734,6 +1734,26 @@ export const layerWithOptions = (
           return { subagents: owned, turnItems, nodes };
         });
         let pending = yield* readCutOff;
+        const readChildProjection = (childThreadId: ThreadId) =>
+          projectionStore
+            .getThreadRecords(childThreadId, ["nodes", "providerTurns", "subagents", "turnItems"], {
+              turnItemRunIds: [null],
+              turnItemStatuses: activeTurnItemStatuses,
+            })
+            .pipe(
+              Effect.catchTags({
+                ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+              }),
+            );
+        const isReleasedNestedSubagent = (nested: OrchestrationV2Subagent) =>
+          nested.origin === "provider_native" &&
+          nested.driver === driver &&
+          nested.runId === null &&
+          (nested.parked === true || isOrchestrationV2WorkActive(nested.status)) &&
+          !DateTime.isGreaterThan(
+            nested.parked ? nested.updatedAt : (nested.startedAt ?? nested.updatedAt),
+            releasedAt,
+          );
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
           for (const subagent of pending.subagents) {
             const now = yield* DateTime.now;
@@ -1749,20 +1769,7 @@ export const layerWithOptions = (
               allocateEventId,
             });
             if (!subagent.parked && subagent.childThreadId !== null) {
-              const child = yield* projectionStore
-                .getThreadRecords(
-                  subagent.childThreadId,
-                  ["nodes", "providerTurns", "subagents", "turnItems"],
-                  {
-                    turnItemRunIds: [null],
-                    turnItemStatuses: activeTurnItemStatuses,
-                  },
-                )
-                .pipe(
-                  Effect.catchTags({
-                    ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
-                  }),
-                );
+              const child = yield* readChildProjection(subagent.childThreadId);
               if (child !== null) {
                 events.push(
                   ...(yield* endRunlessRootTurns({
@@ -1788,27 +1795,46 @@ export const layerWithOptions = (
                   })),
                 );
                 if (ended === undefined) {
-                  const childSubagents = child.subagents.filter(
-                    (nested) =>
-                      nested.origin === "provider_native" &&
-                      nested.driver === driver &&
-                      nested.runId === null &&
-                      (nested.parked === true || isOrchestrationV2WorkActive(nested.status)) &&
-                      !DateTime.isGreaterThan(
-                        nested.parked ? nested.updatedAt : (nested.startedAt ?? nested.updatedAt),
-                        releasedAt,
-                      ),
-                  );
-                  for (const nested of childSubagents) {
+                  const visitedChildThreadIds = new Set<ThreadId>([subagent.childThreadId]);
+                  const nestedQueue = child.subagents
+                    .filter(isReleasedNestedSubagent)
+                    .map((nested) => ({ projection: child, subagent: nested }));
+                  for (let nestedIndex = 0; nestedIndex < nestedQueue.length; nestedIndex++) {
+                    const nested = nestedQueue[nestedIndex]!;
                     events.push(
                       ...(yield* endOrphanedNativeSubagent({
-                        projection: child,
-                        subagentId: nested.id,
+                        projection: nested.projection,
+                        subagentId: nested.subagent.id,
                         status: "interrupted",
                         now,
                         emitted: events,
                         allocateEventId,
                       })),
+                    );
+                    const childThreadId = nested.subagent.childThreadId;
+                    if (childThreadId === null || visitedChildThreadIds.has(childThreadId))
+                      continue;
+                    visitedChildThreadIds.add(childThreadId);
+                    const nestedChild = yield* readChildProjection(childThreadId);
+                    if (nestedChild === null) continue;
+                    events.push(
+                      ...(yield* endRunlessRootTurns({
+                        threadId: childThreadId,
+                        providerInstanceId: nested.subagent.providerInstanceId,
+                        projection: nestedChild,
+                        status: "interrupted",
+                        now,
+                        emitted: events,
+                        allocateEventId,
+                      })),
+                    );
+                    nestedQueue.push(
+                      ...nestedChild.subagents
+                        .filter(isReleasedNestedSubagent)
+                        .map((nestedSubagent) => ({
+                          projection: nestedChild,
+                          subagent: nestedSubagent,
+                        })),
                     );
                   }
                 }
