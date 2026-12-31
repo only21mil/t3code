@@ -377,7 +377,7 @@ export const make = Effect.gen(function* () {
                 channel,
                 cause,
               }),
-          }).pipe(Effect.orDie);
+          }).pipe(Effect.ignore);
         }
       }),
     destroyAll: Effect.gen(function* () {

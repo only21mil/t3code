@@ -109,6 +109,33 @@ describe("ElectronWindow", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("continues broadcasts when a window closes during send", () =>
+    Effect.gen(function* () {
+      let destroyed = false;
+      const closing = {
+        id: 1,
+        isDestroyed: () => destroyed,
+        webContents: {
+          send: () => {
+            destroyed = true;
+            throw new Error("window closed during send");
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const sent: string[] = [];
+      const open = {
+        id: 2,
+        isDestroyed: () => false,
+        webContents: { send: (channel: string) => sent.push(channel) },
+      } as unknown as Electron.BrowserWindow;
+      getAllWindowsMock.mockReturnValue([closing, open]);
+
+      const electronWindow = yield* ElectronWindow.ElectronWindow;
+      yield* electronWindow.sendAll("preview-state-change");
+      assert.deepEqual(sent, ["preview-state-change"]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // regression: #65664 quitting dropped the text typed just before it
   it.effect("lets the main page unload before destroying windows, but not forever", () =>
     Effect.gen(function* () {
