@@ -52,3 +52,84 @@ export function mergeSavedDraftAttachments<Attachment extends { readonly id: str
   const ids = new Set(current.map((attachment) => attachment.id));
   return [...current, ...saved.filter((attachment) => !ids.has(attachment.id))];
 }
+
+export type SavedDraftField = "text" | "records" | "files" | "newChat" | "newChatPicks";
+
+type SavedDraftAttachmentList<Attachment extends { readonly id: string }> = {
+  readonly attachments: ReadonlyArray<Attachment>;
+};
+
+export type SavedDraftMergeShape<
+  Files extends SavedDraftAttachmentList<Attachment>,
+  NewChatPicks extends SavedDraftAttachmentList<Attachment>,
+  NewChat,
+  Record,
+  Attachment extends { readonly id: string },
+> = {
+  readonly text: string;
+  readonly records: ReadonlyArray<Record>;
+  readonly files?: Files;
+  readonly newChat?: NewChat;
+  readonly newChatPicks?: NewChatPicks;
+};
+
+export function mergeSavedDraftPicks<
+  Attachment extends { readonly id: string },
+  Picks extends SavedDraftAttachmentList<Attachment>,
+>(existing: Picks | undefined, saved: Picks | undefined): Picks | undefined {
+  if (!existing || !saved) return existing ?? saved;
+  return {
+    ...saved,
+    ...existing,
+    attachments: mergeSavedDraftAttachments(existing.attachments, saved.attachments),
+  };
+}
+
+/** Reconciles edits made before saved drafts finish loading with the persisted draft. */
+export function mergeSavedDraft<
+  Attachment extends { readonly id: string },
+  Files extends SavedDraftAttachmentList<Attachment>,
+  NewChatPicks extends SavedDraftAttachmentList<Attachment>,
+  NewChat,
+  Record,
+  Draft extends SavedDraftMergeShape<Files, NewChatPicks, NewChat, Record, Attachment>,
+>(saved: Draft, current: Draft, changed: ReadonlySet<SavedDraftField> | undefined): Draft {
+  if (changed === undefined) return { ...saved, ...current };
+  let merged: Draft = { ...saved };
+  for (const field of changed) {
+    if (field === "files") {
+      if (current.files === undefined) {
+        // An empty live list before hydration is not an instruction to discard unseen saved files.
+      } else {
+        Object.assign(merged, {
+          files: saved.files
+            ? {
+                ...current.files,
+                attachments: mergeSavedDraftAttachments(
+                  current.files.attachments,
+                  saved.files.attachments,
+                ),
+              }
+            : current.files,
+        });
+      }
+    } else if (field === "newChatPicks") {
+      if (current.newChatPicks === undefined) {
+        Reflect.deleteProperty(merged, "newChatPicks");
+      } else {
+        Object.assign(merged, {
+          newChatPicks: mergeSavedDraftPicks(current.newChatPicks, saved.newChatPicks),
+        });
+      }
+    } else if (field === "newChat") {
+      if (current.newChat === undefined) {
+        Reflect.deleteProperty(merged, "newChat");
+      } else Object.assign(merged, { newChat: current.newChat });
+    } else if (field === "text") {
+      Object.assign(merged, { text: current.text });
+    } else {
+      Object.assign(merged, { records: current.records });
+    }
+  }
+  return merged;
+}
