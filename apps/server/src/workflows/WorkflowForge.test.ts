@@ -278,7 +278,7 @@ const issueListResult = {
   ],
   trackers: [],
   viewers: {},
-  nextCursors: {},
+  nextCursors: { "github.com me/app": "next" },
 };
 
 it.effect("an issue listing missing a tracker scope says it is incomplete", () =>
@@ -286,15 +286,28 @@ it.effect("an issue listing missing a tracker scope says it is incomplete", () =
     const fs = yield* FileSystem.FileSystem;
     const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-workflow-forge-" });
     let current = issueListResult;
+    const asked: Array<Parameters<IssueService.IssueService["Service"]["list"]>[0]> = [];
     yield* Effect.gen(function* () {
       const { issues } = yield* WorkflowForge.WorkflowForge;
-      const partial = yield* issues.listPage({ project: workspaceRoot });
+      const partial = yield* issues.listPage({
+        project: workspaceRoot,
+        limit: 100,
+        cursors: { "github.com me/app": "previous" },
+      });
       assert.isTrue(partial.incomplete);
       assert.lengthOf(partial.entries, 1);
+      assert.deepStrictEqual(partial.cursors, { "github.com me/app": "next" });
+      assert.deepStrictEqual(asked[0]?.cursors, { "github.com me/app": "previous" });
       assert.lengthOf(yield* issues.list({ project: workspaceRoot }), 1);
 
       current = { ...issueListResult, errors: [] };
       assert.isFalse((yield* issues.listPage({ project: workspaceRoot })).incomplete);
-    }).pipe(Effect.provide(makeForge(workspaceRoot, () => Effect.succeed(current))));
+    }).pipe(
+      Effect.provide(
+        makeForge(workspaceRoot, (input) =>
+          Effect.tap(Effect.succeed(current), () => Effect.sync(() => void asked.push(input))),
+        ),
+      ),
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -1011,7 +1011,17 @@ const fakeForge = () => {
         }
         entries.push(issue);
       }
-      return { entries, incomplete };
+      const sorted =
+        query.sort === "created"
+          ? entries.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          : entries;
+      const from = Number(query.cursors?.["github.com me/app"] ?? 0);
+      const to = from + (query.limit ?? sorted.length);
+      return {
+        entries: sorted.slice(from, to),
+        cursors: to < sorted.length ? { "github.com me/app": String(to) } : undefined,
+        incomplete,
+      };
     });
   const pullRequest = {
     state: "open",
@@ -2821,6 +2831,48 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
           query: undefined,
         });
       }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an issue trigger drains a backlog larger than one tracker page", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const triage = workflow(
+      "triageOverflow",
+      {
+        version: 1,
+        payload: Issue,
+        returns: Schema.String,
+        triggers: [issues.opened({ project: PROJECT })],
+      },
+      (issue) => Effect.succeed(issue.key),
+    );
+    forge.open.push(issueAt("baseline", "1969-12-31T23:00:00.000Z"));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        for (let index = 0; index < 101; index++) {
+          const createdAt = DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe("1970-01-01T00:01:00.000Z"), { seconds: index }),
+          );
+          forge.open.push(issueAt(String(index + 1), createdAt));
+        }
+        yield* workflows.sweep;
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.sweep;
+        const runs = yield* workflows.list();
+        const results = yield* Effect.forEach(runs, (run) =>
+          Effect.map(workflows.waitFor(run.runId, status("completed")), (done) => done.result),
+        );
+        assert.deepStrictEqual(
+          results.toSorted(),
+          Array.from({ length: 101 }, (_, i) => String(i + 1)).toSorted(),
+        );
+      }),
+      [triage],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

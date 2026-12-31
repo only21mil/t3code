@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PullRequestListCursors } from "@t3tools/contracts/pullRequest";
+import type { IssueListCursors } from "@t3tools/contracts/issue";
 import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT } from "@t3tools/contracts/settings";
 import {
   type WorkflowRunProgress,
@@ -76,6 +77,7 @@ import {
   plain,
   plainForge,
   unavailable,
+  type IssuePage,
   WorkflowForge,
 } from "./WorkflowForge.ts";
 import {
@@ -597,6 +599,40 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     return { entries: read, incomplete, excludedByQuery };
   });
 
+  /** Issue listings put the most recently created first, so read every page while it has fresh rows. */
+  const issuesOpenedSince = Effect.fnUntraced(function* (
+    trigger: {
+      readonly project: string;
+      readonly labels?: ReadonlyArray<string> | undefined;
+      readonly query?: string | undefined;
+    },
+    sinceMillis: number,
+  ) {
+    const read: Array<Issue> = [];
+    let cursors: IssueListCursors | undefined;
+    let incomplete = false;
+    do {
+      const page: IssuePage = yield* forge.issues.listPage({
+        project: trigger.project,
+        // Closed ones too: an item can open and close between two looks.
+        state: "all",
+        sort: "created",
+        limit: LOOK_AT_MOST,
+        labels: trigger.labels,
+        query: trigger.query,
+        ...(cursors === undefined ? {} : { cursors }),
+      });
+      read.push(...page.entries);
+      incomplete ||= page.incomplete;
+      const hasFresh = page.entries.some((entry) => {
+        const created = millisOf(entry.createdAt);
+        return created !== undefined && created >= sinceMillis;
+      });
+      cursors = hasFresh ? page.cursors : undefined;
+    } while (cursors !== undefined);
+    return { entries: read, incomplete };
+  });
+
   /**
    * Start a run for each issue or pull request opened since the trigger last looked. The first
    * look only notes the time, so a workflow never starts on everything that was already there.
@@ -619,15 +655,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const sinceMillis = millisOf(since) ?? at;
         const found =
           trigger.kind === "issues"
-            ? forge.issues.listPage({
-                project: trigger.project,
-                // Closed ones too: an item can open and close between two looks.
-                state: "all",
-                sort: "created",
-                limit: LOOK_AT_MOST,
-                labels: trigger.labels,
-                query: trigger.query,
-              })
+            ? issuesOpenedSince(trigger, sinceMillis)
             : pullRequestsUpdatedSince(trigger, sinceMillis);
         yield* found.pipe(
           Effect.flatMap(
@@ -648,16 +676,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                   return created === undefined || created < sinceMillis ? [] : [{ entry, created }];
                 })
                 .toSorted((a, b) => a.created - b.created);
-              if (
-                trigger.kind === "issues" &&
-                entries.length >= LOOK_AT_MOST &&
-                fresh.length === entries.length
-              ) {
-                yield* Effect.logWarning(
-                  "More new items than one look reads; older ones among them start no run",
-                  { trigger: id, read: entries.length },
-                );
-              }
               for (const { entry, created } of fresh) {
                 // The key is the address, so an issue seen twice is still one run. One the
                 // workflow turns down is passed over, so it does not hold back the ones after it.

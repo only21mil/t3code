@@ -5,6 +5,7 @@ import { PositiveInt, ProjectId, TrimmedNonEmptyString } from "@t3tools/contract
 import {
   IssueDetail,
   IssueListEntry,
+  type IssueListCursors,
   IssueRef,
   type IssueCreateResult,
   type IssueListState,
@@ -143,6 +144,7 @@ export interface IssueQuery {
   readonly assignee?: string | undefined;
   readonly sort?: "updated" | "created" | undefined;
   readonly limit?: number | undefined;
+  readonly cursors?: IssueListCursors | undefined;
 }
 export interface PullRequestQuery {
   readonly project: string;
@@ -155,6 +157,7 @@ export interface PullRequestQuery {
 /** One slice of an issue listing, and whether any tracker scope could not be read. */
 export interface IssuePage {
   readonly entries: ReadonlyArray<Issue>;
+  readonly cursors: IssueListCursors | undefined;
   readonly incomplete: boolean;
 }
 
@@ -498,6 +501,7 @@ export const layer = Layer.effect(
           ...(query.assignee === undefined ? {} : { assignee: query.assignee }),
           ...(query.sort === undefined ? {} : { sort: query.sort }),
           ...(query.limit === undefined ? {} : { limit: query.limit }),
+          ...(query.cursors === undefined ? {} : { cursors: query.cursors }),
         })
         .pipe(
           Effect.mapError(
@@ -514,6 +518,7 @@ export const layer = Layer.effect(
       }
       return {
         entries: result.entries,
+        cursors: Object.keys(result.nextCursors).length === 0 ? undefined : result.nextCursors,
         incomplete: result.errors.length > 0,
       };
     });
