@@ -4572,7 +4572,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["checkout", "main"]);
       yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Release change"]);
       const { manager, providerCalls } = yield* makeManager({
-        providerScenario: { prListSequence: [[], []] },
+        providerScenario: { defaultBranch: "develop", prListSequence: [[], []] },
       });
 
       const originMainBefore = (yield* runGit(repoDir, ["ls-remote", remoteDir, "refs/heads/main"]))
@@ -4596,7 +4596,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* manager.createPullRequest({
           cwd: repoDir,
           projectId: ProjectId.make("project-1"),
-          baseBranch: "release",
+          baseBranch: "origin/release",
           title: "Release",
           body: "Body",
         }),

@@ -3182,12 +3182,9 @@ export const make = Effect.gen(function* () {
       status.upstreamRef,
       headContext,
     );
-    const requestedBase = requestedBaseBranch
-      ? yield* gitCore.resolveBranchName(cwd, trimAsciiWhitespace(requestedBaseBranch))
-      : null;
+    const requestedBase = requestedBaseBranch ?? null;
     const baseBranch =
       requestedBase !== null &&
-      requestedBase !== target.branchName &&
       (yield* gitCore.remoteBranchExists({
         cwd,
         remoteName: target.remoteName,
@@ -3195,14 +3192,15 @@ export const make = Effect.gen(function* () {
       }))
         ? requestedBase
         : resolvedBaseBranch;
-    if (baseBranch !== target.branchName) return;
-    if (yield* findOpenPr(cwd, headContext)) return;
-    return yield* new GitManagerError({
-      operation: "runStackedAction",
-      cwd,
-      reason: "head-is-base",
-      detail: `${baseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
-    });
+    if (requestedBase === target.branchName || baseBranch === target.branchName) {
+      if (yield* findOpenPr(cwd, headContext)) return;
+      return yield* new GitManagerError({
+        operation: "runStackedAction",
+        cwd,
+        reason: "head-is-base",
+        detail: `${target.branchName} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+      });
+    }
   });
 
   const verifyPublishedPrHead = Effect.fn("GitManager.verifyPublishedPrHead")(function* (
@@ -3699,6 +3697,11 @@ export const make = Effect.gen(function* () {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
+    const requestedBaseBranch =
+      input.baseBranch === undefined
+        ? undefined
+        : ((yield* gitCore.resolveBranchName(input.cwd, trimAsciiWhitespace(input.baseBranch))) ??
+          trimAsciiWhitespace(input.baseBranch));
     const status = yield* gitCore.statusDetailsRemote(input.cwd, {
       includeAheadOfDefault: false,
       requireUpstreamDivergence: true,
@@ -3713,7 +3716,7 @@ export const make = Effect.gen(function* () {
         input.cwd,
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
-        input.baseBranch,
+        requestedBaseBranch,
       );
       yield* Fiber.join(hooks);
     }
@@ -3749,7 +3752,7 @@ export const make = Effect.gen(function* () {
         push && "pushRemote" in push && push.pushRemote && push.upstreamBranch
           ? { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch }
           : undefined,
-        input.baseBranch,
+        requestedBaseBranch,
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
