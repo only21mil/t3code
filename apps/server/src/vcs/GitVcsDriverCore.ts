@@ -11137,7 +11137,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       runGit(
         "GitVcsDriver.createWorktree.refreshIndex",
         worktreePath,
-        ["update-index", "-q", "--refresh", "--force-write-index"],
+        [
+          ...(env ? ["-c", "splitIndex.sharedIndexExpire=never"] : []),
+          "update-index",
+          "-q",
+          "--refresh",
+          "--force-write-index",
+        ],
         { timeoutMs: WORKTREE_INDEX_REFRESH_TIMEOUT_MS, env },
       );
     const checkoutSecond = yield* indexSecond;
@@ -12238,7 +12244,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "GitVcsDriver.refreshCheckedOutBranch.move",
             input.cwd,
             // A two-way merge refuses to overwrite edits racing our cleanliness check.
-            ["read-tree", "-m", "-u", from, to],
+            ["-c", "splitIndex.sharedIndexExpire=never", "read-tree", "-m", "-u", from, to],
             {
               env: lockedIndex,
               // Killing a slow checkout partway through strands a half-updated working tree.
