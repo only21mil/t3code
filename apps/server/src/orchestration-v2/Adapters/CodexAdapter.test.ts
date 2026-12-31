@@ -50,6 +50,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -2178,6 +2179,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const command = { id: "bg-cmd", command: "sleep 60", processId: "4242" };
         const { thread, controller, nativeThreadId } = yield* openCodexHarness({
           scenario,
+          runtimePolicy: {
+            environment: { GH_TOKEN: Redacted.make("workspace-token") },
+          },
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
@@ -2235,6 +2239,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           "config.mcp_servers\\.notes.url",
           "http://127.0.0.1:43123/mcp/up/~sender",
         );
+        assert.nestedPropertyVal(
+          requests[3]?.params,
+          "config.shell_environment_policy\\.set\\.GH_TOKEN",
+          "workspace-token",
+        );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -2244,6 +2253,37 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const startParams = controller.requests().find((request) => request.method === "thread/start")
         ?.params as { readonly config?: Record<string, unknown> };
       assert.equal(startParams?.config?.["features.mcp_tool_list_changed"], true);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reloads a loaded Codex thread when its workspace environment changes", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "changed-workspace-environment",
+        runtimePolicy: {
+          environment: { GH_TOKEN: Redacted.make("first-workspace-token") },
+        },
+      });
+      yield* thread.turn("First.");
+      yield* thread.turn("Second.", {
+        runtimePolicy: {
+          environment: { GH_TOKEN: Redacted.make("second-workspace-token") },
+        },
+      });
+      const requests = controller
+        .requests()
+        .filter(({ method }) =>
+          ["thread/unsubscribe", "thread/resume", "turn/start"].includes(method),
+        );
+      assert.deepEqual(
+        requests.map(({ method }) => method),
+        ["turn/start", "thread/unsubscribe", "thread/resume", "turn/start"],
+      );
+      assert.nestedPropertyVal(
+        requests[2]?.params,
+        "config.shell_environment_policy\\.set\\.GH_TOKEN",
+        "second-workspace-token",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
