@@ -124,6 +124,28 @@ describe("planClaudeSkillDispatch", () => {
     expect(result?.leadingText).toContain("You can run $review to check this.");
   });
 
+  it("matches citation comments with independent Markdown context", () => {
+    const first = serializeAssistantCitation({ ...citation, comment: "```js\nexample" });
+    const second = serializeAssistantCitation({
+      ...citation,
+      messageId: "message-2" as never,
+      comment: "```\n$review\n```",
+    });
+    expect(
+      planClaudeSkillDispatch(expandAssistantCitationsForProvider(`${first} ${second}`), SKILLS),
+    ).toBeUndefined();
+  });
+
+  it("orders citation-comment mentions by their inline marker", () => {
+    const prompt = expandAssistantCitationsForProvider(
+      `${serializeAssistantCitation({ ...citation, comment: "$review this" })} then $implement now`,
+    );
+    expect(planClaudeSkillDispatch(prompt, SKILLS)).toMatchObject({
+      leadingText: expect.stringContaining("/review this"),
+      commandText: "/implement now",
+    });
+  });
+
   it("keeps every expanded citation block when dispatching across joined steers", () => {
     const prompt = `$review first quote\n\n${expandedCitation()}\n\nAlso fix ${expandedSecondCitation()}`;
     const result = planClaudeSkillDispatch(prompt, SKILLS);

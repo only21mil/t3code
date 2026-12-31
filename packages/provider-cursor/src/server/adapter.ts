@@ -9,9 +9,9 @@ import type {
   ToolCall,
 } from "@cursor/sdk";
 import {
+  expandedAssistantCitationUserText,
   rewriteOutsideExpandedAssistantCitations,
   splitsSurrogatePair,
-  userTextOfExpandedCitations,
 } from "@t3tools/shared/assistantCitations";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
@@ -98,6 +98,11 @@ export { CursorProviderCapabilities };
 
 const CURSOR_DRIVER_KIND = CursorAgentSdk.CURSOR_PROVIDER;
 export const CURSOR_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CURSOR_DRIVER_KIND);
+
+const cursorSkillTextSegments = (text: string): ReadonlyArray<string> => {
+  const projected = expandedAssistantCitationUserText(text);
+  return [projected.baseText, ...projected.comments.map((comment) => comment.text)];
+};
 
 export interface CursorRuntimeAgentPolicy {
   readonly autoReview: boolean;
@@ -3083,15 +3088,26 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         ) {
           // Mentions in inline handoff history are history, not this turn's skill.
           const ownText = rawText.slice(inlineContextLength);
-          const userText = userTextOfExpandedCitations(ownText);
-          if (!hasCursorSkillMention(userText) && cursorSlashSkillNames(userText).size === 0)
+          const userTextSegments = cursorSkillTextSegments(ownText);
+          if (
+            !userTextSegments.some(
+              (segment) =>
+                hasCursorSkillMention(segment) || cursorSlashSkillNames(segment).size > 0,
+            )
+          )
             return rawText;
           const skillsByName = yield* Cache.get(cursorSkills, cwd);
           const text = rewriteOutsideExpandedAssistantCitations(ownText, (segment) =>
             rewriteCursorSkillMentions(segment, new Set(skillsByName.keys())),
           );
           const invoked = yield* Effect.forEach(
-            cursorSlashSkillNames(userTextOfExpandedCitations(text)),
+            [
+              ...new Set(
+                cursorSkillTextSegments(text).flatMap((segment) => [
+                  ...cursorSlashSkillNames(segment),
+                ]),
+              ),
+            ],
             (name) => {
               const skill = skillsByName.get(name);
               return skill?.userInvocationOnly === true

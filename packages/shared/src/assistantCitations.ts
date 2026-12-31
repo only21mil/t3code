@@ -213,6 +213,21 @@ export type ExpandedAssistantCitationRange = {
   readonly comments: ReadonlyArray<string>;
 };
 
+export type ExpandedAssistantCitationUserText = {
+  /** User-authored text with citation comments inserted at their inline markers. */
+  readonly text: string;
+  /** The same text without citation comments, preserving ordinary Markdown context. */
+  readonly baseText: string;
+  /** Logical offsets for each UTF-16 unit in `baseText`. */
+  readonly baseLogicalOffsets: ReadonlyArray<number>;
+  /** Citation comments with their independent Markdown context and logical position. */
+  readonly comments: ReadonlyArray<{
+    readonly text: string;
+    readonly logicalStart: number;
+    readonly sourceStart: number;
+  }>;
+};
+
 /** The source range and user-authored comments for each provider citation block. */
 export function expandedAssistantCitationRanges(
   prompt: string,
@@ -229,6 +244,65 @@ export function expandedAssistantCitationRanges(
           },
         ];
   });
+}
+
+/**
+ * Projects expanded citations into user-authored text while keeping each citation comment
+ * independent for Markdown parsing. `baseText` omits comments so an ordinary code fence keeps its
+ * context across an inert citation marker. Comments are matched separately by provider dispatch.
+ */
+export function expandedAssistantCitationUserText(
+  prompt: string,
+): ExpandedAssistantCitationUserText {
+  let cursor = 0;
+  let text = "";
+  let baseText = "";
+  const baseLogicalOffsets: number[] = [];
+  const comments: Array<ExpandedAssistantCitationUserText["comments"][number]> = [];
+
+  const appendBase = (source: string) => {
+    for (let index = 0; index < source.length; index += 1) {
+      const character = source[index]!;
+      const logicalStart = text.length;
+      text += character;
+      baseText += character;
+      baseLogicalOffsets.push(logicalStart);
+    }
+  };
+
+  for (const match of prompt.matchAll(EXPANDED_CITATIONS)) {
+    const blockStart = match.index;
+    const citations = Option.getOrNull(decodeExpandedCitations(match[1]!));
+    if (citations === null) continue;
+    const commentsById = new Map(
+      citations.map(({ id, citation }) => [id, citation.comment] as const),
+    );
+    const prefix = prompt.slice(cursor, blockStart);
+    const marker = /\[assistant-quote-[^\]]+\]/g;
+    let prefixCursor = 0;
+    for (const markerMatch of prefix.matchAll(marker)) {
+      const id = markerMatch[0].slice(1, -1);
+      const comment = commentsById.get(id);
+      if (!commentsById.has(id)) continue;
+      appendBase(prefix.slice(prefixCursor, markerMatch.index));
+      appendBase(markerMatch[0]);
+      if (comment !== undefined) {
+        text += "\n\n";
+        const logicalStart = text.length;
+        text += comment;
+        comments.push({
+          text: comment,
+          logicalStart,
+          sourceStart: cursor + markerMatch.index,
+        });
+      }
+      prefixCursor = markerMatch.index + markerMatch[0].length;
+    }
+    appendBase(prefix.slice(prefixCursor));
+    cursor = match.index + match[0].length;
+  }
+  appendBase(prompt.slice(cursor));
+  return { text, baseText, baseLogicalOffsets, comments };
 }
 
 /** What the user wrote in an expanded prompt: its citations keep their comments, not their quotes. */

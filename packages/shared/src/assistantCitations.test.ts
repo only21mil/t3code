@@ -5,6 +5,7 @@ import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
   expandedAssistantCitationRanges,
+  expandedAssistantCitationUserText,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
@@ -148,6 +149,27 @@ describe("assistant citation references", () => {
     expect(range).toBeDefined();
     expect(expanded.slice(range!.start, range!.end)).toContain("<assistant_citations>");
     expect(range?.comments).toStrictEqual(["$review this"]);
+  });
+
+  it("keeps citation comments independent while preserving marker order", () => {
+    const first = serializeAssistantCitation({ ...citation, comment: "```js\nexample" });
+    const second = serializeAssistantCitation({
+      ...citation,
+      messageId: MessageId.make("assistant-two"),
+      comment: "```\n$review\n```",
+    });
+    const expanded = expandAssistantCitationsForProvider(`${first} then ${second}`);
+    const projected = expandedAssistantCitationUserText(expanded);
+
+    expect(projected.comments.map((comment) => comment.text)).toStrictEqual([
+      "```js\nexample",
+      "```\n$review\n```",
+    ]);
+    expect(projected.text).toContain("[assistant-quote-1]");
+    expect(projected.text.indexOf("$review")).toBeGreaterThan(
+      projected.text.indexOf("[assistant-quote-2]"),
+    );
+    expect(projected.baseText).not.toContain("$review");
   });
 
   it("rewrites citation comments without touching quoted fields", () => {

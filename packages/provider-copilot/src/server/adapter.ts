@@ -31,7 +31,7 @@ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeI
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { AgentScope } from "@t3tools/shared/AgentScope";
-import { userTextOfExpandedCitations } from "@t3tools/shared/assistantCitations";
+import { expandedAssistantCitationUserText } from "@t3tools/shared/assistantCitations";
 import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -566,10 +566,12 @@ const expandCommands = Effect.fnUntraced(function* (
 ) {
   const command = /^\s*\/(\S+)(?:\s+([\s\S]*))?$/u.exec(text);
   // Mentions in inline handoff history are history, not this turn's skill.
+  const projected = expandedAssistantCitationUserText(text.slice(inlineContextLength));
   const mentioned = new Set(
-    matchSkillMentions(userTextOfExpandedCitations(text.slice(inlineContextLength))).map(
-      ({ name }) => name,
-    ),
+    [
+      ...matchSkillMentions(projected.baseText),
+      ...projected.comments.flatMap((comment) => matchSkillMentions(comment.text)),
+    ].map(({ name }) => name),
   );
   if (command === null && mentioned.size === 0) return text;
   const known = yield* copilotCall("commands.list", () => session.commandNames()).pipe(

@@ -1,7 +1,8 @@
 import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import {
+  expandedAssistantCitationUserText,
   expandedAssistantCitationRanges,
-  userTextOfExpandedCitations,
+  expandAssistantCitationsForProvider,
 } from "@t3tools/shared/assistantCitations";
 import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 
@@ -12,7 +13,11 @@ import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
  */
 
 export function hasClaudeSkillMention(text: string): boolean {
-  return matchSkillMentions(userTextOfExpandedCitations(text)).length > 0;
+  const projected = expandedAssistantCitationUserText(expandAssistantCitationsForProvider(text));
+  return (
+    matchSkillMentions(projected.baseText).length > 0 ||
+    projected.comments.some((comment) => matchSkillMentions(comment.text).length > 0)
+  );
 }
 
 export type ClaudeSkillTarget = Pick<ServerProviderSkill, "path" | "userInvocationOnly">;
@@ -39,11 +44,30 @@ export function planClaudeSkillDispatch(
   mentionsFrom = 0,
 ): ClaudeSkillDispatch | undefined {
   const history = prompt.slice(0, mentionsFrom);
-  const userPrompt = userTextOfExpandedCitations(prompt.slice(mentionsFrom));
-  const mentions = matchSkillMentions(userPrompt).flatMap(({ name, start, end }) => {
-    const skill = skills.get(name);
-    return skill ? [{ name, skill, start, end }] : [];
-  });
+  const expandedPrompt = expandAssistantCitationsForProvider(prompt.slice(mentionsFrom));
+  const projected = expandedAssistantCitationUserText(expandedPrompt);
+  const baseMentions = matchSkillMentions(projected.baseText).map(({ name, start, end }) => ({
+    name,
+    start: projected.baseLogicalOffsets[start] ?? start,
+    end:
+      end > start
+        ? (projected.baseLogicalOffsets[end - 1] ?? end - 1) + 1
+        : (projected.baseLogicalOffsets[start] ?? start),
+  }));
+  const commentMentions = projected.comments.flatMap((comment) =>
+    matchSkillMentions(comment.text).map(({ name, start, end }) => ({
+      name,
+      start: comment.logicalStart + start,
+      end: comment.logicalStart + end,
+    })),
+  );
+  const userPrompt = projected.text;
+  const mentions = [...baseMentions, ...commentMentions]
+    .toSorted((a, b) => a.start - b.start)
+    .flatMap(({ name, start, end }) => {
+      const skill = skills.get(name);
+      return skill ? [{ name, skill, start, end }] : [];
+    });
   const last = mentions.at(-1);
   if (!last) {
     return undefined;
@@ -71,8 +95,8 @@ export function planClaudeSkillDispatch(
     leadingText: (() => {
       const leading =
         userPrompt.slice(0, last.start).trim().length > 0 ? promptWithInlineSlashes : "";
-      const citationBlocks = expandedAssistantCitationRanges(prompt.slice(mentionsFrom)).map(
-        (range) => prompt.slice(mentionsFrom + range.start, mentionsFrom + range.end),
+      const citationBlocks = expandedAssistantCitationRanges(expandedPrompt).map((range) =>
+        expandedPrompt.slice(range.start, range.end),
       );
       const text = `${history}${leading}${citationBlocks.join("")}`.trim();
       return text === "" ? undefined : text;

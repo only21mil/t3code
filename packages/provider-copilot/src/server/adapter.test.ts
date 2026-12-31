@@ -1224,6 +1224,41 @@ describe("CopilotAdapter", () => {
       ),
     );
 
+    it.effect("matches citation comments with independent Markdown context", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sent: Array<CopilotMessageOptions> = [];
+          const { copilot, thread } = yield* open({
+            onSend: (session, message) => {
+              sent.push(message);
+              session.reply(message, "ok");
+            },
+          });
+          yield* thread.turn("hello");
+          copilot.session.skills = { review: "REVIEW INSTRUCTIONS" };
+          const base = {
+            version: 1 as const,
+            environmentId: "environment" as never,
+            threadId: "thread" as never,
+            messageId: "message" as never,
+            text: "Earlier quote",
+            start: 0,
+            end: 14,
+            prefix: "",
+            suffix: "",
+          };
+          const first = serializeAssistantCitation({ ...base, comment: "```js\nexample" });
+          const second = serializeAssistantCitation({
+            ...base,
+            messageId: "message-2" as never,
+            comment: "$review this",
+          });
+          yield* thread.turn(expandAssistantCitationsForProvider(`${first} ${second}`));
+          assert.include(sent[1]?.prompt, "REVIEW INSTRUCTIONS");
+        }),
+      ),
+    );
+
     it.effect("registers saved models before a session runs on them", () =>
       Effect.scoped(
         Effect.gen(function* () {
