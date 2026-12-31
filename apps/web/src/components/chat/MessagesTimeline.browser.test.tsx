@@ -2578,6 +2578,57 @@ describe("MessagesTimeline thread find", () => {
     });
   });
 
+  it("keeps Find's match pinned when the final earlier page removes the history header", async () => {
+    setup();
+    const base = baseProps();
+    const replies = Array.from({ length: 12 }, (_, index) =>
+      message(
+        `${index === 5 ? "Needle here" : `Reply ${index}`}\n\n${"line\n\n".repeat(8)}`,
+        { role: "assistant" },
+        `final-find-${index}`,
+      ),
+    );
+    const timeline = (entries: Entry[], history: { hasMoreHistory: boolean; loading: boolean }) => (
+      <MessagesTimeline
+        {...base}
+        timelineEntries={entries}
+        findOpen
+        findExpanded
+        findQuery="Needle"
+        activeFindMatch={{ entryId: "entry-final-find-5", runId: null, occurrence: 0 }}
+        historyControls={{
+          ...history,
+          error: null,
+          onLoadEarlier: () => {},
+        }}
+      />
+    );
+    await using screen = await renderElement(
+      timeline(replies, { hasMoreHistory: true, loading: true }),
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const matchRow = () =>
+      screen.container.querySelector<HTMLElement>('[data-timeline-row-id="entry-final-find-5"]')!;
+    await vi.waitFor(() => {
+      const row = matchRow();
+      expect(row).not.toBeNull();
+      const viewportBounds = viewport.getBoundingClientRect();
+      expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(viewportBounds.top);
+      expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(viewportBounds.bottom);
+    });
+    const pinnedTop = matchRow().getBoundingClientRect().top;
+
+    await screen.rerender(
+      timeline([message("Earlier page", { role: "assistant" }, "final-find-earlier"), ...replies], {
+        hasMoreHistory: false,
+        loading: false,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(Math.abs(matchRow().getBoundingClientRect().top - pinnedTop)).toBeLessThanOrEqual(2);
+    });
+  });
+
   function FindFollowTimeline({
     entries,
     routeThreadKey,

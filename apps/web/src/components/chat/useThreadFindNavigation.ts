@@ -26,6 +26,7 @@ interface RevealState {
   settledMatch: string | null;
   activeRange: Range | null;
   pagingPosition: { key: string; entries: FindEntries; top: number } | null;
+  restorePending: symbol | null;
   revealedMatch: string | null;
   positionedEntries: FindEntries | null;
 }
@@ -62,6 +63,7 @@ function revealThreadFindMatch(
     state.settledMatch = null;
     state.revealedMatch = null;
     state.pagingPosition = null;
+    state.restorePending = null;
     return;
   }
   const list = listRef.current;
@@ -69,12 +71,16 @@ function revealThreadFindMatch(
     list !== null && listRef.current === list && readInputs().matchKey === matchKey;
   const revealAgain = () => revealThreadFindMatch(state.activeRange, readInputs(), context);
   const pagingPosition = state.pagingPosition;
-  if (pagingPosition && pagingPosition.key !== matchKey) state.pagingPosition = null;
+  if (pagingPosition && pagingPosition.key !== matchKey) {
+    state.pagingPosition = null;
+    state.restorePending = null;
+  }
   if (
     range?.startContainer.isConnected &&
     pagingPosition?.key === matchKey &&
     pagingPosition.entries !== entries
   ) {
+    const restoreToken = Symbol();
     const restore = () => {
       const pinned = state.pagingPosition;
       const currentRange = state.activeRange;
@@ -85,17 +91,23 @@ function revealThreadFindMatch(
         listRef.current?.scrollToOffset({ offset: scroll + delta, animated: false });
     };
     pagingPosition.entries = entries;
+    state.restorePending = restoreToken;
     restore();
     // The list measures newly inserted activity after the first layout pass.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         restore();
+        if (state.restorePending !== restoreToken) return;
+        state.restorePending = null;
         if (!readInputs().historyLoading && state.pagingPosition === pagingPosition)
           state.pagingPosition = null;
       }),
     );
   }
-  if (historyError) state.pagingPosition = null;
+  if (historyError) {
+    state.pagingPosition = null;
+    state.restorePending = null;
+  }
   if (state.revealedMatch === matchKey) return;
   if (!listReady || rowIndex < 0) return;
   const materialize = () => {
@@ -236,6 +248,7 @@ export function useThreadFindNavigation({
     settledMatch: null,
     activeRange: null,
     pagingPosition: null,
+    restorePending: null,
     revealedMatch: null,
     positionedEntries: null,
   });
@@ -261,6 +274,7 @@ export function useThreadFindNavigation({
       const position = state.pagingPosition;
       const range = state.activeRange;
       if (
+        state.restorePending ||
         !position ||
         position.entries !== readInputs().entries ||
         !range?.startContainer.isConnected
