@@ -524,25 +524,40 @@ describe("HtmlRender", () => {
         const path = yield* Path.Path;
         const htmlRender = yield* HtmlRender.HtmlRender;
         const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-roots-" });
-        const workspace = path.join(parent, "workspace");
+        const workspace = path.join(parent, "workspace with space");
         const outside = path.join(parent, "outside");
+        const literalPercentWorkspace = path.join(parent, "workspace%20literal");
         yield* fileSystem.makeDirectory(workspace);
         yield* fileSystem.makeDirectory(outside);
+        yield* fileSystem.makeDirectory(literalPercentWorkspace);
         const outsidePage = path.join(outside, "page.html");
         yield* fileSystem.writeFileString(outsidePage, "<!doctype html><html>outside</html>");
         const missingSymlink = path.join(workspace, "link");
         yield* fileSystem.symlink(outside, missingSymlink);
+        const missingFileSymlink = path.join(workspace, "missing.html");
+        yield* fileSystem.symlink(path.join(outside, "missing.html"), missingFileSymlink);
+        const missingDirectorySymlink = path.join(workspace, "missing-dir");
+        yield* fileSystem.symlink(
+          path.join(parent, "missing-outside-dir"),
+          missingDirectorySymlink,
+        );
         const workspacePage = path.join(workspace, "page.html");
         yield* fileSystem.writeFileString(workspacePage, "<!doctype html><html>workspace</html>");
+        const literalPercentPage = path.join(literalPercentWorkspace, "page.html");
+        yield* fileSystem.writeFileString(
+          literalPercentPage,
+          "<!doctype html><html>literal percent</html>",
+        );
         const workspaceLink = path.join(parent, "workspace-link");
         yield* fileSystem.symlink(workspace, workspaceLink);
+        const roots = [workspace, literalPercentWorkspace];
         const publish = (file: string) =>
           htmlRender
             .publish({
               localImages: true,
               threadId: ThreadId.make("thread-html-path-roots"),
               path: file,
-              pathRoots: [workspace],
+              pathRoots: roots,
               title: "X",
               height: 200,
             })
@@ -552,8 +567,28 @@ describe("HtmlRender", () => {
           "HtmlRenderPathDeniedError",
         );
         expect((yield* publish(path.join(workspace, "%2e%2e", "outside", "page.html")))._tag).toBe(
+          "HtmlRenderFileNotFoundError",
+        );
+        expect((yield* publish(missingFileSymlink))._tag).toBe("HtmlRenderPathDeniedError");
+        expect((yield* publish(path.join(missingDirectorySymlink, "page.html")))._tag).toBe(
           "HtmlRenderPathDeniedError",
         );
+        yield* htmlRender.publish({
+          localImages: true,
+          threadId: ThreadId.make("thread-html-path-encoded-space"),
+          path: NodeURL.pathToFileURL(workspacePage).href,
+          pathRoots: roots,
+          title: "X",
+          height: 200,
+        });
+        yield* htmlRender.publish({
+          localImages: true,
+          threadId: ThreadId.make("thread-html-path-literal-percent"),
+          path: literalPercentPage,
+          pathRoots: roots,
+          title: "X",
+          height: 200,
+        });
         yield* htmlRender.publish({
           localImages: true,
           threadId: ThreadId.make("thread-html-path-symlink-root"),

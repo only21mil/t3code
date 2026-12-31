@@ -47,6 +47,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
 const MAX_PAGE_BYTES = 25 * MIB;
+const MAX_SYMLINK_HOPS = 40;
 const HTML_FILE_EXTENSION = /\.html?$/i;
 // Like the image check, judge the bytes: a renamed .env or key does not start like a page.
 const HTML_DOCUMENT_START = /^\s*<(?:!doctype\s+html|html)[\s>]/i;
@@ -658,10 +659,9 @@ const make = Effect.gen(function* () {
   }) {
     const { filePath, pathRoots } = input;
     const unreadable = new HtmlRenderFileError({ path: filePath });
-    const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
+    const candidates = filePathCandidatesFor(filePath).filter((candidate) =>
       path.isAbsolute(candidate),
     );
-    if (primary === undefined) return yield* unreadable;
     const roots = pathRoots?.map((root) => path.resolve(root)) ?? [];
     const realRoots = yield* Effect.forEach(roots, (root) =>
       fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root)),
@@ -671,24 +671,34 @@ const make = Effect.gen(function* () {
         (root, index) =>
           isWithinRoot(path, candidate, root) || isWithinRoot(path, candidate, realRoots[index]!),
       );
-    if (
-      roots.length > 0 &&
-      [primary, fallback].some(
-        (candidate) => candidate !== undefined && !isWithinTrustedRoot(candidate),
-      )
-    ) {
+    const trustedCandidates =
+      roots.length === 0 ? candidates : candidates.filter(isWithinTrustedRoot);
+    if (roots.length > 0 && trustedCandidates.length === 0) {
       return yield* new HtmlRenderPathDeniedError({ path: filePath });
     }
+    const [primary, fallback] = trustedCandidates;
+    if (primary === undefined) return yield* unreadable;
     // A missing target can still escape through an existing symlinked parent. Resolve the nearest
     // existing ancestor before trying the candidate so that missing outside files do not become
     // an existence oracle.
     const hasTrustedRealAncestor = Effect.fn("HtmlRender.hasTrustedRealAncestor")(function* (
       candidate: string,
     ) {
-      let current = path.dirname(candidate);
+      let current = candidate;
+      const seen = new Set<string>();
       while (true) {
         const resolved = yield* fileSystem.realPath(current).pipe(Effect.option);
         if (Option.isSome(resolved)) return isWithinTrustedRoot(resolved.value);
+        const link = yield* fileSystem.readLink(current).pipe(Effect.option);
+        if (Option.isSome(link)) {
+          const target = path.resolve(path.dirname(current), link.value);
+          if (!isWithinTrustedRoot(target) || seen.has(target) || seen.size >= MAX_SYMLINK_HOPS) {
+            return false;
+          }
+          seen.add(target);
+          current = target;
+          continue;
+        }
         if (roots.some((root) => root === current)) return true;
         const parent = path.dirname(current);
         if (parent === current) return true;
