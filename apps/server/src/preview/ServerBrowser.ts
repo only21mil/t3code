@@ -3617,7 +3617,7 @@ const make = Effect.gen(function* () {
           timeoutMs,
         );
       case "waitFor":
-        return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
+        return ServerBrowserPage.waitFor(tab.page, tab.cdp, input as PreviewAutomationWaitForInput);
       case "recordingStart": {
         const recording = await startRecording(tab, signal);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };

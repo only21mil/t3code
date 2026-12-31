@@ -1841,7 +1841,11 @@ const showsText = async (page: Page, text: string) => {
   return found.includes(true);
 };
 
-export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) => {
+export const waitFor = async (
+  page: Page,
+  cdp: CDPSession,
+  input: PreviewAutomationWaitForInput,
+) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const locator = targetLocator(page, input);
   const { text, urlIncludes } = input;
@@ -1854,16 +1858,15 @@ export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) 
   // `count()` and `evaluate()` take no timeout; a stalled check would hold the tab's control queue.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new ServerBrowserOperationError({
-            tag: "PreviewAutomationTimeoutError",
-            message: `Waited ${timeoutMs}ms without every condition holding.`,
-          }),
-        ),
-      timeoutMs,
-    );
+    timer = setTimeout(() => {
+      void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
+      reject(
+        new ServerBrowserOperationError({
+          tag: "PreviewAutomationTimeoutError",
+          message: `Waited ${timeoutMs}ms without every condition holding.`,
+        }),
+      );
+    }, timeoutMs);
   });
   try {
     for (;;) {

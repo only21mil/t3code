@@ -578,7 +578,16 @@ describe("server browser element refs", () => {
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();
-    await ServerBrowserPage.waitFor(page, { text: "Hello", timeoutMs: 1_000 });
+    await ServerBrowserPage.waitFor(page, cdp, { text: "Hello", timeoutMs: 1_000 });
+  });
+
+  it("stops a busy main-frame script after a wait timeout", async () => {
+    await page.goto("data:text/html,<script>while (true) {}</script>", { waitUntil: "commit" });
+
+    await expect(
+      ServerBrowserPage.waitFor(page, cdp, { text: "never", timeoutMs: 50 }),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+    await expect(page.evaluate("document.title")).resolves.toBe("");
   });
 
   it("evaluates top-level await and returns the last expression's value", async () => {
