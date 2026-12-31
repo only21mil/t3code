@@ -1267,8 +1267,10 @@ function ModelPickerContent() {
 let native: T3UIKit | undefined;
 const uikit = () => (native ??= new T3UIKit());
 let sheet: ViewController | undefined;
+let openSeq = 0;
 
 function presentModelSheet(target: PickerTarget): void {
+  const currentOpenSeq = ++openSeq;
   appAtomRegistry.set(targetAtom, target);
   appAtomRegistry.set(queryAtom, "");
   appAtomRegistry.set(railAtom, null);
@@ -1289,7 +1291,10 @@ function presentModelSheet(target: PickerTarget): void {
     mNow(msg("Find a model")),
     false,
     (text) => appAtomRegistry.set(queryAtom, text),
-    () => appAtomRegistry.set(queryAtom, ""),
+    () => {
+      appAtomRegistry.set(queryAtom, "");
+      if (currentOpenSeq === openSeq) appAtomRegistry.set(targetAtom, null);
+    },
   );
 }
 
