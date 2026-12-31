@@ -81,9 +81,10 @@ export function EnvironmentsScreen() {
       signedIn
         ? runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined)
         : null,
-    ]);
-    refreshPending.current = false;
-    setRefreshing(false);
+    ]).finally(() => {
+      refreshPending.current = false;
+      setRefreshing(false);
+    });
   };
   const add = () => navigation.push("AddEnvironment", undefined);
 

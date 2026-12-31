@@ -70,9 +70,10 @@ export function SettingsEnvironmentsRouteScreen() {
     await Promise.all([
       refreshServerUpdates(),
       relaySession ? controller.refreshRelayEnvironments() : null,
-    ]);
-    refreshPendingRef.current = false;
-    setRefreshing(false);
+    ]).finally(() => {
+      refreshPendingRef.current = false;
+      setRefreshing(false);
+    });
   };
   const openSwipe = useOpenSwipe();
   const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
