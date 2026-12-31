@@ -140,7 +140,11 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  readEnvironmentScope,
+  readEnvironmentScopeDenied,
+  useEnvironmentScope,
+} from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -1462,7 +1466,10 @@ function OpenCommandPaletteDialog(props: {
     ),
   );
   const newProjectEnvironmentOptions = orderedAddProjectEnvironmentOptions.filter(
-    (option) => option.isConnected && newProjectsRootFor(option.environmentId) !== null,
+    (option) =>
+      option.isConnected &&
+      !readEnvironmentScopeDenied(option.environmentId, AuthOrchestrationOperateScope) &&
+      newProjectsRootFor(option.environmentId) !== null,
   );
 
   const addProjectEnvironmentGroups = [
@@ -1769,7 +1776,8 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (
-    activeThread !== null &&
+    activeThread != null &&
+    !readEnvironmentScopeDenied(activeThread.environmentId, AuthOrchestrationOperateScope) &&
     threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
   ) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
@@ -1831,7 +1839,10 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread !== null) {
+  if (
+    activeThread != null &&
+    !readEnvironmentScopeDenied(activeThread.environmentId, AuthOrchestrationOperateScope)
+  ) {
     const thread = activeThread;
     actionItems.push({
       kind: "action",
