@@ -1,15 +1,20 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import {
+  managedRelayCredentialWakeups,
+  setManagedRelaySession,
+} from "../relay/managedRelayState.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
   BearerConnectionProfile,
@@ -18,7 +23,12 @@ import {
 } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
-import { BearerConnectionTarget, RelayConnectionTarget, SshConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+  ConnectionTransientError,
+} from "./model.ts";
 import { connectionRouteId } from "./routes.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
@@ -30,15 +40,15 @@ const SSH = new SshConnectionTarget({
   label: "Host",
   connectionId: "ssh:environment-1",
 });
-const LEARNED = new BearerConnectionTarget({
-  environmentId,
-  label: "Host",
-  connectionId: "learned:environment-1:https://old.example.test",
-});
 const READY_DIRECT = new BearerConnectionTarget({
   environmentId,
   label: "Host",
   connectionId: "direct:environment-1:https://ready.example.test",
+});
+const LEARNED = new BearerConnectionTarget({
+  environmentId,
+  label: "Host",
+  connectionId: "learned:environment-1:https://old.example.test",
 });
 const RELAY_ENTRY: ConnectionCatalogEntry = {
   target: RELAY,
@@ -234,6 +244,129 @@ it.effect("a direct route that stalls during setup is not blamed on T3 Connect",
     expect(Option.getOrThrow(failed).lastFailure?.message).toBe(
       "Host did not respond during connection setup.",
     );
+  }),
+);
+
+it.effect("an attempt keeps going when the account loads and restarts when it changes", () =>
+  Effect.gen(function* () {
+    const registry = AtomRegistry.make();
+    const signIn = (accountId: string) =>
+      setManagedRelaySession(registry, { accountId, readClerkToken: async () => null });
+    const dials = yield* Queue.unbounded<number>();
+    let dialed = 0;
+    let missesAccount = true;
+
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(
+        Connectivity.Connectivity,
+        Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionWakeups.ConnectionWakeups,
+        ConnectionWakeups.ConnectionWakeups.of({
+          changes: managedRelayCredentialWakeups(registry),
+        }),
+      ),
+      Layer.succeed(
+        ConnectionDriver.ConnectionDriver,
+        ConnectionDriver.ConnectionDriver.of({
+          connect: (_entry, _progress, options) => {
+            if (missesAccount) {
+              options?.onRouteFailure?.(
+                new ConnectionTransientError({ reason: "session-pending", detail: "No account." }),
+              );
+            }
+            return Queue.offer(dials, ++dialed).pipe(Effect.andThen(Effect.never));
+          },
+          preflight: () => Effect.succeed("silent"),
+          checkHost: () => Effect.succeed("unchecked"),
+        }),
+      ),
+    );
+    yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, { initiallyDesired: true }).pipe(
+      Effect.provide(dependencies),
+    );
+    expect(yield* Queue.take(dials)).toBe(1);
+
+    // The relay route failed for lack of the account, so the attempt starts over with it.
+    missesAccount = false;
+    signIn("account-1");
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(dials)).toBe(2);
+
+    // Every route has what it needs: loading an account again leaves the attempt alone.
+    setManagedRelaySession(registry, null);
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(dials)).toBe(3);
+    signIn("account-1");
+    yield* TestClock.adjust("1 second");
+    expect(dialed).toBe(3);
+
+    signIn("account-2");
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(dials)).toBe(4);
+  }),
+);
+
+it.effect("signing out ends a direct session that signed in through T3 Connect", () =>
+  Effect.gen(function* () {
+    const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+    let dials = 0;
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(
+        Connectivity.Connectivity,
+        Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionWakeups.ConnectionWakeups,
+        ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeups) }),
+      ),
+      Layer.succeed(
+        ConnectionDriver.ConnectionDriver,
+        ConnectionDriver.ConnectionDriver.of({
+          connect: () => {
+            dials += 1;
+            if (dials > 1) return Effect.never;
+            return Effect.succeed({
+              prepared: {
+                environmentId,
+                label: "Host",
+                httpBaseUrl: "https://old.example.test",
+                socketUrl: "wss://old.example.test/ws",
+                httpAuthorization: null,
+                target: LEARNED,
+              },
+              session: {
+                client: {} as WsRpcProtocolClient,
+                initialConfig: Effect.never,
+                subscribeServerConfig: () => Stream.never,
+                ready: Effect.void,
+                probe: Effect.never,
+                socketOpened: Effect.void,
+                inboundFrames: Effect.succeed(0),
+                awaitingReply: Effect.succeed(false),
+                closed: Effect.never,
+              },
+              refusedRouteIds: [],
+            });
+          },
+          preflight: () => Effect.succeed("silent"),
+          checkHost: () => Effect.succeed("unchecked"),
+        }),
+      ),
+    );
+    const supervisor = yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(Effect.provide(dependencies));
+    yield* SubscriptionRef.changes(supervisor.state).pipe(
+      Stream.filter((state) => state.phase === "connected"),
+      Stream.runHead,
+    );
+
+    yield* Queue.offer(wakeups, "credentials-changed");
+    yield* TestClock.adjust("1 second");
+    expect(Option.isNone(yield* SubscriptionRef.get(supervisor.session))).toBe(true);
+    expect(dials).toBe(2);
   }),
 );
 
