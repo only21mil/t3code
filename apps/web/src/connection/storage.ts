@@ -115,33 +115,35 @@ function hasCatalogWebLocks(): boolean {
 function withCatalogWebLock<A>(use: Effect.Effect<A, ConnectionTransientError>) {
   if (!hasCatalogWebLocks()) return use;
   return Effect.acquireUseRelease(
-    Effect.callback<() => void, ConnectionTransientError>((resume, signal) => {
-      let resolveRelease: (() => void) | undefined;
-      let released = false;
-      const release = () => {
-        released = true;
-        resolveRelease?.();
-      };
-      try {
-        const request = navigator.locks.request(CATALOG_LOCK_NAME, { signal }, () => {
-          const releasedPromise = new Promise<void>((resolve) => {
-            resolveRelease = resolve;
-            if (released) resolve();
+    Effect.interruptible(
+      Effect.callback<() => void, ConnectionTransientError>((resume, signal) => {
+        let resolveRelease: (() => void) | undefined;
+        let released = false;
+        const release = () => {
+          released = true;
+          resolveRelease?.();
+        };
+        try {
+          const request = navigator.locks.request(CATALOG_LOCK_NAME, { signal }, () => {
+            const releasedPromise = new Promise<void>((resolve) => {
+              resolveRelease = resolve;
+              if (released) resolve();
+            });
+            resume(Effect.succeed(release));
+            return releasedPromise;
           });
-          resume(Effect.succeed(release));
-          return releasedPromise;
-        });
-        void request.catch((cause) => {
-          const error = isConnectionTransientError(cause)
-            ? (cause as ConnectionTransientError)
-            : catalogError("save", cause);
-          resume(Effect.fail<ConnectionTransientError>(error));
-        });
-      } catch (cause) {
-        resume(Effect.fail(catalogError("save", cause)));
-      }
-      return Effect.sync(release);
-    }),
+          void request.catch((cause) => {
+            const error = isConnectionTransientError(cause)
+              ? (cause as ConnectionTransientError)
+              : catalogError("save", cause);
+            resume(Effect.fail<ConnectionTransientError>(error));
+          });
+        } catch (cause) {
+          resume(Effect.fail(catalogError("save", cause)));
+        }
+        return Effect.sync(release);
+      }),
+    ),
     () => use,
     (release) => Effect.sync(release),
   );
@@ -554,11 +556,12 @@ function modifyDatabaseValueOnConnection(
   key: IDBValidKey,
   modify: (stored: unknown, quarantine: (raw: string) => void) => string,
 ) {
-  return Effect.callback<string, ConnectionTransientError>((resume) => {
+  return Effect.callback<string, ConnectionTransientError>((resume, signal) => {
     try {
       const transaction = database.transaction(storeName, "readwrite");
       const store = transaction.objectStore(storeName);
       let next: string | undefined;
+      signal.addEventListener("abort", () => transaction.abort(), { once: true });
       transaction.addEventListener("abort", () => {
         resume(catalogFailure("write", transaction.error, msg("Unknown IndexedDB write error")));
       });
