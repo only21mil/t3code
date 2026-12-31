@@ -2107,7 +2107,7 @@ it.layer(
     }),
   );
 
-  it.effect("uses PowerShell 7 when the terminal shell override is empty", () =>
+  it.effect("uses built-in Windows PowerShell when the terminal shell override is empty", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager(5, {
         env: {
@@ -2119,7 +2119,9 @@ it.layer(
 
       yield* manager.open(openInput());
 
-      expect(ptyAdapter.spawnInputs[0]?.shell).toBe("pwsh.exe");
+      expect(ptyAdapter.spawnInputs[0]?.shell).toBe(
+        String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+      );
     }),
   );
 
@@ -2208,8 +2210,8 @@ it.layer(
 
       expect(ptyAdapter.spawnInputs.map((input) => input.shell)).toEqual([
         "C:\\missing\\custom-shell.exe",
-        "pwsh.exe",
         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "pwsh.exe",
       ]);
       expect(ptyAdapter.spawnInputs[1]?.args).toEqual(POWERSHELL_ARGS);
       expect(ptyAdapter.spawnInputs[2]?.args).toEqual(POWERSHELL_ARGS);
