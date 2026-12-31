@@ -9,6 +9,8 @@ import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
+  HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
+  readHtmlRenderImageRequest,
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
@@ -34,6 +36,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { type PostToPage, WebView } from "../../ui/WebView.tsx";
+import { openImagePreview } from "../files/openImagePreview.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 
@@ -90,6 +93,7 @@ function htmlRenderResource(attachmentId: string, title: string) {
  */
 function HtmlRenderFrame(props: {
   readonly uri: string;
+  readonly environmentId: EnvironmentId;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
   readonly onLoad: () => void;
@@ -103,6 +107,7 @@ function HtmlRenderFrame(props: {
   const [citeTop, setCiteTop] = useState(8);
   const container = useRef<ViewRef>(null);
   const root = useRootContext();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const theme = useHtmlRenderTheme();
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
@@ -150,7 +155,11 @@ function HtmlRenderFrame(props: {
         opensLinksExternally
         nested={props.nested}
         scrollEnabled={!props.nested || overflow.x || overflow.y}
-        injectedScript={(props.nested ? OVERFLOW_SCRIPT : "") + HTML_RENDER_NATIVE_SELECTION_SCRIPT}
+        injectedScript={
+          (props.nested ? OVERFLOW_SCRIPT : "") +
+          HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
+          HTML_RENDER_NATIVE_SELECTION_SCRIPT
+        }
         onAttach={(send) => {
           post.current = send;
           return () => {
@@ -167,6 +176,16 @@ function HtmlRenderFrame(props: {
         onTerminate={restart}
         onMessage={(data) => {
           const message = parseMessage(data);
+          const request = readHtmlRenderImageRequest(message);
+          if (request !== undefined) {
+            openImagePreview(navigation, {
+              environmentId: props.environmentId,
+              title: request.images[request.index]?.name ?? m(msg("Image")),
+              items: request.images.map((image) => ({ title: image.name, url: image.src })),
+              initialIndex: request.index,
+            });
+            return;
+          }
           const selection = readHtmlRenderSelection(message);
           if (selection !== undefined) setSelected(selection?.text ?? "");
           if (selection && props.nested && container.current) {
@@ -365,6 +384,7 @@ export function TimelineHtmlRender(props: {
           <HtmlRenderFrame
             key={page.key}
             uri={page.uri}
+            environmentId={props.environmentId}
             onCite={
               props.citeItemId && props.canQuote
                 ? (text) =>
@@ -412,6 +432,7 @@ export function HtmlRenderScreen() {
         <HtmlRenderFrame
           key={page.key}
           uri={page.uri}
+          environmentId={params.environmentId}
           onCite={
             params.citeItemId && !locked
               ? (text) => {
