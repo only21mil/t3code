@@ -1,4 +1,5 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { hasThreadLinks } from "@t3tools/shared/threadLinks";
 import * as Cache from "effect/Cache";
@@ -1263,6 +1264,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const path = yield* Path.Path;
   const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
   yield* registerImageTool(
     HtmlPreviewTool,
@@ -1275,6 +1277,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
         Effect.provideService(HtmlRender.HtmlRender, htmlRender),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
         Effect.provideService(ProjectStore.ProjectStoreV2, projects),
+        Effect.provideService(Path.Path, path),
       ),
     "preview",
 
@@ -1789,8 +1792,12 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   );
 
 export const layerHtmlToolkit = Layer.mergeAll(
-  servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
-  imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
+  servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender).pipe(
+    Layer.provide(NodeServices.layer),
+  ),
+  imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview).pipe(
+    Layer.provide(NodeServices.layer),
+  ),
 ).pipe(Layer.provide(HtmlRender.layer));
 
 const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(

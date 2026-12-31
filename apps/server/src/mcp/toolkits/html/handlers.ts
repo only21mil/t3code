@@ -1,7 +1,10 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Path from "effect/Path";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import { claudeTaskOutputRoot } from "../../../orchestration-v2/Adapters/ClaudeTaskOutputTail.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -47,7 +50,7 @@ const toFailure = (error: HtmlError) => {
 };
 
 // Full access may ask the server to read any path. Other threads may pass a page from their own
-// workspace, which is checked again after symlinks resolve in HtmlRender; local images still need
+// workspace or a tracked folder, which is checked again after symlinks resolve in HtmlRender; local images still need
 // full access because the page can name arbitrary files outside its workspace.
 const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
@@ -82,10 +85,42 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
         message:
-          "Pass html instead of path: sandboxed threads may pass a path only from their workspace or scratch folder.",
+          "Pass html instead of path: sandboxed threads may pass a path only from their workspace.",
       });
     }
-    return { path: input.path, pathRoot: workspaceRoot, localImages };
+    const path = yield* Path.Path;
+    // Load lazily to keep the MCP toolkit registration independent of workspace discovery's
+    // orchestration graph.
+    const { WorkspaceFolders } = yield* Effect.promise(
+      () => import("../../../workspace/WorkspaceFolders.ts"),
+    );
+    const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders);
+    const extraRoots =
+      caller === undefined || Option.isNone(workspaceFolders)
+        ? []
+        : (yield* workspaceFolders.value
+            .forThread({ projectId: caller.projectId, worktreePath: caller.worktreePath })
+            .pipe(Effect.orElseSucceed(() => ({ folders: [], extraRoots: [] })))).extraRoots;
+    const isClaude = caller?.providerInstanceId === "claudeAgent";
+    const environment = yield* HostProcess.Environment;
+    const platform = yield* HostProcess.Platform;
+    const taskOutputRoot =
+      isClaude && workspaceRoot !== undefined
+        ? claudeTaskOutputRoot(environment, path, workspaceRoot, platform)
+        : undefined;
+    const scratchRoot =
+      taskOutputRoot === undefined || workspaceRoot === undefined
+        ? undefined
+        : path.join(taskOutputRoot, path.resolve(workspaceRoot).replace(/[^a-zA-Z0-9]/g, "-"));
+    return {
+      path: input.path,
+      pathRoots: [
+        workspaceRoot,
+        ...extraRoots,
+        ...(scratchRoot === undefined ? [] : [scratchRoot]),
+      ],
+      localImages,
+    };
   }
   return { path: input.path, localImages };
 });

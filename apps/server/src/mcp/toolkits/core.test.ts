@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
@@ -81,7 +82,6 @@ const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");
 const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
 const workspace = process.cwd();
-const workspacePage = `${workspace}/apps/desktop/src/preview/pictureInPicture.html`;
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
@@ -306,6 +306,21 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
 it.effect("returns an HTML render reference that Codex and Claude tool rows both carry", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const fileSystem = yield* Effect.provide(FileSystem.FileSystem, NodeServices.layer);
+    const path = yield* Effect.provide(Path.Path, NodeServices.layer);
+    const workspaceDir = yield* fileSystem.makeTempDirectoryScoped({
+      directory: workspace,
+      prefix: "t3-mcp-html-workspace-",
+    });
+    const workspacePage = path.join(workspaceDir, "page.html");
+    yield* fileSystem.writeFileString(
+      workspacePage,
+      "<!doctype html><html><body>Workspace page</body></html>",
+    );
+    const outsideDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-mcp-html-outside-",
+    });
+    const outsidePage = path.join(outsideDir, "page.html");
     const result = yield* server
       .callTool({
         name: "html_render",
@@ -343,7 +358,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         );
     const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
     for (const name of ["html_preview", "html_render"]) {
-      expect(yield* byPath(name, scope), name).toContain("does not exist");
+      expect(yield* byPath(name, scope), name).toContain("outside the calling thread's workspace");
       expect(yield* byPath(name, fullAccess), name).toContain("does not exist");
       // A blank html beside a path is not a second page.
       expect(yield* byPath(name, fullAccess, " "), name).toContain("does not exist");
@@ -352,7 +367,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     const outsideResult = yield* server
       .callTool({
         name: "html_render",
-        arguments: { path: "/etc/hosts", title: "Outside page", height: 240 },
+        arguments: { path: outsidePage, title: "Outside page", height: 240 },
       })
       .pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),

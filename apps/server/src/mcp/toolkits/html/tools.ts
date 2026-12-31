@@ -10,6 +10,7 @@ import {
   HTML_RENDER_TOOL_NAME,
 } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
+import * as Path from "effect/Path";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -22,8 +23,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
 
 const HtmlPath = Schema.String.annotate({
-  description:
-    "Absolute path to a full HTML document, not a fragment. Sandboxed threads may pass a path inside their workspace or scratch folder. Full-access threads may pass any absolute path.",
+  description: "Absolute path to a full HTML document, not a fragment.",
 });
 
 const PAGE_RULES = [
@@ -71,6 +71,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ProjectStore.ProjectStoreV2,
+    Path.Path,
     HtmlRender.HtmlRender,
   ],
 })
@@ -110,6 +111,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ProjectStore.ProjectStoreV2,
+    Path.Path,
     HtmlRender.HtmlRender,
   ],
 })

@@ -85,7 +85,7 @@ export class HtmlRenderPathDeniedError extends Schema.TaggedError<HtmlRenderPath
   { path: Schema.String },
 ) {
   override get message(): string {
-    return `${this.path} is outside the calling thread's workspace. Pass an HTML file from the thread's workspace or scratch folder, or pass html instead.`;
+    return `${this.path} is outside the calling thread's workspace. Pass an HTML file from the thread's workspace, or pass html instead.`;
   }
 }
 
@@ -222,7 +222,7 @@ export type HtmlRenderPrepareError =
 
 export type HtmlRenderSource =
   | { readonly html: string }
-  | { readonly path: string; readonly pathRoot?: string | undefined };
+  | { readonly path: string; readonly pathRoots?: ReadonlyArray<string> | undefined };
 
 export interface HtmlPreview {
   readonly png: string;
@@ -654,14 +654,21 @@ const make = Effect.gen(function* () {
 
   const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (input: {
     readonly filePath: string;
-    readonly pathRoot?: string | undefined;
+    readonly pathRoots?: ReadonlyArray<string> | undefined;
   }) {
-    const { filePath, pathRoot } = input;
+    const { filePath, pathRoots } = input;
     const unreadable = new HtmlRenderFileError({ path: filePath });
     const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
       path.isAbsolute(candidate),
     );
     if (primary === undefined) return yield* unreadable;
+    const roots = pathRoots?.map((root) => path.resolve(root)) ?? [];
+    if (
+      roots.length > 0 &&
+      !roots.some((root) => isWithinRoot(path, path.resolve(primary), root))
+    ) {
+      return yield* new HtmlRenderPathDeniedError({ path: filePath });
+    }
     // Check the resolved file, so a symlink named .html cannot reach another file.
     const realPath = yield* fileSystem.realPath(primary).pipe(
       Effect.catchIf(
@@ -679,11 +686,11 @@ const make = Effect.gen(function* () {
           : new HtmlRenderFileError({ path: filePath, cause }),
       ),
     );
-    if (pathRoot !== undefined) {
-      const realRoot = yield* fileSystem
-        .realPath(pathRoot)
-        .pipe(Effect.orElseSucceed(() => path.resolve(pathRoot)));
-      if (!isWithinRoot(path, realPath, realRoot)) {
+    if (roots.length > 0) {
+      const realRoots = yield* Effect.forEach(roots, (root) =>
+        fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root)),
+      );
+      if (!realRoots.some((root) => isWithinRoot(path, realPath, root))) {
         return yield* new HtmlRenderPathDeniedError({ path: filePath });
       }
     }
@@ -726,7 +733,7 @@ const make = Effect.gen(function* () {
 
   const readSource = (input: HtmlRenderSource) =>
     "path" in input
-      ? readPageFile({ filePath: input.path, pathRoot: input.pathRoot })
+      ? readPageFile({ filePath: input.path, pathRoots: input.pathRoots })
       : Effect.succeed(input.html);
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
