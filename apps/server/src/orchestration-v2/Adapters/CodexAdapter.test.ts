@@ -6451,6 +6451,9 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       let readCalls = 0;
       const { harness, thread, controller } = yield* openCodexHarness({
         scenario: "mcp-resource-recovery",
+        runtimePolicy: {
+          environment: { GH_TOKEN: Redacted.make("workspace-token") },
+        },
         client: {
           onRequest: (method, params, _ctrl, fallback) => {
             if (method === "mcpServer/resource/read") {
@@ -6487,6 +6490,11 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       const resumeReq = controller.requests().find((r) => r.method === "thread/resume");
       assert.ok(!Predicate.hasProperty(resumeReq?.params, "cwd"));
       assert.ok(!Predicate.hasProperty(resumeReq?.params, "model"));
+      assert.nestedPropertyVal(
+        resumeReq?.params,
+        "config.shell_environment_policy\\.set\\.GH_TOKEN",
+        "workspace-token",
+      );
       const lastConfigRead = controller.requests().findLast((r) => r.method === "config/read");
       assert.deepEqual(lastConfigRead?.params, { cwd: "/weather-project", includeLayers: false });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -7713,6 +7721,8 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
       assert.deepEqual(snapshot.providerThread.nativeConversationHeadRef, firstTurn.nativeTurnRef);
       const lastConfigRead = controller.requests().findLast((r) => r.method === "config/read");
       assert.deepEqual(lastConfigRead?.params, { cwd: "/archived-project", includeLayers: false });
+      const rollbackResume = controller.requests().find((r) => r.method === "thread/resume");
+      assert.ok(!Predicate.hasProperty(rollbackResume?.params, "cwd"));
 
       const forked = yield* thread.fork({
         sourceProviderTurns: [firstTurn],

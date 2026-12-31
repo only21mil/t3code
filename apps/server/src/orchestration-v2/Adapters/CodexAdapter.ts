@@ -1977,6 +1977,8 @@ function codexThreadRuntimeParams(input: {
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  /** In-place resumes keep Codex's saved cwd, even when the current workspace moved. */
+  readonly includeCwd?: boolean;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
@@ -2020,7 +2022,9 @@ function codexThreadRuntimeParams(input: {
           },
         };
   return {
-    ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
+    ...(input.includeCwd === false || input.runtimePolicy?.cwd == null
+      ? {}
+      : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
@@ -2662,6 +2666,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   const skillNamesByCwd = adapterOptions.skillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
   // Lets promotion find a loaded thread's skills without I/O.
   const threadCwds = new Map<ProviderThreadId, string>();
+  // MCP Apps can resume a thread without a turn, so retain the latest policy needed for its load.
+  const threadRuntimePolicies = new Map<ThreadId, ProviderAdapter.ProviderAdapterRuntimePolicy>();
+  const runtimePolicyForThread = (providerThread: OrchestrationV2ProviderThread) =>
+    providerThread.appThreadId === null
+      ? undefined
+      : threadRuntimePolicies.get(providerThread.appThreadId);
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
@@ -2697,6 +2707,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           return usageLogin.account === confirmed;
         };
         const scope = yield* Scope.Scope;
+        threadRuntimePolicies.set(input.threadId, input.runtimePolicy);
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            if (threadRuntimePolicies.get(input.threadId) === input.runtimePolicy) {
+              threadRuntimePolicies.delete(input.threadId);
+            }
+          }),
+        );
         const resolvedRuntime =
           adapterOptions.resolveRuntime === undefined
             ? undefined
@@ -9631,6 +9650,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             turnInput: ProviderAdapter.ProviderAdapterTurnInput,
             codexInput: ReadonlyArray<CodexSchema.V2UserInput>,
           ) {
+            threadRuntimePolicies.set(turnInput.threadId, turnInput.runtimePolicy);
             // A turn writes the rollout a "no rollout found" archive did not find.
             archivedThreads.delete(threadId);
             // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
@@ -10186,19 +10206,28 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
                 backgroundCompactionEnabled,
               ]).pipe(
-                Effect.flatMap(([[mcpSession, mcpServerNames], backgroundCompaction]) =>
-                  resumeNativeThread(threadId, mcpServerNames, mcpSession, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      backgroundCompaction,
-                      lateBackgroundCompaction: supportsCompactionThreshold,
-                      mcpToolRefresh: supportsMcpToolRefresh,
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      mcpServerNames,
-                    }),
-                  }),
-                ),
+                Effect.flatMap(([[mcpSession, mcpServerNames], backgroundCompaction]) => {
+                  const runtimePolicy = runtimePolicyForThread(providerThread);
+                  return resumeNativeThread(
+                    threadId,
+                    mcpServerNames,
+                    mcpSession,
+                    {
+                      excludeTurns: true,
+                      ...codexThreadRuntimeParams({
+                        backgroundCompaction,
+                        lateBackgroundCompaction: supportsCompactionThreshold,
+                        mcpToolRefresh: supportsMcpToolRefresh,
+                        threadId: providerThread.appThreadId,
+                        mcpSession,
+                        mcpServerNames,
+                        includeCwd: false,
+                        ...(runtimePolicy === undefined ? {} : { runtimePolicy }),
+                      }),
+                    },
+                    runtimePolicy,
+                  );
+                }),
                 Effect.andThen(request),
               ),
             ),
@@ -10383,6 +10412,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
               Effect.andThen(ensureInitialized),
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  threadRuntimePolicies.set(threadInput.threadId, threadInput.runtimePolicy);
+                }),
+              ),
               Effect.andThen(
                 Effect.all([
                   readMcpServerNames(threadInput.runtimePolicy.cwd).pipe(
@@ -10467,8 +10501,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           resumeThread: Effect.fn("CodexAdapter.resumeThread")(
             function* (threadInput) {
               yield* rejectIfRetired;
-              const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
+              if (threadInput.runtimePolicy !== undefined && appThreadId !== null) {
+                threadRuntimePolicies.set(appThreadId, threadInput.runtimePolicy);
+              }
+              const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
@@ -11906,6 +11943,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       threadId: threadInput.providerThread.appThreadId,
                       mcpSession,
                       mcpServerNames,
+                      includeCwd: false,
                       ...(threadInput.runtimePolicy === undefined
                         ? {}
                         : { runtimePolicy: threadInput.runtimePolicy }),
@@ -11953,6 +11991,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
           forkThread: Effect.fn("CodexAdapter.forkThread")(
             function* (threadInput) {
+              if (threadInput.runtimePolicy !== undefined) {
+                threadRuntimePolicies.set(threadInput.targetThreadId, threadInput.runtimePolicy);
+              }
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
