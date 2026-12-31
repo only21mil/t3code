@@ -1,7 +1,7 @@
 /**
- * GitLab's issue tracker over `glab api`. GitLab pages by offset, so every cursor is a page
- * number. Notes, label events, linked merge requests and awards are separate endpoints, joined
- * into the detail.
+ * GitLab's issue tracker over `glab api`. Issue listings resume by row offset so a change
+ * in page size cannot move the cursor. Notes, label events, linked merge requests and awards
+ * are separate endpoints, joined into the detail.
  */
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
@@ -122,20 +122,23 @@ function decodeQueryLabels(raw: string): ReadonlyArray<string> | null {
   return Option.getOrNull(decodeQueryLabelsJson(decoded.success));
 }
 
-/**
- * A page cursor this tracker handed out, or null for anything it could not have issued.
- * Label-filtered listings carry `:l:<base64url>` so continuation pages keep the server-side
- * `labels=` decision made on page 1. Bare page numbers remain valid legacy cursors.
- */
+/** A listing cursor this tracker handed out, or null for anything it could not have issued. */
 function parseIssuesCursor(
   cursor: string | undefined,
-): { readonly page: number; readonly queryLabels: ReadonlyArray<string> | undefined } | null {
-  if (cursor === undefined) return { page: 1, queryLabels: undefined };
-  const match = /^([1-9]\d{0,6})(?::l:([\w-]+))?$/.exec(cursor);
+  perPage: number,
+): {
+  readonly page: number;
+  readonly offset: number;
+  readonly queryLabels: ReadonlyArray<string> | undefined;
+} | null {
+  if (cursor === undefined) return { page: 1, offset: 0, queryLabels: undefined };
+  const match = /^(?:(?:offset:)?([1-9]\d{0,8}))(?::l:([\w-]+))?$/.exec(cursor);
   if (match === null) return null;
+  const raw = Number(match[1]);
+  const offset = cursor.startsWith("offset:") ? raw : (raw - 1) * perPage;
   const queryLabels = match[2] === undefined ? undefined : decodeQueryLabels(match[2]);
   if (match[2] !== undefined && queryLabels === null) return null;
-  return { page: Number(match[1]), queryLabels: queryLabels ?? undefined };
+  return { page: Math.floor(offset / perPage) + 1, offset, queryLabels: queryLabels ?? undefined };
 }
 
 /**
@@ -211,7 +214,20 @@ function reasonFor(error: GitLabCli.GitLabCliError): IssueTrackerError["reason"]
 
 export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = Effect.gen(
   function* () {
-    const gitlab = yield* GitLabCli.GitLabCli;
+    const cli = yield* GitLabCli.GitLabCli;
+
+    const gitlab = {
+      execute: (input: { readonly host: string } & Parameters<typeof cli.execute>[0]) =>
+        input.host.includes(":")
+          ? cli
+              .loginHost(input.host)
+              .pipe(
+                Effect.flatMap((host) =>
+                  cli.execute({ ...input, host, callerNamedHost: input.host }),
+                ),
+              )
+          : cli.execute(input),
+    };
 
     const fail = (operation: string) => (error: GitLabCli.GitLabCliError) =>
       new IssueTrackerError({
@@ -606,11 +622,11 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
       getViewer: (input) => viewer({ cwd: input.cwd, host: input.host, operation: "getViewer" }),
 
       listIssues: Effect.fn("GitLabIssueTracker.listIssues")(function* (input) {
-        const cursor = parseIssuesCursor(input.cursor);
+        const perPage = Math.min(Math.max(input.limit, 1), PAGE_SIZE);
+        const cursor = parseIssuesCursor(input.cursor, perPage);
         if (cursor === null) {
           return yield* refused("listIssues", "The cursor was not one GitLab handed out.");
         }
-        const perPage = Math.min(Math.max(input.limit, 1), PAGE_SIZE);
         const text = input.query?.trim() ?? "";
         const labels = input.labels ?? [];
         const wantedLabels = labels.map((label) => label.toLowerCase());
@@ -664,7 +680,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
             ["per_page", String(perPage)],
             ["page", String(cursor.page)],
           ])}`,
-          decode: decodeIssueListJson,
+          decode: (raw) => decodeIssueListJson(raw, cursor.offset % perPage),
         }).pipe(
           Effect.map((list) => ({
             items: list.items.filter(
@@ -679,8 +695,8 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
               list.rawCount < perPage
                 ? null
                 : encodedQueryLabels === null
-                  ? String(cursor.page + 1)
-                  : `${cursor.page + 1}:l:${encodedQueryLabels}`,
+                  ? `offset:${cursor.page * perPage}`
+                  : `offset:${cursor.page * perPage}:l:${encodedQueryLabels}`,
           })),
         );
       }),

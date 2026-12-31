@@ -392,19 +392,28 @@ describe("GitLabIssueTracker", () => {
     }),
   );
 
-  it.effect("pages a listing by GitLab's page number and stops on a short page", () =>
+  it.effect("pages a listing across limit changes and stops on a short page", () =>
     Effect.gen(function* () {
       const paths: string[] = [];
+      const rows = [40, 41, 42, 43, 44, 45, 46, 47].map((iid) => ({ ...ISSUE, iid }));
       const api = yield* tracker((args) => {
         const path = args[1]!;
         paths.push(path);
         if (path.startsWith("projects/acme%2Fweb/labels?")) {
           return encode([{ name: "bug" }, { name: "needs triage" }]);
         }
-        if (path.includes("labels=")) {
-          return encode([{ ...ISSUE, labels: ["bug", "needs triage"] }]);
-        }
-        return encode([ISSUE]);
+        const params = new URLSearchParams(path.split("?")[1]);
+        const perPage = Number(params.get("per_page"));
+        const start = (Number(params.get("page")) - 1) * perPage;
+        const wanted = params
+          .get("labels")
+          ?.split(",")
+          .filter((name) => name.length > 0);
+        const filtered =
+          wanted === undefined
+            ? rows
+            : rows.map((row) => ({ ...row, labels: ["bug", "needs triage"] }));
+        return encode(filtered.slice(start, start + perPage));
       });
       const page = yield* api.listIssues({
         cwd: "/w",
@@ -460,7 +469,25 @@ describe("GitLabIssueTracker", () => {
       expect(page.items[0]?.key).toBe("42");
       // A host that ignores with_labels_details still sends names, which keep their chips.
       expect(page.items[0]?.labels).toEqual([{ name: "bug", color: null }]);
-      expect(page.nextCursor).toBe("4");
+
+      const keys: string[] = [];
+      let cursor = page.nextCursor;
+      for (const limit of [2, 5, 5]) {
+        const next = yield* api.listIssues({
+          cwd: "/w",
+          host: "gitlab.com",
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          sort: "updated",
+          limit,
+          cursor: cursor ?? undefined,
+        });
+        keys.push(...next.items.map((issue) => issue.key));
+        cursor = next.nextCursor;
+      }
+      expect(keys).toEqual(["43", "44", "45", "46", "47"]);
+      expect(cursor).toBeNull();
     }),
   );
 
