@@ -116,6 +116,13 @@ const dynamicReviewCall = (number: number, status: "completed" | "failed" = "com
     status,
   });
 
+const dynamicRespondCall = (number: number, body = "Done.") =>
+  commandCall("", "2026-10-02T12:05:00.000Z", {
+    type: "dynamic_tool",
+    toolName: "pull_request_respond",
+    input: { number, body },
+  });
+
 const codeRabbitReply = (status: string, action = "Action performed") =>
   `<!-- coderabbit-ai-generated:v1 -->
 
@@ -979,6 +986,75 @@ describe("evaluatePullRequestWatch", () => {
     assert.isTrue(isRemarkPostedBy(ownRemark, [commandCall("gh pr comment 7 --body Done")]));
     assert.isFalse(isRemarkPostedBy(ownRemark, [dynamicReviewCall(8)]));
     assert.isTrue(isRemarkPostedBy(ownRemark, [dynamicReviewCall(7)]));
+  });
+
+  it("parses remark targets outside bodies and across compound commands", () => {
+    const ownRemark: PullRequestComment = {
+      ...remark("agent-user", "2026-10-02T12:05:00Z", "Done."),
+      url: "https://github.com/o/r/pull/7#issuecomment-1",
+    };
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall('gh pr comment 7 --body "Superseded in part by https://github.com/o/r/pull/8"'),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [commandCall('gh pr review -c -b "All 3 findings fixed"')]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [commandCall('gh pr comment -b "Fixed all 3 findings" 7')]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall("gh pr comment 8 -F a.md && gh pr comment 7 -F b.md"),
+      ]),
+    );
+    const longRemark = {
+      ...ownRemark,
+      body: "This longer remark is evidence from the call body itself.",
+    };
+    assert.isTrue(
+      isRemarkPostedBy(longRemark, [
+        commandCall(
+          'gh pr comment 8 --body "This longer remark is evidence from the call body itself."',
+        ),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall(
+          "gh pr comment 7 --body-file note.md; gh pr checks 7",
+          "2026-10-02T12:05:00.000Z",
+          {
+            status: "failed",
+            exitCode: 8,
+          },
+        ),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall(
+          "gh pr comment 7 --body-file note.md && gh pr checks 7 --watch",
+          "2026-10-02T12:05:00.000Z",
+          {
+            status: "running",
+          },
+        ),
+      ]),
+    );
+  });
+
+  it("does not attribute an unknown or different dynamic target", () => {
+    const ownRemark: PullRequestComment = {
+      ...remark("agent-user", "2026-10-02T12:05:00Z", "Done."),
+      url: "https://github.com/o/r/pull/7#issuecomment-1",
+    };
+    assert.isFalse(
+      isRemarkPostedBy(ownRemark, [commandCall('gh pr comment "$OTHER_PR" --body-file note.md')]),
+    );
+    assert.isFalse(isRemarkPostedBy(ownRemark, [dynamicRespondCall(8)]));
+    assert.isFalse(isRemarkPostedBy(ownRemark, [dynamicReviewCall(7, "failed")]));
   });
 
   it("skips routine Vercel deployments but reports actionable edits to the same table", () => {

@@ -269,7 +269,119 @@ const lettersOf = (text: string) =>
   text.replaceAll(/\\+(?:u[0-9a-fA-F]{4}|[nrt])?|[^\p{L}\p{N}\\]+/gu, "");
 
 const pullRequestNumberIn = (text: string) =>
-  /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#\s]|$)/u.exec(text)?.[1];
+  /\/(?:pulls?|merge_requests?|issues)\/(\d+)(?:[/?#\s]|$)/u.exec(text)?.[1];
+
+type ShellWord = { readonly value: string };
+
+// Keep separators out of quoted arguments so a body containing `; gh pr comment 8` cannot turn
+// into another command. Quoted pieces are joined because shell accepts `--body="text"` too.
+const shellCommandSegments = (input: string): ReadonlyArray<ReadonlyArray<ShellWord>> => {
+  const segments: Array<Array<ShellWord>> = [[]];
+  let word = "";
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  const flush = () => {
+    if (word !== "") segments.at(-1)!.push({ value: word });
+    word = "";
+  };
+  for (const character of input) {
+    if (escaped) {
+      word += character;
+      escaped = false;
+    } else if (character === "\\" && quote !== "'") {
+      escaped = true;
+    } else if (quote !== null) {
+      if (character === quote) quote = null;
+      else word += character;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (/\s/u.test(character)) {
+      flush();
+    } else if (character === ";" || character === "|" || character === "&") {
+      flush();
+      if (segments.at(-1)!.length > 0) segments.push([]);
+    } else {
+      word += character;
+    }
+  }
+  flush();
+  return segments.filter((segment) => segment.length > 0);
+};
+
+type RemarkCommandTarget =
+  | { readonly kind: "explicit"; readonly number: string }
+  | { readonly kind: "implicit" }
+  | { readonly kind: "invalid" };
+
+type RemarkCommand = {
+  readonly target: RemarkCommandTarget;
+  readonly segment: number;
+};
+
+const TARGET_VALUE_FLAGS = new Set([
+  "--body",
+  "--body-file",
+  "--raw-field",
+  "--field",
+  "--input",
+  "-b",
+  "-F",
+  "-f",
+  "--method",
+  "-X",
+  "--repo",
+  "-R",
+  "--hostname",
+]);
+
+const targetFromWords = (
+  words: ReadonlyArray<ShellWord>,
+  start: number,
+  api: boolean,
+): RemarkCommandTarget => {
+  for (let index = start; index < words.length; index += 1) {
+    const value = words[index]!.value;
+    if (value.startsWith("--body=") || value.startsWith("--body-file=")) continue;
+    if (value.startsWith("--raw-field=") || value.startsWith("--field=")) continue;
+    if (value.startsWith("--input=") || value.startsWith("--method=")) continue;
+    if (value.startsWith("-b=") || value.startsWith("-F=") || value.startsWith("-f=")) continue;
+    if (value.startsWith("--repo=") || value.startsWith("--hostname=")) continue;
+    if (TARGET_VALUE_FLAGS.has(value)) {
+      index += 1;
+      continue;
+    }
+    if (value.startsWith("-")) continue;
+    const number = api
+      ? pullRequestNumberIn(`/${value}`)
+      : (/^(?:#)?(\d+)$/u.exec(value)?.[1] ?? pullRequestNumberIn(value));
+    return number === undefined ? { kind: "invalid" } : { kind: "explicit", number };
+  }
+  return { kind: "implicit" };
+};
+
+const remarkCommandsIn = (input: string): ReadonlyArray<RemarkCommand> => {
+  const commands: Array<RemarkCommand> = [];
+  shellCommandSegments(input).forEach((words, segment) => {
+    for (let index = 0; index < words.length; index += 1) {
+      const first = words[index]!.value;
+      const second = words[index + 1]?.value;
+      const third = words[index + 2]?.value;
+      if (
+        (first === "gh" && second === "pr" && (third === "comment" || third === "review")) ||
+        (first === "glab" &&
+          second === "mr" &&
+          (third === "note" || third === "comment" || third === "approve"))
+      ) {
+        commands.push({ target: targetFromWords(words, index + 3, false), segment });
+        index += 2;
+      } else if (first === "gh" && second === "api") {
+        commands.push({ target: targetFromWords(words, index + 2, true), segment });
+        index += 1;
+      }
+    }
+  });
+  return commands;
+};
 
 const pullRequestNumberFromCall = (
   call: Extract<OrchestrationV2TurnItem, { type: "command_execution" | "dynamic_tool" }>,
@@ -318,13 +430,6 @@ export function isRemarkPostedBy(
       : String(expectedPullRequestNumber);
   return calls.some((call) => {
     if (call.type !== "command_execution" && call.type !== "dynamic_tool") return false;
-    if (
-      call.status !== "completed" ||
-      (call.type === "command_execution" &&
-        ((call.exitCode !== undefined && call.exitCode !== 0) ||
-          call.outputIndicatesFailure === true))
-    )
-      return false;
     const startedAt = DateTime.toEpochMillis(call.startedAt ?? call.updatedAt);
     const endedAt = isOrchestrationV2WorkActive(call.status)
       ? Infinity
@@ -336,11 +441,52 @@ export function isRemarkPostedBy(
         ? isChangeRequestRemarkCommand(call.input)
         : tool === "pull_request_review"
     ) {
+      const commands = call.type === "command_execution" ? remarkCommandsIn(call.input) : undefined;
+      if (commands !== undefined) {
+        const segmentCount =
+          call.type === "command_execution" ? shellCommandSegments(call.input).length : 0;
+        const matching = commands.find(
+          ({ target }) =>
+            target.kind === "implicit" ||
+            (target.kind === "explicit" &&
+              (remarkNumber === undefined || target.number === remarkNumber)),
+        );
+        if (matching !== undefined) {
+          const failed =
+            call.status !== "completed" ||
+            (call.type === "command_execution" &&
+              ((call.exitCode !== undefined && call.exitCode !== 0) ||
+                call.outputIndicatesFailure === true));
+          // A later command can fail after the remark was already posted.
+          if (
+            !failed ||
+            isOrchestrationV2WorkActive(call.status) ||
+            matching.segment < segmentCount - 1
+          ) {
+            return true;
+          }
+          const input = typeof call.input === "string" ? call.input : JSON.stringify(call.input);
+          if (body.length >= DISTINCT_BODY_LENGTH && lettersOf(input ?? "").includes(body)) {
+            return true;
+          }
+        }
+        // A quoted variable or other explicit argument that cannot identify a PR is not evidence
+        // for the watched one. A numeric mismatch still falls through to body matching below.
+        if (commands.some(({ target }) => target.kind === "invalid")) return false;
+      } else {
+        const callNumber = pullRequestNumberFromCall(call);
+        if (remarkNumber !== undefined && callNumber !== remarkNumber) return false;
+        if (call.status === "completed" || isOrchestrationV2WorkActive(call.status)) return true;
+      }
+    }
+    if (
+      call.type === "dynamic_tool" &&
+      (tool === "pull_request_review" || tool === "pull_request_respond")
+    ) {
       const callNumber = pullRequestNumberFromCall(call);
-      if (remarkNumber !== undefined && callNumber !== undefined && callNumber !== remarkNumber) {
+      if (remarkNumber === undefined || callNumber === undefined || callNumber !== remarkNumber) {
         return false;
       }
-      return true;
     }
     if (body === "" || (body.length < DISTINCT_BODY_LENGTH && tool !== "pull_request_respond")) {
       return false;
