@@ -258,6 +258,147 @@ it.effect("t3_mcp_server_update refuses to keep a secret across a change of tran
   );
 });
 
+it.effect("t3_mcp_servers_read preserves configured OAuth endpoints", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_servers_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(result.at(-1)?.result).toEqual({
+      servers: {
+        google: {
+          enabled: true,
+          url: "https://mcp.example.com",
+          headers: {},
+          oauth: {
+            clientId: "client-id",
+            issuer: "https://accounts.google.com",
+            tokenEndpoint: "https://oauth2.googleapis.com/token",
+          },
+        },
+      },
+    });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: {
+            google: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://mcp.example.com",
+                headers: [],
+                oauth: {
+                  clientId: "client-id",
+                  issuer: "https://accounts.google.com",
+                  tokenEndpoint: "https://oauth2.googleapis.com/token",
+                },
+              },
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect("t3_mcp_server_update preserves configured OAuth endpoints", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "google",
+        server: {
+          url: "https://mcp.example.com",
+          oauth: {
+            clientId: "client-id",
+            issuer: "https://accounts.google.com",
+            tokenEndpoint: "https://oauth2.googleapis.com/token",
+          },
+        },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(result.at(-1)?.result).toMatchObject({
+      servers: {
+        google: {
+          oauth: {
+            clientId: "client-id",
+            issuer: "https://accounts.google.com",
+            tokenEndpoint: "https://oauth2.googleapis.com/token",
+          },
+        },
+      },
+    });
+    expect((yield* settings.getSettings).mcpServers.google).toMatchObject({
+      transport: {
+        oauth: {
+          clientId: "client-id",
+          issuer: "https://accounts.google.com",
+          tokenEndpoint: "https://oauth2.googleapis.com/token",
+        },
+      },
+    });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: {
+            google: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://mcp.example.com",
+                headers: [],
+                oauth: {
+                  clientId: "client-id",
+                  issuer: "https://accounts.google.com",
+                  tokenEndpoint: "https://oauth2.googleapis.com/token",
+                },
+              },
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect("t3_mcp_server_update rejects project OAuth without a transport", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "google",
+        server: { oauth: { clientId: "client-id" } },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(result.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: {
+            google: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://mcp.example.com",
+                headers: [],
+              },
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);
+
 it.effect("t3_mcp_server_update with projectId switches the environment's server there", () => {
   const linear = {
     enabled: true,
