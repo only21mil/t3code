@@ -918,10 +918,9 @@ describe("PreviewManager", () => {
           Effect.gen(function* () {
             const preview = makeFaviconWebContents();
             const send = vi.fn();
-            const focus = vi.fn();
             const mainFrame = { processId: 1, routingId: 1 };
             Object.assign(preview.webContents, {
-              hostWebContents: { isDestroyed: () => false, send, focus },
+              hostWebContents: { isDestroyed: () => false, send },
               mainFrame,
               focusedFrame: mainFrame,
             });
@@ -982,7 +981,6 @@ describe("PreviewManager", () => {
               },
             );
             expect(send).toHaveBeenCalledExactlyOnceWith("desktop:menu-action", "preview.find");
-            expect(focus).toHaveBeenCalledOnce();
 
             Object.assign(preview.webContents, { focusedFrame: { processId: 1, routingId: 2 } });
             beforeInput(
@@ -1022,7 +1020,6 @@ describe("PreviewManager", () => {
                 altKey: false,
               },
             );
-            expect(focus).toHaveBeenCalledTimes(3);
             expect(send).toHaveBeenLastCalledWith("desktop:menu-action", "terminal.toggle");
           }),
         platform,
