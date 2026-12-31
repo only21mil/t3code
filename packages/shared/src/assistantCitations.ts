@@ -337,10 +337,28 @@ export function rewriteOutsideExpandedAssistantCitations(
   prompt: string,
   rewrite: (text: string) => string,
 ): string {
+  const blocks = parsedExpandedCitationBlocks(prompt);
+  if (blocks.length === 0) return rewrite(prompt);
+
+  // Rewrite surrounding prose as one stream so stateful text matchers, such as Markdown
+  // fence parsers, keep their state across citation blocks. An absent control character gives
+  // us a boundary that does not affect Markdown state or collide with the prompt.
+  let separator = "\u0000";
+  while (prompt.includes(separator)) separator += "\u0000";
+  const prose: string[] = [];
   let cursor = 0;
-  let text = "";
-  for (const block of parsedExpandedCitationBlocks(prompt)) {
-    text += rewrite(prompt.slice(cursor, block.start));
+  for (const block of blocks) {
+    prose.push(prompt.slice(cursor, block.start));
+    cursor = block.end;
+  }
+  prose.push(prompt.slice(cursor));
+  const rewrittenProse = rewrite(prose.join(separator)).split(separator);
+  if (rewrittenProse.length !== prose.length) {
+    throw new Error("Citation prose rewrite must preserve its boundaries");
+  }
+
+  let text = rewrittenProse[0]!;
+  for (const [index, block] of blocks.entries()) {
     const rewritten = block.entries.map(({ id, citation }) => ({
       id,
       citation:
@@ -349,9 +367,9 @@ export function rewriteOutsideExpandedAssistantCitations(
           : { ...citation, comment: rewrite(citation.comment) },
     }));
     text += `${prompt.slice(block.start, block.dataStart)}${encodeCitationJson(rewritten)}${prompt.slice(block.dataEnd, block.end)}`;
-    cursor = block.end;
+    text += rewrittenProse[index + 1]!;
   }
-  return text + rewrite(prompt.slice(cursor));
+  return text;
 }
 
 /** Renumber independently expanded citation blocks so their inline IDs stay unambiguous. */

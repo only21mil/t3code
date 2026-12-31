@@ -201,6 +201,25 @@ describe("assistant citation references", () => {
     expect(rewritten).toContain('"comment": "Please /review this"');
   });
 
+  it("keeps Markdown fence state across citation blocks while rewriting prose", () => {
+    const marker = serializeAssistantCitation(citation);
+    const expanded = `${expandAssistantCitationsForProvider(`\`\`\`sh\n${marker}`)}\n\n\`\`\`\n$review`;
+
+    const rewritten = rewriteOutsideExpandedAssistantCitations(expanded, (text) => {
+      let inFence = false;
+      return text
+        .split("\n")
+        .map((line) => {
+          if (line.startsWith("```")) inFence = !inFence;
+          return inFence ? line : line.replace(/\$review/g, "/review");
+        })
+        .join("\n");
+    });
+
+    expect(rewritten).toContain("```\n/review");
+    expect(rewritten).toContain('"text": "Use `cache[key]`');
+  });
+
   it("reindexes citation blocks expanded independently before joining", () => {
     const first = expandAssistantCitationsForProvider(serializeAssistantCitation(citation));
     const second = expandAssistantCitationsForProvider(
