@@ -13,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -43,6 +44,7 @@ interface HarnessOptions {
     readonly reason: string;
     readonly untilRestart?: boolean;
   } | null;
+  readonly preflightSpawnFailure?: "NotFound" | "PermissionDenied" | "Unknown";
   readonly preflightDuration?: Duration.Input;
   readonly preflightStarted?: Deferred.Deferred<void>;
   readonly beforeDownload?: Effect.Effect<void>;
@@ -130,6 +132,18 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           };
         }
         if (options.preflightStarted) yield* Deferred.succeed(options.preflightStarted, undefined);
+        if (options.preflightSpawnFailure !== undefined) {
+          return yield* new ProcessRunner.ProcessSpawnError({
+            command: input.command,
+            argumentCount: input.args.length,
+            cause: PlatformError.systemError({
+              _tag: options.preflightSpawnFailure,
+              module: "ChildProcess",
+              method: "spawn",
+              cause: { code: options.preflightSpawnFailure.toUpperCase() },
+            }),
+          });
+        }
         if (options.preflightDuration !== undefined) {
           // Like the real runner, fail once the caller's timeout elapses.
           const timeout = Duration.fromInputUnsafe(input.timeout ?? "60 seconds");
@@ -254,6 +268,17 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         failDownload = false;
         expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
         expect(order).toEqual(["extract", "preflight", "accept"]);
+      }),
+  );
+
+  // regression: #63656 antivirus removed the staged executable and the error never hinted at it
+  it.effect.each(["NotFound", "PermissionDenied", "Unknown"] as const)(
+    "points at security software when starting the staged runtime fails with %s",
+    (preflightSpawnFailure) =>
+      Effect.gen(function* () {
+        const { selfUpdate } = yield* makeHarness({ preflightSpawnFailure });
+        const error = yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip);
+        expect(error.reason).toMatch(/antivirus|security software|quarantine/i);
       }),
   );
 
