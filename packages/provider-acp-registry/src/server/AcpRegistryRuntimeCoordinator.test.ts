@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 
 import type { AcpRegistryAvailableCommands } from "./probe.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import { rewriteDevinSkillMentions } from "./devinAcp.ts";
 
 describe("AcpRegistryRuntimeCoordinator", () => {
   it.effect("interrupts an active background probe when foreground startup begins", () =>
@@ -85,7 +86,7 @@ describe("AcpRegistryRuntimeCoordinator", () => {
     }).pipe(Effect.provide(AcpRegistryRuntimeCoordinator.layer)),
   );
 
-  it.effect("does not let an older generation clear newer runtime state", () =>
+  it.effect("preserves replacement skills after an older drain generation closes", () =>
     Effect.gen(function* () {
       const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
       const instanceId = ProviderInstanceId.make("acpRegistry_devin");
@@ -114,12 +115,19 @@ describe("AcpRegistryRuntimeCoordinator", () => {
 
       yield* coordinator.clearAvailableCommands(instanceId, oldGeneration);
       yield* coordinator.clearLiveConfiguration(instanceId, oldGeneration);
-      expect(yield* coordinator.getAvailableCommands(instanceId)).toEqual(
+      const commands = yield* coordinator.getAvailableCommands(instanceId);
+      expect(commands).toEqual(
         Option.some({
           slashCommands: [],
           skills: [{ name: "new", path: "acp://skill/new", enabled: true }],
         }),
       );
+      expect(
+        rewriteDevinSkillMentions(
+          "Please use $new for this task.",
+          new Set(Option.isSome(commands) ? commands.value.skills.map((skill) => skill.name) : []),
+        ),
+      ).toBe("Please use /new for this task.");
       expect(yield* coordinator.getLiveConfiguration(instanceId)).toEqual(
         Option.some({ models: [], currentModelId: "new-model", configOptions: [] }),
       );
