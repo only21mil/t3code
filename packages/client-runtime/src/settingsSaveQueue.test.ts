@@ -50,7 +50,7 @@ describe("settings save queue", () => {
 
   it("reports a project MCP removal that the server leaves unchanged", () => {
     const projectId = ProjectId.make("project");
-    const name = "docs" as const;
+    const name = "constructor" as const;
     const previous = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       setProjectMcpServer: {
         projectId,
