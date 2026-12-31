@@ -746,7 +746,7 @@ index cc7d74d95406bdfcf3ea792f859fa3802947307c..86207f572efa52e786c30ceb7ec08578
    }
  
    func setFrame(frame: Frame) throws {
-@@ -160,14 +178,23 @@ final class HybridListView: HybridListViewSpec {
+@@ -160,14 +178,48 @@ final class HybridListView: HybridListViewSpec {
    private func applyPendingUpdates() {
      isApplyScheduled = false
      let collectionView = view.collectionView
@@ -759,14 +759,39 @@ index cc7d74d95406bdfcf3ea792f859fa3802947307c..86207f572efa52e786c30ceb7ec08578
 +    // A snapshot would end a drag, so it waits for the drop.
 +    let update = collectionView.isReordering ? nil : pendingUpdate
 +    if !collectionView.isReordering { pendingUpdate = nil }
++    let animatesSnapshot: Bool
++    if case .snapshot(_, let animated, _, _) = update {
++      animatesSnapshot = animated
++    } else {
++      animatesSnapshot = false
++    }
 +    let apply = { [self] in
-+      let crossAxisChanged = collectionView.updateFrame(
-+        view.bounds, estimatedItemSize: estimatedItemSize, contentPadding: contentPadding
-+      )
-+      if let update {
++      if animatesSnapshot, let update {
++        let frameSizeChanged = collectionView.frame.size != view.bounds.size
++        var crossAxisChanged = false
++        UIView.performWithoutAnimation {
++          crossAxisChanged = collectionView.updateFrame(
++            view.bounds, estimatedItemSize: estimatedItemSize, contentPadding: contentPadding
++          )
++          if frameSizeChanged || crossAxisChanged {
++            collectionView.layoutIfNeeded()
++          }
++        }
 +        collectionView.apply(update, crossAxisChanged: crossAxisChanged)
 +      } else {
-+        collectionView.updateContentLayout(crossAxisChanged: crossAxisChanged)
++        // UIKit lays out views inside rotation, split-view and keyboard animation blocks.
++        // Resizing or invalidating NativeListLayout while animated makes UIKit fade cells
++        // pushed offscreen with a stale IndexPath; run layout and non-animated updates directly.
++        UIView.performWithoutAnimation {
++          let crossAxisChanged = collectionView.updateFrame(
++            view.bounds, estimatedItemSize: estimatedItemSize, contentPadding: contentPadding
++          )
++          if let update {
++            collectionView.apply(update, crossAxisChanged: crossAxisChanged)
++          } else {
++            collectionView.updateContentLayout(crossAxisChanged: crossAxisChanged)
++          }
++        }
 +      }
 +    }
 +    if update != nil || collectionView.frame.size != view.bounds.size {
@@ -862,7 +887,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
    private var renderableIds: Set<String> = []
    private var registeredTypes: Set<String> = []
    private var nextCellId = 0.0
-@@ -18,34 +32,54 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -18,34 +32,58 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
    private var onApplied: (any Callback<(), Void>)?
    private var applyGeneration = 0
    private weak var bindingCell: NativeListCell?
@@ -881,6 +906,10 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
 +    super.init(frame: .zero, collectionViewLayout: stackLayout)
      delegate = self
 +    backgroundColor = .clear
++    // UIKit's prefetch cache is keyed by IndexPath without checking reuse identifier, so an
++    // in-flight fade completion can poison an index that now holds a different row type and
++    // trap the next reconfigureItems pass at dequeue time.
++    isPrefetchingEnabled = false
 +    // UIKit insets the list for the navigation bar, toolbars and home indicator, so its scroll edge
 +    // effects and title transitions behave natively. Only the scrolling axis is adjusted.
 +    contentInsetAdjustmentBehavior = .automatic
@@ -927,7 +956,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
    }
  
    func setAnchorItemId(_ id: String?, alignment: CGFloat) {
-@@ -61,6 +95,7 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -61,6 +99,7 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
  
    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
      anchorId = nil
@@ -935,7 +964,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
    }
  
    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-@@ -71,14 +106,14 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -71,14 +110,14 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
    // A cell can resize after its snapshot has finished applying. If it precedes the anchor,
    // the anchor's frame can move without another snapshot. Read the frame after UIKit lays out
    // the cells so the anchor stays aligned through those later size changes.
@@ -954,7 +983,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
      if isHorizontal {
        extent = contentSize.width - bounds.width
        let viewport = bounds.width - insets.left - insets.right
-@@ -89,31 +124,29 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -89,31 +128,29 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
          desired = attributes.frame.minX - insets.left - shift
        }
      } else {
@@ -998,7 +1027,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
    }
  
    func updateFrame(_ frame: CGRect, estimatedItemSize: Double, contentPadding: UIEdgeInsets) -> Bool {
-@@ -123,23 +156,28 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -123,23 +160,28 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
      let nextCrossAxisSize = max(0, availableSize)
      let crossAxisChanged = crossAxisSize != nextCrossAxisSize
      crossAxisSize = nextCrossAxisSize
@@ -1038,7 +1067,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
      applyGeneration += 1
      let generation = applyGeneration
      var nativeSnapshot = NSDiffableDataSourceSnapshot<Int, String>()
-@@ -174,30 +212,430 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -174,30 +216,430 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
        cellRenderer = renderer
        onApplied = completion
        animated = shouldAnimate
@@ -1479,7 +1508,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
      layoutIfNeeded()
    }
  
-@@ -205,19 +643,14 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -205,19 +647,14 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
      guard bindingCell !== cell else { return }
      let mainAxisChanged = isHorizontal ? size.width != previousSize.width : size.height != previousSize.height
      guard mainAxisChanged else { return }
@@ -1506,7 +1535,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
      }
    }
  
-@@ -227,9 +660,13 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -227,9 +664,13 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
        itemsById = snapshot.itemsById
        indices = snapshot.indices
        renderableIds = Set(snapshot.indices.keys)
@@ -1520,7 +1549,7 @@ index 2cff4bcb5a48e0c54830fad217fa65b1406efdaa..8b49dba1f62304a875f373786edc14ef
      }
      let completion = onApplied
      onApplied = nil
-@@ -267,14 +704,55 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
+@@ -267,14 +708,55 @@ final class NativeListCollectionView: UICollectionView, UICollectionViewDelegate
      } else {
        width = width ?? Double(crossAxisSize)
      }
@@ -1589,7 +1618,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..37929c1078a73e2e46f08cfaf5f8ab77d2bf1802
 --- /dev/null
 +++ b/Sources/NitroUIRenderer/Components/List/NativeListLayout.swift
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,176 @@
 +internal import UIKit
 +
 +/// Stacks rows vertically at the heights the list last measured, or its estimate for new rows.
@@ -1747,7 +1776,9 @@ index 0000000000000000000000000000000000000000..37929c1078a73e2e46f08cfaf5f8ab77
 +    // At rest the list puts the held row back itself, from where it was before this resize.
 +    let isScrolling = collectionView.map { $0.isTracking || $0.isDecelerating } ?? false
 +    resize(indexPath, to: height, in: context, keepsPlace: isScrolling)
-+    invalidateLayout(with: context)
++    UIView.performWithoutAnimation {
++      invalidateLayout(with: context)
++    }
 +  }
 +
 +  private func resize(_ indexPath: IndexPath, to height: CGFloat, in context: RowContext, keepsPlace: Bool) {
