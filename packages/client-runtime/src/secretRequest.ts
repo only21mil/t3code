@@ -65,6 +65,25 @@ export interface SecretRequestInput {
   readonly optional: boolean;
 }
 
+/** Values are valid when every required field and at least one field overall are non-blank. */
+export function validateSecretRequestValues(
+  fields: ReadonlyArray<{ readonly optional?: boolean }>,
+  values: ReadonlyArray<string> | undefined,
+): ReadonlyArray<string> | undefined {
+  if (fields.length === 0 || values === undefined || values.length !== fields.length)
+    return undefined;
+  let hasValue = false;
+  for (let index = 0; index < fields.length; index += 1) {
+    const filled = (values[index] ?? "").trim().length > 0;
+    if (filled) {
+      hasValue = true;
+    } else if (fields[index]?.optional !== true) {
+      return undefined;
+    }
+  }
+  return hasValue ? values : undefined;
+}
+
 export function secretRequestInputs(
   item: Pick<SecretRequestItem, "label" | "placeholder" | "fields">,
   resolve: M = mSource,
@@ -442,11 +461,14 @@ export function secretRequestAnswerInput(
         : undefined;
     return reference === undefined ? null : { ...base, answer: { type: "reference", reference } };
   }
+  const inputs = secretRequestInputs(item);
+  const values = inputs.map((input) => secretRequestValue(answer.values, input.key));
+  const validValues = validateSecretRequestValues(inputs, values);
+  if (validValues === undefined) return null;
   const entries: Array<readonly [string, string]> = [];
-  for (const input of secretRequestInputs(item)) {
-    const value = secretRequestValue(answer.values, input.key).trim();
+  for (const [index, input] of inputs.entries()) {
+    const value = validValues[index]?.trim() ?? "";
     if (value.length > 0) entries.push([input.key, value]);
-    else if (!input.optional) return null;
   }
   if (entries.length === 0) return null;
   if (item.fields === undefined) {
