@@ -125,6 +125,13 @@ export function droppedSettingKeys(
         ? [key]
         : [];
     }
+    if (key === "removeProjectMcpServer" && write.patch.removeProjectMcpServer !== undefined) {
+      const { projectId, name } = write.patch.removeProjectMcpServer;
+      const wasPresent =
+        write.previous.projectSettingsOverrides[projectId]?.mcpServers?.[name] !== undefined;
+      const isPresent = saved.projectSettingsOverrides[projectId]?.mcpServers?.[name] !== undefined;
+      return wasPresent && isPresent ? [key] : [];
+    }
     if (Object.hasOwn(write.previous, key)) {
       return writeWasDropped(
         value,
