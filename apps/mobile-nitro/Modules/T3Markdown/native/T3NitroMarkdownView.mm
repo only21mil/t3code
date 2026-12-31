@@ -1228,20 +1228,24 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
 - (void)textTapped:(ENRMTapRecognizer *)recognizer
 {
   UITextView *textView = (UITextView *)recognizer.view;
-  if (!_streaming &&
-      handleTaskListTapWithSharedLogic(
-          textView, recognizer, &self->_markdown, self->_config,
-          ^(NSInteger index, BOOL checked, NSString *itemText) {
-            [self emitTaskListItemPress:index checked:checked text:itemText];
-          },
-          ^(NSString *updatedMarkdown) {
-            self->_markdown = [updatedMarkdown copy];
-            [self setNeedsRender];
-            [self renderIfNeeded];
-            if (self.onContentSizeInvalidated) {
-              self.onContentSizeInvalidated();
-            }
-          })) {
+  if (!_streaming && handleTaskListTap(textView, recognizer, ^(NSInteger index, BOOL checked, NSString *itemText) {
+        BOOL newChecked = !checked;
+        NSString *updatedMarkdown = toggleTaskListItemAtIndex(self->_markdown, index, newChecked);
+
+        // The attributed text is derived from the shared rendered-segment cache. Its marker
+        // descriptors are reference values, so updateTaskListItemCheckedState's in-place
+        // mutation would change the cached document and leave this view's document key stale.
+        // Re-render from markdown instead, which gives the tapped view private marker values
+        // and lets a later JS revert take the normal document-key path.
+        self->_markdown = [updatedMarkdown copy];
+        self->_renderedDocKey = nil;
+        [self setNeedsRender];
+        [self renderIfNeeded];
+        if (self.onContentSizeInvalidated) {
+          self.onContentSizeInvalidated();
+        }
+        [self emitTaskListItemPress:index checked:newChecked text:itemText];
+      })) {
     return;
   }
   for (UIView *segment in _segmentViews) {
