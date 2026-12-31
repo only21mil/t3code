@@ -108,19 +108,23 @@ const commandCall = (
     ...overrides,
   }) as unknown as OrchestrationV2TurnItem;
 
-const dynamicReviewCall = (number: number, status: "completed" | "failed" = "completed") =>
+const dynamicReviewCall = (
+  number: number | undefined,
+  status: "completed" | "failed" = "completed",
+  body = "Done.",
+) =>
   commandCall("", "2026-10-02T12:05:00.000Z", {
     type: "dynamic_tool",
     toolName: "pull_request_review",
-    input: { number, verdict: "comment", body: "Done." },
+    input: { ...(number === undefined ? {} : { number }), verdict: "comment", body },
     status,
   });
 
-const dynamicRespondCall = (number: number, body = "Done.") =>
+const dynamicRespondCall = (number: number | undefined, body = "Done.") =>
   commandCall("", "2026-10-02T12:05:00.000Z", {
     type: "dynamic_tool",
     toolName: "pull_request_respond",
-    input: { number, body },
+    input: { ...(number === undefined ? {} : { number }), body },
   });
 
 const codeRabbitReply = (status: string, action = "Action performed") =>
@@ -1013,14 +1017,14 @@ describe("evaluatePullRequestWatch", () => {
       ...ownRemark,
       body: "This longer remark is evidence from the call body itself.",
     };
-    assert.isTrue(
+    assert.isFalse(
       isRemarkPostedBy(longRemark, [
         commandCall(
           'gh pr comment 8 --body "This longer remark is evidence from the call body itself."',
         ),
       ]),
     );
-    assert.isTrue(
+    assert.isFalse(
       isRemarkPostedBy(ownRemark, [
         commandCall(
           "gh pr comment 7 --body-file note.md; gh pr checks 7",
@@ -1042,6 +1046,68 @@ describe("evaluatePullRequestWatch", () => {
           },
         ),
       ]),
+    );
+  });
+
+  it("handles wrapped, implicit, invalid, and non-GitHub remark commands", () => {
+    const ownRemark: PullRequestComment = {
+      ...remark("agent-user", "2026-10-02T12:05:00Z", "Done."),
+      url: "https://github.com/o/r/pull/7#issuecomment-1",
+    };
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall("/bin/zsh -lc 'gh pr comment 7 --body-file note.md'"),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall('/bin/bash -lc "gh pr review 7 --comment --body-file note.md"'),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [
+        commandCall("/bin/bash -lc \"gh pr comment 7 --body 'Done.'\""),
+      ]),
+    );
+    const longRemark = {
+      ...ownRemark,
+      body: "This longer remark proves an unidentified command posted this exact body.",
+    };
+    assert.isTrue(
+      isRemarkPostedBy(longRemark, [
+        commandCall(
+          'gh pr comment "$PR" --body "This longer remark proves an unidentified command posted this exact body."',
+        ),
+      ]),
+    );
+    assert.isFalse(
+      isRemarkPostedBy(longRemark, [
+        commandCall(
+          'fj pr comment 8 --body "This longer remark proves an unidentified command posted this exact body."',
+        ),
+      ]),
+    );
+    assert.isTrue(
+      isRemarkPostedBy(longRemark, [
+        commandCall(
+          'gh pr comment --body "This longer remark proves an unidentified command posted this exact body." 2>&1 | tail -3',
+        ),
+      ]),
+    );
+  });
+
+  it("treats an omitted dynamic-tool number as the watched branch pull request", () => {
+    const ownRemark: PullRequestComment = {
+      ...remark(
+        "agent-user",
+        "2026-10-02T12:05:00Z",
+        "Fixed the rename in the latest push, please look again.",
+      ),
+      url: "https://github.com/o/r/pull/7#issuecomment-1",
+    };
+    assert.isTrue(isRemarkPostedBy(ownRemark, [dynamicRespondCall(undefined, ownRemark.body)]));
+    assert.isTrue(
+      isRemarkPostedBy(ownRemark, [dynamicReviewCall(undefined, "completed", ownRemark.body)]),
     );
   });
 
