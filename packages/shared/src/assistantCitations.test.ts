@@ -15,6 +15,7 @@ import {
   userTextSegmentsOfExpandedCitations,
   withAssistantCitationComment,
 } from "./assistantCitations.ts";
+import { replaceSkillMentions } from "./composerInlineTokens.ts";
 
 const citation: AssistantCitation = {
   version: 1,
@@ -199,6 +200,20 @@ describe("assistant citation references", () => {
 
     expect(rewritten).toContain('"text": "Quoted $review text"');
     expect(rewritten).toContain('"comment": "Please /review this"');
+  });
+
+  it("preserves Markdown fence state across citation blocks while rewriting prose", () => {
+    const expanded = expandAssistantCitationsForProvider(
+      `\`\`\`sh\n${serializeAssistantCitation({ ...citation, text: "Quoted $review text" })}`,
+    );
+
+    const rewritten = rewriteOutsideExpandedAssistantCitations(
+      expanded + "\n```\n$review",
+      (text) => replaceSkillMentions(text, (name) => (name === "review" ? "/review" : undefined)),
+    );
+
+    expect(rewritten).toContain("\n```\n/review");
+    expect(rewritten).toContain('"text": "Quoted $review text"');
   });
 
   it("reindexes citation blocks expanded independently before joining", () => {

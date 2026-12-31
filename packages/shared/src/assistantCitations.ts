@@ -337,10 +337,26 @@ export function rewriteOutsideExpandedAssistantCitations(
   prompt: string,
   rewrite: (text: string) => string,
 ): string {
+  const blocks = parsedExpandedCitationBlocks(prompt);
+  if (blocks.length === 0) return rewrite(prompt);
+
+  // Rewrite all surrounding prose in one stream so Markdown state, such as an open fence,
+  // carries across citation blocks. NUL-delimited sentinels keep the provider-only blocks out
+  // of the rewrite while letting us put the rewritten prose back at its original boundaries.
+  const markers = blocks.map((_, index) => `\u0000t3-assistant-citation-${index}\u0000`);
   let cursor = 0;
+  let prose = "";
+  for (const [index, block] of blocks.entries()) {
+    prose += prompt.slice(cursor, block.start) + markers[index];
+    cursor = block.end;
+  }
+  prose += prompt.slice(cursor);
+  const rewrittenProse = rewrite(prose).split(/\u0000t3-assistant-citation-\d+\u0000/);
+
   let text = "";
-  for (const block of parsedExpandedCitationBlocks(prompt)) {
-    text += rewrite(prompt.slice(cursor, block.start));
+  cursor = 0;
+  for (const [index, block] of blocks.entries()) {
+    text += rewrittenProse[index] ?? "";
     const rewritten = block.entries.map(({ id, citation }) => ({
       id,
       citation:
@@ -351,7 +367,7 @@ export function rewriteOutsideExpandedAssistantCitations(
     text += `${prompt.slice(block.start, block.dataStart)}${encodeCitationJson(rewritten)}${prompt.slice(block.dataEnd, block.end)}`;
     cursor = block.end;
   }
-  return text + rewrite(prompt.slice(cursor));
+  return text + (rewrittenProse[blocks.length] ?? "");
 }
 
 /** Renumber independently expanded citation blocks so their inline IDs stay unambiguous. */
