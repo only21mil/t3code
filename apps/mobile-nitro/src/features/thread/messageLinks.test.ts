@@ -38,7 +38,10 @@ describe("messageLinkTarget", () => {
         "https://github.com/pingdotgg/t3code/pull/49508",
         "//example.com/docs",
         "http://localhost:3000/page",
+        "http://app.localhost:5173/assets",
+        "http://api.dev.localhost:3000/page",
         "http://0.0.0.0:5173",
+        "http://.localhost:5173/assets",
         "mailto:hello@example.com",
         "/repo/src/http.ts:42",
         "src/http.ts",
@@ -63,7 +66,10 @@ describe("messageLinkTarget", () => {
       "web https://github.com/pingdotgg/t3code/pull/49508",
       "web https://example.com/docs",
       "loopback http://localhost:3000/page",
+      "loopback http://app.localhost:5173/assets",
+      "loopback http://api.dev.localhost:3000/page",
       "loopback http://localhost:5173/",
+      "web http://.localhost:5173/assets",
       "external mailto:hello@example.com",
       "file /repo/src/http.ts 42",
       "file src/http.ts undefined",
@@ -77,6 +83,10 @@ describe("messageLinkTarget", () => {
     expect(messageLinkTarget("http://localhost:3000/page", true)).toEqual({
       kind: "web",
       url: "http://localhost:3000/page",
+    });
+    expect(messageLinkTarget("http://app.localhost:5173/assets", true)).toEqual({
+      kind: "web",
+      url: "http://app.localhost:5173/assets",
     });
   });
 });

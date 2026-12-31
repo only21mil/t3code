@@ -25,11 +25,7 @@ export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): 
     }
     // Any site can serve a page at this path; one the client embedded would run in the user's
     // own browser instead of the preview's. Only this environment's assets are loaded here.
-    if (
-      url.origin !== baseUrl.origin &&
-      !isLocalLoopbackHost(url.hostname) &&
-      url.hostname !== "0.0.0.0"
-    ) {
+    if (url.origin !== baseUrl.origin && !isLoopbackHost(url.hostname)) {
       return null;
     }
     // The browser may run on the host's loopback address. Fetch signed bytes
@@ -45,10 +41,11 @@ export function newPreviewTabId(): string {
   return `${TAB_ID_PREFIX}${nextPreviewTabSequence.toString(36)}`;
 }
 
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
-
 export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
-  ...LOOPBACK_HOSTS,
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1",
   "*",
   "[::]",
   "[::1]",
@@ -56,10 +53,17 @@ export const LSOF_LOCAL_HOST_TOKENS: ReadonlySet<string> = new Set([
 
 const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
 
+// RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
 export function isLoopbackHost(host: string): boolean {
-  if (LOOPBACK_HOSTS.has(host)) return true;
-  if (host === "[::1]") return true;
-  return false;
+  if (host.length === 0 || host.endsWith("..")) return false;
+  if (isWildcardHost(host) || isLocalLoopbackHost(host)) return true;
+  if (host.includes("[") || host.includes("]")) return false;
+  const normalized = normalizeHostname(host);
+  if (!normalized.endsWith(".localhost")) return false;
+  const prefix = normalized.slice(0, -".localhost".length);
+  return (
+    prefix.length > 0 && !prefix.startsWith(".") && !prefix.endsWith(".") && !prefix.includes("..")
+  );
 }
 
 export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlNormalizationError>()(
@@ -210,7 +214,7 @@ export function resolveAddressBarInput(
         // alice@10.0.1 may be a private host, which must not reach a search engine. Nothing is
         // reachable in 0.0.0.0/8 except the wildcard, so 0.x versions still search.
         opensDirectly =
-          isLoopbackHostname(hostname) ||
+          isLoopbackHost(hostname) ||
           (packageVersion && !hostname.startsWith("0.") && isPrivateNetworkHost(hostname));
       } catch {}
       if (!opensDirectly) return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
@@ -225,15 +229,6 @@ export function resolveAddressBarInput(
     }
   }
   return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
-}
-
-// RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
-function isLoopbackHostname(hostname: string): boolean {
-  return (
-    isLocalLoopbackHost(hostname) ||
-    isWildcardHost(hostname) ||
-    normalizeHostname(hostname).endsWith(".localhost")
-  );
 }
 
 export function normalizePreviewUrl(rawUrl: string): string {
@@ -273,7 +268,7 @@ export function normalizePreviewUrl(rawUrl: string): string {
       protocol: parsed.protocol,
     });
   }
-  const loopback = isLoopbackHostname(parsed.hostname);
+  const loopback = isLoopbackHost(parsed.hostname);
   // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
   if (!hasExplicitScheme && !useHttp && loopback) {
     return new URL(`http://${trimmed}`).href;

@@ -75,7 +75,11 @@ private fun isLoopbackName(name: String): Boolean {
   val isIpLiteral = literal.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' }
   val isLoopbackIp = isIpLiteral &&
     runCatching { InetAddress.getByName(literal).isLoopbackAddress }.getOrDefault(false)
-  return host == "localhost" || host.endsWith(".localhost") || isLoopbackIp
+  val isLocalhostSubdomain = host.endsWith(".localhost") &&
+    host.removeSuffix(".localhost").let {
+      it.isNotEmpty() && !it.startsWith(".") && !it.endsWith(".") && !it.contains("..")
+    }
+  return host == "localhost" || isLocalhostSubdomain || isLoopbackIp
 }
 
 internal class TunnelSocksListener(private val requestAccess: () -> String?) {

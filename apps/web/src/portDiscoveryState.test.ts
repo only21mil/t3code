@@ -23,4 +23,15 @@ describe("boundConfiguredLocalServerUrls", () => {
     expect(bounded).toHaveLength(CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS);
     expect(bounded.every((url) => url.startsWith("http://localhost:"))).toBe(true);
   });
+
+  it("keeps configured .localhost subdomain and 127.0.0.0/8 loopback URLs", () => {
+    expect(
+      boundConfiguredLocalServerUrls([
+        "http://app.localhost:5173/assets",
+        "http://127.0.0.2:3000/",
+        "http://.localhost:5173/",
+        "https://example.com/",
+      ]),
+    ).toEqual(["http://app.localhost:5173/assets", "http://127.0.0.2:3000/"]);
+  });
 });

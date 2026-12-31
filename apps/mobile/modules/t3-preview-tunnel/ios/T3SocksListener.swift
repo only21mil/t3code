@@ -109,12 +109,9 @@ private func socksReply(_ code: UInt8) -> Data { Data([5, code, 0, 1, 0, 0, 0, 0
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
 private func isLoopbackName(_ name: String) -> Bool {
-  let name = name.lowercased()
-  if name == "localhost" || name.hasSuffix(".localhost") { return true }
-  if name == T3Loopback.standInHost { return true }
-  if let address = IPv4Address(name) { return address.rawValue.first == 127 }
-  if let address = IPv6Address(name) { return address.isLoopback }
-  return false
+  let lower = name.lowercased()
+  if lower == T3Loopback.standInHost { return true }
+  return T3Loopback.isLoopbackHost(lower)
 }
 
 private enum SocksRequest {

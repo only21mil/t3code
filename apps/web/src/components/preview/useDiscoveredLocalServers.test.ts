@@ -31,7 +31,7 @@ describe("mergeServers", () => {
     });
   });
 
-  it.each(["127.0.0.1"])(
+  it.each(["127.0.0.1", "127.0.0.2", "app.localhost", "api.dev.localhost"])(
     "matches configured loopback alias %s to a live localhost server",
     (host) => {
       const result = mergeServers({

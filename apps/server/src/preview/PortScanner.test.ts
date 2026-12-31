@@ -151,7 +151,7 @@ const layerLsofScanner = (input: {
 
 effectIt.effect("projects configured paths independently for simultaneous subscribers", () => {
   const docsUrl = `http://localhost:${LSOF_TEST_PORT}/docs`;
-  const adminUrl = `http://localhost:${LSOF_TEST_PORT}/admin`;
+  const adminUrl = `http://app.localhost:${LSOF_TEST_PORT}/admin`;
   let ready = true;
   const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
     const url = String(input);

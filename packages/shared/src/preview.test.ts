@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isLoopbackHost,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
   resolveAddressBarInput,
@@ -39,6 +40,56 @@ describe("previewPdfAssetUrl", () => {
   it("keeps URLs from the connected environment", () => {
     const source = "https://environment.test/api/assets/token/guide.pdf#page=2";
     expect(previewPdfAssetUrl(source, "https://environment.test")).toBe(source);
+  });
+
+  it("rewrites PDF asset URLs on .localhost subdomains through the environment connection", () => {
+    expect(
+      previewPdfAssetUrl(
+        "http://app.localhost:3773/api/assets/signed-token/guide.pdf?rev=1",
+        "https://host.tailnet.test",
+      ),
+    ).toBe("https://host.tailnet.test/api/assets/signed-token/guide.pdf?rev=1");
+  });
+});
+
+describe("isLoopbackHost", () => {
+  it.each([
+    "localhost",
+    "LOCALHOST",
+    "localhost.",
+    "app.localhost",
+    "api.dev.localhost",
+    "APP.LOCALHOST",
+    "app.localhost.",
+    "dev_box.localhost",
+    "xn--caf-dma.localhost",
+    "127.0.0.1",
+    "127.0.0.2",
+    "127.255.255.254",
+    "::1",
+    "[::1]",
+    "0.0.0.0",
+    "::",
+    "[::]",
+  ])("recognizes loopback and wildcard host %s", (host) => {
+    expect(isLoopbackHost(host)).toBe(true);
+  });
+
+  it.each([
+    "",
+    ".localhost",
+    "..localhost",
+    "a..localhost",
+    "app.localhost..",
+    "localhost..",
+    "[app.localhost]",
+    "notlocalhost",
+    "localhost.example.com",
+    "127.0.0.2.example.com",
+    "192.168.1.5",
+    "example.com",
+  ])("rejects non-loopback or malformed host %s", (host) => {
+    expect(isLoopbackHost(host)).toBe(false);
   });
 });
 

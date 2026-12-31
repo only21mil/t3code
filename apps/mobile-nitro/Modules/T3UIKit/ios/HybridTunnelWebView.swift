@@ -454,8 +454,13 @@ enum T3Loopback {
   static let standInHost = "t3lo.test"
 
   static func isLoopbackHost(_ host: String) -> Bool {
-    let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-    if host == "localhost" || host.hasSuffix(".localhost") { return true }
+    var host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    if host.hasSuffix(".") { host.removeLast() }
+    if host == "localhost" { return true }
+    if host.hasSuffix(".localhost") {
+      let prefix = host.dropLast(".localhost".count)
+      return !prefix.isEmpty && !prefix.hasPrefix(".") && !prefix.hasSuffix(".") && !prefix.contains("..")
+    }
     if let address = IPv4Address(host) { return address.rawValue.first == 127 }
     if let address = IPv6Address(host) { return address.isLoopback }
     return false

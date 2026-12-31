@@ -49,14 +49,20 @@ const socksReply = (code: number) => Uint8Array.of(5, code, 0, 1, 0, 0, 0, 0, 0,
 // qualified `localhost.` keeps its trailing dot.
 const isLoopbackName = (typed: string) => {
   const name = typed.replace(/\.$/, "");
-  return (
-    name === "localhost" ||
-    name.endsWith(".localhost") ||
-    Result.match(NetAddress.ipFromString(name), {
-      onSuccess: NetAddress.isLoopback,
-      onFailure: () => false,
-    })
-  );
+  if (name === "localhost") return true;
+  if (name.endsWith(".localhost")) {
+    const prefix = name.slice(0, -".localhost".length);
+    return (
+      prefix.length > 0 &&
+      !prefix.startsWith(".") &&
+      !prefix.endsWith(".") &&
+      !prefix.includes("..")
+    );
+  }
+  return Result.match(NetAddress.ipFromString(name), {
+    onSuccess: NetAddress.isLoopback,
+    onFailure: () => false,
+  });
 };
 
 // `*://` matches only http and https, so WebSocket schemes are listed separately.

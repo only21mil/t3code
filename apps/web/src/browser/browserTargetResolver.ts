@@ -4,11 +4,7 @@ import type {
   PreviewUrlResolution,
 } from "@t3tools/contracts/previewAutomation";
 import { isLoopbackHost, normalizePreviewUrl } from "@t3tools/shared/preview";
-import {
-  isLocalLoopbackHost,
-  isPrivateNetworkHost,
-  isWildcardHost,
-} from "@t3tools/shared/hostClassification";
+import { isPrivateNetworkHost, isWildcardHost } from "@t3tools/shared/hostClassification";
 
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 
@@ -39,9 +35,14 @@ const resolveEnvironmentPortTarget = (
   const protocol = target.protocol ?? "http";
   const path = target.path?.startsWith("/") ? target.path : `/${target.path ?? ""}`;
   const normalizedEnvironmentHost = environmentUrl.hostname.replace(/^\[|\]$/g, "");
+  const environmentIsLoopback =
+    isLoopbackHost(normalizedEnvironmentHost) && !isWildcardHost(normalizedEnvironmentHost);
   // Keep explicit loopback hosts on web; fall back to localhost so Chromium reaches IPv4 or IPv6.
-  const resolvedHost = isLocalLoopbackHost(normalizedEnvironmentHost)
-    ? !isElectron && sourceUrl && isLocalLoopbackHost(sourceUrl.hostname)
+  const resolvedHost = environmentIsLoopback
+    ? !isElectron &&
+      sourceUrl &&
+      isLoopbackHost(sourceUrl.hostname) &&
+      !isWildcardHost(sourceUrl.hostname)
       ? sourceUrl.hostname
       : "localhost"
     : normalizedEnvironmentHost.includes(":")
@@ -57,9 +58,7 @@ const resolveEnvironmentPortTarget = (
   return {
     requestedUrl: requestedUrl ?? `${protocol}://localhost:${target.port}${path}`,
     resolvedUrl: resolved.toString(),
-    resolutionKind: isLocalLoopbackHost(normalizedEnvironmentHost)
-      ? "direct"
-      : "direct-private-network",
+    resolutionKind: environmentIsLoopback ? "direct" : "direct-private-network",
     environmentId,
   };
 };
@@ -81,7 +80,7 @@ const resolveLoopbackUrlOrThrow = (
   const normalizedUrl = normalizePreviewUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
   const host = parsed.hostname;
-  if (tunnelled || (!isLoopbackHost(host) && !isWildcardHost(host))) return normalizedUrl;
+  if (tunnelled || !isLoopbackHost(host)) return normalizedUrl;
   const target = readPreparedConnection(environmentId)?.target;
   if (target && reachesEnvironmentLoopback(target)) return normalizedUrl;
   return resolveEnvironmentPortTarget(

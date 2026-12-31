@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const readPreparedConnection = vi.fn();
 const env = vi.hoisted(() => ({ isElectron: false }));
 
-vi.mock("~/state/session", () => ({ readPreparedConnection }));
+vi.mock("~/state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/state/session")>()),
+  readPreparedConnection,
+}));
 vi.mock("~/env", () => env);
 
 describe("browser target resolver", () => {
@@ -25,6 +28,9 @@ describe("browser target resolver", () => {
     expect(() =>
       resolveReachableExternalServerUrl(environmentId, "http://localhost:3000/docs"),
     ).toThrow();
+    expect(() =>
+      resolveReachableExternalServerUrl(environmentId, "http://app.localhost:5173/assets"),
+    ).toThrow();
     expect(() => resolveReachableExternalServerUrl(environmentId, "http://[::]:8000/")).toThrow();
     readPreparedConnection.mockReturnValue(undefined);
     expect(() =>
@@ -34,6 +40,12 @@ describe("browser target resolver", () => {
     expect(
       resolveReachableExternalServerUrl(environmentId, "http://localhost:3000/docs?x=1#top"),
     ).toBe("http://192.168.1.25:3000/docs?x=1#top");
+    expect(
+      resolveReachableExternalServerUrl(environmentId, "http://app.localhost:5173/assets?x=1#top"),
+    ).toBe("http://192.168.1.25:5173/assets?x=1#top");
+    expect(resolveReachableExternalServerUrl(environmentId, "http://127.0.0.2:8080/health")).toBe(
+      "http://192.168.1.25:8080/health",
+    );
     expect(resolveReachableExternalServerUrl(environmentId, "http://[::]:8000/")).toBe(
       "http://192.168.1.25:8000/",
     );
@@ -45,6 +57,9 @@ describe("browser target resolver", () => {
     expect(
       resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "localhost:3000/app"),
     ).toBe("http://192.168.1.25:3000/app");
+    expect(
+      resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "app.localhost:5173/assets"),
+    ).toBe("http://192.168.1.25:5173/assets");
   });
 
   it("keeps an explicit loopback host when the web client reaches the environment on loopback", async () => {
@@ -54,12 +69,22 @@ describe("browser target resolver", () => {
     expect(
       resolveReachableExternalServerUrl(environmentId, "http://127.0.0.1:8081/config?q=1#top"),
     ).toBe("http://127.0.0.1:8081/config?q=1#top");
+    expect(
+      resolveReachableExternalServerUrl(environmentId, "http://app.localhost:5173/assets"),
+    ).toBe("http://app.localhost:5173/assets");
     expect(resolveReachableExternalServerUrl(environmentId, "http://[::1]:8081/config")).toBe(
       "http://[::1]:8081/config",
     );
     expect(resolveReachableExternalServerUrl(environmentId, "http://0.0.0.0:8081/config")).toBe(
       "http://localhost:8081/config",
     );
+    expect(resolveReachableExternalServerUrl(environmentId, "http://[::]:8081/config")).toBe(
+      "http://localhost:8081/config",
+    );
+    readPreparedConnection.mockReturnValue({ httpBaseUrl: "http://t3.localhost:3773" });
+    expect(
+      resolveReachableExternalServerUrl(environmentId, "http://app.localhost:5173/assets"),
+    ).toBe("http://app.localhost:5173/assets");
   });
 
   it("keeps localhost for servers on the desktop's own WSL or primary backend", async () => {
@@ -85,9 +110,18 @@ describe("browser target resolver", () => {
       expect(
         resolveDiscoveredServerUrl(EnvironmentId.make("environment-1"), "localhost:3001/"),
       ).toBe("http://localhost:3001/");
+      expect(
+        resolveDiscoveredServerUrl(
+          EnvironmentId.make("environment-1"),
+          "app.localhost:5173/assets",
+        ),
+      ).toBe("http://app.localhost:5173/assets");
       expect(resolveExternalServerUrl(EnvironmentId.make("environment-1"), "localhost:3001/")).toBe(
         "http://192.168.1.25:3001/",
       );
+      expect(
+        resolveExternalServerUrl(EnvironmentId.make("environment-1"), "app.localhost:5173/assets"),
+      ).toBe("http://192.168.1.25:5173/assets");
       readPreparedConnection.mockReturnValue({
         httpBaseUrl: "http://127.0.0.1:43123",
         target: { _tag: "SshConnectionTarget" },
@@ -98,5 +132,16 @@ describe("browser target resolver", () => {
     } finally {
       env.isElectron = false;
     }
+  });
+
+  it("extracts loopback web ports for .localhost subdomains and rejects non-loopback hosts", async () => {
+    const { loopbackWebPort } = await import("./useOpenInSystemBrowser");
+    expect(loopbackWebPort("http://app.localhost:5173/assets")).toBe(5173);
+    expect(loopbackWebPort("http://api.dev.localhost/assets")).toBe(80);
+    expect(loopbackWebPort("https://app.localhost/assets")).toBe(443);
+    expect(loopbackWebPort("http://127.0.0.2:3000/")).toBe(3000);
+    expect(loopbackWebPort("http://[::]:8000/")).toBe(8000);
+    expect(loopbackWebPort("http://.localhost:5173/")).toBeNull();
+    expect(loopbackWebPort("https://example.com:5173/")).toBeNull();
   });
 });
