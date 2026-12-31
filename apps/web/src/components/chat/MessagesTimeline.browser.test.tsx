@@ -2616,7 +2616,11 @@ describe("MessagesTimeline thread find", () => {
       expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(viewportBounds.top);
       expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(viewportBounds.bottom);
     });
-    const pinnedTop = matchRow().getBoundingClientRect().top;
+    await act(() => {
+      viewport.scrollTop += 48;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    const scrolledTop = matchRow().getBoundingClientRect().top;
 
     await screen.rerender(
       timeline([message("Earlier page", { role: "assistant" }, "final-find-earlier"), ...replies], {
@@ -2625,7 +2629,7 @@ describe("MessagesTimeline thread find", () => {
       }),
     );
     await vi.waitFor(() => {
-      expect(Math.abs(matchRow().getBoundingClientRect().top - pinnedTop)).toBeLessThanOrEqual(2);
+      expect(Math.abs(matchRow().getBoundingClientRect().top - scrolledTop)).toBeLessThanOrEqual(2);
     });
   });
 
