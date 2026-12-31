@@ -35,6 +35,9 @@ export function resolveAccountEnvironmentAvailability(
   discovery: RelayEnvironmentDiscoveryState,
   environmentId: EnvironmentId,
 ): AccountEnvironmentAvailability {
+  if (discovery.offline || Option.isSome(discovery.error)) {
+    return "unavailable";
+  }
   const entry = discovery.environments.get(environmentId);
   if (entry !== undefined) {
     switch (entry.availability) {
@@ -47,9 +50,6 @@ export function resolveAccountEnvironmentAvailability(
       case "error":
         return "unavailable";
     }
-  }
-  if (discovery.offline || Option.isSome(discovery.error)) {
-    return "unavailable";
   }
   if (discovery.refreshing || !discovery.listed) {
     return "checking";

@@ -123,6 +123,80 @@ describe("resolveAccountEnvironmentAvailability", () => {
       ),
     ).toBe("unavailable");
   });
+
+  it("ignores cached entry statuses when the client is offline or discovery failed", () => {
+    const checkingId = EnvironmentId.make("1a2b3c4d-5e6f-4a7b-8c9d-333333333333");
+    const staleEnv = makeEnvironment(staleId);
+    const checkingEnv = makeEnvironment(checkingId);
+    const populatedEnvironments = new Map([
+      [
+        activeId,
+        {
+          environment: env,
+          availability: "online" as const,
+          status: Option.none(),
+          error: Option.none(),
+        },
+      ],
+      [
+        staleId,
+        {
+          environment: staleEnv,
+          availability: "offline" as const,
+          status: Option.none(),
+          error: Option.none(),
+        },
+      ],
+      [
+        checkingId,
+        {
+          environment: checkingEnv,
+          availability: "checking" as const,
+          status: Option.none(),
+          error: Option.none(),
+        },
+      ],
+    ]);
+
+    const offlineWithCache: RelayEnvironmentDiscoveryState = {
+      ...EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+      listed: true,
+      offline: true,
+      environments: populatedEnvironments,
+    };
+
+    expect(resolveAccountEnvironmentAvailability(offlineWithCache, activeId)).toBe("unavailable");
+    expect(resolveAccountEnvironmentAvailability(offlineWithCache, staleId)).toBe("unavailable");
+    expect(resolveAccountEnvironmentAvailability(offlineWithCache, checkingId)).toBe("unavailable");
+
+    const offlinePresented = presentAccountEnvironment({
+      environment: env,
+      peerEnvironmentIds: [activeId, staleId],
+      discovery: offlineWithCache,
+      locale: "en-US",
+    });
+    expect(offlinePresented.availabilityLabel).toBe("Status unknown");
+    expect(offlinePresented.summaryLabel).toBe("Status unknown · ID 4f2b8a1c");
+    expect(accountEnvironmentDeregisterMessage(offlinePresented)).toContain(
+      "“MacBook Pro” (Status unknown · ID 4f2b8a1c)",
+    );
+
+    const erroredWithCache: RelayEnvironmentDiscoveryState = {
+      ...EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+      listed: true,
+      error: Option.some(
+        new ConnectionBlockedError({
+          reason: "configuration",
+          detail: "Relay unavailable",
+        }),
+      ),
+      environments: populatedEnvironments,
+    };
+
+    expect(resolveAccountEnvironmentAvailability(erroredWithCache, activeId)).toBe("unavailable");
+    expect(resolveAccountEnvironmentAvailability(erroredWithCache, staleId)).toBe("unavailable");
+    expect(resolveAccountEnvironmentAvailability(erroredWithCache, checkingId)).toBe("unavailable");
+  });
 });
 
 describe("presentAccountEnvironment", () => {

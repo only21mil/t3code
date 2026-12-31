@@ -289,29 +289,22 @@ Trace ID: ${{ traceId }}`)
     peerEnvironmentIds: ReadonlyArray<string>,
   ) => {
     if (deregisteringId !== null) return;
-    const latestPresentation = presentAccountEnvironment(
-      {
-        environment,
-        peerEnvironmentIds,
-        discovery: appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
-      },
-      mNow,
-    );
-    const index = await chooseOption(accountEnvironmentActionTitle(latestPresentation), [
+    const readPresentation = () =>
+      presentAccountEnvironment(
+        {
+          environment,
+          peerEnvironmentIds,
+          discovery: appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
+        },
+        mNow,
+      );
+    const index = await chooseOption(accountEnvironmentActionTitle(readPresentation()), [
       { title: mNow(msg("Deregister")), selected: false },
     ]);
     if (index !== 0) return;
-    const confirmPresentation = presentAccountEnvironment(
-      {
-        environment,
-        peerEnvironmentIds,
-        discovery: appAtomRegistry.get(relayEnvironmentDiscovery.stateValueAtom),
-      },
-      mNow,
-    );
     const confirmed = await confirmAlert({
       title: mNow(msg("Deregister server?")),
-      message: accountEnvironmentDeregisterMessage(confirmPresentation, mNow),
+      message: accountEnvironmentDeregisterMessage(readPresentation(), mNow),
       confirmTitle: mNow(msg("Deregister")),
       destructive: true,
     });

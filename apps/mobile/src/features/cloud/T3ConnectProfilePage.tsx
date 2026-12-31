@@ -14,7 +14,7 @@ import {
 import type { MenuAction } from "@react-native-menu/menu";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 
@@ -90,11 +90,15 @@ export function T3ConnectProfilePage() {
     readonly linkedAtById: ReadonlyMap<EnvironmentId, string>;
   }>({ accountId: null, linkedAtById: new Map() });
 
+  const refreshDiscoveryOnOpen = useEffectEvent(() => {
+    void refreshDiscovery();
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes relay availability when the T3 Connect account page opens for a signed-in account
   useEffect(() => {
     if (!environmentsState.accountId) return;
-    void refreshDiscovery();
-  }, [environmentsState.accountId, refreshDiscovery]);
+    refreshDiscoveryOnOpen();
+  }, [environmentsState.accountId]);
 
   const handleDeregister = async (environment: RelayClientEnvironmentRecord) => {
     const accountId = environmentsState.accountId;
