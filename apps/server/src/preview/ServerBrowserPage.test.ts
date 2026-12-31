@@ -796,6 +796,33 @@ describe("server browser click", () => {
   });
 });
 
+describe("server browser scroll", () => {
+  it("preserves Playwright's locator timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const timedOut = new Error("locator.evaluate: Timeout 10ms exceeded.");
+      timedOut.name = "TimeoutError";
+      const page = {
+        locator: () => ({
+          evaluate: async () => {
+            // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, effecttsgo/global-timers -- Fake timers control this Playwright timeout simulation.
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            throw timedOut;
+          },
+        }),
+      } as unknown as Page;
+      const settled = ServerBrowserPage.scroll(page, { selector: "#scroll", deltaY: 1 }, 10).catch(
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await settled).toBe(timedOut);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("recording encoder cursor", () => {
   it("glides the agent cursor to its target and rings the click on arrival", async () => {
     let now = 0;
