@@ -814,7 +814,7 @@ it.effect.each([
   { platform: "darwin", animations: false },
   { platform: "linux", animations: true },
 ] as const)(
-  "drops a shortcut while accessibility is pending on $platform (animations: $animations)",
+  "captures again while accessibility is pending on $platform (animations: $animations)",
   ({ platform, animations }) => {
     const fixture = concurrentCaptureFixture(platform, animations);
     return Effect.scoped(
@@ -829,18 +829,7 @@ it.effect.each([
         assert.lengthOf(fixture.readyIds, 0);
         fixture.first.pixels.resolve();
         yield* Effect.promise(() => fixture.first.handoff.promise);
-        yield* Effect.yieldNow;
         assert.lengthOf(fixture.readyIds, 0);
-
-        yield* TestClock.adjust("200 millis");
-        yield* Effect.promise(fixture.trigger);
-        assert.equal(fixture.state.snapshots, 1);
-        assert.lengthOf(fixture.requestedIds, 1);
-        assert.lengthOf(fixture.readyIds, 0);
-
-        fixture.first.context.resolve({ accessibleText: "Discord accessibility" });
-        yield* Fiber.join(first);
-        assert.lengthOf(fixture.readyIds, 1);
 
         yield* TestClock.adjust("200 millis");
         fixture.second.pixels.resolve();
@@ -848,13 +837,43 @@ it.effect.each([
           Effect.forkChild({ startImmediately: true }),
         );
         yield* Effect.promise(() => fixture.second.handoff.promise);
+        assert.equal(fixture.state.snapshots, 2);
+        assert.isTrue(fixture.second.oldOverlaysCleared);
+        assert.equal(fixture.state.preparations, platform === "win32" ? 2 : 0);
+        assert.isTrue(fixture.state.preparedWithoutOverlay);
+        if (platform === "linux") assert.isTrue(fixture.second.oldNativeFeedbackClosed);
+        const secondOverlays = flashWindows.filter((window) => !window.destroyed);
+        if (platform !== "linux") assert.isNotEmpty(secondOverlays);
+
         fixture.second.context.resolve({ accessibleText: "Explorer accessibility" });
         yield* Fiber.join(second);
-        assert.equal(fixture.state.snapshots, 2);
+        assert.lengthOf(fixture.readyIds, 1);
+        fixture.first.context.resolve({ accessibleText: "Discord accessibility" });
+        yield* Fiber.join(first);
         assert.lengthOf(fixture.readyIds, 2);
-        assert.isTrue(fixture.second.oldOverlaysCleared);
+        assert.equal(new Set(fixture.readyIds).size, 2);
+        assert.deepEqual(fixture.readyIds, fixture.requestedIds.toReversed());
+        const newer = yield* service.read(fixture.readyIds[0]!);
+        const older = yield* service.read(fixture.readyIds[1]!);
+        assert.equal(newer.source.windowTitle, fixture.second.title);
+        assert.equal(newer.source.accessibleText, "Explorer accessibility");
+        assert.equal(
+          newer.dataUrl,
+          `data:image/png;base64,${fixture.second.png.toString("base64")}`,
+        );
+        assert.equal(older.source.windowTitle, fixture.first.title);
+        assert.equal(older.source.accessibleText, "Discord accessibility");
+        assert.equal(
+          older.dataUrl,
+          `data:image/png;base64,${fixture.first.png.toString("base64")}`,
+        );
 
         yield* service.acknowledge(fixture.readyIds[1]!);
+        assert.isTrue(secondOverlays.every((window) => !window.destroyed));
+        if (platform === "linux") {
+          assert.lengthOf(fixture.second.feedback.close.mock.calls, 0);
+          assert.lengthOf(fixture.second.feedback.complete.mock.calls, 0);
+        }
       }).pipe(Effect.ensuring(Effect.sync(fixture.releaseAll))),
     ).pipe(Effect.provide(fixture.layer), Effect.ensuring(Effect.sync(fixture.reset)));
   },
