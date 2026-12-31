@@ -48,6 +48,27 @@ describe("settings save queue", () => {
     ).toEqual(["futureSetting"]);
   });
 
+  it("reports a project MCP removal that the server leaves unchanged", () => {
+    const projectId = ProjectId.make("project");
+    const name = "docs" as const;
+    const previous = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      setProjectMcpServer: {
+        projectId,
+        name,
+        server: {
+          enabled: true,
+          transport: { type: "stdio", command: "docs", args: [], env: [] },
+        },
+      },
+    });
+    const patch: ServerSettingsPatch = { removeProjectMcpServer: { projectId, name } };
+
+    expect(droppedSettingKeys({ previous, patch }, previous)).toEqual(["removeProjectMcpServer"]);
+    expect(
+      droppedSettingKeys({ previous, patch }, applyServerSettingsPatch(previous, patch)),
+    ).toEqual([]);
+  });
+
   it("does not report coupled background activity reset fields as dropped", () => {
     const previous = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       backgroundActivityProfile: "performance",
