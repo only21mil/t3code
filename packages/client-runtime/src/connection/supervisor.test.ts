@@ -2,6 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -214,7 +215,8 @@ const uncheckedHttpOriginUpgrade = (
 ) =>
   Effect.gen(function* () {
     let dials = 0;
-    const session = {
+    const onlyRouteIds: Array<string | undefined> = [];
+    const makeSession = () => ({
       client: {} as WsRpcProtocolClient,
       initialConfig: Effect.never,
       subscribeServerConfig: () => Stream.never,
@@ -224,7 +226,8 @@ const uncheckedHttpOriginUpgrade = (
       inboundFrames: Effect.succeed(0),
       awaitingReply: Effect.succeed(false),
       closed: Effect.never,
-    };
+    });
+    const sessions = [makeSession(), makeSession()];
     const dependencies = Layer.mergeAll(
       Layer.succeed(
         Connectivity.Connectivity,
@@ -237,21 +240,24 @@ const uncheckedHttpOriginUpgrade = (
       Layer.succeed(
         ConnectionDriver.ConnectionDriver,
         ConnectionDriver.ConnectionDriver.of({
-          connect: (_entry, _reportProgress) =>
+          connect: (_entry, _reportProgress, options) =>
             Effect.sync(() => {
               dials += 1;
+              onlyRouteIds.push(options?.onlyRouteId);
               const target = dials === 1 ? LEARNED : fallback;
               return {
                 prepared: {
                   environmentId,
                   label: "Host",
                   httpBaseUrl:
-                    target === LEARNED ? "https://old.example.test" : "https://relay.example.test",
+                    target === LEARNED
+                      ? "https://old.example.test"
+                      : "https://fallback.example.test",
                   socketUrl: "wss://host.example.test/ws",
                   httpAuthorization: null,
                   target,
                 },
-                session,
+                session: sessions[dials - 1]!,
                 refusedRouteIds: [],
               };
             }),
@@ -268,9 +274,17 @@ const uncheckedHttpOriginUpgrade = (
     yield* Effect.yieldNow;
     expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
 
+    const connected = SubscriptionRef.changes(supervisor.state).pipe(
+      Stream.filter((state) => state.phase === "connected" && state.generation === 2),
+      Stream.runHead,
+    );
+    const reconnected = yield* connected.pipe(Effect.forkChild);
     yield* supervisor.checkHttpOrigin!;
-    for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+    yield* Fiber.join(reconnected);
     expect(dials).toBe(2);
+    expect(onlyRouteIds).toEqual([undefined, connectionRouteId(fallback)]);
+    const active = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
+    expect(connectionRouteId(active.target)).toBe(connectionRouteId(fallback));
   });
 
 it.effect("an HTTP origin check upgrades to an unchecked relay route", () =>

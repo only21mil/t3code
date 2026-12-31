@@ -821,12 +821,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           const usableIds = new Set(
             usableRoutes(entry).map((route) => connectionRouteId(route.target)),
           );
-          const candidate = alternates.find(
-            (route, position) =>
-              (results[position] === "ready" ||
-                (results[position] === "unchecked" && routeHttpBaseUrl(route) === null)) &&
-              usableIds.has(connectionRouteId(route.target)),
-          );
+          const usable = (route: ConnectionRoute) => usableIds.has(connectionRouteId(route.target));
+          const candidate =
+            alternates.find((route, position) => results[position] === "ready" && usable(route)) ??
+            alternates.find(
+              (route, position) =>
+                results[position] === "unchecked" &&
+                routeHttpBaseUrl(route) === null &&
+                usable(route),
+            );
           return candidate === undefined ? undefined : connectionRouteId(candidate.target);
         }),
       );
