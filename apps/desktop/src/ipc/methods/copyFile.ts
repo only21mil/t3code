@@ -118,12 +118,14 @@ const markDownloaded = Effect.fn("desktop.copyFile.markDownloaded")(function* (f
 
 // The clipboard is shared, so only the most recent copy may write to it.
 let latestCopy: Deferred.Deferred<"superseded"> | null = null;
+let copyGeneration = 0;
 
 export const copyFile = makeIpcMethod({
   channel: IpcChannels.COPY_FILE_CHANNEL,
   payload: DesktopCopyFileInputSchema,
   result: DesktopCopyFileResultSchema,
   handler: Effect.fn("desktop.ipc.copyFile")(function* (input) {
+    ++copyGeneration;
     const superseded = yield* Deferred.make<"superseded">();
     if (latestCopy) yield* Deferred.succeed(latestCopy, "superseded");
     latestCopy = superseded;
@@ -189,10 +191,14 @@ export const copyFile = makeIpcMethod({
  */
 export const removeStaleCopies = Effect.gen(function* () {
   yield* windowFocused;
+  if (latestCopy !== null) return;
+  const generation = copyGeneration;
+  // Listed before the check, so a copy that starts meanwhile is not in the list.
+  const copies = yield* listCopies;
   const holdsFiles = yield* Effect.promise(() =>
     Electron.clipboard.has("text/uri-list").catch(() => true),
   );
-  // Listed before the check, so a copy that starts meanwhile is not in the list.
-  const copies = yield* listCopies;
-  if (!holdsFiles && latestCopy === null) yield* removeCopies(copies);
+  if (!holdsFiles && latestCopy === null && copyGeneration === generation) {
+    yield* removeCopies(copies);
+  }
 }).pipe(Effect.withSpan("desktop.copyFile.removeStaleCopies"));
