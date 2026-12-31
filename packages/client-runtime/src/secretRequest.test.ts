@@ -45,25 +45,43 @@ describe("secretRequestAnswerInput", () => {
   } as const;
   const ids = { threadId: "thread", turnItemId: "item" };
 
-  it("answers a single request with its trimmed secret", () => {
+  it("answers a single request without trimming secret whitespace", () => {
     expect(
-      secretRequestAnswerInput(single as never, { type: "save", values: { "": " t " } }),
-    ).toEqual({ ...ids, answer: { type: "save", secret: "t" } });
-    expect(secretRequestAnswerInput(single as never, { type: "save", values: { "": " " } })).toBe(
+      secretRequestAnswerInput(single as never, { type: "save", values: { "": " pass " } }),
+    ).toEqual({ ...ids, answer: { type: "save", secret: " pass " } });
+    expect(
+      secretRequestAnswerInput(single as never, { type: "save", values: { "": "   " } }),
+    ).toEqual({ ...ids, answer: { type: "save", secret: "   " } });
+    expect(secretRequestAnswerInput(single as never, { type: "save", values: { "": "" } })).toBe(
       null,
     );
   });
 
-  it("answers a fields request once every required field has a value, keyed by name", () => {
+  it("answers a fields request keeping secret whitespace while trimming plain fields", () => {
     expect(
       secretRequestAnswerInput(login as never, {
         type: "save",
-        values: { email: "a@acme.dev ", password: "pw" },
+        values: { email: " a@acme.dev ", password: " pw " },
       }),
     ).toEqual({
       ...ids,
-      answer: { type: "save", values: { email: "a@acme.dev", password: "pw" } },
+      answer: { type: "save", values: { email: "a@acme.dev", password: " pw " } },
     });
+    expect(
+      secretRequestAnswerInput(login as never, {
+        type: "save",
+        values: { email: "a@acme.dev", password: "   " },
+      }),
+    ).toEqual({
+      ...ids,
+      answer: { type: "save", values: { email: "a@acme.dev", password: "   " } },
+    });
+    expect(
+      secretRequestAnswerInput(login as never, {
+        type: "save",
+        values: { email: "   ", password: "pw" },
+      }),
+    ).toBe(null);
     expect(
       secretRequestAnswerInput(login as never, { type: "save", values: { email: "a@acme.dev" } }),
     ).toBe(null);

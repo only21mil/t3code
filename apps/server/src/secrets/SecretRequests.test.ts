@@ -448,6 +448,20 @@ it.effect("a saved answer becomes a one-use ref, and the thread only learns it w
   ),
 );
 
+it.effect("a space-only or space-padded answer round-trips without trimming", () =>
+  Effect.gen(function* () {
+    for (const secret of [" pass ", "   "]) {
+      yield* withService(({ service }) =>
+        Effect.gen(function* () {
+          yield* service.answer({ threadId, turnItemId, answer: { type: "save", secret } });
+          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+          assert.equal(yield* service.consume({ ref, projectId }), secret);
+        }),
+      );
+    }
+  }),
+);
+
 it.effect("a secret provider reference is read once and saved like a typed value", () =>
   withService(({ service, dispatched }) =>
     Effect.gen(function* () {
@@ -708,7 +722,7 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.equal(failed.reason, "record_failed");
           assert.deepEqual(yield* storedValues, []);
 
-          yield* answer({ email: "qa@acme.dev", password: "hunter2" });
+          yield* answer({ email: "qa@acme.dev", password: " hunter2 " });
           const record = firstSecretRecord(dispatched);
           assert.include(record, { secretStatus: "saved", delivery: "file" });
           assert.deepEqual(record.fields, [
@@ -722,7 +736,7 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           const files = "files" in saved ? saved.files : {};
           assert.deepEqual(Object.keys(files), ["email", "password"]);
           assert.equal(yield* fs.readFileString(files.email ?? ""), "qa@acme.dev");
-          assert.equal(yield* fs.readFileString(files.password ?? ""), "hunter2");
+          assert.equal(yield* fs.readFileString(files.password ?? ""), " hunter2 ");
           assert.deepEqual(yield* storedValues, []);
         }),
       {

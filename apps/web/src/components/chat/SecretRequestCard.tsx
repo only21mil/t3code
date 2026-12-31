@@ -3,6 +3,7 @@ import {
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
+  secretRequestFieldValue,
   secretRequestInputs,
   secretRequestPrivacyLabel,
   secretRequestPrivacyNote,
@@ -182,7 +183,7 @@ function PendingSecretRequestForm(props: {
   const fill = useEffectEvent((value: string) => {
     if (inFlight.current || source !== null) return false;
     const index = inputs.findIndex(
-      (input) => input.secret && !secretRequestValue(values, input.key).trim(),
+      (input) => input.secret && secretRequestFieldValue(input, values).length === 0,
     );
     const input = inputs[index];
     if (!input) return false;
@@ -280,7 +281,9 @@ function PendingSecretRequestForm(props: {
         if (event.target.closest("input, button, a")) return;
         const ownerDocument = event.currentTarget.ownerDocument;
         if (ownerDocument.defaultView?.getSelection()?.isCollapsed === false) return;
-        const empty = inputs.findIndex((input) => !secretRequestValue(values, input.key).trim());
+        const empty = inputs.findIndex(
+          (input) => secretRequestFieldValue(input, values).length === 0,
+        );
         ownerDocument.getElementById(inputId(Math.max(empty, 0)))?.focus();
       }}
     >

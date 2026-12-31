@@ -29,6 +29,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -36,6 +37,7 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
@@ -3348,7 +3350,7 @@ it("focuses the secret input and respects owning-window text selection in a thre
   expect(popoutWindow.getSelection()?.isCollapsed).toBe(false);
 });
 
-it("fills a secret request field that holds only whitespace from a composer paste", async () => {
+it("preserves whitespace-only and space-padded secret request answers and protects them from composer paste", async () => {
   const at = DateTime.makeUnsafe(CREATED_AT);
   const threadId = ThreadId.make("thread-secret-whitespace");
   const item = {
@@ -3371,6 +3373,13 @@ it("fills a secret request field that holds only whitespace from a composer past
     reason: "Needed to deploy.",
     secretStatus: "pending" as const,
   };
+  const submitted: Array<unknown> = [];
+  using _spy = vi
+    .spyOn(serverEnvironment.answerSecretRequest, "run")
+    .mockImplementation((_registry, call) => {
+      submitted.push(call.input);
+      return Effect.void;
+    });
 
   await using _screen = await render(
     <SecretRequestCard environmentId={ENVIRONMENT_ID} item={item} visibility="local" />,
@@ -3379,15 +3388,48 @@ it("fills a secret request field that holds only whitespace from a composer past
 
   const input = document.querySelector<HTMLInputElement>('input[type="password"]');
   if (!input) throw new Error("expected secret input");
+  const save = [...document.querySelectorAll<HTMLButtonElement>('button[type="submit"]')][0];
+  if (!save) throw new Error("expected submit button");
+
+  // An empty secret field still accepts a paste from the composer.
+  expect(save.disabled).toBe(true);
+  expect(
+    await act(() => fillPendingSecretRequest(ENVIRONMENT_ID, threadId, "sk-test-dummy-value")),
+  ).toBe(true);
+  expect(input.value).toBe("sk-test-dummy-value");
+
+  // A space-only password is a valid secret: Save is enabled and composer paste must not overwrite it.
+  await userEvent.clear(input);
   await userEvent.type(input, "   ");
   expect(input.value).toBe("   ");
-  const save = [...document.querySelectorAll<HTMLButtonElement>('button[type="submit"]')][0];
-  expect(save?.disabled).toBe(true);
+  expect(save.disabled).toBe(false);
+  expect(
+    await act(() => fillPendingSecretRequest(ENVIRONMENT_ID, threadId, "sk-test-overwrite")),
+  ).toBe(false);
+  expect(input.value).toBe("   ");
 
-  // Save treats the field as empty, so a paste from the composer should fill it too.
-  const filled = await act(() =>
-    fillPendingSecretRequest(ENVIRONMENT_ID, threadId, "sk-test-dummy-value"),
-  );
-  expect(filled).toBe(true);
-  expect(input.value).toBe("sk-test-dummy-value");
+  await userEvent.click(save);
+  expect(submitted).toEqual([
+    {
+      threadId,
+      turnItemId: item.id,
+      answer: { type: "save", secret: "   " },
+    },
+  ]);
+
+  // Leading and trailing spaces are sent verbatim.
+  await userEvent.type(input, " pass ");
+  await userEvent.click(save);
+  expect(submitted).toEqual([
+    {
+      threadId,
+      turnItemId: item.id,
+      answer: { type: "save", secret: "   " },
+    },
+    {
+      threadId,
+      turnItemId: item.id,
+      answer: { type: "save", secret: " pass " },
+    },
+  ]);
 });

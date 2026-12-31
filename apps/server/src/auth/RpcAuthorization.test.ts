@@ -714,10 +714,10 @@ it.effect("answering a secret request with a reference needs provider management
         > => tag !== WS_METHODS.secretsAnswerRequest,
       ),
     );
-    const handled: string[] = [];
+    const handled: Array<unknown> = [];
     const handler = group.toLayerHandler(WS_METHODS.secretsAnswerRequest, ({ answer }) =>
       Effect.sync(() => {
-        handled.push(answer.type);
+        handled.push(answer);
       }),
     );
     const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
@@ -740,20 +740,28 @@ it.effect("answering a secret request with a reference needs provider management
       ),
     ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
     expect(handled).toEqual([]);
-    // Typed values stay with the scope that runs the thread, whatever the fields are called.
+    // Typed values stay with the scope that runs the thread, whatever the fields are called,
+    // and keep intentional leading, trailing, or space-only whitespace across wire encoding.
     yield* operate[WS_METHODS.secretsAnswerRequest]({
       ...request,
-      answer: { type: "save", secret: "typed-value" },
+      answer: { type: "save", secret: " typed-value " },
     });
     yield* operate[WS_METHODS.secretsAnswerRequest]({
       ...request,
-      answer: { type: "save", values: { provider: "personal", reference: "typed-value" } },
+      answer: { type: "save", values: { provider: "personal", reference: "   " } },
     });
-    expect(handled).toEqual(["save", "save"]);
+    expect(handled).toEqual([
+      { type: "save", secret: " typed-value " },
+      { type: "save", values: { provider: "personal", reference: "   " } },
+    ]);
 
     const manage = yield* clientWith(AuthOrchestrationOperateScope, AuthProvidersManageScope);
     yield* manage[WS_METHODS.secretsAnswerRequest]({ ...request, answer: reference });
-    expect(handled).toEqual(["save", "save", "reference"]);
+    expect(handled).toEqual([
+      { type: "save", secret: " typed-value " },
+      { type: "save", values: { provider: "personal", reference: "   " } },
+      reference,
+    ]);
     const manageOnly = yield* clientWith(AuthProvidersManageScope);
     expect(
       yield* manageOnly[WS_METHODS.secretsAnswerRequest]({ ...request, answer: reference }).pipe(
