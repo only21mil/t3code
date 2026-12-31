@@ -590,6 +590,16 @@ describe("server browser element refs", () => {
     await expect(page.evaluate("document.title")).resolves.toBe("");
   });
 
+  it("does not terminate a responsive page after a wait timeout", async () => {
+    const send = vi.spyOn(cdp, "send");
+
+    await expect(
+      ServerBrowserPage.waitFor(page, cdp, { urlIncludes: "/never", timeoutMs: 50 }),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+    await expect(page.evaluate("1")).resolves.toBe(1);
+    expect(send.mock.calls.map(([method]) => method)).not.toContain("Runtime.terminateExecution");
+  });
+
   it("evaluates top-level await and returns the last expression's value", async () => {
     await page.setContent("<title>Ready</title>");
     const result = await ServerBrowserPage.evaluate(

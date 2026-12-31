@@ -2605,6 +2605,10 @@ const make = Effect.gen(function* () {
   const leaveBusyPage = (tab: ServerTab, cdp: CDPSession, budgetMs?: number) =>
     tab.dialog ? Promise.resolve() : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
 
+  /** A read must not stop a script owned by the human controlling the tab. */
+  const stopWaitScript = (tab: ServerTab) =>
+    tab.dialog || tab.control.controller !== null ? Promise.resolve() : leaveBusyPage(tab, tab.cdp);
+
   const navigate = async (
     tab: ServerTab,
     url: string,
@@ -3617,7 +3621,12 @@ const make = Effect.gen(function* () {
           timeoutMs,
         );
       case "waitFor":
-        return ServerBrowserPage.waitFor(tab.page, tab.cdp, input as PreviewAutomationWaitForInput);
+        return ServerBrowserPage.waitFor(
+          tab.page,
+          tab.cdp,
+          input as PreviewAutomationWaitForInput,
+          () => stopWaitScript(tab),
+        );
       case "recordingStart": {
         const recording = await startRecording(tab, signal);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };

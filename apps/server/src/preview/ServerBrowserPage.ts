@@ -1845,6 +1845,7 @@ export const waitFor = async (
   page: Page,
   cdp: CDPSession,
   input: PreviewAutomationWaitForInput,
+  stopBusyPage: () => Promise<void> = () => stopUnresponsiveScript(cdp),
 ) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const locator = targetLocator(page, input);
@@ -1859,7 +1860,7 @@ export const waitFor = async (
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
+      void stopBusyPage().catch(Function.constVoid);
       reject(
         new ServerBrowserOperationError({
           tag: "PreviewAutomationTimeoutError",
