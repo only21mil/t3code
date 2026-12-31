@@ -420,6 +420,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       "run_change_request",
       m(msg("Running source control action")),
       async ({ thread, cwd }) => {
+        let createdBranch: string | undefined;
         const result = await runStackedAction({
           actionId,
           action: input.action,
@@ -428,9 +429,20 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
           ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           threadId: thread.id,
-          ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+          onProgress: (event) => {
+            if (event.kind === "action_failed") createdBranch = event.createdBranch;
+            input.onProgress?.(event);
+          },
         });
         if (AsyncResult.isFailure(result)) {
+          if (input.featureBranch && createdBranch) {
+            // Git can remain on the feature branch after a later step fails.
+            await syncSelectedThreadBranchState({
+              thread,
+              cwd,
+              nextThreadState: { branch: createdBranch, expectedBranch: thread.branch },
+            });
+          }
           return result;
         }
 

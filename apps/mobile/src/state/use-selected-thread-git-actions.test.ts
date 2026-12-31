@@ -2,7 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
-import type { VcsListRefsResult } from "@t3tools/contracts/git";
+import type { GitActionProgressEvent, VcsListRefsResult } from "@t3tools/contracts/git";
 import { resolveAutoFeatureBranchName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   metadataRequests: [] as { environmentId: string; branch: string }[],
   results: [] as { type: string; description?: string }[],
   afterGitAction: undefined as (() => void) | undefined,
+  actionFailureCreatedBranch: undefined as string | undefined,
   statusRefreshes: 0,
   readRefs: vi.fn(),
   cachedRefs: [] as VcsListRefsResult["refs"],
@@ -125,12 +126,28 @@ vi.mock("./vcs", () => ({
     track: (_registry: unknown, _target: unknown, _operation: unknown, run: () => unknown) => run(),
     runStackedAction:
       (target: { cwd: string | null }) =>
-      async (input: { action: string; featureBranch?: boolean }) => {
+      async (input: {
+        action: string;
+        featureBranch?: boolean;
+        onProgress?: (event: GitActionProgressEvent) => void;
+      }) => {
         state.actionCwds.push(target.cwd);
         if (input.featureBranch) state.branch = "feature";
         if (input.action === "commit") state.commits += 1;
         if (input.action === "push") state.pushes += 1;
         state.afterGitAction?.();
+        if (state.actionFailureCreatedBranch !== undefined) {
+          input.onProgress?.({
+            actionId: "action",
+            action: input.action as GitActionProgressEvent["action"],
+            cwd: target.cwd ?? "/repo",
+            kind: "action_failed",
+            phase: "commit",
+            message: "commit failed",
+            createdBranch: state.actionFailureCreatedBranch,
+          });
+          return AsyncResult.failure(Cause.fail(new Error("Git action failed")));
+        }
         return AsyncResult.success({
           branch: input.featureBranch
             ? { status: "created", name: "feature" }
@@ -158,6 +175,7 @@ describe("thread Git mutation permissions", () => {
     state.metadataRequests = [];
     state.results = [];
     state.afterGitAction = undefined;
+    state.actionFailureCreatedBranch = undefined;
     state.statusRefreshes = 0;
   });
 
@@ -200,6 +218,20 @@ describe("thread Git mutation permissions", () => {
     });
     expect(state.thread).toMatchObject({ branch: "later", worktreePath: "/repo-later" });
     expect(state.results.map((result) => result.type)).toEqual(["success"]);
+  });
+
+  it("syncs a feature branch after a later stacked action step fails", async () => {
+    state.scopes.add(AuthOrchestrationOperateScope);
+    state.actionFailureCreatedBranch = "feature";
+
+    const result = await useSelectedThreadGitActions().onRunSelectedThreadGitAction({
+      action: "commit_push",
+      featureBranch: true,
+    });
+
+    expect(result).toBeNull();
+    expect(state.thread.branch).toBe("feature");
+    expect(state.metadataRequests).toEqual([{ environmentId: "environment", branch: "feature" }]);
   });
 
   it("runs a tracked repository's actions in its folder without touching the thread", async () => {

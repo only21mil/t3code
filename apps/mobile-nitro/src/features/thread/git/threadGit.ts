@@ -357,6 +357,7 @@ export function runThreadGitAction(
     "run_change_request",
     m(msg("Running source control action")),
     async () => {
+      let createdBranch: string | undefined;
       const result = await runAtomCommand(
         appAtomRegistry,
         vcsActionManager.runStackedAction({
@@ -371,11 +372,23 @@ export function runThreadGitAction(
           ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           threadId: target.threadId,
-          ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+          onProgress: (event) => {
+            if (event.kind === "action_failed") createdBranch = event.createdBranch;
+            input.onProgress?.(event);
+          },
         },
         { reportFailure: false },
       );
-      if (AsyncResult.isFailure(result)) return result;
+      if (AsyncResult.isFailure(result)) {
+        if (input.featureBranch && createdBranch) {
+          // Git can remain on the feature branch after a later step fails.
+          await syncThreadBranch(target, target.cwd, {
+            branch: createdBranch,
+            expectedBranch: target.branch,
+          });
+        }
+        return result;
+      }
       if (result.value.branch.status === "created" && result.value.branch.name) {
         // The commit stands even when the server refuses this because the thread already moved on.
         await syncThreadBranch(target, target.cwd, {
