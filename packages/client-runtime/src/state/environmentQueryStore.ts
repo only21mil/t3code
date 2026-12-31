@@ -59,6 +59,7 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
   const maxEntries = Math.max(0, backend.maxEntries ?? MAX_MEMORY_QUERY_ENTRIES);
   const memory = new Map<string, MemoryEntry>();
   const pendingSaves = new Map<string, PendingSave>();
+  const latestSaveSeq = new Map<string, number>();
   const evictedSaveSeq = new Map<EnvironmentId, number>();
   const generations = new Map<EnvironmentId, number>();
   const clears = new Map<EnvironmentId, Promise<void>>();
@@ -114,6 +115,9 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
     }
     for (const key of pendingSaves.keys()) {
       if (key.startsWith(prefix)) pendingSaves.delete(key);
+    }
+    for (const key of latestSaveSeq.keys()) {
+      if (key.startsWith(prefix)) latestSaveSeq.delete(key);
     }
     const previous = clears.get(environmentId) ?? Promise.resolve();
     let clearSettled!: Promise<void>;
@@ -204,21 +208,22 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
       return Option.some(decoded.value.payload);
     }),
 
-    save: Effect.fn("EnvironmentQueryStore.save")(function* (
+    save: Effect.fnUntracedEager(function* (
       environmentId: EnvironmentId,
       key: string,
       payload: string,
     ) {
       const fullKey = cacheKey(environmentId, key);
       const generation = generations.get(environmentId) ?? 0;
-      let registeredSeq: number | undefined;
+      const seq = ++nextSaveSeq;
+      latestSaveSeq.set(fullKey, seq);
+      const registeredSeq = seq;
+      pendingSaves.set(fullKey, { seq, payload, generation });
       let writeEnqueued = false;
 
       yield* Effect.gen(function* () {
         if ((generations.get(environmentId) ?? 0) !== generation) return;
-        const seq = ++nextSaveSeq;
-        registeredSeq = seq;
-        pendingSaves.set(fullKey, { seq, payload, generation });
+        if (latestSaveSeq.get(fullKey) !== seq) return;
 
         const activeClear = clears.get(environmentId);
         if (activeClear !== undefined) {
@@ -265,6 +270,7 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
           .finally(() => {
             if (pendingSaves.get(fullKey)?.seq === seq) {
               pendingSaves.delete(fullKey);
+              latestSaveSeq.delete(fullKey);
             }
             if (writes.get(environmentId) === write) {
               writes.delete(environmentId);
@@ -276,17 +282,14 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
-            if (
-              !writeEnqueued &&
-              registeredSeq !== undefined &&
-              pendingSaves.get(fullKey)?.seq === registeredSeq
-            ) {
+            if (!writeEnqueued && pendingSaves.get(fullKey)?.seq === registeredSeq) {
               pendingSaves.delete(fullKey);
+              latestSaveSeq.delete(fullKey);
             }
           }),
         ),
       );
-    }),
+    }, Effect.withSpan("EnvironmentQueryStore.save")),
   };
 
   return { store, clearEnvironment };

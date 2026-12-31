@@ -672,4 +672,38 @@ describe("createEnvironmentQueryStore", () => {
         }
       }),
   );
+
+  it.effect("does not let an older save overwrite a newer save after a delayed start", () =>
+    Effect.gen(function* () {
+      for (let yields = 0; yields <= 8; yields++) {
+        const files = new Map<string, string>();
+        const queryStore = createEnvironmentQueryStore({
+          readFile: async (file) => files.get(file),
+          writeFile: async (file, contents) => {
+            files.set(file, contents);
+          },
+          removeFiles: async () => {},
+        });
+
+        const olderSave = queryStore.store
+          .save(envA, "key", "older")
+          .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
+        const olderFiber = yield* Effect.forkChild(olderSave);
+        for (let i = 0; i < yields; i++) {
+          yield* Effect.yieldNow;
+        }
+
+        yield* queryStore.store.save(envA, "key", "newer");
+        yield* Fiber.join(olderFiber);
+
+        expect(yield* queryStore.store.load(envA, "key")).toEqual(Option.some("newer"));
+        const reopened = createEnvironmentQueryStore({
+          readFile: async (file) => files.get(file),
+          writeFile: async () => {},
+          removeFiles: async () => {},
+        });
+        expect(yield* reopened.store.load(envA, "key")).toEqual(Option.some("newer"));
+      }
+    }),
+  );
 });
