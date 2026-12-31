@@ -1094,6 +1094,56 @@ describe("workspace browser preview refresh", () => {
     },
   );
 
+  it("reloads a native PDF after reconnect when fileRevision is unchanged", async () => {
+    using _settings = setup();
+    using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(true);
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    const originalUrl = URL.createObjectURL(
+      new Blob(["%PDF-1.4 original"], { type: "application/pdf" }),
+    );
+    const renewedUrl = URL.createObjectURL(
+      new Blob(["%PDF-1.4 renewed"], { type: "application/pdf" }),
+    );
+    const preview = (mutation: string) => filePreview("report.pdf", mutation);
+    state.assetUrl = {
+      _tag: "Success",
+      url: originalUrl,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      fileRevision: "rev-1",
+    };
+    try {
+      await using screen = await render(preview("mutation-1"));
+      const shownFrame = () => screen.container.querySelector('iframe:not([aria-hidden="true"])');
+      await vi.waitFor(() => expect(shownFrame()).not.toBeNull());
+      const initialFrame = shownFrame();
+
+      state.assetUrl = { _tag: "Loading" };
+      await screen.rerender(preview("mutation-2"));
+      await act(async () => {});
+      await screen.rerender(preview("mutation-2"));
+      expect(shownFrame()).toBe(initialFrame);
+
+      state.assetUrl = {
+        _tag: "Success",
+        url: renewedUrl,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        fileRevision: "rev-1",
+      };
+      await screen.rerender(preview("mutation-3"));
+      await act(async () => {});
+
+      await vi.waitFor(() => {
+        const nextFrame = shownFrame();
+        expect(nextFrame).not.toBeNull();
+        expect(nextFrame).not.toBe(initialFrame);
+        expect(nextFrame?.getAttribute("src")).toContain(renewedUrl);
+      });
+    } finally {
+      URL.revokeObjectURL(originalUrl);
+      URL.revokeObjectURL(renewedUrl);
+    }
+  });
+
   it.each([
     { label: "video", relativePath: "demo.mp4", selector: "video" as const },
     { label: "audio", relativePath: "clip.wav", selector: "audio" as const },
