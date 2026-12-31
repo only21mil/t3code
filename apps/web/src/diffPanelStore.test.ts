@@ -290,4 +290,33 @@ describe("diffPanelStore", () => {
     store.selectDefaultScope(ref);
     expect(selection(ref)).toEqual({ kind: "branch", baseRef: "origin/dev" });
   });
+
+  it("keeps a repository filter when Latest turn becomes dynamic", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const store = useDiffPanelStore.getState();
+
+    store.selectTurn(ref, previousTurnId);
+    store.selectTurnRepository(ref, previousTurnId, "packages/api");
+    store.setDefaultScope("latest-turn");
+    store.selectDefaultScope(ref);
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "latest-turn",
+      repository: "packages/api",
+    });
+
+    store.selectTurnRepository(ref, latestTurnId, "packages/web");
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "latest-turn",
+      repository: "packages/web",
+    });
+
+    store.selectTurn(ref, previousTurnId);
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toEqual({
+      kind: "turn",
+      turnId: previousTurnId,
+      filePath: null,
+      revealRequestId: expect.any(String),
+      repository: "packages/web",
+    });
+  });
 });

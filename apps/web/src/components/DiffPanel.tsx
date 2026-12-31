@@ -467,7 +467,16 @@ export default function DiffPanel({
       (turnDiffsOnly &&
         storedDiffSelection.kind !== "turn" &&
         storedDiffSelection.kind !== "tool-call"))
-      ? { kind: "turn", turnId: latestTurn.runId, filePath: null, revealRequestId: 0 }
+      ? {
+          kind: "turn",
+          turnId: latestTurn.runId,
+          filePath: null,
+          revealRequestId: 0,
+          ...(storedDiffSelection.kind === "latest-turn" &&
+          storedDiffSelection.repository !== undefined
+            ? { repository: storedDiffSelection.repository }
+            : {}),
+        }
       : storedDiffSelection.kind === "latest-turn"
         ? { kind: "branch", baseRef: rememberedBaseRef }
         : storedDiffSelection;

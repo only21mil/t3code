@@ -85,7 +85,7 @@ function ReviewHeader(
     readonly selectedRepositoryKey: string | null;
     readonly onSelectRepository: (key: string | null) => void;
     readonly fileFilter: ReturnType<typeof useHideTestFilesPreference>;
-    readonly onSelectSection: (sectionId: string) => void;
+    readonly onSelectSection: (sectionId: string, followsLatestTurn?: boolean) => void;
     readonly onReturnToThread: () => void;
   },
 ) {
@@ -93,13 +93,17 @@ function ReviewHeader(
   const { panes } = useWorkspacePaneState();
   const presentation = useReviewHeaderPresentation(props);
   const gt = useGT();
-  const sectionAction = (section: ReviewSectionItem | null, title: string): AppBarMenuItem => ({
+  const sectionAction = (
+    section: ReviewSectionItem | null,
+    title: string,
+    followsLatestTurn = false,
+  ): AppBarMenuItem => ({
     id: section ? `section:${section.id}` : `unavailable:${title}`,
     title,
     disabled: section === null,
     selected: section !== null && section.id === props.selectedSection?.id,
     onPress: () => {
-      if (section) props.onSelectSection(section.id);
+      if (section) props.onSelectSection(section.id, followsLatestTurn);
     },
   });
   return (
@@ -143,7 +147,7 @@ function ReviewHeader(
                         props.sectionMenu.workingTree,
                         gt({ context: "diff section: working tree" })`Uncommitted`,
                       ),
-                      sectionAction(props.sectionMenu.latestTurn, gt`Latest turn`),
+                      sectionAction(props.sectionMenu.latestTurn, gt`Latest turn`, true),
                     ],
                   },
                   {

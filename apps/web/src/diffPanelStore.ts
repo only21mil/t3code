@@ -26,7 +26,7 @@ export type DiffPanelSelection =
   | { kind: "branch"; baseRef: string | null }
   | { kind: "unstaged" }
   /** Follows the thread's newest turn, falling back to the branch while it has none. */
-  | { kind: "latest-turn" }
+  | { kind: "latest-turn"; repository?: string }
   | { kind: "commit"; sha: string; baseRef: string | null }
   | {
       kind: "turn";
@@ -111,12 +111,24 @@ function withScope(
   const switching =
     repositoryPath !== undefined && repositoryPath !== selectThreadGitRepositoryPath(state, ref);
   const baseRef = switching ? null : branchBaseRef(state, threadKey);
+  const previous = state.byThreadKey[threadKey];
+  const previousTurnRepository =
+    previous?.kind === "turn" || previous?.kind === "latest-turn" ? previous.repository : undefined;
   return {
     byThreadKey: {
       ...state.byThreadKey,
       [threadKey]:
         // A pending commit link uses selection identity to notice even a return to the same scope.
-        scope === "branch" ? { kind: "branch" as const, baseRef } : { kind: scope },
+        scope === "branch"
+          ? { kind: "branch" as const, baseRef }
+          : scope === "latest-turn"
+            ? {
+                kind: scope,
+                ...(previousTurnRepository === undefined
+                  ? {}
+                  : { repository: previousTurnRepository }),
+              }
+            : { kind: scope },
     },
     branchBaseRefByThreadKey: { ...state.branchBaseRefByThreadKey, [threadKey]: baseRef },
     gitRepositoryPathByThreadKey: switching
@@ -197,7 +209,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
                 revealRequestId: randomUUID(),
                 // A requested file may sit outside the repository the view was narrowed to.
                 ...(requestedPath === null &&
-                previous?.kind === "turn" &&
+                (previous?.kind === "turn" || previous?.kind === "latest-turn") &&
                 previous.repository !== undefined
                   ? { repository: previous.repository }
                   : {}),
@@ -209,16 +221,23 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         setThread(ref, (state) => {
           const threadKey = scopedThreadKey(ref);
           const previous = state.byThreadKey[threadKey];
-          return {
-            byThreadKey: {
-              ...state.byThreadKey,
-              [threadKey]: {
-                kind: "turn",
+          const followsLatestTurn = previous?.kind === "latest-turn";
+          const selection = followsLatestTurn
+            ? {
+                kind: "latest-turn" as const,
+                ...(repository === null ? {} : { repository }),
+              }
+            : {
+                kind: "turn" as const,
                 turnId,
                 filePath: null,
                 revealRequestId: previous?.kind === "turn" ? previous.revealRequestId : 0,
                 ...(repository === null ? {} : { repository }),
-              },
+              };
+          return {
+            byThreadKey: {
+              ...state.byThreadKey,
+              [threadKey]: selection,
             },
           };
         }),

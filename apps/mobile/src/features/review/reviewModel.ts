@@ -665,6 +665,8 @@ export function buildReviewSectionItems(input: {
 /** The section kind picked last; a thread without its own pick opens on it. */
 export type ReviewDefaultSection = "branch-range" | "working-tree" | "latest-turn";
 
+export const LATEST_TURN_SECTION_ID = "latest-turn";
+
 export function getDefaultReviewSectionId(
   sections: ReadonlyArray<ReviewSectionItem>,
   preferred: ReviewDefaultSection = "branch-range",
@@ -701,6 +703,9 @@ export function resolveReviewSelectedSectionId(
   storedSectionId: string | null,
   preferred?: ReviewDefaultSection,
 ): string | null {
+  if (storedSectionId === LATEST_TURN_SECTION_ID) {
+    return getDefaultReviewSectionId(sections, "latest-turn");
+  }
   return storedSectionId !== null && sections.some((section) => section.id === storedSectionId)
     ? storedSectionId
     : getDefaultReviewSectionId(sections, preferred);

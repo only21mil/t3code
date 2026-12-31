@@ -38,6 +38,7 @@ import {
   buildReviewSectionItems,
   getReadyReviewCheckpoints,
   getReviewSectionIdForCheckpoint,
+  LATEST_TURN_SECTION_ID,
   resolveReviewSelectedSectionId,
   reviewDefaultSectionFor,
   reviewTurnDiffsBySectionId,
@@ -287,11 +288,16 @@ export function useReviewSections(input: {
     }
   };
 
-  const selectSection = (sectionId: string) => {
+  const selectSection = (sectionId: string, followsLatestTurn = false) => {
     if (reviewCache.threadKey) {
-      setReviewSelectedSectionId(reviewCache.threadKey, sectionId);
+      setReviewSelectedSectionId(
+        reviewCache.threadKey,
+        followsLatestTurn ? LATEST_TURN_SECTION_ID : sectionId,
+      );
     }
-    const reviewDefaultSection = reviewDefaultSectionFor(cachedSections, sectionId);
+    const reviewDefaultSection = followsLatestTurn
+      ? "latest-turn"
+      : reviewDefaultSectionFor(cachedSections, sectionId);
     if (reviewDefaultSection !== null && reviewDefaultSection !== defaultSection) {
       void savePreferences({ reviewDefaultSection });
     }
