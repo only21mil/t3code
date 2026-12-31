@@ -1388,8 +1388,8 @@ export default function DiffPanel({
           );
       }
     } else if (value === "latest") {
-      if (latestTurn) selectTurn(latestTurn.runId);
       useDiffPanelStore.getState().setDefaultScope("latest-turn");
+      if (panelThreadRef) useDiffPanelStore.getState().selectDefaultScope(panelThreadRef);
     } else {
       const turn = orderedTurnDiffSummaries.find((summary) => `turn:${summary.runId}` === value);
       if (turn) selectTurn(turn.runId);

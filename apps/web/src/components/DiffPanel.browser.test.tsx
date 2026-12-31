@@ -1111,6 +1111,32 @@ it("hides Latest turn in the diff scope menu until a turn completes", async () =
   await expect
     .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
     .toBeVisible();
+
+  state.checkpoints = [
+    {
+      runId: RunId.make("run-2"),
+      checkpointTurnCount: 2,
+      checkpointRef: CheckpointRef.make("refs/t3/root-2"),
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:01:00Z",
+    },
+    state.checkpoints[0]!,
+  ];
+  await screen.rerender(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Diff scope: Latest turn" }))
+    .toBeVisible();
 });
 
 it("reopens a sheet at the line it was left on in a file past the first batch", async () => {
