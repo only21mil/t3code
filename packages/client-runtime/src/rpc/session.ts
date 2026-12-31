@@ -764,7 +764,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             ).pipe(
               Stream.map((wireEvent): ServerConfigStreamEvent | null => {
                 if (wireEvent.type === "snapshotUnchanged") {
-                  if (wireEvent.environmentId !== connection.environmentId) {
+                  if (
+                    wireEvent.environmentId !== undefined &&
+                    wireEvent.environmentId !== connection.environmentId &&
+                    canFallbackToFull
+                  ) {
                     needsFullFallback = true;
                     return null;
                   }

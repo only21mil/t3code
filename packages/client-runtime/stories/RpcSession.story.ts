@@ -1026,7 +1026,11 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     const wrongEnvironmentId = EnvironmentId.make("replacement-environment");
     const wrongServerTime = "2026-04-10T00:05:00.000Z";
 
-    return Story.make({ name: "rpc-unchanged-wrong-environment", hosts: [host] })(
+    return Story.make({
+      name: "rpc-unchanged-wrong-environment",
+      hosts: [host],
+      connection: DELTA_OPTS,
+    })(
       Rpc.serveConfig(host, ({ config, index }) => {
         if (index === 1) {
           answers.push("snapshotUnchanged");
@@ -1061,6 +1065,78 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
           expect(initialConfig.serverTime).toBeUndefined();
         },
       ),
+    );
+  });
+
+  it.effect(
+    "accepts snapshotUnchanged without an environment identity from an older server",
+    () => {
+      const host = Rpc.box("rpc-unchanged-legacy-host");
+      const answers: Array<"snapshot" | "snapshotUnchanged"> = [];
+
+      return Story.make({
+        name: "rpc-unchanged-legacy-server",
+        hosts: [host],
+        connection: DELTA_OPTS,
+      })(
+        Rpc.serveConfig(host, ({ config, index }) => {
+          if (index === 0) {
+            answers.push("snapshot");
+            return Rpc.snapshot(config);
+          }
+          const { environmentId: _environmentId, ...legacyEvent } =
+            serverConfigSnapshotUnchangedEvent(config);
+          answers.push("snapshotUnchanged");
+          return legacyEvent;
+        }),
+        Story.Client.registerBearer(host, { bearerToken: "legacy-server-token" }),
+        Story.Client.awaitConnected(host, { minGeneration: 1 }),
+        Rpc.openDurableConfig(host, DELTA_OPTS),
+        Rpc.expectDurableConfig(
+          host,
+          "seeds the cached config",
+          (config) => config.environment.environmentId === host.environmentId,
+          (config) => expect(config.environment.environmentId).toBe(host.environmentId),
+        ),
+        Story.Host.dropSockets(host, { code: 1006 }),
+        Story.Client.awaitPhase(host, "backoff"),
+        Story.advance("5 seconds"),
+        Story.Client.awaitConnected(host, { minGeneration: 2 }),
+        Rpc.expectSession(host, "trusts the digest-backed legacy reply", ({ initialConfig }) => {
+          expect(answers).toEqual(["snapshot", "snapshotUnchanged"]);
+          expect(initialConfig.environment.environmentId).toBe(host.environmentId);
+        }),
+      );
+    },
+  );
+
+  it.effect("does not recurse when a fallback repeats an invalid snapshotUnchanged", () => {
+    const host = Rpc.box("rpc-unchanged-invalid-fallback-host");
+    const invalidEvent = {
+      version: 1 as const,
+      type: "snapshotUnchanged" as const,
+      environmentId: EnvironmentId.make("replacement-environment"),
+    };
+
+    return Story.make({ name: "rpc-unchanged-invalid-fallback", hosts: [host] })(
+      Rpc.serveConfig(host, ({ config, index }) =>
+        index === 0 ? Rpc.snapshot(config) : invalidEvent,
+      ),
+      Rpc.openDirect(host),
+      Rpc.startConfigSub(host, {
+        count: 1,
+        subscribeOptions: { ...DELTA_OPTS, checkStampDeltas: true },
+      }),
+      Rpc.expectConfigSub(host, "returns the invalid event once after fallback", (events) => {
+        expect(events).toEqual([invalidEvent]);
+      }),
+      Rpc.expectRequests(
+        host,
+        WS_METHODS.subscribeServerConfig,
+        "stops after one fallback retry",
+        (requests) => expect(requests).toHaveLength(3),
+      ),
+      Rpc.closeDirect(host),
     );
   });
 });
