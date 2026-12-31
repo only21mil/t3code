@@ -33,10 +33,11 @@ final class HybridT3MarkdownView: HybridT3MarkdownViewSpec {
     NLSetMeasureCallback(layoutNode.ref, nil, nil)
   }
 
-  var markdown: String = "" {
-    didSet {
-      guard markdown != oldValue else { return }
-      view.markdown = markdown
+  var markdown: String {
+    get { view.markdown }
+    set {
+      guard view.markdown != newValue else { return }
+      view.markdown = newValue
       NLMarkDirty(layoutNode.ref)
     }
   }

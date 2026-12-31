@@ -1228,15 +1228,15 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
 - (void)textTapped:(ENRMTapRecognizer *)recognizer
 {
   UITextView *textView = (UITextView *)recognizer.view;
-  if (!_streaming && handleTaskListTap(textView, recognizer, ^(NSInteger index, BOOL checked, NSString *itemText) {
-        BOOL newChecked = !checked;
-        NSString *updatedMarkdown = toggleTaskListItemAtIndex(self->_markdown, index, newChecked);
+  if (!_streaming && _pacedMarkdown == nil && handleTaskListTap(textView, recognizer, ^(NSInteger index, BOOL checked, NSString *itemText) {
+        NSRange markerRange = NSMakeRange(NSNotFound, 0);
+        if (!T3ResolveTaskMarker(self->_markdown, index, checked, itemText, &markerRange)) {
+          return;
+        }
 
-        // The attributed text is derived from the shared rendered-segment cache. Its marker
-        // descriptors are reference values, so updateTaskListItemCheckedState's in-place
-        // mutation would change the cached document and leave this view's document key stale.
-        // Re-render from markdown instead, which gives the tapped view private marker values
-        // and lets a later JS revert take the normal document-key path.
+        BOOL newChecked = !checked;
+        NSMutableString *updatedMarkdown = [self->_markdown mutableCopy];
+        [updatedMarkdown replaceCharactersInRange:markerRange withString:newChecked ? @"[x]" : @"[ ]"];
         self->_markdown = [updatedMarkdown copy];
         self->_renderedDocKey = nil;
         [self setNeedsRender];
