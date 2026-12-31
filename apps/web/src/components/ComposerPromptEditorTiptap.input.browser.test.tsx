@@ -590,6 +590,19 @@ it("keeps a pasted line of one space above a dash rule", async () => {
   ]);
 });
 
+it("keeps a user-authored space paragraph when switching a draft to rich text", async () => {
+  await using screen = await mountEditor("hello\n \n---", false);
+  const editor = await screen.update("hello\n \n---", true);
+  expect(
+    editor.state.doc.content.content.map((node) => [node.type.name, node.textContent]),
+  ).toEqual([
+    ["paragraph", "hello"],
+    ["paragraph", " "],
+    ["horizontalRule", ""],
+    ["paragraph", ""],
+  ]);
+});
+
 // A drag leaves the code styled; a caret in it shows its backticks, one position each.
 it.each([
   { place: "at the caret", from: 9, to: 9, expected: "run `fooone $babysit bar` out" },

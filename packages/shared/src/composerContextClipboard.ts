@@ -7,6 +7,9 @@ import * as Schema from "effect/Schema";
 
 export { COMPOSER_CONTEXT_CLIPBOARD_MIME };
 
+/** Marks clipboard text produced by the rich-text composer serializer. */
+export const COMPOSER_RICH_TEXT_CLIPBOARD_MIME = "application/x-t3-composer-rich-text";
+
 const MAX_FRAGMENT_CHARS = 16_000_000;
 const decodeFragment = Schema.decodeUnknownOption(ComposerContextClipboardFragment);
 

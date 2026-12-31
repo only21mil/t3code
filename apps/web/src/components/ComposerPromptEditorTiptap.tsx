@@ -54,6 +54,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  COMPOSER_RICH_TEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
 } from "@t3tools/shared/composerContextClipboard";
 import {
@@ -1225,7 +1226,13 @@ function replaceSkillChips(
 
 export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
   const restoreFocusRef = useRef(false);
+  const previousRichTextRef = useRef<boolean | null>(null);
   const { onChange: onPromptChange, literalText = false } = props;
+  const richText = !literalText && (props.richTextEnabled ?? false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the previous mode so a plain draft can be identified during the keyed rich-text remount
+  useLayoutEffect(() => {
+    previousRichTextRef.current = richText;
+  }, [richText]);
   const [selection, setSelection] = useState<{
     value: string;
     cursor: number;
@@ -1254,6 +1261,7 @@ export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
     <ComposerPromptEditorTiptapInner
       key={literalText ? "literal" : props.richTextEnabled ? "rich" : "plain"}
       {...props}
+      previousRichTextRef={previousRichTextRef}
       restoreFocusRef={restoreFocusRef}
       cursor={
         echoedSelection
@@ -1409,6 +1417,7 @@ function ComposerPromptEditorTiptapInner(
   props: ComposerPromptEditorProps & {
     initialExpandedCursor: number;
     restoreFocusRef: RefObject<boolean>;
+    previousRichTextRef: RefObject<boolean | null>;
   },
 ) {
   const {
@@ -1444,6 +1453,7 @@ function ComposerPromptEditorTiptapInner(
     onPaste,
     editorRef,
     restoreFocusRef,
+    previousRichTextRef,
   } = props;
   const richText = !literalText && (richTextEnabled ?? false);
   const editorMode: ComposerEditorMode = literalText ? "literal" : richText ? "rich" : "plain";
@@ -1705,7 +1715,13 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
-      const options = { styling: richText, literalText, literalLength, isKnownModel };
+      const options = {
+        styling: richText,
+        literalText,
+        literalLength,
+        isKnownModel,
+        serialized: paste.serialized,
+      };
       const pastedList =
         !onNewLine &&
         $paste.parentOffset === 0 &&
@@ -1725,7 +1741,14 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          literalLength,
+          isKnownModel,
+          serialized: paste.serialized,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -2393,6 +2416,7 @@ function ComposerPromptEditorTiptapInner(
   useLayoutEffect(() => {
     latestValueRef.current = value;
     if (!editor) return;
+    const serialized = richText && previousRichTextRef.current !== false;
     // Switching threads swaps the draft in this same editor, which is far cheaper than rebuilding
     // it. Caching each draft's EditorState keeps undo isolated per thread while preserving it
     // when returning to a thread.
@@ -2500,6 +2524,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                serialized,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2519,6 +2544,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                serialized,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2528,7 +2554,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          isKnownModel,
+          serialized,
+        }),
         {
           emitUpdate: false,
         },
@@ -2580,6 +2611,7 @@ function ComposerPromptEditorTiptapInner(
     skillLabelFor,
     isKnownModel,
     value,
+    previousRichTextRef,
   ]);
 
   // KeepAlive threads stay mounted out of sight; save and close any open citation comment before
@@ -2843,6 +2875,7 @@ function ComposerPromptEditorTiptapInner(
     const fragment = contextIds.length > 0 ? build?.(contextIds) : null;
     event.preventDefault();
     clipboardData.setData("text/plain", text);
+    if (richText) clipboardData.setData(COMPOSER_RICH_TEXT_CLIPBOARD_MIME, "1");
     if (fragment) {
       clipboardData.setData(COMPOSER_CONTEXT_CLIPBOARD_MIME, fragment);
       clipboardData.setData("text/html", encodeComposerContextClipboardHtml(text, fragment));
@@ -2919,6 +2952,7 @@ function insertMarkdownParagraphs(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    serialized?: boolean;
   },
   insertContent: (content: JSONContent[] | JSONContent) => void,
 ): void {
