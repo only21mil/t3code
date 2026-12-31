@@ -50,6 +50,7 @@ import {
 } from "../../../state/threads.ts";
 import { vcsActionManager, vcsEnvironment } from "../../../state/vcs.ts";
 import { showAlert, showToast } from "../../../ui/uikit.ts";
+import { resolveThreadIssueLinkTarget } from "./threadLinkNavigation.ts";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
 
@@ -464,6 +465,19 @@ export function openThreadPullRequest(
     lendHostProject: true,
   });
   if (link === null) {
+    const issue = resolveThreadIssueLinkTarget({
+      url,
+      projects,
+      environmentId: target.environmentId,
+      projectId: target.projectId as never,
+      issuesEnabled:
+        appAtomRegistry.get(serverEnvironment.configValueAtom(target.environmentId))?.environment
+          .capabilities.issues === true,
+    });
+    if (issue !== null) {
+      navigation.push("Issue", issue);
+      return;
+    }
     openUrl(url);
     return;
   }
