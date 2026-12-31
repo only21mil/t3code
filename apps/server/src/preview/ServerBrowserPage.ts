@@ -1697,10 +1697,13 @@ export const scroll = async (page: Page, input: PreviewAutomationScrollInput, ti
   const locator = targetLocator(page, input);
   if (locator === null) {
     // Page-side code is passed as source: the server compiles without DOM types.
-    await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
+    await pageAnswer(page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`), timeout);
     return;
   }
-  await locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout });
+  await pageAnswer(
+    locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout }),
+    timeout,
+  );
 };
 
 const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
