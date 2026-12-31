@@ -80,6 +80,8 @@ import * as EnvironmentHandlers from "./environment/handlers.ts";
 const environmentId = EnvironmentId.make("mcp-core-environment");
 const threadId = ThreadId.make("mcp-core-thread");
 const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
+const workspace = process.cwd();
+const workspacePage = `${workspace}/apps/desktop/src/preview/pictureInPicture.html`;
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
@@ -321,7 +323,8 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
-    // Only a full-access thread may have the server read a file for it.
+    // Sandboxed threads may read a page from their own workspace, while full access may read any
+    // absolute path.
     const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope, html?: string) =>
       server
         .callTool({
@@ -340,12 +343,34 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         );
     const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
     for (const name of ["html_preview", "html_render"]) {
-      expect(yield* byPath(name, scope), name).toContain("only full-access threads");
+      expect(yield* byPath(name, scope), name).toContain("does not exist");
       expect(yield* byPath(name, fullAccess), name).toContain("does not exist");
       // A blank html beside a path is not a second page.
       expect(yield* byPath(name, fullAccess, " "), name).toContain("does not exist");
       expect(yield* byPath(name, fullAccess, "<p>Hi</p>"), name).toContain("exactly one of");
     }
+    const outsideResult = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { path: "/etc/hosts", title: "Outside page", height: 240 },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(JSON.stringify(outsideResult.content)).toContain(
+      "outside the calling thread's workspace",
+    );
+    const workspaceResult = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { path: workspacePage, title: "Workspace page", height: 240 },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(workspaceResult.isError, JSON.stringify(workspaceResult.content)).toBe(false);
     // Inlining a local image is a read the server does for the caller as well, however the
     // reference is spelled.
     const withLocalImage = (
@@ -391,10 +416,13 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
           layerCoreSupport({
             prefix: "t3-mcp-html-render-",
             seedThreads: [
-              McpToolAccessTestkit.liveThreadShell(threadId, {
-                runtimeMode: "approval-required",
-                activeRunId: RunId.make("mcp-core-run"),
-              }),
+              {
+                ...McpToolAccessTestkit.liveThreadShell(threadId, {
+                  runtimeMode: "auto",
+                  activeRunId: RunId.make("mcp-core-run"),
+                }),
+                worktreePath: workspace,
+              },
               McpToolAccessTestkit.liveThreadShell(fullAccessThreadId, {
                 runtimeMode: "full-access",
                 activeRunId: RunId.make("mcp-core-full-run"),

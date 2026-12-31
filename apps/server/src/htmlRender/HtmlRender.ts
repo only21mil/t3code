@@ -42,6 +42,7 @@ import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
@@ -76,6 +77,15 @@ export class HtmlRenderFileTooLargeError extends Schema.TaggedError<HtmlRenderFi
 ) {
   override get message(): string {
     return `${this.path} is ${formatMib(this.sizeBytes)}; a page must be at most ${formatMib(MAX_PAGE_BYTES)}.`;
+  }
+}
+
+export class HtmlRenderPathDeniedError extends Schema.TaggedError<HtmlRenderPathDeniedError>()(
+  "HtmlRenderPathDeniedError",
+  { path: Schema.String },
+) {
+  override get message(): string {
+    return `${this.path} is outside the calling thread's workspace. Pass an HTML file from the thread's workspace or scratch folder, or pass html instead.`;
   }
 }
 
@@ -210,7 +220,9 @@ export type HtmlRenderPrepareError =
   | HtmlRenderPageTooLargeError
   | HtmlRenderViewportHeightError;
 
-export type HtmlRenderSource = { readonly html: string } | { readonly path: string };
+export type HtmlRenderSource =
+  | { readonly html: string }
+  | { readonly path: string; readonly pathRoot?: string | undefined };
 
 export interface HtmlPreview {
   readonly png: string;
@@ -241,6 +253,7 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
+      | HtmlRenderPathDeniedError
       | HtmlRenderPrepareError
       | HtmlRenderStoreError
     >;
@@ -256,6 +269,7 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
+      | HtmlRenderPathDeniedError
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
       | PreviewBrowser.PreviewBrowserInstallError
       | PreviewBrowser.PreviewBrowserInstallingError
@@ -638,7 +652,11 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
+  const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (input: {
+    readonly filePath: string;
+    readonly pathRoot?: string | undefined;
+  }) {
+    const { filePath, pathRoot } = input;
     const unreadable = new HtmlRenderFileError({ path: filePath });
     const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
       path.isAbsolute(candidate),
@@ -661,6 +679,14 @@ const make = Effect.gen(function* () {
           : new HtmlRenderFileError({ path: filePath, cause }),
       ),
     );
+    if (pathRoot !== undefined) {
+      const realRoot = yield* fileSystem
+        .realPath(pathRoot)
+        .pipe(Effect.orElseSucceed(() => path.resolve(pathRoot)));
+      if (!isWithinRoot(path, realPath, realRoot)) {
+        return yield* new HtmlRenderPathDeniedError({ path: filePath });
+      }
+    }
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
     }
@@ -699,7 +725,9 @@ const make = Effect.gen(function* () {
   });
 
   const readSource = (input: HtmlRenderSource) =>
-    "path" in input ? readPageFile(input.path) : Effect.succeed(input.html);
+    "path" in input
+      ? readPageFile({ filePath: input.path, pathRoot: input.pathRoot })
+      : Effect.succeed(input.html);
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
   const inline = (html: string, localImages: boolean) =>

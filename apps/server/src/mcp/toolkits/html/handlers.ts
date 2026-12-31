@@ -2,10 +2,12 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import { loadCaller } from "../../threadAccess.ts";
+import * as Option from "effect/Option";
 import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
 
 type HtmlError = Effect.Error<ReturnType<HtmlRender.HtmlRender["Service"]["preview" | "publish"]>>;
@@ -23,6 +25,8 @@ const toFailure = (error: HtmlError) => {
     case "HtmlRenderPageTooLargeError":
     case "HtmlRenderViewportHeightError":
       return new OrchestratorMcpFailure({ code: "invalid_request", message });
+    case "HtmlRenderPathDeniedError":
+      return new OrchestratorMcpFailure({ code: "capability_denied", message });
     case "HtmlRenderStoreError":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message });
     case "PreviewBrowserInstallingError":
@@ -42,14 +46,14 @@ const toFailure = (error: HtmlError) => {
   }
 };
 
-// The server reads the file, and each local image the page names, for the caller, so only a thread
-// that reads files without asking may pass a path or name a local image; a supervised thread
-// passes the HTML and image data its provider already let it read.
+// Full access may ask the server to read any path. Other threads may pass a page from their own
+// workspace, which is checked again after symlinks resolve in HtmlRender; local images still need
+// full access because the page can name arbitrary files outside its workspace.
 const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
 }) {
-  const { limits } = yield* loadCaller();
+  const { caller, limits } = yield* loadCaller();
   const localImages = limits.runtimeMode === "full-access";
   // Some models fill the unused html with a space and repeat the call when it is refused.
   const html = input.path !== undefined && input.html?.trim() === "" ? undefined : input.html;
@@ -63,10 +67,25 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
     });
   }
   if (!localImages) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Pass html instead of path: only full-access threads may pass a path.",
-    });
+    const projectStore = yield* ProjectStore.ProjectStoreV2;
+    const project =
+      caller === undefined
+        ? Option.none()
+        : yield* projectStore.get(caller.projectId).pipe(Effect.orElseSucceed(() => Option.none()));
+    const workspaceRoot =
+      caller?.worktreePath ??
+      Option.match(project, {
+        onNone: () => undefined,
+        onSome: (project) => project.workspaceRoot,
+      });
+    if (workspaceRoot === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Pass html instead of path: sandboxed threads may pass a path only from their workspace or scratch folder.",
+      });
+    }
+    return { path: input.path, pathRoot: workspaceRoot, localImages };
   }
   return { path: input.path, localImages };
 });

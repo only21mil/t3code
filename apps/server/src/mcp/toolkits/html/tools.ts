@@ -15,13 +15,15 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
 
 const HtmlPath = Schema.String.annotate({
-  description: "Absolute path to a full HTML document, not a fragment.",
+  description:
+    "Absolute path to a full HTML document, not a fragment. Sandboxed threads may pass a path inside their workspace or scratch folder. Full-access threads may pass any absolute path.",
 });
 
 const PAGE_RULES = [
@@ -68,6 +70,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ProjectStore.ProjectStoreV2,
     HtmlRender.HtmlRender,
   ],
 })
@@ -106,6 +109,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ProjectStore.ProjectStoreV2,
     HtmlRender.HtmlRender,
   ],
 })
