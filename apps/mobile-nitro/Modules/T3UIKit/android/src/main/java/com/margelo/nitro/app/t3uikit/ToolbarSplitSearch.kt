@@ -355,6 +355,7 @@ internal class ToolbarSearch(
     if (!isOpen) return
     isOpen = false
     hideKeyboard()
+    onClosed()
     if (field.text.isNotEmpty()) field.setText("")
     header?.let {
       toolbar.overlay.remove(it)
@@ -364,7 +365,6 @@ internal class ToolbarSearch(
     // returns only at the end, since laying it out again would squeeze the field.
     animate(1f, 0f, 220L) { done ->
       if (done) restore()
-      onClosed()
     }
   }
 
