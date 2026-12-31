@@ -19,7 +19,7 @@ const words = (...values: ReadonlyArray<number>) => Buffer.from(Uint32Array.from
 // wl_display (object 1): get_registry into object 2, then sync into callback 3.
 const LIST_GLOBALS = words(1, (12 << 16) | 1, 2, 1, 12 << 16, 3);
 const LIST_DONE = words(3, 12 << 16);
-const OUTPUT_GLOBAL = Buffer.concat([words(10), Buffer.from("wl_output\0")]);
+const OUTPUT_GLOBAL = Buffer.from("wl_output\0");
 
 const { args, canRestart } = NodeWorkerThreads.workerData as DesktopWaylandOutputWorkerData;
 
