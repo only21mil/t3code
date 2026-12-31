@@ -498,6 +498,56 @@ static const NSUInteger kT3BlockViewPoolLimit = 3;
 @interface T3NitroMarkdownView () <ENRMImageLayoutObserver, UITextViewDelegate, ENRMLinkContextMenuSource>
 @end
 
+// ENRMBlockquoteContainerView's child registry captures the config that was
+// passed to initWithConfig:. A pooled quote can outlive that document, so
+// updating the quote's public config alone leaves existing children and any
+// children created during the next applyBlockquoteNode: on the old config.
+// Rebuild each registry at the config boundary and refresh the live subtree
+// before reconciliation asks it to create or update a child.
+@interface ENRMBlockquoteContainerView (T3ConfigRefresh)
+- (ENRMSegmentViewRegistry *)buildChildRegistry;
+@end
+
+static void T3RefreshBlockquoteConfig(ENRMBlockquoteContainerView *quote, StyleConfig *config)
+{
+  if (quote.config != config) {
+    quote.config = config;
+    quote.segmentViewRegistry = [quote buildChildRegistry];
+  }
+
+  for (UIView *child in quote.segmentViews) {
+    if ([child isKindOfClass:[ENRMBlockquoteContainerView class]]) {
+      T3RefreshBlockquoteConfig((ENRMBlockquoteContainerView *)child, config);
+    } else if ([child isKindOfClass:[EnrichedMarkdownInternalText class]]) {
+      if (((EnrichedMarkdownInternalText *)child).config != config) {
+        ((EnrichedMarkdownInternalText *)child).config = config;
+      }
+    } else if ([child isKindOfClass:[TableContainerView class]]) {
+      if (((TableContainerView *)child).config != config) {
+        ((TableContainerView *)child).config = config;
+      }
+    } else if ([child isKindOfClass:[ENRMCodeBlockContainerView class]]) {
+      if (((ENRMCodeBlockContainerView *)child).config != config) {
+        ((ENRMCodeBlockContainerView *)child).config = config;
+      }
+    }
+#if ENRICHED_MARKDOWN_MATH
+    else if ([child isKindOfClass:[ENRMMathContainerView class]]) {
+      if (((ENRMMathContainerView *)child).config != config) {
+        ((ENRMMathContainerView *)child).config = config;
+      }
+    }
+#endif
+#if ENRICHED_MARKDOWN_VIDEO
+    else if ([child isKindOfClass:[ENRMVideoContainerView class]]) {
+      if (((ENRMVideoContainerView *)child).config != config) {
+        ((ENRMVideoContainerView *)child).config = config;
+      }
+    }
+#endif
+  }
+}
+
 @implementation T3NitroMarkdownView {
   ENRMMarkdownParser *_parser;
   ENRMMd4cFlags *_flags;
@@ -849,9 +899,7 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
     [codeBlock updateViewportInVisibleArea:_visibleArea];
   } else if ([view isKindOfClass:[ENRMBlockquoteContainerView class]]) {
     ENRMBlockquoteContainerView *quote = (ENRMBlockquoteContainerView *)view;
-    if (quote.config != _config) {
-      quote.config = _config;
-    }
+    T3RefreshBlockquoteConfig(quote, _config);
     quote.accessibilityLabels = T3MarkdownAccessibilityLabels();
     T3VisitQuoteText(quote.segmentViews, self);
     quote.dynamicProps = _dynamicBlockProps;
@@ -1120,7 +1168,7 @@ static void T3VisitQuoteText(NSArray<UIView *> *views, id<UITextViewDelegate> de
                             T3NitroMarkdownView *strongSelf = weakSelf;
                             ENRMBlockquoteContainerView *quote = (ENRMBlockquoteContainerView *)view;
                             if (strongSelf != nil) {
-                              quote.config = strongSelf->_config;
+                              T3RefreshBlockquoteConfig(quote, strongSelf->_config);
                             }
                             [quote applyBlockquoteNode:segment.blockquoteSegment.blockquoteNode
                                        taskIndexOffset:segment.blockquoteSegment.taskIndexOffset];
