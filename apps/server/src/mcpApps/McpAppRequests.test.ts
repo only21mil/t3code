@@ -248,6 +248,26 @@ describe("McpAppRequests", () => {
     }).pipe(Effect.provide(makeLayer({ mcpApps })));
   });
 
+  it.effect("passes the app thread's runtime policy to MCP Apps", () => {
+    let received: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined;
+    const mcpApps: ProviderAdapter.ProviderAdapterMcpApps = {
+      listTools: (input) => {
+        received = input.runtimePolicy;
+        return Effect.succeed([]);
+      },
+      callTool: () => Effect.succeed({ content: [] }),
+      readResource: () => Effect.succeed({ contents: [] }),
+    };
+    return Effect.gen(function* () {
+      yield* seedAppThread();
+      const requests = yield* McpAppRequests.McpAppRequests;
+      yield* requests.toolInfo({ threadId, itemId, name: "missing" });
+      assert.isDefined(received);
+      assert.equal(received?.runtimeMode, "full-access");
+      assert.isString(received?.cwd);
+    }).pipe(Effect.provide(makeLayer({ mcpApps })));
+  });
+
   it.effect("refuses tools hidden from apps or missing from the server", () => {
     const { calls, mcpApps } = makeMcpApps();
     return Effect.gen(function* () {

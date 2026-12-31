@@ -10184,6 +10184,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           providerThread: OrchestrationV2ProviderThread,
           threadId: string,
           request: Effect.Effect<A, E, R>,
+          explicitRuntimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy,
         ) =>
           request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () =>
@@ -10207,7 +10208,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 backgroundCompactionEnabled,
               ]).pipe(
                 Effect.flatMap(([[mcpSession, mcpServerNames], backgroundCompaction]) => {
-                  const runtimePolicy = runtimePolicyForThread(providerThread);
+                  const runtimePolicy =
+                    explicitRuntimePolicy ?? runtimePolicyForThread(providerThread);
                   return resumeNativeThread(
                     threadId,
                     mcpServerNames,
@@ -10248,6 +10250,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                   ),
                 ),
+                toolsInput.runtimePolicy,
               );
               const server = response.data.find((entry) => entry.name === toolsInput.server);
               return Object.values(server?.tools ?? {});
@@ -10270,6 +10273,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                   ),
                 ),
+                callInput.runtimePolicy,
               );
               return {
                 content: response.content,
@@ -10297,6 +10301,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                   ),
                 ),
+                readInput.runtimePolicy,
               );
               return { contents: response.contents };
             },

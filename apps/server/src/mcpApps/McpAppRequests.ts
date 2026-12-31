@@ -23,6 +23,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as McpAppModelContext from "./McpAppModelContext.ts";
 
 /** Reports stopped sessions without starting them; app views must not spend provider turns. */
@@ -59,6 +60,7 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
   const modelContext = yield* McpAppModelContext.McpAppModelContext;
 
   const fail = (threadId: ThreadId, reason: McpAppRequestError["reason"], cause?: unknown) =>
@@ -93,6 +95,12 @@ const make = Effect.gen(function* () {
     const projection = yield* threadManagement
       .getThreadRecords(input.threadId, ["providerThreads"])
       .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause)));
+    const resolvedRuntimePolicy = yield* runtimePolicy
+      .resolve({
+        thread: projection.thread,
+        modelSelection: projection.thread.modelSelection,
+      })
+      .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause)));
     const providerThread = projection.providerThreads.find(
       (candidate) => candidate.id === providerThreadId,
     );
@@ -107,7 +115,7 @@ const make = Effect.gen(function* () {
     if (runtime === undefined) return yield* fail(input.threadId, "session-stopped");
     const mcpApps: ProviderAdapter.ProviderAdapterMcpApps | undefined = runtime.mcpApps;
     if (mcpApps === undefined) return yield* fail(input.threadId, "provider-unsupported");
-    return { app, providerThread, mcpApps };
+    return { app, providerThread, mcpApps, runtimePolicy: resolvedRuntimePolicy };
   });
 
   const findTool = Effect.fn("McpAppRequests.findTool")(function* (
@@ -116,7 +124,11 @@ const make = Effect.gen(function* () {
     name: string,
   ) {
     const tools = yield* resolved.mcpApps
-      .listTools({ providerThread: resolved.providerThread, server: resolved.app.server })
+      .listTools({
+        providerThread: resolved.providerThread,
+        server: resolved.app.server,
+        runtimePolicy: resolved.runtimePolicy,
+      })
       .pipe(Effect.mapError(adapterFailure(threadId)));
     return tools.find((tool) => tool.name === name);
   });
@@ -146,6 +158,7 @@ const make = Effect.gen(function* () {
         server: resolved.app.server,
         tool: input.name,
         arguments: input.arguments,
+        runtimePolicy: resolved.runtimePolicy,
       })
       .pipe(Effect.mapError(adapterFailure(input.threadId)));
   });
@@ -159,6 +172,7 @@ const make = Effect.gen(function* () {
         providerThread: resolved.providerThread,
         server: resolved.app.server,
         uri: input.uri,
+        runtimePolicy: resolved.runtimePolicy,
       })
       .pipe(Effect.mapError(adapterFailure(input.threadId)));
   });
