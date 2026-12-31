@@ -4560,6 +4560,34 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("createPullRequest honors an explicit base before pushing the default branch", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "release"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "release"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Release change"]);
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { prListSequence: [[], []] },
+      });
+
+      expect(
+        yield* manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          baseBranch: "release",
+          title: "Release",
+          body: "Body",
+        }),
+      ).toMatchObject({ status: "created", baseBranch: "release" });
+      expect(created(providerCalls)).toEqual([{ baseRefName: "release", headSelector: "main" }]);
+    }),
+  );
+
   it.effect("createPullRequest pushes to the push remote and never to the base branch", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
