@@ -340,33 +340,57 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
             (candidate) => candidate.instanceId === modelSelection.instanceId,
           );
+          const heldModel =
+            thread.modelSelection.instanceId === modelSelection.instanceId &&
+            thread.modelSelection.model === modelSelection.model;
+          const antigravityTarget =
+            provider === undefined
+              ? undefined
+              : OrchestrationMcp.antigravitySuffixedModel(provider, modelSelection.model);
+          const selection =
+            antigravityTarget === undefined
+              ? modelSelection
+              : {
+                  ...modelSelection,
+                  model: antigravityTarget.model,
+                  options: [
+                    ...new Map(
+                      [
+                        ...(modelSelection.options?.length === 0
+                          ? []
+                          : [antigravityTarget.thinking]),
+                        ...(modelSelection.options ?? []),
+                      ].map((option) => [option.id, option] as const),
+                    ).values(),
+                  ],
+                };
           yield* refuseAgentModePick({
             callerRuntimeMode: caller.limits.runtimeMode,
-            picked: modelSelection.options,
+            picked: selection.options,
             descriptors: providerOptionDescriptors(provider),
             held:
-              thread.modelSelection.instanceId === modelSelection.instanceId
+              thread.modelSelection.instanceId === selection.instanceId
                 ? thread.modelSelection.options
                 : undefined,
           });
-          if (provider === undefined) return modelSelection;
+          if (provider === undefined) return selection;
           const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
             provider,
-            modelSelection.model,
-            modelSelection.options,
+            selection.model,
+            selection.options,
           );
-          if (optionCatalogModel === undefined) {
-            yield* OrchestrationMcp.requireAdvertisedModel(provider, modelSelection.model);
+          if (optionCatalogModel === undefined && !heldModel) {
+            yield* OrchestrationMcp.requireAdvertisedModel(provider, selection.model);
           }
           const options = yield* OrchestrationMcp.validateModelOptions(
             provider,
-            modelSelection.model,
-            modelSelection.options,
+            selection.model,
+            selection.options,
             optionCatalogModel,
           );
-          return options === undefined || options === modelSelection.options
-            ? modelSelection
-            : { ...modelSelection, options };
+          return options === undefined || options === selection.options
+            ? selection
+            : { ...selection, options };
         });
         const providers = yield* registry.getProviders;
         const validatedModelSelection = yield* validateSelection(providers).pipe(

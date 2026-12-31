@@ -912,17 +912,20 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
 const configureProvider = (options?: {
   readonly enabled?: boolean;
   readonly capabilities?: ServerProvider["models"][number]["capabilities"];
+  readonly driver?: ServerProvider["driver"];
+  readonly instanceId?: ServerProvider["instanceId"];
+  readonly models?: ServerProvider["models"];
   readonly workspaceCapabilities?: ServerProvider["models"][number]["capabilities"];
 }): ServerProvider => ({
-  instanceId: ProviderInstanceId.make("codex"),
-  driver: ProviderDriverKind.make("codex"),
+  instanceId: options?.instanceId ?? ProviderInstanceId.make("codex"),
+  driver: options?.driver ?? ProviderDriverKind.make("codex"),
   enabled: options?.enabled ?? true,
   installed: true,
   status: "ready",
   version: null,
   auth: { status: "authenticated" },
   checkedAt: "2026-01-01T00:00:00Z",
-  models: [
+  models: options?.models ?? [
     {
       slug: "gpt-5.4",
       name: "GPT",
@@ -966,6 +969,11 @@ it.effect("t3_thread_configure validates provider, model, options, and workspace
       readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
       readonly worktreePath?: string | null;
       readonly access?: "approval-required" | "full-access";
+      readonly heldSelection?: {
+        readonly instanceId: string;
+        readonly model: string;
+        readonly options?: ReadonlyArray<{ id: string; value: string | boolean }>;
+      };
     }) => {
       const dispatched: Array<unknown> = [];
       const threadId = ThreadId.make(
@@ -995,8 +1003,16 @@ it.effect("t3_thread_configure validates provider, model, options, and workspace
               {
                 ...McpToolAccessTestkit.liveThreadShell(threadId),
                 projectId: ProjectId.make("configure-validation-project"),
-                providerInstanceId: ProviderInstanceId.make("codex"),
-                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                providerInstanceId: ProviderInstanceId.make(
+                  input.heldSelection?.instanceId ?? "codex",
+                ),
+                modelSelection:
+                  input.heldSelection === undefined
+                    ? { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" }
+                    : {
+                        ...input.heldSelection,
+                        instanceId: ProviderInstanceId.make(input.heldSelection.instanceId),
+                      },
                 ...(input.worktreePath === undefined ? {} : { worktreePath: input.worktreePath }),
               },
             ],
@@ -1082,6 +1098,60 @@ it.effect("t3_thread_configure validates provider, model, options, and workspace
       code: "runtime_mode_escalation_denied",
     });
     expect(workspaceMode.dispatched).toEqual([]);
+
+    const heldMissingFromCatalog = yield* run({
+      provider: configureProvider({
+        models: [{ slug: "new-model", name: "New", isCustom: false, capabilities: null }],
+      }),
+      heldSelection: { instanceId: "codex", model: "legacy-model" },
+      selection: { instanceId: "codex", model: "legacy-model" },
+    });
+    expect(heldMissingFromCatalog.result.isError).toBe(false);
+    expect(heldMissingFromCatalog.dispatched).toHaveLength(1);
+
+    const antigravitySelection = yield* run({
+      provider: configureProvider({
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: ProviderDriverKind.make("antigravity"),
+        models: [
+          {
+            slug: "gemini-3.8-flash",
+            name: "Gemini 3.8 Flash",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thinking",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      settings: {
+        providerInstances: {
+          [ProviderInstanceId.make("antigravity")]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+          },
+        },
+      },
+      selection: { instanceId: "antigravity", model: "gemini-3.8-flash-high" },
+    });
+    expect(antigravitySelection.result.isError).toBe(false);
+    expect(antigravitySelection.dispatched).toMatchObject([
+      {
+        modelSelection: {
+          instanceId: "antigravity",
+          model: "gemini-3.8-flash",
+          options: [{ id: "thinking", value: "high" }],
+        },
+      },
+    ]);
   }),
 );
 
