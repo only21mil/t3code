@@ -738,7 +738,7 @@ function enqueueProcessEvent(
 
 function defaultShellResolver(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
   if (platform === "win32") {
-    return "pwsh.exe";
+    return windowsPowerShellPath(env);
   }
   return env.SHELL ?? "bash";
 }

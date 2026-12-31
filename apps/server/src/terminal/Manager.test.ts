@@ -2107,6 +2107,23 @@ it.layer(
     }),
   );
 
+  it.effect("prefers Windows PowerShell for the default terminal shell", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: {
+          ComSpec: String.raw`C:\Windows\System32\cmd.exe`,
+          SystemRoot: String.raw`C:\Windows`,
+        },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+
+      yield* manager.open(openInput());
+
+      expect(ptyAdapter.spawnInputs[0]?.shell).toBe(
+        String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+      );
+    }),
+  );
+
   it.effect("preserves Windows Path casing when appending managed ACP binaries", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2183,20 +2200,15 @@ it.layer(
           SystemRoot: "C:\\Windows",
         },
       }).pipe(Effect.provide(layerWithHostPlatform("win32")));
-      ptyAdapter.spawnFailures.push(
-        new Error("spawn custom-shell.exe ENOENT"),
-        new Error("spawn pwsh.exe ENOENT"),
-      );
+      ptyAdapter.spawnFailures.push(new Error("spawn custom-shell.exe ENOENT"));
 
       yield* manager.open(openInput());
 
       expect(ptyAdapter.spawnInputs.map((input) => input.shell)).toEqual([
         "C:\\missing\\custom-shell.exe",
-        "pwsh.exe",
         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       ]);
       expect(ptyAdapter.spawnInputs[1]?.args).toEqual(POWERSHELL_ARGS);
-      expect(ptyAdapter.spawnInputs[2]?.args).toEqual(POWERSHELL_ARGS);
     }),
   );
 
