@@ -21,7 +21,7 @@ export interface CdpRelayTarget {
   readonly title: () => string;
   readonly userAgent: () => string;
   /** The desktop and its server share a disk; download paths need no translation. */
-  readonly setDownloadDirectory: (directory: string | null) => void;
+  readonly setDownloadDirectory: (directory: string | null, behavior: "default" | "deny") => void;
 }
 
 export interface CdpRelayConnection {
@@ -208,7 +208,10 @@ export function createCdpRelayConnection(
           { behavior: command.params?.["behavior"] === "deny" ? "deny" : "default" },
           undefined,
         );
-        target.setDownloadDirectory(allowed ? directory : null);
+        target.setDownloadDirectory(
+          allowed ? directory : null,
+          command.params?.["behavior"] === "deny" ? "deny" : "default",
+        );
         downloadEventsEnabled = command.params?.["eventsEnabled"] === true;
         return result;
       }

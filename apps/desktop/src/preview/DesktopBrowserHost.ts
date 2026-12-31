@@ -165,6 +165,8 @@ interface AttachedTab {
     held: boolean;
   }>;
   downloadDirectory: string | null;
+  downloadBehavior: "default" | "deny" | null;
+  downloadPolicyOrder: number;
   pendingDownloadGuid: string | null;
   readonly downloadCompletions: Map<string, (() => void) | null>;
   agentInputAt: number;
@@ -596,10 +598,18 @@ export const make = Effect.gen(function* () {
     // The relay owns the only CDP connection, but the Electron debugger survives its release.
     // Reset the debugger before forgetting the relay so child targets can no longer pause and
     // staged downloads do not keep using a directory the server may already have removed.
+    const replacementPolicy = [...tabs.values()]
+      .filter(
+        (candidate) =>
+          candidate !== tab && candidate.relay !== null && candidate.downloadBehavior !== null,
+      )
+      .sort((left, right) => left.downloadPolicyOrder - right.downloadPolicyOrder)
+      .at(-1);
     const hadRelayState =
       tab.relay !== null ||
       tab.screencasts.size > 0 ||
       tab.downloadDirectory !== null ||
+      tab.downloadBehavior !== null ||
       tab.pendingDownloadGuid !== null ||
       tab.leave !== null;
     const hadScreencast = tab.screencasts.size > 0;
@@ -615,7 +625,9 @@ export const make = Effect.gen(function* () {
         void tab.debuggee.debugger.sendCommand("Page.stopScreencast").catch(() => {});
       }
       void tab.debuggee.debugger
-        .sendCommand("Page.setDownloadBehavior", { behavior: "default" })
+        .sendCommand("Page.setDownloadBehavior", {
+          behavior: replacementPolicy?.downloadBehavior ?? "default",
+        })
         .catch(() => {});
       void tab.debuggee.debugger.sendCommand("Fetch.disable").catch(() => {});
     }
@@ -623,6 +635,8 @@ export const make = Effect.gen(function* () {
     tab.downloadCompletions.clear();
     tab.screencasts.clear();
     tab.downloadDirectory = null;
+    tab.downloadBehavior = null;
+    tab.downloadPolicyOrder = 0;
     tab.pendingDownloadGuid = null;
     tab.leave = null;
     tab.agentUsed = false;
@@ -873,8 +887,11 @@ export const make = Effect.gen(function* () {
         url: () => webContents.getURL(),
         title: () => webContents.getTitle(),
         userAgent: () => webContents.getUserAgent(),
-        setDownloadDirectory: (directory) => {
-          if (tab.relay === relay) tab.downloadDirectory = directory;
+        setDownloadDirectory: (directory, behavior) => {
+          if (tab.relay !== relay) return;
+          tab.downloadDirectory = directory;
+          tab.downloadBehavior = behavior;
+          tab.downloadPolicyOrder = ++downloadPolicyOrder;
         },
       },
       (message) => {
@@ -980,6 +997,8 @@ export const make = Effect.gen(function* () {
       screenshotTurn: null,
       waitingScreenshots: [],
       downloadDirectory: null,
+      downloadBehavior: null,
+      downloadPolicyOrder: 0,
       pendingDownloadGuid: null,
       downloadCompletions: new Map(),
       agentInputAt: Number.NEGATIVE_INFINITY,
@@ -1212,6 +1231,7 @@ export const make = Effect.gen(function* () {
   };
 
   let eventsSubscription = 0;
+  let downloadPolicyOrder = 0;
   const announceAll = Effect.suspend(() => {
     // A new backend: the old one's turns ended without telling us.
     agentTurns.clear();
@@ -1242,12 +1262,14 @@ export const make = Effect.gen(function* () {
     events: Stream.unwrap(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(outbox);
-        yield* Effect.acquireRelease(
-          Effect.sync(() => ++eventsSubscription),
-          cleanupSubscription,
+        const subscriptionToken = yield* Effect.sync(() => ++eventsSubscription);
+        yield* announceAll.pipe(
+          Effect.onInterrupt(() => cleanupSubscription(subscriptionToken)),
+          Effect.onError(() => cleanupSubscription(subscriptionToken)),
         );
-        yield* announceAll;
-        return Stream.fromSubscription(subscription);
+        return Stream.fromSubscription(subscription).pipe(
+          Stream.ensuring(cleanupSubscription(subscriptionToken)),
+        );
       }),
     ).pipe(Stream.map((event) => lineEncoder.encode(`${encodeEvent(event)}\n`))),
     handleCommandLine,

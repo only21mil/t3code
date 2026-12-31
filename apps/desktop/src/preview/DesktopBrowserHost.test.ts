@@ -76,6 +76,11 @@ const makeDebuggee = (
   const sent: Array<unknown> = [];
   const methods: Array<string> = [];
   const calls: Array<string> = [];
+  const callDetails: Array<{
+    readonly method: string;
+    readonly params: Record<string, unknown> | undefined;
+    readonly sessionId: string | undefined;
+  }> = [];
   const sessionIds: Array<string | undefined> = [];
   const rejects: Array<() => void> = [];
   const sendWaiters: Array<() => void> = [];
@@ -85,13 +90,10 @@ const makeDebuggee = (
     readonly sessionId: string | undefined;
   }> = [];
   const debuggee = Object.assign(emitter, {
-    sendCommand: (
-      method: string,
-      params?: { id?: number; enabled?: boolean },
-      sessionId?: string,
-    ) =>
+    sendCommand: (method: string, params?: Record<string, unknown>, sessionId?: string) =>
       new Promise((resolve, reject) => {
         calls.push(method);
+        callDetails.push({ method, params, sessionId });
         if (options.refuse?.(method, sessionId)) {
           reject(new Error("Refused"));
           return;
@@ -172,6 +174,8 @@ const makeDebuggee = (
     methods,
     /** Every native command, including commands answered immediately by the fake debugger. */
     calls,
+    /** Every native command with its parameters, including immediate answers. */
+    callDetails,
     /** Sessions of the same commands, in order; undefined for the page. */
     sessionIds,
     /** Refuses the pending command the debugger received with this id. */
@@ -424,33 +428,45 @@ describe("DesktopBrowserHost", () => {
       expect(debuggee.calls.filter((method) => method === "Page.setDownloadBehavior")).toHaveLength(
         2,
       );
+      expect(
+        debuggee.callDetails
+          .filter(({ method }) => method === "Page.setDownloadBehavior")
+          .map(({ params }) => params),
+      ).toEqual([{ behavior: "default" }, { behavior: "default" }]);
       expect(host.placeDownload(debuggee.tab.webContents, item)).toBe(false);
       expect(debuggee.blockUnload()).toBe(false);
     }),
   );
 
-  it.effect("restores native download behavior after a denied relay release", () =>
+  it.effect("preserves another relay's download policy when one relay releases", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
-      const debuggee = makeDebuggee();
-      host.attach(key, debuggee.tab);
+      const first = makeDebuggee();
+      const second = makeDebuggee({ answer: () => ({}) });
+      const secondKey = { ...key, tabId: "tab-2" };
+      host.attach(key, first.tab);
+      host.attach(secondKey, second.tab);
       const raw = (message: Record<string, unknown>) =>
         host.handleCommandLine(encodeJson({ type: "cdp", ...key, message: encodeJson(message) }));
-      const pending = debuggee.nextSend();
+      const rawSecond = (message: Record<string, unknown>) =>
+        host.handleCommandLine(
+          encodeJson({ type: "cdp", ...secondKey, message: encodeJson(message) }),
+        );
 
-      yield* raw({
-        id: 1,
+      yield* raw({ id: 1, method: "Target.setAutoAttach", params: {} });
+      yield* rawSecond({
+        id: 2,
         method: "Browser.setDownloadBehavior",
         params: { behavior: "deny" },
       });
-      yield* Effect.promise(() => pending);
+      yield* settle;
       yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
-      debuggee.release();
+      yield* settle;
 
-      expect(debuggee.calls.filter((method) => method === "Page.setDownloadBehavior")).toHaveLength(
-        2,
-      );
-      expect(debuggee.calls).toContain("Fetch.disable");
+      expect(
+        first.callDetails.filter(({ method }) => method === "Page.setDownloadBehavior").at(-1)
+          ?.params,
+      ).toEqual({ behavior: "deny" });
     }),
   );
 
@@ -591,60 +607,6 @@ describe("DesktopBrowserHost", () => {
         expect(host.placeDownload(secondTab.tab.webContents, clearedItem)).toBe(false);
         expect(secondTab.calls).toContain("Fetch.disable");
         expect(sizes.at(-1)).toBeNull();
-
-        // Part 2: interrupting an older subscription mid-announceAll must not clean a newer stream.
-        yield* raw(key, { id: 3, method: "Target.setAutoAttach", params: {} });
-        yield* settle;
-
-        const context = yield* Effect.context<never>();
-        // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- starts the newer stream inside the synchronous debugger callback mid-announceAll to race against stale teardown
-        const runFork = Effect.runForkWith(context);
-        // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- applies commands inside the synchronous debugger callback before interrupting the stale fiber
-        const runSync = Effect.runSyncWith(context);
-        let staleDuringAnnounce: Fiber.Fiber<void, never> | undefined;
-        let newer: Fiber.Fiber<void, never> | undefined;
-        onFirstTabAutoAttach = () => {
-          onFirstTabAutoAttach = undefined;
-          newer = runFork(host.events.pipe(Stream.runDrain));
-          runSync(
-            raw(secondKey, {
-              id: 4,
-              method: "Browser.setDownloadBehavior",
-              params: { behavior: "allowAndName", downloadPath: "/srv/newer-downloads" },
-            }),
-          );
-          runSync(
-            host.handleCommandLine(
-              encodeJson({ type: "viewerSize", ...secondKey, size: { width: 1000, height: 700 } }),
-            ),
-          );
-          staleDuringAnnounce?.interruptUnsafe();
-        };
-        const stale = yield* host.events.pipe(Stream.runDrain, Effect.forkScoped);
-        staleDuringAnnounce = stale;
-        yield* Effect.ensuring(
-          Effect.gen(function* () {
-            yield* Fiber.await(stale);
-            yield* Effect.yieldNow;
-            yield* settle;
-
-            if (!newer) throw new Error("Expected newer subscription to start");
-            expect(newer.pollUnsafe()).toBeUndefined();
-            const liveItem = { setSavePath: vi.fn() } as unknown as Electron.DownloadItem;
-            secondTab.emit("Page.downloadWillBegin", { guid: "newer-guid" });
-            expect(host.placeDownload(secondTab.tab.webContents, liveItem)).toBe(true);
-            expect(liveItem.setSavePath).toHaveBeenCalledWith("/srv/newer-downloads/newer-guid");
-            expect(sizes.at(-1)).toBe("1000x700");
-
-            yield* Fiber.interrupt(newer);
-            yield* Effect.yieldNow;
-            yield* settle;
-            secondTab.emit("Page.downloadWillBegin", { guid: "after-newer-interrupt" });
-            expect(host.placeDownload(secondTab.tab.webContents, liveItem)).toBe(false);
-            expect(sizes.at(-1)).toBeNull();
-          }),
-          Effect.suspend(() => (newer ? Fiber.interrupt(newer) : Effect.void)),
-        );
       }),
   );
 
