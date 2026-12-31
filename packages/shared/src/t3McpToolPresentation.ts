@@ -562,7 +562,9 @@ export function resolveT3McpToolId(toolName: string | null | undefined): string 
 type SummaryInput = Readonly<Record<string, unknown>>;
 
 const asSummaryInput = (input: unknown): SummaryInput | undefined =>
-  typeof input === "object" && input !== null ? (input as SummaryInput) : undefined;
+  typeof input === "object" && input !== null && !Array.isArray(input)
+    ? (input as SummaryInput)
+    : undefined;
 
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
@@ -583,25 +585,28 @@ export function resolveT3McpToolDefinition(
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   if (name === null || !Object.hasOwn(T3_MCP_TOOLS, name)) return null;
   const fields = asSummaryInput(input);
+  const args = asSummaryInput(fields?.args);
   if (name === "pull_request_list") {
-    const query = fields?.query ?? asSummaryInput(fields?.args)?.query;
+    const query = fields?.query ?? args?.query;
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
-  if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (
+    name === "t3_mcp_server_update" &&
+    (fields?.server === null || (fields?.server === undefined && args?.server === null))
+  ) {
+    return MCP_SERVER_REMOVE;
+  }
   if (
     name === "t3_thread_configure" &&
     fields &&
-    (fields.modelSelection ?? asSummaryInput(fields.args)?.modelSelection) === undefined
+    (fields.modelSelection ?? args?.modelSelection) === undefined
   ) {
     return T3_MCP_TOOLS.t3_thread_configuration!;
   }
-  if (
-    name === "schedule_task" &&
-    (fields?.scheduledTaskId ?? asSummaryInput(fields?.args)?.scheduledTaskId) != null
-  ) {
+  if (name === "schedule_task" && (fields?.scheduledTaskId ?? args?.scheduledTaskId) != null) {
     return T3_MCP_TOOLS.update_scheduled_task!;
   }
-  const action = fields?.action;
+  const action = fields?.action ?? args?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
     ? T3_MCP_TOOLS[actionTool]!

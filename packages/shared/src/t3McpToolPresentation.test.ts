@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   T3_MCP_TOOL_NAMES,
   resolveT3McpSummaryAction,
+  resolveT3McpToolDefinition,
   resolveT3McpToolPresentation,
 } from "./t3McpToolPresentation.ts";
 
@@ -53,5 +54,64 @@ describe("resolveT3McpSummaryAction", () => {
       "schedule-update",
     );
     expect(resolveT3McpSummaryAction("delegate_task", { task: "x" })).toBe("delegate");
+  });
+
+  it("unwraps nested args for MCP server removal and action tools", () => {
+    const cases: ReadonlyArray<readonly [string, unknown, string, string]> = [
+      [
+        "t3_mcp_server_update",
+        { name: "docs", server: null },
+        "Remove an MCP server",
+        "mcp-server-remove",
+      ],
+      [
+        "t3_mcp_server_update",
+        { toolName: "t3_mcp_server_update", args: { name: "docs", server: null } },
+        "Remove an MCP server",
+        "mcp-server-remove",
+      ],
+      [
+        "t3_mcp_server_update",
+        { toolName: "t3_mcp_server_update", args: { name: "docs", server: { enabled: false } } },
+        "Set up an MCP server",
+        "mcp-server-update",
+      ],
+      [
+        "t3_mcp_server_update",
+        { name: "docs", server: { enabled: false }, args: { server: null } },
+        "Set up an MCP server",
+        "mcp-server-update",
+      ],
+      [
+        "t3_queue",
+        { toolName: "t3_queue", args: { action: "list" } },
+        "List queued messages",
+        "queue-list",
+      ],
+      [
+        "t3_pending_request",
+        { toolName: "t3_pending_request", args: { action: "list" } },
+        "List pending questions",
+        "question-list",
+      ],
+      [
+        "t3_thread_transfer",
+        { toolName: "t3_thread_transfer", args: { action: "status" } },
+        "Read thread transfers",
+        "thread-transfers",
+      ],
+      [
+        "preview_act",
+        { toolName: "preview_act", args: { action: "click" } },
+        "Click in the preview browser",
+        "browser",
+      ],
+    ];
+    for (const [toolName, input, displayName, summaryAction] of cases) {
+      expect(resolveT3McpToolDefinition(toolName, input)).toMatchObject({
+        displayName,
+        summaryAction,
+      });
+    }
   });
 });
