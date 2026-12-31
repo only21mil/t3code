@@ -331,6 +331,39 @@ describe("createEnvironmentQueryStore", () => {
     }),
   );
 
+  it.effect("registers pending saves before a newer save can finish", () =>
+    Effect.gen(function* () {
+      const files = new Map<string, string>();
+      const queryStore = createEnvironmentQueryStore({
+        readFile: async (file) => files.get(file),
+        writeFile: async (file, contents) => {
+          files.set(file, contents);
+        },
+        removeFiles: async () => {},
+      });
+      const key = "key";
+      const path = queryCachePath(envA, key);
+
+      // Exhaust the scheduler's synchronous budget immediately before starting
+      // the first save so it can yield after allocating its sequence and before
+      // registering its pending entry.
+      const oldSave = yield* Effect.forkChild(
+        Effect.gen(function* () {
+          for (let i = 0; i < 2_040; i++) {
+            yield* Effect.void;
+          }
+          yield* queryStore.store.save(envA, key, "old");
+        }),
+      );
+      const newSave = yield* Effect.forkChild(queryStore.store.save(envA, key, "new"));
+      yield* Fiber.join(oldSave);
+      yield* Fiber.join(newSave);
+
+      expect(files.get(path)).toBe(JSON.stringify({ key, payload: "new" }));
+      expect(yield* queryStore.store.load(envA, key)).toEqual(Option.some("new"));
+    }),
+  );
+
   it.effect(
     "persists queued saves even after LRU eviction beyond maxEntries and blocks stale disk reads after save+eviction",
     () =>

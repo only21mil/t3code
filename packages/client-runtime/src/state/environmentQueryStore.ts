@@ -212,11 +212,10 @@ export function createEnvironmentQueryStore(backend: QueryStoreBackend) {
       const fullKey = cacheKey(environmentId, key);
       const generation = generations.get(environmentId) ?? 0;
       const seq = ++nextSaveSeq;
+      pendingSaves.set(fullKey, { seq, payload, generation });
       let writeEnqueued = false;
 
       yield* Effect.gen(function* () {
-        pendingSaves.set(fullKey, { seq, payload, generation });
-
         const activeClear = clears.get(environmentId);
         if (activeClear !== undefined) {
           yield* Effect.promise(() => activeClear);
