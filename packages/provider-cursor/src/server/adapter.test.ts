@@ -25,6 +25,10 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -2315,6 +2319,63 @@ describe("CursorAdapter", () => {
       yield* thread.turn(text, { inlineContextLength: text.length - userText.length });
       assert.include(sent[0], "Instructions for review.");
       assert.notInclude(sent[0], "Instructions for deploy.");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("keeps Markdown state independent across citation comments", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sent: Array<string> = [];
+      const { workspace, thread } = yield* openCursorHarness({
+        agentId: "native-cursor-citation-comments",
+        onSend: ({ input, agentId, runId }) => {
+          sent.push(typeof input.message === "string" ? input.message : input.message.text);
+          return Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          });
+        },
+      });
+      const skillDirectory = path.join(workspace, ".cursor", "skills", "review");
+      yield* fileSystem.makeDirectory(skillDirectory, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(skillDirectory, "SKILL.md"),
+        "---\ndisable-model-invocation: true\n---\nReview instructions.",
+      );
+      const first = expandAssistantCitationsForProvider(
+        serializeAssistantCitation({
+          version: 1,
+          environmentId: EnvironmentId.make("env"),
+          threadId: ThreadId.make("thread"),
+          messageId: MessageId.make("assistant-one"),
+          text: "Quoted text",
+          start: 0,
+          end: 6,
+          prefix: "",
+          suffix: "",
+          comment: "```\nAn example that remains open",
+        }),
+      );
+      const second = expandAssistantCitationsForProvider(
+        serializeAssistantCitation({
+          version: 1,
+          environmentId: EnvironmentId.make("env"),
+          threadId: ThreadId.make("thread"),
+          messageId: MessageId.make("assistant-two"),
+          text: "Quoted text",
+          start: 0,
+          end: 6,
+          prefix: "",
+          suffix: "",
+          comment: "$review this later",
+        }),
+      );
+
+      yield* thread.turn(`${first}\n\n${second}`);
+      assert.include(sent[0], "Review instructions.");
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 

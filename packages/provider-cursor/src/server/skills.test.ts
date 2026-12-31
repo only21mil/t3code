@@ -20,6 +20,11 @@ const runNode = <A, E>(
 ) => effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);
 
 describe("Cursor skills", () => {
+  it("ignores slash skill commands inside Markdown code", () => {
+    expect(cursorSlashSkillNames("```text\n/grill-me\n```\n/review")).toEqual(new Set(["review"]));
+    expect(cursorSlashSkillNames("```text\n/grill-me\n")).toEqual(new Set());
+  });
+
   it("discovers project skills up to the Git root, then user and built-in skills by precedence", async () =>
     await runNode(
       Effect.gen(function* () {

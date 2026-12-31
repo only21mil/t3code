@@ -243,6 +243,19 @@ export function userTextOfExpandedCitations(prompt: string): string {
   return text + prompt.slice(cursor);
 }
 
+/** Return user-authored prompt segments without carrying Markdown state across citation comments. */
+export function userTextSegmentsOfExpandedCitations(prompt: string): ReadonlyArray<string> {
+  let cursor = 0;
+  const segments: string[] = [];
+  for (const range of expandedAssistantCitationRanges(prompt)) {
+    segments.push(prompt.slice(cursor, range.start));
+    segments.push(...range.comments);
+    cursor = range.end;
+  }
+  segments.push(prompt.slice(cursor));
+  return segments;
+}
+
 /** Apply a text rewrite without changing the provider-only citation blocks. */
 export function rewriteOutsideExpandedAssistantCitations(
   prompt: string,
