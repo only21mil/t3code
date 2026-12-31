@@ -1301,12 +1301,13 @@ it.effect("an unrelated client-setting change keeps the registered shortcut", ()
   ).pipe(Effect.provide(layerTest("win32")));
 });
 
-it.effect("reports a shortcut registration throw as unavailable", () => {
-  registerShortcutMock.mockReset().mockReturnValue(true);
-  unregisterShortcutMock.mockReset();
+it.effect("keeps startup alive when a saved shortcut registration throws", () => {
+  registerShortcutMock.mockReset().mockImplementation(() => {
+    throw new Error("unsupported accelerator");
+  });
   const settings = enabledSettings({
     snapShotShortcut: {
-      key: "k",
+      key: "é",
       metaKey: false,
       ctrlKey: true,
       shiftKey: false,
@@ -1317,15 +1318,10 @@ it.effect("reports a shortcut registration throw as unavailable", () => {
 
   return Effect.scoped(
     Effect.gen(function* () {
-      const service = yield* DesktopSnapShot.make;
-      yield* service.configure(settings);
-      registerShortcutMock.mockImplementationOnce(() => {
-        throw new Error("unsupported accelerator");
-      });
-      yield* service.configure({
-        ...settings,
-        snapShotShortcut: { ...settings.snapShotShortcut, key: "é" },
-      });
+      const service = yield* DesktopSnapShot.make.pipe(
+        Effect.provide(layerTest("win32", {}, Option.none(), Effect.succeedSome(settings))),
+      );
+      yield* service.initialize;
 
       const state = yield* service.state;
       assert.isFalse(state.shortcutRegistered);
