@@ -193,6 +193,7 @@ function revealThreadFindMatch(
 
 export function useThreadFindNavigation({
   container,
+  scrollContainer,
   query,
   match,
   navigationId,
@@ -206,6 +207,7 @@ export function useThreadFindNavigation({
   onJump,
 }: {
   container: HTMLElement | null;
+  scrollContainer: HTMLElement | null;
   query: string;
   match: ThreadFindMatch | null;
   navigationId: number;
@@ -251,9 +253,9 @@ export function useThreadFindNavigation({
   // scroll time; the viewport ref callback in MessagesTimeline cannot read
   // them without a latest-ref mirror, and capturing them would re-attach the
   // viewport (observers, citation dismissal) on every streamed entry.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches a scroll listener to the timeline container to track the active match position
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches a scroll listener to the timeline scroller to track the active match position
   useEffect(() => {
-    if (!container) return;
+    if (!container || !scrollContainer) return;
     const onScroll = () => {
       const state = stateRef.current;
       const position = state.pagingPosition;
@@ -269,9 +271,9 @@ export function useThreadFindNavigation({
       if (rect.bottom < viewport.top || rect.top > viewport.bottom) state.pagingPosition = null;
       else position.top = rect.top;
     };
-    container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
-  }, [container]);
+    scrollContainer.addEventListener("scroll", onScroll, { passive: true });
+    return () => scrollContainer.removeEventListener("scroll", onScroll);
+  }, [container, scrollContainer]);
   const requestedPagesRef = useRef<{ key: string | null; pages: Set<string> }>({
     key: null,
     pages: new Set(),
