@@ -2141,6 +2141,56 @@ describe("pullCurrentBranch", () => {
     }).pipe(withGitFileProtocol, Effect.provide(layerTest)),
   );
 
+  it.effect("branch refresh rollback keeps a split index usable", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+      yield* git(cwd, ["fetch", "origin"]);
+      yield* git(cwd, ["config", "core.splitIndex", "true"]);
+      yield* git(cwd, ["config", "splitIndex.sharedIndexExpire", "now"]);
+      yield* git(cwd, ["config", "splitIndex.maxPercentChange", "0"]);
+      yield* git(cwd, ["update-index", "--split-index"]);
+
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const checkoutArgs: string[][] = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command) && command.args.includes("read-tree"))
+          checkoutArgs.push(command.args.map(String));
+        if (
+          ChildProcess.isStandardCommand(command) &&
+          command.args.includes("update-ref") &&
+          command.args.includes(`refs/heads/${initialBranch}`)
+        ) {
+          return Effect.succeed(makeFailedHandle("injected branch update failure"));
+        }
+        return delegate.spawn(command);
+      });
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+
+      const refreshed = yield* Effect.result(
+        driver.refreshCheckedOutBranch({ cwd, branch: initialBranch, targetCommit: remoteHead }),
+      );
+      assert.isTrue(Result.isFailure(refreshed));
+
+      const status = yield* Effect.result(
+        driver.execute({
+          operation: "GitVcsDriver.test.statusAfterRefreshRollback",
+          cwd,
+          args: ["status", "--porcelain"],
+          timeoutMs: 10_000,
+        }),
+      );
+      assert.isTrue(Result.isSuccess(status));
+      assert.isNotEmpty(checkoutArgs);
+      for (const args of checkoutArgs) {
+        assert.include(args, "-c");
+        assert.include(args, "splitIndex.sharedIndexExpire=never");
+      }
+      if (Result.isSuccess(status)) assert.equal(status.success.stdout, "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // A slow smudge filter (LFS) can hold the checkout past 30 seconds; killing it there leaves a
   // half-updated working tree. The automatic pulls and pull request refresh use these defaults.
   it.effect.each(["pull", "read-tree"] as const)(
