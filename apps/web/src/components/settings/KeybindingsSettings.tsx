@@ -32,7 +32,6 @@ import type {
   KeybindingRule,
   KeybindingShortcut,
   KeybindingWhenNode,
-  ResolvedKeybindingRule,
 } from "@t3tools/contracts/keybindings";
 import type {
   ServerConfigIssue,
@@ -40,7 +39,6 @@ import type {
   ServerUpsertKeybindingInput,
 } from "@t3tools/contracts/server";
 import {
-  compileResolvedKeybindingRule,
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
 } from "@t3tools/shared/keybindings";
@@ -61,6 +59,7 @@ import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
+import { readEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -109,7 +108,8 @@ import {
   type KeybindingGroup,
   type KeybindingRow,
   type WhenVariableOption,
-  shortcutToKeybindingInput,
+  planKeybindingRollback,
+  shouldRollbackKeybindingTarget,
   unknownWhenVariables,
   whenAstToExpression,
   whenNodeRemoveLabel,
@@ -1627,8 +1627,14 @@ function useKeybindingCatalog() {
   };
 }
 
-const bindingId = (b: ResolvedKeybindingRule) =>
-  `${b.command}\0${shortcutToKeybindingInput(b.shortcut)}\0${whenAstToExpression(b.whenAst)}`;
+function isDefiniteKeybindingRejection(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "EnvironmentAuthorizationError" || error._tag === "KeybindingsConfigError")
+  );
+}
 
 export function KeybindingsSettingsPanel() {
   const searchableSetting = useSearchableSetting();
@@ -1723,29 +1729,63 @@ export function KeybindingsSettingsPanel() {
       ...(input.replace ? { replace: input.replace } : {}),
     };
     void (async () => {
+      const targets = connectedEnvironments.map((target) => {
+        const live = readEnvironment(target.environmentId);
+        const serverConfig = live?.serverConfig ?? target.serverConfig;
+        return {
+          environmentId: target.environmentId,
+          before: mergeWithDefaultKeybindings(serverConfig?.keybindings ?? []),
+        };
+      });
       const results = await Promise.all(
-        connectedEnvironments.map((target) =>
+        targets.map((target) =>
           upsertKeybinding({ environmentId: target.environmentId, input: payload }),
         ),
       );
       const failures = results.filter((r) => r._tag === "Failure");
       const failed = failures.find((r) => !isAtomCommandInterrupted(r)) ?? failures[0];
-      if (failed) {
-        const { replace, ...rule } = payload;
-        const written = compileResolvedKeybindingRule(rule);
-        const prev = replace ? compileResolvedKeybindingRule(replace) : null;
+      if (failed && targets.length > 1) {
         await Promise.all(
-          connectedEnvironments.map(({ environmentId, serverConfig }, index) => {
-            if (results[index]?._tag !== "Success" || !written) return;
-            const before = new Set(
-              mergeWithDefaultKeybindings(serverConfig?.keybindings ?? []).map(bindingId),
-            );
-            const hadRule = before.has(bindingId(written));
-            if (replace && prev && before.has(bindingId(prev))) {
-              const rollback = hadRule ? replace : { ...replace, replace: rule };
-              return upsertKeybinding({ environmentId, input: rollback });
+          targets.map(async (target, index) => {
+            const result = results[index];
+            if (!result) return;
+            const live = readEnvironment(target.environmentId);
+            const liveKeybindings = live?.serverConfig
+              ? mergeWithDefaultKeybindings(live.serverConfig.keybindings)
+              : null;
+            const outcome =
+              result._tag === "Success"
+                ? ({ _tag: "Success", keybindings: result.value.keybindings } as const)
+                : ({
+                    _tag: "Failure",
+                    definiteRejection:
+                      !isAtomCommandInterrupted(result) &&
+                      isDefiniteKeybindingRejection(squashAtomCommandFailure(result)),
+                  } as const);
+            if (
+              !shouldRollbackKeybindingTarget({
+                before: target.before,
+                payload,
+                outcome,
+                liveKeybindings,
+                liveConnected: live ? live.connection.phase === "connected" : null,
+              })
+            ) {
+              return;
             }
-            if (!hadRule) return removeKeybindingMutation({ environmentId, input: rule });
+            for (const step of planKeybindingRollback(target.before, payload)) {
+              const stepResult =
+                step.kind === "upsert"
+                  ? await upsertKeybinding({
+                      environmentId: target.environmentId,
+                      input: step.input,
+                    })
+                  : await removeKeybindingMutation({
+                      environmentId: target.environmentId,
+                      input: step.input,
+                    });
+              if (stepResult._tag === "Failure") break;
+            }
           }),
         );
       }

@@ -1,20 +1,29 @@
 import {
+  MAX_KEYBINDINGS_COUNT,
   STATIC_KEYBINDING_COMMANDS,
   type KeybindingCommand,
+  type KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts/keybindings";
+import type {
+  ServerRemoveKeybindingInput,
+  ServerUpsertKeybindingInput,
+} from "@t3tools/contracts/server";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
+  compileResolvedKeybindingRule,
   createKeybindingShortcutMatcher,
   ctrlShiftPunctuationKey,
   duplicateSymbolLetterKey,
+  mergeWithDefaultKeybindings,
   normalizeEventKey,
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
+  resolveShortcutForComposerModifier,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
 } from "@t3tools/shared/keybindings";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -780,4 +789,215 @@ export function keybindingFromKeyboardEvent(
   if (event.shiftKey) parts.push("shift");
   parts.push(keyToken);
   return parts.join("+");
+}
+
+export type KeybindingRollbackStep =
+  | { readonly kind: "upsert"; readonly input: ServerUpsertKeybindingInput }
+  | { readonly kind: "remove"; readonly input: ServerRemoveKeybindingInput };
+
+export type KeybindingWriteOutcome =
+  | { readonly _tag: "Success"; readonly keybindings: ResolvedKeybindingsConfig }
+  | { readonly _tag: "Failure"; readonly definiteRejection: boolean };
+
+const resolvedRuleKey = (rule: ResolvedKeybindingRule) =>
+  `${rule.command}\u0000${shortcutToKeybindingInput(rule.shortcut)}\u0000${whenAstToExpression(rule.whenAst)}`;
+
+const resolvedRuleToInput = (rule: ResolvedKeybindingRule): KeybindingRule => {
+  const when = whenAstToExpression(rule.whenAst);
+  return {
+    command: rule.command,
+    key: shortcutToKeybindingInput(rule.shortcut),
+    ...(when.length > 0 ? { when } : {}),
+  };
+};
+
+const sameResolvedKeybindings = (
+  left: ResolvedKeybindingsConfig,
+  right: ResolvedKeybindingsConfig,
+) =>
+  left.length === right.length &&
+  left.every((entry, i) => resolvedRuleKey(entry) === resolvedRuleKey(right[i]!));
+
+const DEFAULT_RULE_INDEX = new Map(
+  DEFAULT_RESOLVED_KEYBINDINGS.map((rule, index) => [resolvedRuleKey(rule), index]),
+);
+
+// `mergeWithDefaultKeybindings` puts retained defaults first in default order, then custom rules;
+// a command never spans both halves.
+function countRetainedDefaultsPrefix(resolved: ResolvedKeybindingsConfig): number {
+  const lastIndexByCommand = new Map<KeybindingCommand, number>();
+  resolved.forEach((entry, i) => lastIndexByCommand.set(entry.command, i));
+  let prefixEnd = 0;
+  let lastDefaultIndex = -1;
+  for (; prefixEnd < resolved.length; prefixEnd += 1) {
+    const defaultIndex = DEFAULT_RULE_INDEX.get(resolvedRuleKey(resolved[prefixEnd]!));
+    if (defaultIndex === undefined || defaultIndex <= lastDefaultIndex) break;
+    lastDefaultIndex = defaultIndex;
+  }
+  for (let i = 0; i < prefixEnd; i += 1) {
+    if ((lastIndexByCommand.get(resolved[i]!.command) ?? -1) >= prefixEnd) return i;
+  }
+  return prefixEnd;
+}
+
+const DISTINCT_PLAIN_KEY_RE =
+  /^(?:[a-z]|f(?:1[0-2]|[1-9])|enter|tab|escape|backspace|delete|space| |arrow(?:up|down|left|right)|home|end|pageup|pagedown|insert)$/;
+
+function rulesCanCollide(left: ResolvedKeybindingRule, right: ResolvedKeybindingRule): boolean {
+  if (
+    left.shortcut.key !== right.shortcut.key &&
+    DISTINCT_PLAIN_KEY_RE.test(left.shortcut.key) &&
+    DISTINCT_PLAIN_KEY_RE.test(right.shortcut.key)
+  ) {
+    return false;
+  }
+  const mods = (binding: ResolvedKeybindingRule, isMac: boolean, composerMod: boolean) => {
+    const s = resolveShortcutForComposerModifier(binding, composerMod);
+    return `${s.metaKey || (isMac && s.modKey) ? 1 : 0}|${s.ctrlKey || (!isMac && s.modKey) ? 1 : 0}|${s.shiftKey ? 1 : 0}|${s.altKey ? 1 : 0}`;
+  };
+  return [false, true].some((isMac) =>
+    [false, true].some(
+      (composerMod) => mods(left, isMac, composerMod) === mods(right, isMac, composerMod),
+    ),
+  );
+}
+
+export function simulateKeybindingUpsert(
+  before: ResolvedKeybindingsConfig,
+  payload: ServerUpsertKeybindingInput,
+): ResolvedKeybindingsConfig | null {
+  const { replace, ...rule } = payload;
+  const written = compileResolvedKeybindingRule(rule);
+  if (!written) return null;
+  const prev = replace ? compileResolvedKeybindingRule(replace) : null;
+  const writtenKey = resolvedRuleKey(written);
+  const prevKey = prev ? resolvedRuleKey(prev) : null;
+  const customBefore = before.slice(countRetainedDefaultsPrefix(before));
+  const siblingDefaults = customBefore.some((entry) => entry.command === written.command)
+    ? []
+    : DEFAULT_RESOLVED_KEYBINDINGS.filter((entry) => {
+        const entryKey = resolvedRuleKey(entry);
+        return (
+          entry.command === written.command &&
+          entryKey !== writtenKey &&
+          entryKey !== prevKey &&
+          before.some((visible) => resolvedRuleKey(visible) === entryKey)
+        );
+      });
+  const retainedCustom = customBefore.filter((entry) => {
+    const entryKey = resolvedRuleKey(entry);
+    return entryKey !== writtenKey && entryKey !== prevKey;
+  });
+  return mergeWithDefaultKeybindings([
+    ...siblingDefaults,
+    ...retainedCustom.slice(-(MAX_KEYBINDINGS_COUNT - 1)),
+    written,
+  ]);
+}
+
+export function shouldRollbackKeybindingTarget(input: {
+  readonly before: ResolvedKeybindingsConfig;
+  readonly payload: ServerUpsertKeybindingInput;
+  readonly outcome: KeybindingWriteOutcome;
+  readonly liveKeybindings: ResolvedKeybindingsConfig | null;
+  readonly liveConnected: boolean | null;
+}): boolean {
+  const expectedAfter = simulateKeybindingUpsert(input.before, input.payload);
+  if (!expectedAfter) return false;
+  const liveMatchesBefore =
+    input.liveKeybindings !== null && sameResolvedKeybindings(input.liveKeybindings, input.before);
+  const liveMatchesExpectedAfter =
+    input.liveKeybindings !== null && sameResolvedKeybindings(input.liveKeybindings, expectedAfter);
+
+  if (input.outcome._tag === "Success") {
+    if (
+      input.outcome.keybindings.length > 0 &&
+      !sameResolvedKeybindings(
+        mergeWithDefaultKeybindings(input.outcome.keybindings),
+        expectedAfter,
+      )
+    ) {
+      return false;
+    }
+    return input.liveKeybindings === null || liveMatchesBefore || liveMatchesExpectedAfter;
+  }
+
+  if (input.liveConnected !== true) return false;
+  if (!sameResolvedKeybindings(input.before, expectedAfter) && liveMatchesExpectedAfter) {
+    return true;
+  }
+  if (input.liveKeybindings !== null && !liveMatchesBefore) return false;
+  return !input.outcome.definiteRejection;
+}
+
+export function planKeybindingRollback(
+  before: ResolvedKeybindingsConfig,
+  payload: ServerUpsertKeybindingInput,
+): ReadonlyArray<KeybindingRollbackStep> {
+  const { replace, ...rule } = payload;
+  const written = compileResolvedKeybindingRule(rule);
+  if (!written) return [];
+  const prev = replace ? compileResolvedKeybindingRule(replace) : null;
+  const writtenKey = resolvedRuleKey(written);
+  const prevKey = prev ? resolvedRuleKey(prev) : null;
+  const writtenIndex = before.findIndex((entry) => resolvedRuleKey(entry) === writtenKey);
+  const prevIndex = prevKey ? before.findIndex((entry) => resolvedRuleKey(entry) === prevKey) : -1;
+  const defaultsPrefixEnd = countRetainedDefaultsPrefix(before);
+  const defaultsForCommand = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+    (entry) => entry.command === rule.command,
+  );
+  const beforeForCommand = before.filter((entry) => entry.command === rule.command);
+  const commandWasStockDefault =
+    defaultsForCommand.length === 0
+      ? beforeForCommand.length === 0
+      : sameResolvedKeybindings(beforeForCommand, defaultsForCommand) &&
+        before.every((entry, i) => entry.command !== rule.command || i < defaultsPrefixEnd);
+
+  // Removing every custom rule for a previously stock-default command restores its defaults at
+  // their original positions and cleans up any sibling defaults the server materialized.
+  if (commandWasStockDefault) {
+    return [
+      { kind: "remove", input: rule },
+      ...defaultsForCommand
+        .filter((entry) => {
+          const entryKey = resolvedRuleKey(entry);
+          return entryKey !== writtenKey && entryKey !== prevKey;
+        })
+        .map((entry): KeybindingRollbackStep => ({
+          kind: "remove",
+          input: resolvedRuleToInput(entry),
+        })),
+    ];
+  }
+
+  const steps: KeybindingRollbackStep[] = [];
+  const replayLaterCollisions = (startIndex: number, forceKeys: ReadonlySet<string>) => {
+    const moved: ResolvedKeybindingRule[] = [before[startIndex]!];
+    for (let i = startIndex + 1; i < before.length; i += 1) {
+      const candidate = before[i]!;
+      if (
+        forceKeys.has(resolvedRuleKey(candidate)) ||
+        moved.some((entry) => rulesCanCollide(entry, candidate))
+      ) {
+        steps.push({ kind: "upsert", input: resolvedRuleToInput(candidate) });
+        moved.push(candidate);
+      }
+    }
+  };
+
+  if (replace && prev && prevIndex !== -1) {
+    const hadRule = writtenIndex !== -1;
+    if (prevKey !== writtenKey) {
+      steps.push({ kind: "upsert", input: hadRule ? replace : { ...replace, replace: rule } });
+    }
+    replayLaterCollisions(
+      hadRule ? Math.min(prevIndex, writtenIndex) : prevIndex,
+      new Set(hadRule && prevKey !== writtenKey ? [prevKey!, writtenKey] : []),
+    );
+    return steps;
+  }
+
+  if (writtenIndex === -1) return [{ kind: "remove", input: rule }];
+  replayLaterCollisions(writtenIndex, new Set());
+  return steps;
 }

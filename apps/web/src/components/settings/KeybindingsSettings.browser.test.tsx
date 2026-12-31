@@ -8,10 +8,19 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import type { KeybindingRule } from "@t3tools/contracts/keybindings";
-import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+import {
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@t3tools/shared/keybindings";
+import * as environmentsState from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import * as atomCommands from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  readEnvironment: vi.fn(() => null) as never,
+}));
 
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
@@ -204,14 +213,34 @@ it("rolls back succeeded environment writes when another connected environment f
   const sameRule = (left: KeybindingRule, right: KeybindingRule) =>
     left.command === right.command && left.key === right.key && left.when === right.when;
   const persisted = new Map<string, KeybindingRule[]>([
-    ["env-a", [{ command: "sidebar.toggle", key: "mod+b" }]],
-    ["env-b", [{ command: "sidebar.toggle", key: "mod+b" }]],
+    [
+      "env-a",
+      [
+        { command: "sidebar.toggle", key: "mod+b" },
+        { command: "diff.toggle", key: "mod+b" },
+      ],
+    ],
+    [
+      "env-b",
+      [
+        { command: "sidebar.toggle", key: "mod+b" },
+        { command: "diff.toggle", key: "mod+b" },
+      ],
+    ],
   ]);
+  const liveConnected = new Map<string, boolean>([
+    ["env-a", true],
+    ["env-b", false],
+  ]);
+  const resolvedFor = (environmentId: string) =>
+    mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig(persisted.get(environmentId) ?? []),
+    );
   const makeEnvironment = (environmentId: string, label: string) => ({
     environmentId,
     label,
     serverConfig: {
-      keybindings: compileResolvedKeybindingsConfig(persisted.get(environmentId) ?? []),
+      keybindings: resolvedFor(environmentId),
       keybindingsConfigPath: null,
       availableEditors: [] as [],
     },
@@ -224,22 +253,28 @@ it("rolls back succeeded environment writes when another connected environment f
 
   const upsertCalls: Array<{ environmentId: string; input: UpsertInput }> = [];
   const removeCalls: Array<{ environmentId: string; input: KeybindingRule }> = [];
-  let failingEnvId = "env-b";
+  let failingEnvId: string | null = "env-b";
+  let commitBeforeFailure = false;
 
-  const upsert = vi.fn(async (request: { environmentId: string; input: UpsertInput }) => {
-    upsertCalls.push(request);
-    if (request.environmentId === failingEnvId) {
-      return AsyncResult.failure(Cause.fail(new Error("Connection lost")));
-    }
-    const { replace, ...rule } = request.input;
-    const current = persisted.get(request.environmentId) ?? [];
-    persisted.set(request.environmentId, [
+  const applyUpsert = (environmentId: string, input: UpsertInput) => {
+    const { replace, ...rule } = input;
+    const current = persisted.get(environmentId) ?? [];
+    persisted.set(environmentId, [
       ...current.filter(
         (entry) => (!replace || !sameRule(entry, replace)) && !sameRule(entry, rule),
       ),
       rule,
     ]);
-    return AsyncResult.success({ keybindings: [], issues: [] });
+  };
+
+  const upsert = vi.fn(async (request: { environmentId: string; input: UpsertInput }) => {
+    upsertCalls.push(request);
+    if (request.environmentId === failingEnvId) {
+      if (commitBeforeFailure) applyUpsert(request.environmentId, request.input);
+      return AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+    }
+    applyUpsert(request.environmentId, request.input);
+    return AsyncResult.success({ keybindings: resolvedFor(request.environmentId), issues: [] });
   });
   const remove = vi.fn(async (request: { environmentId: string; input: KeybindingRule }) => {
     removeCalls.push(request);
@@ -248,61 +283,109 @@ it("rolls back succeeded environment writes when another connected environment f
       request.environmentId,
       current.filter((entry) => !sameRule(entry, request.input)),
     );
-    return AsyncResult.success({ keybindings: [], issues: [] });
+    return AsyncResult.success({ keybindings: resolvedFor(request.environmentId), issues: [] });
   });
 
   using notify = vi.spyOn(toastManager, "add").mockReturnValue("toast");
 
   try {
-    await vi.mocked(atomCommands.useAtomCommand).withImplementation(
-      ((command: unknown) => {
-        if (command === serverEnvironment.upsertKeybinding) return upsert;
-        if (command === serverEnvironment.removeKeybinding) return remove;
-        return vi.fn();
-      }) as never,
-      async () => {
-        await using screen = await render(<KeybindingsSettingsPanel />);
-
-        // 1. Primary (env-a) succeeds, secondary (env-b) fails on an edit/unassign (has replace).
-        await screen.getByRole("button", { name: "Actions for Sidebar: Toggle" }).click();
-        await screen.getByRole("menuitem", { name: "Unassign" }).click();
-
-        await expect.poll(() => upsertCalls.length).toBe(3);
-        expect(upsertCalls[2]).toEqual({
-          environmentId: "env-a",
-          input: {
-            command: "sidebar.toggle",
-            key: "mod+b",
-            replace: { command: "sidebar.toggle", key: "mod+b", when: "false" },
+    await vi.mocked(environmentsState.readEnvironment).withImplementation(
+      ((id: string) =>
+        ({
+          environmentId: id,
+          connection: { phase: liveConnected.get(id) ? "connected" : "disconnected" },
+          serverConfig: {
+            keybindings: resolvedFor(id),
+            keybindingsConfigPath: null,
+            availableEditors: [],
           },
-        });
-        expect(persisted.get("env-a")).toEqual(persisted.get("env-b"));
-        expect(notify).toHaveBeenCalledWith(
-          expect.objectContaining({
-            title: "Unable to save keybinding",
-            description: "Connection lost",
-            type: "error",
-          }),
+        }) as never) as never,
+      async () => {
+        await vi.mocked(atomCommands.useAtomCommand).withImplementation(
+          ((command: unknown) => {
+            if (command === serverEnvironment.upsertKeybinding) return upsert;
+            if (command === serverEnvironment.removeKeybinding) return remove;
+            return vi.fn();
+          }) as never,
+          async () => {
+            await using screen = await render(<KeybindingsSettingsPanel />);
+
+            // 1. Primary (env-a) succeeds, secondary (env-b) fails while disconnected on an edit/unassign
+            //    of a shadowed rule: rollback restores sidebar.toggle AND replays diff.toggle so precedence stays intact.
+            await screen.getByRole("button", { name: "Actions for Sidebar: Toggle" }).click();
+            await screen.getByRole("menuitem", { name: "Unassign" }).click();
+
+            await expect.poll(() => upsertCalls.length).toBe(4);
+            expect(upsertCalls[2]).toEqual({
+              environmentId: "env-a",
+              input: {
+                command: "sidebar.toggle",
+                key: "mod+b",
+                replace: { command: "sidebar.toggle", key: "mod+b", when: "false" },
+              },
+            });
+            expect(upsertCalls[3]).toEqual({
+              environmentId: "env-a",
+              input: { command: "diff.toggle", key: "mod+b" },
+            });
+            expect(persisted.get("env-a")).toEqual(persisted.get("env-b"));
+            expect(notify).toHaveBeenCalledWith(
+              expect.objectContaining({
+                title: "Unable to save keybinding",
+                description: "Connection lost",
+                type: "error",
+              }),
+            );
+
+            // 2. Primary (env-a) commits then times out (still connected) while secondary (env-b) succeeds
+            //    on a new binding: both env-a and env-b roll back cleanly.
+            upsertCalls.length = 0;
+            removeCalls.length = 0;
+            failingEnvId = "env-a";
+            commitBeforeFailure = true;
+            liveConnected.set("env-a", true);
+            liveConnected.set("env-b", true);
+
+            await userEvent.type(
+              screen.getByRole("searchbox", { name: "Search keybindings" }),
+              "cite",
+            );
+            await screen
+              .getByRole("button", { name: "Edit shortcut for Chat: Cite Selection: Unassigned" })
+              .click();
+            await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
+            await screen.getByRole("button", { name: "Save" }).click();
+
+            await expect.poll(() => removeCalls.length).toBe(2);
+            const recordedCiteKey = upsertCalls[0]!.input.key;
+            expect(removeCalls.map((call) => call.environmentId).toSorted()).toEqual([
+              "env-a",
+              "env-b",
+            ]);
+            expect(persisted.get("env-a")).toEqual(persisted.get("env-b"));
+
+            // 3. Another writer adds the new binding to env-b after render but before save:
+            //    fresh pre-write read preserves env-b's existing rule instead of deleting it.
+            upsertCalls.length = 0;
+            removeCalls.length = 0;
+            commitBeforeFailure = false;
+            liveConnected.set("env-a", false);
+            persisted.set("env-b", [
+              ...(persisted.get("env-b") ?? []),
+              { command: "chat.citeSelection", key: recordedCiteKey },
+            ]);
+
+            const notifyCountBefore = notify.mock.calls.length;
+            await screen.getByRole("button", { name: "Save" }).click();
+            await expect.poll(() => notify.mock.calls.length).toBe(notifyCountBefore + 1);
+            expect(upsertCalls).toHaveLength(2);
+            expect(removeCalls).toHaveLength(0);
+            expect(
+              persisted.get("env-b")?.some((entry) => entry.command === "chat.citeSelection"),
+            ).toBe(true);
+            expect(environmentsState.readEnvironment).toHaveBeenCalled();
+          },
         );
-
-        // 2. Primary (env-a) fails, secondary (env-b) succeeds on a new binding (no replace).
-        upsertCalls.length = 0;
-        removeCalls.length = 0;
-        failingEnvId = "env-a";
-
-        await userEvent.type(screen.getByRole("searchbox", { name: "Search keybindings" }), "cite");
-        await screen
-          .getByRole("button", { name: "Edit shortcut for Chat: Cite Selection: Unassigned" })
-          .click();
-        await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
-        await screen.getByRole("button", { name: "Save" }).click();
-
-        await expect.poll(() => removeCalls.length).toBe(1);
-        expect(removeCalls[0]).toEqual({
-          environmentId: "env-b",
-          input: { command: "chat.citeSelection", key: expect.any(String) },
-        });
-        expect(persisted.get("env-a")).toEqual(persisted.get("env-b"));
       },
     );
   } finally {
