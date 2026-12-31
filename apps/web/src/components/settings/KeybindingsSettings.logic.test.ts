@@ -1,11 +1,8 @@
 import { mSource } from "gt-react";
 import { assert, describe, expect, it } from "vite-plus/test";
-import type { KeybindingRule, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
-import type { ServerUpsertKeybindingInput } from "@t3tools/contracts/server";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import {
-  DEFAULT_KEYBINDINGS,
   compileResolvedKeybindingsConfig,
-  mergeWithDefaultKeybindings,
   parseKeybindingShortcut,
 } from "@t3tools/shared/keybindings";
 import { resolveShortcutCommand } from "../../keybindings";
@@ -15,13 +12,11 @@ import {
   buildKeybindingRows,
   buildWhenVariableOptions,
   filterKeybindingRows,
+  formatKeybindingWriteFailureToast,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
-  planKeybindingRollback,
   shortcutToKeybindingInput,
-  shouldRollbackKeybindingTarget,
-  simulateKeybindingUpsert,
   unknownWhenVariables,
   whenAstToExpression,
 } from "./KeybindingsSettings.logic";
@@ -399,234 +394,91 @@ describe("KeybindingsSettings.logic", () => {
     ).toEqual(["Chat: New Local"]);
   });
 
-  describe("multi-environment keybinding rollback", () => {
-    const sameRule = (left: KeybindingRule, right: KeybindingRule) =>
-      left.command === right.command && left.key === right.key && left.when === right.when;
-
-    const applyUpsert = (
-      custom: ReadonlyArray<KeybindingRule>,
-      input: ServerUpsertKeybindingInput,
-    ): KeybindingRule[] => {
-      const { replace, ...rule } = input;
-      const siblingDefaults = custom.some((entry) => entry.command === rule.command)
-        ? []
-        : DEFAULT_KEYBINDINGS.filter(
-            (entry) =>
-              entry.command === rule.command &&
-              (!replace || !sameRule(entry, replace)) &&
-              !sameRule(entry, rule),
-          );
-      return [
-        ...siblingDefaults,
-        ...custom.filter(
-          (entry) => (!replace || !sameRule(entry, replace)) && !sameRule(entry, rule),
-        ),
-        rule,
-      ];
+  describe("formatKeybindingWriteFailureToast", () => {
+    const defaults = {
+      title: "Unable to save keybinding",
+      fallbackDescription: "The keybinding was not saved.",
     };
 
-    const applyRemove = (
-      custom: ReadonlyArray<KeybindingRule>,
-      target: KeybindingRule,
-    ): KeybindingRule[] => custom.filter((entry) => !sameRule(entry, target));
-
-    const applyRollback = (
-      custom: ReadonlyArray<KeybindingRule>,
-      steps: ReturnType<typeof planKeybindingRollback>,
-    ): KeybindingRule[] =>
-      steps.reduce<KeybindingRule[]>(
-        (current, step) =>
-          step.kind === "upsert"
-            ? applyUpsert(current, step.input)
-            : applyRemove(current, step.input as KeybindingRule),
-        [...custom],
-      );
-
-    const resolvedFromCustom = (custom: ReadonlyArray<KeybindingRule>) =>
-      mergeWithDefaultKeybindings(compileResolvedKeybindingsConfig(custom));
-
-    it("preserves last-match-wins precedence when rolling back a shadowed conflicting binding", () => {
-      const initialCustom: KeybindingRule[] = [
-        { command: "sidebar.toggle", key: "mod+b" },
-        { command: "diff.toggle", key: "mod+b" },
-      ];
-      const before = resolvedFromCustom(initialCustom);
-      const payload: ServerUpsertKeybindingInput = {
-        command: "sidebar.toggle",
-        key: "mod+y",
-        replace: { command: "sidebar.toggle", key: "mod+b" },
-      };
-
-      const afterWrite = applyUpsert(initialCustom, payload);
-      const afterRollback = applyRollback(afterWrite, planKeybindingRollback(before, payload));
-      const resolvedAfterRollback = resolvedFromCustom(afterRollback);
-
-      expect(afterRollback).toEqual(initialCustom);
+    it("returns null when all targets succeed or are only interrupted", () => {
       expect(
-        resolveShortcutCommand(
-          { key: "b", code: "KeyB", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
-          resolvedAfterRollback,
-          { platform: "MacIntel" },
+        formatKeybindingWriteFailureToast(
+          [
+            { label: "Workstation A", status: "saved" },
+            { label: "Workstation B", status: "saved" },
+          ],
+          defaults,
         ),
-      ).toBe("diff.toggle");
-
-      // Also preserves precedence when the shadowed rule uses a custom non-default key.
-      const customShadowed: KeybindingRule[] = [
-        { command: "sidebar.toggle", key: "mod+x" },
-        { command: "diff.toggle", key: "mod+x" },
-      ];
-      const customBefore = resolvedFromCustom(customShadowed);
-      const customPayload: ServerUpsertKeybindingInput = {
-        command: "sidebar.toggle",
-        key: "mod+y",
-        replace: { command: "sidebar.toggle", key: "mod+x" },
-      };
-      const customAfterRollback = applyRollback(
-        applyUpsert(customShadowed, customPayload),
-        planKeybindingRollback(customBefore, customPayload),
-      );
-      expect(customAfterRollback).toEqual(customShadowed);
+      ).toBeNull();
       expect(
-        resolveShortcutCommand(
-          { key: "x", code: "KeyX", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
-          resolvedFromCustom(customAfterRollback),
-          { platform: "Linux x86_64" },
+        formatKeybindingWriteFailureToast(
+          [
+            { label: "Workstation A", status: "saved" },
+            { label: "Workstation B", status: "interrupted" },
+          ],
+          defaults,
         ),
-      ).toBe("diff.toggle");
+      ).toBeNull();
     });
 
-    it("restores stock defaults at their original positions instead of appending them last", () => {
-      const before = resolvedFromCustom([]);
-      const payload: ServerUpsertKeybindingInput = {
-        command: "composer.sendAlternate",
-        key: "mod+enter",
-        when: "false",
-        replace: {
-          command: "composer.sendAlternate",
-          key: "mod+enter",
-          when: "composerFocus && turnRunning",
-        },
-      };
-
-      const afterWrite = applyUpsert([], payload);
-      const afterRollback = applyRollback(afterWrite, planKeybindingRollback(before, payload));
-      const resolvedAfterRollback = resolvedFromCustom(afterRollback);
-
-      expect(afterRollback).toEqual([]);
+    it("keeps the single-environment title and message for a single target", () => {
       expect(
-        resolveShortcutCommand(
-          {
-            key: "Enter",
-            code: "Enter",
-            metaKey: false,
-            ctrlKey: true,
-            shiftKey: false,
-            altKey: false,
-          },
-          resolvedAfterRollback,
-          {
-            platform: "Linux x86_64",
-            context: {
-              composerFocus: true,
-              composerEmpty: true,
-              turnRunning: true,
-              terminalFocus: false,
-              editableFocus: true,
-            },
-          },
+        formatKeybindingWriteFailureToast(
+          [{ label: "Workstation A", status: "failed", message: "Disk full" }],
+          defaults,
         ),
-      ).toBe("thread.steerQueuedMessage");
-
-      // Multi-default commands also clean up sibling defaults materialized by the server.
-      const multiPayload: ServerUpsertKeybindingInput = {
-        command: "chat.new",
-        key: "f9",
-        when: "!terminalFocus",
-        replace: { command: "chat.new", key: "mod+n", when: "!terminalFocus" },
-      };
-      const multiAfterRollback = applyRollback(
-        applyUpsert([], multiPayload),
-        planKeybindingRollback(before, multiPayload),
-      );
-      expect(multiAfterRollback).toEqual([]);
+      ).toEqual({
+        title: "Unable to save keybinding",
+        description: "Disk full",
+      });
+      expect(
+        formatKeybindingWriteFailureToast([{ label: "Workstation A", status: "failed" }], defaults),
+      ).toEqual({
+        title: "Unable to save keybinding",
+        description: "The keybinding was not saved.",
+      });
     });
 
-    it("compensates reachable ambiguous/committed failures and skips external concurrent writes", () => {
-      const before = resolvedFromCustom([]);
-      const payload: ServerUpsertKeybindingInput = {
-        command: "chat.citeSelection",
-        key: "ctrl+alt+j",
-      };
-      const expectedAfter = simulateKeybindingUpsert(before, payload)!;
-      const concurrentOther = resolvedFromCustom([{ command: "diff.toggle", key: "f8" }]);
+    it("reports saved and failed environments honestly on partial multi-environment writes", () => {
+      expect(
+        formatKeybindingWriteFailureToast(
+          [
+            { label: "Workstation A", status: "saved" },
+            { label: "Workstation B", status: "failed", message: "Connection lost" },
+          ],
+          defaults,
+        ),
+      ).toEqual({
+        title: "Setting saved on some environments",
+        description: "Could not save on Workstation B: Connection lost\nSaved on Workstation A.",
+      });
 
-      // Failed RPC whose write actually landed (live config shows expectedAfter) -> compensate.
       expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: { _tag: "Failure", definiteRejection: false },
-          liveKeybindings: expectedAfter,
-          liveConnected: true,
-        }),
-      ).toBe(true);
+        formatKeybindingWriteFailureToast(
+          [
+            { label: "Workstation A", status: "interrupted" },
+            { label: "Workstation B", status: "failed", message: "Permission denied" },
+          ],
+          defaults,
+        ),
+      ).toEqual({
+        title: "Unable to save keybinding",
+        description: "Could not save on Workstation B: Permission denied",
+      });
 
-      // Failed RPC with ambiguous timeout while still connected -> compensate idempotently.
       expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: { _tag: "Failure", definiteRejection: false },
-          liveKeybindings: before,
-          liveConnected: true,
-        }),
-      ).toBe(true);
-
-      // Definite server rejection or disconnected host -> do not compensate.
-      expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: { _tag: "Failure", definiteRejection: true },
-          liveKeybindings: before,
-          liveConnected: true,
-        }),
-      ).toBe(false);
-      expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: { _tag: "Failure", definiteRejection: false },
-          liveKeybindings: expectedAfter,
-          liveConnected: false,
-        }),
-      ).toBe(false);
-
-      // Concurrent external write before or after our write -> skip rollback to avoid clobbering.
-      expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: {
-            _tag: "Success",
-            keybindings: resolvedFromCustom([
-              { command: "diff.toggle", key: "f8" },
-              { command: "chat.citeSelection", key: "ctrl+alt+j" },
-            ]),
-          },
-          liveKeybindings: expectedAfter,
-          liveConnected: true,
-        }),
-      ).toBe(false);
-      expect(
-        shouldRollbackKeybindingTarget({
-          before,
-          payload,
-          outcome: { _tag: "Success", keybindings: expectedAfter },
-          liveKeybindings: concurrentOther,
-          liveConnected: true,
-        }),
-      ).toBe(false);
+        formatKeybindingWriteFailureToast(
+          [
+            { label: "Workstation A", status: "failed", message: "Connection lost" },
+            { label: "Workstation B", status: "failed" },
+          ],
+          defaults,
+        ),
+      ).toEqual({
+        title: "Unable to save keybinding",
+        description:
+          "Could not save on Workstation A: Connection lost\nCould not save on Workstation B: The keybinding was not saved.",
+      });
     });
   });
 });

@@ -1,4 +1,4 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";
@@ -51,15 +51,16 @@ import {
   unsetWhenCondition,
 } from "@t3tools/client-runtime/keybinding-when";
 import {
+  type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
+import type { MessageResolver } from "../../i18n/messages";
 import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
-import { readEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -107,9 +108,9 @@ import {
   type KeybindingCommandOption,
   type KeybindingGroup,
   type KeybindingRow,
+  type KeybindingWriteTargetOutcome,
   type WhenVariableOption,
-  planKeybindingRollback,
-  shouldRollbackKeybindingTarget,
+  formatKeybindingWriteFailureToast,
   unknownWhenVariables,
   whenAstToExpression,
   whenNodeRemoveLabel,
@@ -1627,13 +1628,25 @@ function useKeybindingCatalog() {
   };
 }
 
-function isDefiniteKeybindingRejection(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "_tag" in error &&
-    (error._tag === "EnvironmentAuthorizationError" || error._tag === "KeybindingsConfigError")
-  );
+function toKeybindingWriteOutcomes(
+  targets: ReadonlyArray<{ readonly label: string }>,
+  results: ReadonlyArray<AtomCommandResult<unknown, unknown>>,
+  m: MessageResolver,
+): ReadonlyArray<KeybindingWriteTargetOutcome> {
+  return targets.map((target, index) => {
+    const result = results[index];
+    if (result?._tag === "Success") {
+      return { label: target.label, status: "saved" };
+    }
+    if (!result || isAtomCommandInterrupted(result)) {
+      return { label: target.label, status: "interrupted" };
+    }
+    return {
+      label: target.label,
+      status: "failed",
+      message: errorDisplayMessage(squashAtomCommandFailure(result), m) ?? undefined,
+    };
+  });
 }
 
 export function KeybindingsSettingsPanel() {
@@ -1728,83 +1741,27 @@ export function KeybindingsSettingsPanel() {
       ...(input.when?.trim() ? { when: input.when.trim() } : {}),
       ...(input.replace ? { replace: input.replace } : {}),
     };
+    const targets = connectedEnvironments;
     void (async () => {
-      const targets = connectedEnvironments.map((target) => {
-        const live = readEnvironment(target.environmentId);
-        const serverConfig = live?.serverConfig ?? target.serverConfig;
-        return {
-          environmentId: target.environmentId,
-          before: mergeWithDefaultKeybindings(serverConfig?.keybindings ?? []),
-        };
-      });
       const results = await Promise.all(
         targets.map((target) =>
           upsertKeybinding({ environmentId: target.environmentId, input: payload }),
         ),
       );
-      const failures = results.filter((r) => r._tag === "Failure");
-      const failed = failures.find((r) => !isAtomCommandInterrupted(r)) ?? failures[0];
-      if (failed && targets.length > 1) {
-        await Promise.all(
-          targets.map(async (target, index) => {
-            const result = results[index];
-            if (!result) return;
-            const live = readEnvironment(target.environmentId);
-            const liveKeybindings = live?.serverConfig
-              ? mergeWithDefaultKeybindings(live.serverConfig.keybindings)
-              : null;
-            const outcome =
-              result._tag === "Success"
-                ? ({ _tag: "Success", keybindings: result.value.keybindings } as const)
-                : ({
-                    _tag: "Failure",
-                    definiteRejection:
-                      !isAtomCommandInterrupted(result) &&
-                      isDefiniteKeybindingRejection(squashAtomCommandFailure(result)),
-                  } as const);
-            if (
-              !shouldRollbackKeybindingTarget({
-                before: target.before,
-                payload,
-                outcome,
-                liveKeybindings,
-                liveConnected: live ? live.connection.phase === "connected" : null,
-              })
-            ) {
-              return;
-            }
-            for (const step of planKeybindingRollback(target.before, payload)) {
-              const stepResult =
-                step.kind === "upsert"
-                  ? await upsertKeybinding({
-                      environmentId: target.environmentId,
-                      input: step.input,
-                    })
-                  : await removeKeybindingMutation({
-                      environmentId: target.environmentId,
-                      input: step.input,
-                    });
-              if (stepResult._tag === "Failure") break;
-            }
-          }),
-        );
-      }
       setSavingCommand(null);
-      if (!failed) {
+      if (results.every((result) => result._tag === "Success")) {
         if (closesNewRow) setIsAddingBinding(false);
         return;
       }
-      if (!isAtomCommandInterrupted(failed)) {
-        const error = squashAtomCommandFailure(failed);
-        toastManager.add({
+      const toast = formatKeybindingWriteFailureToast(
+        toKeybindingWriteOutcomes(targets, results, m),
+        {
           title: gt`Unable to save keybinding`,
-          description:
-            error instanceof Error
-              ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt`The keybinding was not saved.`,
-          type: "error",
-        });
-      }
+          fallbackDescription: gt`The keybinding was not saved.`,
+        },
+        m,
+      );
+      if (toast) toastManager.add({ ...toast, type: "error" });
     })();
   };
 
@@ -1817,17 +1774,15 @@ export function KeybindingsSettingsPanel() {
         removeKeybindingMutation({ environmentId: target.environmentId, input }),
       ),
     );
-    const failed = results.find((result) => result._tag === "Failure");
-    if (failed?._tag !== "Failure" || isAtomCommandInterrupted(failed)) return;
-    const error = squashAtomCommandFailure(failed);
-    toastManager.add({
-      title: gt`Unable to remove keybinding`,
-      description:
-        error instanceof Error
-          ? (thrownErrorMessage(error, m) ?? error.message)
-          : gt`The keybinding was not removed.`,
-      type: "error",
-    });
+    const toast = formatKeybindingWriteFailureToast(
+      toKeybindingWriteOutcomes(targets, results, m),
+      {
+        title: gt`Unable to remove keybinding`,
+        fallbackDescription: gt`The keybinding was not removed.`,
+      },
+      m,
+    );
+    if (toast) toastManager.add({ ...toast, type: "error" });
   };
 
   const removeKeybinding = (row: KeybindingRow) => {
