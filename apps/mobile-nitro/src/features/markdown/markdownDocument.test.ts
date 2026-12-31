@@ -22,6 +22,7 @@ import {
   markdownWithReadOnlyTasks,
   markdownWithHtmlImages,
   preparedMarkdown,
+  resolveRewrittenInlineImageUrl,
   rewriteInlineMarkdownImageUrls,
 } from "./markdownDocument.ts";
 
@@ -320,6 +321,95 @@ describe("inline markdown image extraction and rewriting", () => {
       { kind: "image", line: 3, image: { alt: "shot", url: "./shot.png" } },
     ]);
     expect(extractInlineMarkdownImageUrls(markdown)).toEqual(["./shot.png"]);
+  });
+
+  it("maps rewritten inline signed URLs back to original hrefs across duplicates, fragments, and HTML img encoding", () => {
+    const forgeUrl =
+      "https://github.com/user-attachments/assets/12345678-1234-1234-1234-1234567890ab";
+    // Insertion order intentionally differs from document order (`hrefs`).
+    const signedByHref = new Map([
+      ["./dup.png", "http://127.0.0.1:4100/api/assets/tok-dup"],
+      ["dup.png", "http://127.0.0.1:4100/api/assets/tok-dup"],
+      ["diagram.png#dark", "http://127.0.0.1:4100/api/assets/tok-frag#dark"],
+      ["diagram.png#light", "http://127.0.0.1:4100/api/assets/tok-frag#light"],
+      ["diagram.png", "http://127.0.0.1:4100/api/assets/tok-frag"],
+      ["table.png#a|1", "http://127.0.0.1:4100/api/assets/tok-pipe#a|1"],
+      ["table.png#a|2", "http://127.0.0.1:4100/api/assets/tok-pipe#a|2"],
+      ["only-frag.png#dark", "http://127.0.0.1:4100/api/assets/tok-only#dark"],
+      [forgeUrl, "http://127.0.0.1:4100/api/assets/tok-forge"],
+      ["stale.png", "http://127.0.0.1:4100/api/assets/tok-stale"],
+    ]);
+    const hrefs = [
+      "dup.png",
+      "./dup.png",
+      "diagram.png#light",
+      "diagram.png#dark",
+      "diagram.png",
+      "table.png#a|1",
+      "table.png#a|2",
+      "only-frag.png#dark",
+      forgeUrl,
+    ];
+
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-dup",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("dup.png");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-frag#dark",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("diagram.png#dark");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-frag#light",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("diagram.png#light");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-frag",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("diagram.png");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-only",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("only-frag.png#dark");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-pipe#a%7C2",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("table.png#a|2");
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-forge",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe(forgeUrl);
+    expect(
+      resolveRewrittenInlineImageUrl(
+        "http://127.0.0.1:4100/api/assets/tok-stale",
+        signedByHref,
+        hrefs,
+      ),
+    ).toBe("http://127.0.0.1:4100/api/assets/tok-stale");
+    expect(
+      resolveRewrittenInlineImageUrl("https://example.com/public.png", signedByHref, hrefs),
+    ).toBe("https://example.com/public.png");
   });
 });
 

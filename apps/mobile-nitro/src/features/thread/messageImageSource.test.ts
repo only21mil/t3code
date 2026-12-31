@@ -3,6 +3,11 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decodeDataImageUri, decodeInlineSvgDataUrl } from "../../ui/dataImageUri.ts";
+import {
+  extractInlineMarkdownImageUrls,
+  resolveRewrittenInlineImageUrl,
+  rewriteInlineMarkdownImageUrls,
+} from "../markdown/markdownDocument.ts";
 import { buildMessageImageGallery, resolveMessageMedia } from "./messageImageSource.ts";
 
 const baseContext = {
@@ -217,6 +222,71 @@ describe("buildMessageImageGallery", () => {
     ]);
     expect(gallery.indexByUrl.get("/Users/julius/before.png")).toBe(0);
     expect(gallery.indexByUrl.get("https://example.com/after.png")).toBe(1);
+  });
+
+  it("recovers gallery indices, filenames, and refreshable resources when tapping rewritten inline local and Forge images", () => {
+    const forgeHref =
+      "https://github.com/user-attachments/assets/12345678-1234-1234-1234-1234567890ab";
+    const markdown = [
+      "- ![before](screenshots/before.png)",
+      "- ![after](screenshots/after.png#dark)",
+      `- ![forge](${forgeHref})`,
+    ].join("\n");
+    const hrefs = extractInlineMarkdownImageUrls(markdown);
+    const gallery = buildMessageImageGallery(
+      hrefs.map((url) => ({ url, alt: "" })),
+      baseContext,
+    );
+    const signedByHref = new Map([
+      ["screenshots/before.png", "http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a"],
+      ["screenshots/after.png#dark", "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b#dark"],
+      [forgeHref, "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c"],
+    ]);
+    const rewritten = rewriteInlineMarkdownImageUrls(markdown, signedByHref);
+    expect(rewritten).toContain("http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a");
+
+    const tappedLocal = resolveRewrittenInlineImageUrl(
+      "http://127.0.0.1:4100/api/assets/v1/opaque-1?sig=a",
+      signedByHref,
+      hrefs,
+    );
+    expect(gallery.indexByUrl.get(tappedLocal)).toBe(0);
+    expect(resolveMessageMedia(tappedLocal, "", baseContext)).toMatchObject({
+      kind: "environment-image",
+      title: "before.png",
+      resource: {
+        _tag: "media-file",
+        threadId: baseContext.threadId,
+        path: "/Users/julius/repo/screenshots/before.png",
+      },
+    });
+
+    const tappedFragmentStripped = resolveRewrittenInlineImageUrl(
+      "http://127.0.0.1:4100/api/assets/v1/opaque-2?sig=b",
+      signedByHref,
+      hrefs,
+    );
+    expect(gallery.indexByUrl.get(tappedFragmentStripped)).toBe(1);
+    expect(resolveMessageMedia(tappedFragmentStripped, "", baseContext)).toMatchObject({
+      kind: "environment-image",
+      title: "after.png",
+      srcFragment: "#dark",
+    });
+
+    const tappedForge = resolveRewrittenInlineImageUrl(
+      "http://127.0.0.1:4100/api/assets/v1/opaque-3?sig=c",
+      signedByHref,
+      hrefs,
+    );
+    expect(gallery.indexByUrl.get(tappedForge)).toBe(2);
+    expect(resolveMessageMedia(tappedForge, "", baseContext)).toMatchObject({
+      kind: "direct-image",
+      forgeResource: {
+        _tag: SOURCE_CONTROL_MEDIA_ASSET,
+        cwd: baseContext.workspaceRoot,
+        url: forgeHref,
+      },
+    });
   });
 });
 

@@ -106,6 +106,7 @@ import {
   markdownAppLink,
   markdownLinkUrls,
   markdownParts,
+  resolveRewrittenInlineImageUrl,
   rewriteInlineMarkdownImageUrls,
 } from "../markdown/markdownDocument.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -876,6 +877,15 @@ function InlineResolvedMarkdown(props: {
     [props.text, signedByHref],
   );
 
+  const { inlineAssets, onImagePress } = props;
+  const handleImagePress = useCallback(
+    (url: string) => {
+      const hrefs = inlineAssets.map((entry) => entry.href);
+      onImagePress(resolveRewrittenInlineImageUrl(url, signedByHref, hrefs));
+    },
+    [inlineAssets, onImagePress, signedByHref],
+  );
+
   return (
     <>
       {props.inlineAssets.map((entry) => (
@@ -899,7 +909,7 @@ function InlineResolvedMarkdown(props: {
         linksJson={props.linksJson}
         variant={props.variant}
         windowsDrivePaths={props.windowsDrivePaths}
-        onImagePress={props.onImagePress}
+        onImagePress={handleImagePress}
         renderImage={props.renderImage}
         renderTemplate={props.renderTemplate}
       />

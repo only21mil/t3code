@@ -1137,6 +1137,23 @@ export function rewriteInlineMarkdownImageUrls(
     : result;
 }
 
+/** Maps a rewritten inline image URL back to its original markdown href. */
+export function resolveRewrittenInlineImageUrl(
+  url: string,
+  replacements: ReadonlyMap<string, string>,
+  hrefs: Iterable<string> = replacements.keys(),
+): string {
+  if (replacements.size === 0) return url;
+  const base = url.split("#", 1)[0]!;
+  let fallback: string | undefined;
+  for (const href of hrefs) {
+    const signed = replacements.get(href);
+    if (signed === url || (signed !== undefined && mediaDestination(signed) === url)) return href;
+    if (fallback === undefined && signed?.split("#", 1)[0] === base) fallback = href;
+  }
+  return fallback ?? url;
+}
+
 const NO_REPLACEMENTS: ReadonlyMap<string, string> = new Map();
 
 /** Native callbacks identify a link only by its rendered destination. */
