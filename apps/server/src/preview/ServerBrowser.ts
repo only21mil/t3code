@@ -2605,9 +2605,18 @@ const make = Effect.gen(function* () {
   const leaveBusyPage = (tab: ServerTab, cdp: CDPSession, budgetMs?: number) =>
     tab.dialog ? Promise.resolve() : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
 
-  /** A read must not stop a script owned by the human controlling the tab. */
-  const stopWaitScript = (tab: ServerTab) =>
-    tab.dialog || tab.control.controller !== null ? Promise.resolve() : leaveBusyPage(tab, tab.cdp);
+  /** A read must not stop a tab controlled by another caller, navigating, or dialog-blocked. */
+  const stopWaitScript = (tab: ServerTab, agentSessionId: string) =>
+    tab.dialog ||
+    tab.control.controller !== null ||
+    (tab.control.agentId !== null && tab.control.agentId !== agentSessionId) ||
+    tab.loading
+      ? Promise.resolve()
+      : ServerBrowserPage.stopUnresponsiveScript(
+          tab.cdp,
+          Infinity,
+          () => tab.dialog === null && tab.control.controller === null && !tab.loading,
+        );
 
   const navigate = async (
     tab: ServerTab,
@@ -3625,7 +3634,7 @@ const make = Effect.gen(function* () {
           tab.page,
           tab.cdp,
           input as PreviewAutomationWaitForInput,
-          () => stopWaitScript(tab),
+          () => stopWaitScript(tab, request.agentSessionId!),
         );
       case "recordingStart": {
         const recording = await startRecording(tab, signal);
