@@ -918,9 +918,10 @@ describe("PreviewManager", () => {
           Effect.gen(function* () {
             const preview = makeFaviconWebContents();
             const send = vi.fn();
+            const focus = vi.fn();
             const mainFrame = { processId: 1, routingId: 1 };
             Object.assign(preview.webContents, {
-              hostWebContents: { isDestroyed: () => false, send },
+              hostWebContents: { isDestroyed: () => false, send, focus },
               mainFrame,
               focusedFrame: mainFrame,
             });
@@ -930,6 +931,7 @@ describe("PreviewManager", () => {
             yield* manager.setForwardedShortcuts([
               { command: "preview.find", shortcut: parseKeybindingShortcut("mod+f")! },
               { command: "preview.zoomIn", shortcut: parseKeybindingShortcut("mod+=")! },
+              { command: "terminal.toggle", shortcut: parseKeybindingShortcut("mod+j")! },
             ]);
             const beforeInput = preview.listeners.get("before-input-event")!;
             const keepsZoom = vi.fn();
@@ -980,6 +982,7 @@ describe("PreviewManager", () => {
               },
             );
             expect(send).toHaveBeenCalledExactlyOnceWith("desktop:menu-action", "preview.find");
+            expect(focus).toHaveBeenCalledOnce();
 
             Object.assign(preview.webContents, { focusedFrame: { processId: 1, routingId: 2 } });
             beforeInput(
@@ -992,6 +995,7 @@ describe("PreviewManager", () => {
             Object.assign(preview.webContents, { focusedFrame: mainFrame });
             yield* manager.setForwardedShortcuts([
               { command: "preview.find", shortcut: parseKeybindingShortcut("ctrl+alt+8")! },
+              { command: "terminal.toggle", shortcut: parseKeybindingShortcut("mod+j")! },
             ]);
             pageUnhandledShortcut(
               {},
@@ -1005,6 +1009,21 @@ describe("PreviewManager", () => {
               },
             );
             expect(send).toHaveBeenCalledTimes(usesMeta ? 2 : 1);
+
+            Object.assign(preview.webContents, { focusedFrame: mainFrame });
+            pageUnhandledShortcut(
+              {},
+              {
+                key: "j",
+                code: "KeyJ",
+                metaKey: usesMeta,
+                ctrlKey: !usesMeta,
+                shiftKey: false,
+                altKey: false,
+              },
+            );
+            expect(focus).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenLastCalledWith("desktop:menu-action", "terminal.toggle");
           }),
         platform,
       ),
