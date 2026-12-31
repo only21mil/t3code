@@ -191,6 +191,7 @@ internal class ToolbarSearch(
   private val onText: (String) -> Unit,
   private val onSubmit: (String) -> Unit,
   private val onClosed: () -> Unit,
+  private val onClosing: () -> Unit,
 ) {
   private val context = toolbar.context
   private val container = FrameLayout(context)
@@ -355,6 +356,7 @@ internal class ToolbarSearch(
     if (!isOpen) return
     isOpen = false
     hideKeyboard()
+    onClosing()
     if (field.text.isNotEmpty()) field.setText("")
     header?.let {
       toolbar.overlay.remove(it)
