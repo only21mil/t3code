@@ -86,7 +86,14 @@ export function resolveDefaultModelSettingsPresentation(
       savedEntry && { ...savedEntry, isAvailable: false },
       resolve,
     );
-    return { selection: saved, providerNote, note: note ?? providerNote };
+    return {
+      selection: saved,
+      providerNote,
+      note:
+        providerNote === null || note === null || note.includes(providerNote)
+          ? (note ?? providerNote)
+          : `${providerNote} · ${note}`,
+    };
   }
   return {
     selection: resolveEffectiveDefaultModelSelection(input.settings, input.providers, resolved),
