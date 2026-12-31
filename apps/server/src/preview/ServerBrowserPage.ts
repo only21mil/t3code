@@ -122,9 +122,6 @@ const withActionabilityReason = (message: string, cause: Error) => {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const TARGET_COUNT_MS = 250;
-// Let the locator scroll operation settle before the page-unresponsive guard fires. This stays
-// within the broker's response grace after the requested operation timeout.
-const LOCATOR_SCROLL_GRACE_MS = 250;
 
 const pageRefs = new WeakMap<Page, { generation: string; refs: Map<string, string> }>();
 // A compact runtime namespace prevents old refs from aliasing after a server restart.
@@ -1387,7 +1384,7 @@ const focusedTextTarget = async (page: Page, remaining: () => number) => {
 };
 
 // Playwright's own timeout covers finding the element, not a page that stops answering the evaluation.
-const pageAnswer = async <A>(answer: Promise<A>, timeout: number, outerTimeout = timeout) => {
+const pageAnswer = async <A>(answer: Promise<A>, timeout: number, graceMs = 0) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -1399,7 +1396,7 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number, outerTimeout =
             detail: { timeoutMs: timeout },
           }),
         ),
-      outerTimeout,
+      timeout + graceMs,
     );
   });
   return await Promise.race([answer, expired]).finally(() => clearTimeout(timer));
@@ -1706,7 +1703,7 @@ export const scroll = async (page: Page, input: PreviewAutomationScrollInput, ti
   await pageAnswer(
     locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout }),
     timeout,
-    timeout + LOCATOR_SCROLL_GRACE_MS,
+    TARGET_COUNT_MS,
   );
 };
 

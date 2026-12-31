@@ -804,9 +804,9 @@ describe("server browser scroll", () => {
       timedOut.name = "TimeoutError";
       const page = {
         locator: () => ({
-          evaluate: async () => {
+          evaluate: async (_script: unknown, _delta: unknown, options: { timeout: number }) => {
             // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, effecttsgo/global-timers -- Fake timers control this Playwright timeout simulation.
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            await new Promise((resolve) => setTimeout(resolve, options.timeout + 1));
             throw timedOut;
           },
         }),
@@ -815,7 +815,7 @@ describe("server browser scroll", () => {
         (error: unknown) => error,
       );
 
-      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(11);
       expect(await settled).toBe(timedOut);
     } finally {
       vi.useRealTimers();
