@@ -868,7 +868,8 @@ function SwipeActionButton(props: {
         style={[
           {
             justifyContent: "center",
-            minHeight: ACTION_LABEL_MIN_HEIGHT,
+            // Compact labels shrink to the available room for short Android rows.
+            minHeight: props.compact ? 0 : ACTION_LABEL_MIN_HEIGHT,
             top: props.compact ? 0 : ACTION_LABEL_OFFSET,
           },
           labelStyle,

@@ -12,12 +12,13 @@ export const THREAD_LIST_SIDEBAR_ROW_STYLE = {
   borderRadius: 20,
   paddingHorizontal: 12,
   paddingVertical: 10,
+  // Keep the spacing inside the swipe container so its measured height includes it.
+  marginVertical: 2,
 } satisfies ViewStyle;
 export const THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE = {
   borderRadius: 20,
   overflow: "hidden",
   marginHorizontal: 8,
-  marginVertical: 2,
 } satisfies ViewStyle;
 
 export const THREAD_LIST_GROUP_INSETS = {
