@@ -53,6 +53,7 @@ export function resolveDefaultModelSettingsPresentation(
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly settings: UnifiedSettings;
     readonly projectId: ProjectId | null;
+    readonly shownEnvironmentId?: ModelSettingTarget["environmentId"] | null;
     readonly targets: ReadonlyArray<ModelSettingTarget>;
   },
   resolve: MessageResolver = mSource,
@@ -86,7 +87,21 @@ export function resolveDefaultModelSettingsPresentation(
       savedEntry && { ...savedEntry, isAvailable: false },
       resolve,
     );
-    return { selection: saved, providerNote, note: note ?? providerNote };
+    const shownTarget =
+      input.targets.find((target) => target.environmentId === input.shownEnvironmentId) ??
+      input.targets[0];
+    const shownNote =
+      shownTarget && providerNote !== null ? `${shownTarget.label}: ${providerNote}` : null;
+    const noteIncludesShownProvider =
+      note === providerNote || (shownNote !== null && note?.includes(shownNote) === true);
+    return {
+      selection: saved,
+      providerNote,
+      note:
+        providerNote === null || note === null || noteIncludesShownProvider
+          ? (note ?? providerNote)
+          : `${shownNote} · ${note}`,
+    };
   }
   return {
     selection: resolveEffectiveDefaultModelSelection(input.settings, input.providers, resolved),

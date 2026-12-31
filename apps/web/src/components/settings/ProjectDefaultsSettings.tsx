@@ -85,6 +85,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       providers,
       settings,
       projectId: target?.projectId ?? null,
+      shownEnvironmentId: target?.environmentId ?? null,
       targets: modelTargets,
     },
     m,

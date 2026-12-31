@@ -123,6 +123,38 @@ describe("resolveDefaultModelSettingsPresentation", () => {
       "Studio: This provider is not available on this environment. · Laptop: Claude is unavailable.",
     );
   });
+
+  it("keeps a stale local provider warning beside another environment's note", () => {
+    const [codex, claude] = claudeAndCodex;
+    const staleClaude = { ...claude!, enabled: false };
+    const enabledInSettings = {
+      providerInstances: {
+        [claudeId]: { driver: staleClaude.driver, enabled: true },
+      },
+    };
+    const shown = {
+      environmentId: EnvironmentId.make("Studio"),
+      label: "Studio",
+      projectId: null,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultModelSelection: savedClaude,
+        ...enabledInSettings,
+      },
+      providers: [staleClaude],
+    };
+    const other = {
+      environmentId: EnvironmentId.make("Laptop"),
+      label: "Laptop",
+      projectId: null,
+      settings: { ...DEFAULT_SERVER_SETTINGS, defaultModelSelection: savedClaude },
+      providers: [codex!],
+    };
+
+    expect(present([staleClaude, codex!], enabledInSettings, [shown, other]).note).toBe(
+      "Studio: Claude is unavailable. · Laptop: This provider is not available on this environment.",
+    );
+  });
 });
 
 it("names a saved model that only another environment still lists", () => {

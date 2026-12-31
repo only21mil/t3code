@@ -6,6 +6,7 @@ import {
   SOURCE_CONTROL_WRITING_STYLES,
   uniformWritingStyle,
 } from "@t3tools/client-runtime/source-control-writing";
+import { savedModelName } from "@t3tools/client-runtime/settings-models";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderCheckoutInvestigationCapable } from "@t3tools/contracts/server";
 import {
@@ -64,6 +65,10 @@ export function SourceControlWritingSettingsSection() {
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const modelTargets = targets.map((candidate) => ({
+    ...candidate,
+    providers: providersByEnvironment.get(candidate.environmentId) ?? null,
+  }));
   const serverProviders =
     (environment?.serverConfig
       ? providersByEnvironment.get(environment.environmentId)
@@ -186,6 +191,8 @@ export function SourceControlWritingSettingsSection() {
   const reviewGuideInstanceEntry = instanceEntries.find(
     (entry) => entry.instanceId === reviewGuideSelection.instanceId,
   );
+  const writerModelName = savedModelName(modelTargets, activeSelection);
+  const reviewGuideModelName = savedModelName(modelTargets, reviewGuideSelection);
 
   return (
     <SettingsSection {...subsection("source-control-text-generation")}>
@@ -349,7 +356,11 @@ export function SourceControlWritingSettingsSection() {
                       modelOptionsByInstance={reviewGuideModelOptionsByInstance}
                       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                       settingLabel={gt`Review guide model`}
-                      {...(mixedReviewGuideModel ? { triggerLabel: gt`Mixed` } : {})}
+                      {...(mixedReviewGuideModel
+                        ? { triggerLabel: gt`Mixed` }
+                        : reviewGuideModelName
+                          ? { triggerLabel: reviewGuideModelName }
+                          : {})}
                       getModelDisabledReason={reviewGuideModelDisabledReason}
                       onInstanceModelChange={(instanceId, model) => {
                         const reason = reviewGuideModelDisabledReason(instanceId, model);
@@ -550,7 +561,11 @@ export function SourceControlWritingSettingsSection() {
                     modelOptionsByInstance={modelOptionsByInstance}
                     triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                     settingLabel={gt`Source control writer model`}
-                    {...(mixedWriterModel ? { triggerLabel: gt`Mixed` } : {})}
+                    {...(mixedWriterModel
+                      ? { triggerLabel: gt`Mixed` }
+                      : writerModelName
+                        ? { triggerLabel: writerModelName }
+                        : {})}
                     {...(environmentId
                       ? {
                           onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
