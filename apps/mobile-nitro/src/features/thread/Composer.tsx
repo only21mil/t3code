@@ -29,9 +29,11 @@ import {
   composerRunsDraftLocally,
   FORK_UNAVAILABLE,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import type {
-  ThreadPendingApproval,
-  ThreadPendingUserInput,
+import {
+  hasNewLiveApproval,
+  isPlainApprovalFeedback,
+  type ThreadPendingApproval,
+  type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
@@ -153,7 +155,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { getNativeVoice } from "../../state/voice.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { declineForSend, hasNewLiveApproval } from "../../state/threadRequests.ts";
+import { declineForSend } from "../../state/threadRequests.ts";
 import {
   armLiveActivityForThread,
   clearQueuedEditExitNotice,
@@ -1423,11 +1425,12 @@ export const Composer = memo(function Composer(props: {
     if (approvalDraft !== null && approvalDraft.text !== typed) return;
     if (
       approvals[0]?.supportsFeedback &&
-      (!text ||
-        sending.length > 0 ||
-        records.length > 0 ||
-        sendingReviewCommentIds.size > 0 ||
-        collectAssistantCitations(text).length > 0)
+      !isPlainApprovalFeedback({
+        text,
+        attachments: sending,
+        contextRecords: records,
+        reviewCommentCount: sendingReviewCommentIds.size,
+      })
     ) {
       void showAlert(
         m(msg("Approval feedback")),
@@ -1449,16 +1452,32 @@ export const Composer = memo(function Composer(props: {
       references = uploaded.references;
     }
     if (approvalDraft !== null) {
+      const draftChanged = () => {
+        if (readComposerDraft(draftKey) !== approvalDraft) return true;
+        // A native edit can precede onChange. Check the editor that replaceDraft would overwrite.
+        const loader = draftLoaders.get(composerKey);
+        const live =
+          latestDraftKey.current === draftKey
+            ? editor.current
+            : loader?.draftKey === draftKey
+              ? loader.editor.current
+              : null;
+        return live !== null && live.readDocument().text !== typed;
+      };
       const redirectChanged = () =>
         latestDraftKey.current !== draftKey ||
-        readComposerDraft(draftKey) !== approvalDraft ||
+        draftChanged() ||
         !attachmentsCurrent() ||
         appAtomRegistry.get(pendingReviewCommentsAtom(props.threadRef)) !== pendingReviews ||
-        hasNewLiveApproval(props.threadRef, approvals);
+        hasNewLiveApproval(
+          appAtomRegistry.get(environmentThreadDetails.pendingRequestsAtom(props.threadRef))
+            ?.approvals ?? [],
+          approvals,
+        );
       if (redirectChanged()) return;
       const declined = await declineForSend(props.threadRef, approvals, text);
       if (declined === "responded") {
-        if (readComposerDraft(draftKey) === approvalDraft) {
+        if (!draftChanged()) {
           clearDraft();
           if (latestDraftKey.current === draftKey) editor.current?.blur();
           void flushComposerDrafts();

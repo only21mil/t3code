@@ -22,7 +22,8 @@ import {
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
+import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
+import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -119,6 +120,10 @@ vi.mock("../lib/attachmentUpload", async () => {
       (input: { readonly attachments: ReadonlyArray<{ readonly id: string }> }) =>
         Effect.succeed({
           status: "ready",
+          draftAttachments: input.attachments.map((attachment) => ({
+            ...attachment,
+            uploadedAttachmentId: `uploaded-${attachment.id}`,
+          })),
           attachments: input.attachments.map((attachment) => ({
             type: "image",
             id: `uploaded-${attachment.id}`,
@@ -266,6 +271,7 @@ vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError: vi.fn() }));
 
 import { Alert } from "react-native";
+import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { useThreadComposerState } from "./use-thread-composer-state";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
@@ -323,11 +329,11 @@ describe("mobile task permissions", () => {
     const composer = useThreadComposerState(NO_SIDE_CHATS);
     const requests = useSelectedThreadRequests();
     const approval = { ...state.pendingRequests.approvals[0]!, supportsFeedback: true };
-    const messageId = await composer.onSendMessage(undefined, async (text) =>
-      (await sendApprovalFeedback(approval, text, requests.onRespondToApproval))
-        ? "responded"
-        : false,
-    );
+    const messageId = await composer.onSendMessage(undefined, {
+      approvals: [approval],
+      respond: requests.onRespondToApproval,
+      stillSendable: () => true,
+    });
     expect(messageId).toBeNull();
     expect(state.approve).toHaveBeenCalledWith({
       environmentId: "secondary",
@@ -340,6 +346,42 @@ describe("mobile task permissions", () => {
     });
     expect(state.enqueue).not.toHaveBeenCalled();
     expect(state.clearDraft).toHaveBeenCalledOnce();
+  });
+
+  it("declines only after a redirect upload succeeds and the draft still matches", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.draft.attachments = [
+      { id: "shot", type: "image", name: "shot.png" } as DraftComposerImageAttachment,
+    ];
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(
+      Effect.fail(attachmentUploadError(new Error("Upload failed"))),
+    );
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const redirect = {
+      approvals: state.pendingRequests.approvals,
+      respond: useSelectedThreadRequests().onRespondToApproval,
+      stillSendable: () => true,
+    };
+    expect(await composer.onSendMessage(undefined, redirect)).toBeNull();
+    expect(state.approve).not.toHaveBeenCalled();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+
+    const sending = composer.onSendMessage(undefined, redirect);
+    state.draft = { ...state.draft, text: "Edited during upload" };
+    expect(await sending).toBeNull();
+    expect(state.approve).not.toHaveBeenCalled();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+
+    expect(await composer.onSendMessage(undefined, redirect)).toBe("message");
+    expect(state.approve).toHaveBeenCalledOnce();
+    expect(state.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Edited during upload",
+        attachments: [expect.objectContaining({ uploadedAttachmentId: "uploaded-shot" })],
+      }),
+    );
   });
 
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {

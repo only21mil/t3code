@@ -13,6 +13,7 @@ import type {
   ProviderApprovalDecision,
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as Atom from "effect/reactivity/Atom";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
@@ -32,6 +33,33 @@ export type ApprovalResponder = (
   decision: ProviderApprovalDecision,
   feedback?: string,
 ) => Promise<AtomCommandResult<unknown, unknown> | undefined>;
+
+/** Approval responses carry only text, without the context a normal message would expand. */
+export function isPlainApprovalFeedback(input: {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<unknown>;
+  readonly contextRecords: ReadonlyArray<unknown> | undefined;
+  readonly reviewCommentCount?: number;
+}): boolean {
+  return (
+    input.text.trim().length > 0 &&
+    input.attachments.length === 0 &&
+    !input.contextRecords?.length &&
+    !input.reviewCommentCount &&
+    collectAssistantCitations(input.text).length === 0
+  );
+}
+
+export function hasNewLiveApproval(
+  current: ReadonlyArray<ThreadPendingApproval>,
+  shown: ReadonlyArray<ThreadPendingApproval>,
+): boolean {
+  return current.some(
+    (approval) =>
+      approval.responseCapability === "live" &&
+      !shown.some((entry) => entry.requestId === approval.requestId),
+  );
+}
 
 /** Feedback belongs to the displayed request, which may be a native child's tool call. */
 export async function sendApprovalFeedback(

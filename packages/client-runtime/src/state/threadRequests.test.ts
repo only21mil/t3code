@@ -30,6 +30,7 @@ import {
   derivePendingThreadRequests,
   approvalTextParts,
   declinePendingApprovals,
+  isPlainApprovalFeedback,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
   onThreadRequestsResolved,
@@ -88,6 +89,25 @@ describe("declining approvals before sending", () => {
       ),
     ).toBe(true);
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("allows text links in feedback but keeps content that needs a full message", () => {
+    const draft = {
+      text: "Ask @review about [file](src/a.ts)",
+      attachments: [],
+      contextRecords: [],
+    };
+    expect(isPlainApprovalFeedback(draft)).toBe(true);
+    expect(isPlainApprovalFeedback({ ...draft, text: " " })).toBe(false);
+    expect(isPlainApprovalFeedback({ ...draft, attachments: [{ id: "shot" }] })).toBe(false);
+    expect(isPlainApprovalFeedback({ ...draft, contextRecords: [{ kind: "thread" }] })).toBe(false);
+    expect(isPlainApprovalFeedback({ ...draft, reviewCommentCount: 1 })).toBe(false);
+    expect(
+      isPlainApprovalFeedback({
+        ...draft,
+        text: "[Assistant quote](t3-citation://v1/a/b/c?text=quote&start=0&end=5&prefix=&suffix=)",
+      }),
+    ).toBe(false);
   });
 
   it("sends feedback only to the displayed request, leaving other approvals pending", async () => {
