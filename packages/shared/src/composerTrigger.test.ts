@@ -140,6 +140,7 @@ describe("detectComposerTrigger", () => {
       ["请看，#", ""],
       ["请看，#123", "123"],
       ["请看，#123，#456", "456"],
+      ["@src，(#123", "123"],
     ] as const) {
       expect(detectComposerTrigger(text, text.length)).toEqual({
         kind: "pull-request",
@@ -207,9 +208,19 @@ describe("detectComposerTrigger", () => {
       rangeStart: "请看，@src/a.ts，".length,
       rangeEnd: text.length,
     });
-    const named = "@docs/说明，草稿";
-    expect(detectComposerTrigger(named, named.length)).toMatchObject({ query: "docs/说明，草稿" });
   });
+
+  it.each(["@docs/说明，草稿", "@docs/说明，草稿(#123", "@docs/说明，草稿/(#123"])(
+    "keeps punctuation inside the path query in %j",
+    (text) => {
+      expect(detectComposerTrigger(text, text.length)).toEqual({
+        kind: "path",
+        query: text.slice(1),
+        rangeStart: 0,
+        rangeEnd: text.length,
+      });
+    },
+  );
 
   it("opens a path mention after a word-leading parenthesis and closes on an extra )", () => {
     for (const [text, query] of [
