@@ -56,6 +56,7 @@ export function parseGrepOutput(
   const notes: string[] = [];
   let file: string | undefined;
   let ripgrepFormat: "heading" | "inline" | undefined;
+  let allInline: boolean | undefined;
   const lines = output.split(/\r?\n/);
   // `searchedFile`: `root` is one file, which ripgrep prints no name for unless `-H` repeats `root`.
   // Recognize leading context so it reaches the raw fallback below instead of becoming a heading.
@@ -79,21 +80,29 @@ export function parseGrepOutput(
       continue;
     }
     if (trimmed === "--" || trimmed === "---" || SUMMARY_LINE.test(trimmed)) continue;
-    const nextLine = lines[index + 1] ?? "";
-    const inline = inlineMatch(line, options?.searchedFile === true ? root : undefined);
     const heading = FILE_HEADING.exec(trimmed);
     // A searched file named `File: …` is ripgrep's `-H` name, not a Gemini heading.
     const namesSearchedFile =
       options?.searchedFile === true &&
       (line === root ||
         (line.startsWith(`${root}:`) && RIPGREP_NUMBERED_LINE.test(line.slice(root.length + 1))));
-    // Until the format is known, an L-numbered row identifies a Gemini path containing `:N:`.
-    const inlineRow = inline && (ripgrepFormat === "inline" || !/^\s*L\d+:/.test(nextLine));
-    if (heading && !namesSearchedFile && !inlineRow) {
-      file = heading[1];
-      ripgrepFormat = undefined;
-      continue;
+    if (heading && !namesSearchedFile && ripgrepFormat !== "inline") {
+      // Both `File: notes.md:4:needle` and `L2:3:needle` fit Gemini and ripgrep.
+      // Only another inline match can disambiguate them, in either order.
+      allInline ??= lines.every((row) => !row.trim() || inlineMatch(row, undefined) !== undefined);
+      if (!allInline) {
+        file = heading[1];
+        ripgrepFormat = undefined;
+        continue;
+      }
+      const hasPlainMatch = lines.some(
+        (row) => row.trim() && !FILE_HEADING.test(row.trim()) && !NUMBERED_LINE.test(row),
+      );
+      if (!hasPlainMatch) return undefined;
+      ripgrepFormat = "inline";
     }
+    const nextLine = lines[index + 1] ?? "";
+    const inline = inlineMatch(line, options?.searchedFile === true ? root : undefined);
     // Check for path-N-text context before a numeric filename can be read as a line number.
     if (
       inline &&

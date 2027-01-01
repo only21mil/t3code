@@ -119,12 +119,13 @@ describe("parseGrepOutput", () => {
       { fileName: log, line: 3, preview: "12:35:00 failed again" },
     ]);
     const prefixed = "File: notes.md";
-    const multiFile = `ordinary.txt:1:needle\n${prefixed}:4:needle\nL2:3:needle`;
-    expect(parseGrepOutput(multiFile, ".")).toEqual([
-      { fileName: "ordinary.txt", line: 1, preview: "needle" },
-      { fileName: prefixed, line: 4, preview: "needle" },
-      { fileName: "L2", line: 3, preview: "needle" },
-    ]);
+    const rows = `${prefixed}:4:needle\nL2:3:needle`;
+    const ordinary = { fileName: "ordinary.txt", line: 1, preview: "needle" };
+    const notes = { fileName: prefixed, line: 4, preview: "needle" };
+    const l2 = { fileName: "L2", line: 3, preview: "needle" };
+    expect(parseGrepOutput(`ordinary.txt:1:needle\n${rows}`, ".")).toEqual([ordinary, notes, l2]);
+    expect(parseGrepOutput(`${rows}\nordinary.txt:1:needle`, ".")).toEqual([notes, l2, ordinary]);
+    expect(parseGrepOutput(rows, ".")).toBeUndefined();
     expect(parseGrepOutput(`${prefixed}:4:needle`, prefixed, searchedFile)).toEqual([
       { fileName: prefixed, line: 4, preview: "needle" },
     ]);
@@ -164,6 +165,7 @@ describe("parseGrepOutput", () => {
 
   it.each([
     ["a file list", "/repo/a.ts\n/repo/b.ts"],
+    ["a timestamped File: listing", "File: build-2026-12-13T10:30:00.log"],
     ["no matches", "No files found"],
   ])("leaves %s raw", (_name, output) => {
     expect(parseGrepOutput(output, "/repo")).toBeUndefined();
