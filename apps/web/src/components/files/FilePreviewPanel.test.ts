@@ -19,7 +19,7 @@ import {
   restoreFileCommentAnnotations,
   syncFileCommentAnnotations,
   syncQueuedEditSessions,
-} from "./fileCommentAnnotations";
+} from "@t3tools/client-runtime/file-comment-annotations";
 import { resolveEditorSelectedLineRange } from "./FileSelectionToolbar";
 import {
   resolveFilePreviewPath,
