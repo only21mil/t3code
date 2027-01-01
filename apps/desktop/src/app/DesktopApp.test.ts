@@ -243,7 +243,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopConnectionCatalogStore.DesktopConnectionCatalogStore, {}),
           Layer.mock(DesktopIpc.DesktopIpc, {}),
           Layer.mock(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
-            getBearerToken: stub
+            getSession: stub
               .record("token")
               .pipe(
                 Effect.andThen(
@@ -251,7 +251,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
                     ? Deferred.succeed(stub.tokenRequested, undefined)
                     : Effect.void,
                 ),
-                Effect.as("token"),
+                Effect.as({ token: "token", httpBaseUrl: "http://127.0.0.1:3773/" }),
               ),
           }),
           Layer.mock(DesktopManagedPolicy.DesktopManagedPolicy, {}),

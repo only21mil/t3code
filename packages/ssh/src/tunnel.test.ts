@@ -1472,7 +1472,10 @@ const canBind = (port) =>
       // Effect kills a detached command's process group on nonzero exit. A failed SSH
       // command cannot signal the server on the other machine.
       const child = yield* spawner.spawn(
-        ChildProcess.make("sh", args, { env: { HOME: home }, detached: false }),
+        ChildProcess.make("sh", args, {
+          env: { HOME: home, PATH: `${home}/bin:/usr/bin:/bin` },
+          detached: false,
+        }),
       );
       const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
         stream.pipe(Stream.decodeText(), Stream.mkString);
@@ -1546,8 +1549,40 @@ const canBind = (port) =>
         });
       const timeoutDuringMigration = (waits: number) =>
         fs.writeFileString(`${home}/migration-timeouts`, String(waits));
-      return { tryConnect, connect, readManagedPid, readServerVersion, timeoutDuringMigration };
+      return {
+        home,
+        tryConnect,
+        connect,
+        readManagedPid,
+        readServerVersion,
+        timeoutDuringMigration,
+      };
     });
+
+  it.live.skipIf(!NodeFS.existsSync("/proc/self/status"))(
+    "records a host wrapper's child when ps rejects -p",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, connect } = yield* prepareLaunch(["0.1.6"]);
+        yield* fs.makeDirectory(`${home}/bin`);
+        yield* fs.writeFileString(`${home}/bin/ps`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        yield* fs.writeFileString(
+          `${home}/bin/t3`,
+          `#!/bin/sh
+if [ "$1" = --version ]; then echo "t3 v0.1.6"; exit; fi
+"$HOME/.t3/runtime/versions/0.1.6/t3" "$@" &
+child=$!
+trap 'kill "$child" 2>/dev/null' TERM
+wait "$child"
+`,
+          { mode: 0o755 },
+        );
+        const pid = yield* connect("0.1.6");
+        const runtime = yield* fs.readFileString(`${home}/.t3/userdata/server-runtime.json`);
+        assert.equal(pid, JSON.parse(runtime).pid);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.live.skipIf(windowsHost)(
     "reselects the remote port when another HTTP server wins the bind",

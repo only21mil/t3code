@@ -203,16 +203,18 @@ export const layer = Layer.effect(
     // One wait at a time: each run's shutdown or readiness ends the previous run's wait.
     const updateMarkerWait = yield* FiberHandle.make<void>();
 
-    // The main window loads during startup and reads the primary endpoint once; a Windows fallback
-    // before the first readiness replaces the WSL endpoint it read.
+    // The window can cache the first address before a bind retry or WSL fallback changes it.
+    let primaryUrl: string | undefined;
     let primaryWasReady = false;
     let reloadMainOnReady = false;
-    const reloadStaleMain = Effect.suspend(() => {
-      primaryWasReady = true;
-      if (!reloadMainOnReady) return Effect.void;
-      reloadMainOnReady = false;
-      return desktopWindow.runMainContentsCommand("reload");
-    });
+    const reloadStaleMain = (httpBaseUrl: URL) =>
+      Effect.suspend(() => {
+        const reload = reloadMainOnReady || primaryUrl !== httpBaseUrl.href;
+        primaryUrl = httpBaseUrl.href;
+        primaryWasReady = true;
+        reloadMainOnReady = false;
+        return reload ? desktopWindow.runMainContentsCommand("reload") : Effect.void;
+      });
 
     // Persist fatal Windows fallbacks; transient transport failures must preserve the user's WSL preference.
     const handlePrimaryPreflightFailure = Effect.fn("desktop.backendPool.primaryPreflightFailed")(
@@ -312,7 +314,13 @@ export const layer = Layer.effect(
       id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
       // Resolve lazily: startup loads persisted settings after pool initialization.
       label: configuration.resolvePrimaryLabel,
-      configResolve: configuration.resolvePrimary,
+      configResolve: configuration.resolvePrimary.pipe(
+        Effect.tap((config) =>
+          Effect.sync(() => {
+            primaryUrl ??= config.httpBaseUrl.href;
+          }),
+        ),
+      ),
       ...(recovery === undefined
         ? {}
         : {
@@ -326,7 +334,7 @@ export const layer = Layer.effect(
       // Absorb window errors so readiness can reset restartAttempt.
       onReady: (httpBaseUrl, pid) =>
         FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
-          Effect.andThen(reloadStaleMain),
+          Effect.andThen(reloadStaleMain(httpBaseUrl)),
           Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
           // Only once the main window exists, so the recovery window never closes into nothing.
           Effect.andThen(SubscriptionRef.set(primaryBackendStartup, { _tag: "Ready" })),

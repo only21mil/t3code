@@ -254,12 +254,12 @@ function extractWslDistroFromEnvironmentId(envId: string): string | null {
 export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL,
   payload: Schema.UndefinedOr(Schema.String),
-  result: Schema.String,
+  result: Schema.Struct({ token: Schema.String, httpBaseUrl: Schema.String }),
   handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(
     function* (rejectedToken) {
       const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
       if (rejectedToken !== undefined) yield* localAuth.forgetBearerToken(rejectedToken);
-      return yield* localAuth.getBearerToken;
+      return yield* localAuth.getSession;
     },
   ),
 });

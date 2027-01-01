@@ -1,7 +1,10 @@
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts/desktopBootstrap";
+import {
+  SERVER_EXIT_CODE_PORT_IN_USE,
+  SERVER_EXIT_CODE_STATE_DIR_OWNED,
+} from "@t3tools/contracts/desktopBootstrap";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -229,7 +232,7 @@ function layerPool(
           updateCancellations: Stream.empty,
         }),
         DesktopBrowserHost.layer,
-        Layer.mock(NetService.NetService, {}),
+        Layer.mock(NetService.NetService, { findAvailablePort: () => Effect.succeed(4988) }),
         Layer.succeed(DesktopBackendConfiguration.DesktopBackendConfiguration, {
           resolvePrimary:
             options.resolvePrimary ??
@@ -290,41 +293,33 @@ function layerPool(
 const markerPath = "/test-home/runtime/desktop-update-in-progress";
 const runtimePath = "/test-home/userdata/server-runtime.json";
 
-const makeUpdateMarkerFixture = () =>
+const makePrimaryFixture = (collide = false) =>
   Effect.gen(function* () {
     const allowReady = yield* Deferred.make<void>();
     const runtimeChecked = yield* Deferred.make<void>();
     const markerRemoved = yield* Deferred.make<void>();
     const readyRuns = yield* Queue.unbounded<void>();
+    const starts = yield* Queue.unbounded<void>();
     let nextPid = 123;
     const files = new Map([[markerPath, JSON.stringify({ startedAt: 0, expiresAt: 60_000 })]]);
     const removed: string[] = [];
-    const config: DesktopBackendStartConfig = {
-      executablePath: "/electron",
-      args: [],
-      entryPath: "/server/bin.mjs",
-      cwd: "/server",
-      env: {},
-      bootstrap: {
-        mode: "desktop",
-        noBrowser: true,
-        port: 3774,
-        t3Home: "/test-home",
-        host: "127.0.0.1",
-        desktopBootstrapToken: "token",
-        tailscaleServeEnabled: false,
-        tailscaleServePort: 443,
-      },
-      bootstrapDelivery: "fd3",
-      extendEnv: true,
-      httpBaseUrl: new URL("http://127.0.0.1:3774"),
-      captureOutput: false,
-      preflightFailure: Option.none(),
-    };
+    const commands: DesktopWindow.MainWindowContentsCommand[] = [];
+    const port = yield* Ref.make(runningConfig.bootstrap.port);
     const layer = layerPool(Ref.makeUnsafe("Local"), {
-      config,
+      resolvePrimary: Ref.get(port).pipe(
+        Effect.map((current) => ({
+          ...runningConfig,
+          bootstrap: { ...runningConfig.bootstrap, port: current },
+          httpBaseUrl: new URL(`http://127.0.0.1:${current}`),
+          onPortInUse: (next: number) => Ref.set(port, next),
+        })),
+      ),
+      onMainContentsCommand: (command) =>
+        Effect.sync(() => {
+          commands.push(command);
+        }),
       fileSystem: {
-        exists: (path) => Effect.succeed(files.has(path) || path === config.entryPath),
+        exists: (path) => Effect.succeed(files.has(path) || path === runningConfig.entryPath),
         readFileString: (path) =>
           (path === runtimePath ? Deferred.succeed(runtimeChecked, undefined) : Effect.void).pipe(
             Effect.andThen(Effect.sync(() => files.get(path) ?? "")),
@@ -343,6 +338,13 @@ const makeUpdateMarkerFixture = () =>
       spawner: ChildProcessSpawner.make(() =>
         Effect.gen(function* () {
           const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+          yield* Queue.offer(starts, undefined);
+          if (collide && nextPid === 123) {
+            yield* Deferred.succeed(
+              exited,
+              ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_PORT_IN_USE),
+            );
+          }
           const exit = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
             Effect.asVoid,
           );
@@ -391,6 +393,8 @@ const makeUpdateMarkerFixture = () =>
       removed,
       allowReady,
       readyRuns,
+      starts,
+      commands,
       runtimeChecked,
       markerRemoved,
       publishRuntime,
@@ -399,16 +403,40 @@ const makeUpdateMarkerFixture = () =>
 
 describe("DesktopBackendPool", () => {
   it.effect(
+    "reloads a window opened before the primary lost its port once the retry is ready",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makePrimaryFixture(true);
+        yield* Effect.gen(function* () {
+          const primary = yield* (yield* DesktopBackendPool.DesktopBackendPool).primary;
+          yield* primary.start;
+          yield* Queue.take(fixture.starts);
+          assert.equal(Option.getOrThrow(yield* primary.currentConfig).httpBaseUrl.port, "3774");
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* Queue.take(fixture.starts);
+          const retry = Option.getOrThrow(yield* primary.currentConfig);
+          assert.equal(retry.bootstrap.port, 4988);
+          assert.equal(retry.httpBaseUrl.port, "4988");
+          assert.deepEqual(fixture.commands, []);
+          yield* Deferred.succeed(fixture.allowReady, undefined);
+          yield* Queue.take(fixture.readyRuns);
+          assert.deepEqual(fixture.commands, ["reload"]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
     "keeps the update marker after HTTP readiness until the backend publishes its runtime",
     () =>
       Effect.gen(function* () {
-        const fixture = yield* makeUpdateMarkerFixture();
+        const fixture = yield* makePrimaryFixture();
         yield* Effect.gen(function* () {
           const pool = yield* DesktopBackendPool.DesktopBackendPool;
           const primary = yield* pool.primary;
           yield* primary.start;
           yield* Deferred.succeed(fixture.allowReady, undefined);
           yield* Queue.take(fixture.readyRuns);
+          assert.deepEqual(fixture.commands, []);
           assert.isTrue(
             fixture.files.has(markerPath),
             "a launcher could neither wait nor adopt between readiness and publication",

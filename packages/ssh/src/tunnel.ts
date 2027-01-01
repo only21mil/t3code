@@ -1274,7 +1274,11 @@ wait_for_server_record() {
     if [ "$RUNTIME_PORT" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID"; then
       RUNTIME_ANCESTOR="$RUNTIME_PID"
       while [ -n "$RUNTIME_ANCESTOR" ] && [ "$RUNTIME_ANCESTOR" != "1" ] && [ "$RUNTIME_ANCESTOR" != "$REMOTE_PID" ]; do
-        RUNTIME_ANCESTOR="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
+        PARENT_PID="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
+        if [ -z "$PARENT_PID" ]; then
+          PARENT_PID="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$RUNTIME_ANCESTOR/status" 2>/dev/null || true)"
+        fi
+        RUNTIME_ANCESTOR="$PARENT_PID"
       done
       if [ "$RUNTIME_ANCESTOR" = "$REMOTE_PID" ]; then
         REMOTE_PID="$RUNTIME_PID"

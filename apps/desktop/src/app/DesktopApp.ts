@@ -314,9 +314,7 @@ const startLocalBackend = Effect.gen(function* () {
   yield* Effect.forkScoped(restartOnFeatureFlagChange(primaryBackend));
   // The renderer asks for this token first; minting it at readiness saves a round trip.
   yield* Effect.forkScoped(
-    (yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth).getBearerToken.pipe(
-      Effect.ignore,
-    ),
+    (yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth).getSession.pipe(Effect.ignore),
   );
   return true;
 }).pipe(Effect.withSpan("desktop.startLocalBackend"));

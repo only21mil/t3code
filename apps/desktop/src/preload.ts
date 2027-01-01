@@ -107,6 +107,8 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
+// A document can retain clients for its first address until the replacement backend triggers reload.
+let primaryHttpBaseUrl: string | undefined;
 
 contextBridge.exposeInMainWorld("desktopBridge", {
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
@@ -184,10 +186,21 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     if (!Array.isArray(result)) {
       return [];
     }
-    return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
+    const bootstraps = result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
+    primaryHttpBaseUrl ??=
+      bootstraps.find((entry) => entry.id === "primary")?.httpBaseUrl ?? undefined;
+    return bootstraps;
   },
-  getLocalEnvironmentBearerToken: (rejectedToken) =>
-    ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL, rejectedToken),
+  getLocalEnvironmentBearerToken: async (rejectedToken) => {
+    const session: { token: string; httpBaseUrl: string } = await ipcRenderer.invoke(
+      IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL,
+      rejectedToken,
+    );
+    if (primaryHttpBaseUrl !== undefined && session.httpBaseUrl !== primaryHttpBaseUrl) {
+      throw new Error("The local backend address changed.");
+    }
+    return session.token;
+  },
   getLocalEnvironmentEnabled: () => {
     cachedLocalEnvironmentEnabled ??=
       ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false;
