@@ -25,10 +25,11 @@ export function markdownMediaDestination(url: string): string {
 function renderedImageDestination(url: string): string {
   const destination = markdownMediaDestination(url);
   if (!/^(?:https?:)?\/\//i.test(destination)) return destination;
-  // Android reads the URL verbatim. Protect literal references from another Markdown
-  // parse by encoding their semicolon, leaving query separators intact.
-  return destination.replace(/\\|&[#\da-z]+;/gi, (token) => {
-    if (token === "\\") return "%5C";
+  const { path } = splitMarkdownLinkSearchAndHash(destination);
+  return destination.replace(/\\|&[#\da-z]+;/gi, (token, offset: number) => {
+    // HTTP treats backslashes as separators only before the query or fragment.
+    if (token === "\\") return offset < path.length ? "/" : "%5C";
+    // Protect literal references from another Markdown parse without escaping query separators.
     return decodeMarkdownString(token) === token ? token : token.slice(0, -1) + "%3B";
   });
 }
