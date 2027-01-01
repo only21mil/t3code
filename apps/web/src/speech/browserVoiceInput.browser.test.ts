@@ -275,6 +275,7 @@ it("retries the whole take after the live connection closes without reopening th
   microphone.feed(new Float32Array([0.5]));
   socket.dispatchEvent(new Event("close"));
   await vi.waitFor(() => expect(session.state.phase).toBe("error"));
+  expect(session.state.error).toBe("The voice connection closed. Please record again.");
   expect(uploads).toEqual([]);
   await session.start(draft);
   expect(microphone.getUserMedia).toHaveBeenCalledOnce();

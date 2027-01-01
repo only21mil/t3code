@@ -561,24 +561,33 @@ describe("VoiceInputController", () => {
     expect(harness.deleted).toEqual(["file:///voice.m4a"]);
   });
 
-  it("discards the file if the recorder ran but wrote no data", async () => {
-    const { controller, deleted } = createHarness({
+  it.each(["manual", "automatic"])("discards empty audio after a %s stop", async (stop) => {
+    const model = deferred<string>();
+    const { controller, recorder, deleted } = createHarness({
       retryFailedRecording: true,
       recordingDurationMillis: () => 20,
-      recordingHasAudio: () => false,
+      recordingHasAudio: () => (stop === "automatic" ? Promise.resolve(false) : false),
       getTranscriber: () => ({
-        prepare: async () => ({
-          ...preparedTranscription(),
-          start: async () => {
-            throw new Error("Offline");
-          },
-        }),
+        prepare: async () => ({ ...preparedTranscription(), start: () => model.promise }),
       }),
     });
     await controller.start();
-    await controller.stop();
-    expect(deleted).toEqual(["file:///voice.m4a"]);
+    const stopped =
+      stop === "manual"
+        ? controller.stop()
+        : controller.handleRecorderStatus({
+            isFinished: true,
+            hasError: false,
+            error: null,
+            url: recorder.uri,
+          });
+    model.reject(new Error("Offline"));
+    await stopped;
+    expect(deleted).toEqual([recorder.uri]);
     expect(controller.currentState.hasRetainedRetry).toBeFalsy();
+    await controller.start();
+    expect(recorder.record).toHaveBeenCalledTimes(2);
+    await controller.stop();
   });
 
   it("reports the preparation error when recording stops before the first sample", async () => {

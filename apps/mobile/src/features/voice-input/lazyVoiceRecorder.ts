@@ -19,7 +19,7 @@ export interface NativeVoiceRecorder<TStatus, TRecorderState> {
   readonly uri: string | null;
   prepareToRecordAsync(): Promise<void>;
   record(): void;
-  stop(): Promise<void>;
+  stop(): Promise<void | { readonly isRecording: boolean; readonly url?: string | null }>;
   getStatus(): TRecorderState;
   addListener(
     eventName: "recordingStatusUpdate",
@@ -126,8 +126,12 @@ export function createLazyVoiceRecorder<TStatus, TRecorderState>(input: {
       if (!recorder) throw translatableError(msg("The voice recorder isn’t ready. Try again."));
       recorder.record();
     },
-    stop() {
-      return recorder ? track(recorder.stop()) : Promise.resolve();
+    async stop() {
+      if (!recorder) return;
+      // Expo Android resolves a failed MediaRecorder stop with no URL. The preallocated
+      // URI can still point to an M4A header even when no samples were written.
+      const status = await track(recorder.stop());
+      if (status && !status.url) throw new Error("MediaRecorder.stop failed");
     },
     getStatus() {
       return recorder ? recorder.getStatus() : null;

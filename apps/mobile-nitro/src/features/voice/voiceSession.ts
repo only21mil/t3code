@@ -316,6 +316,15 @@ class GlobalVoiceSession {
       retryFailedRecording: true,
       recorder: this.recorder,
       recordingDurationMillis: () => getNativeVoice().sampleRecording()?.durationMillis,
+      recordingHasAudio: async (path, durationMillis) => {
+        // Android meters written PCM bytes, but a recorder that stopped itself has no meter.
+        if (!path.endsWith(".pcm") || durationMillis !== undefined) return true;
+        try {
+          return (await getNativeVoice().readRecording(path)).byteLength > 0;
+        } catch {
+          return false;
+        }
+      },
       canStart: () => canStartVoice(this.snapshot.rawAudio),
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       getTranscriber: () => {

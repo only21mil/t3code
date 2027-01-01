@@ -131,7 +131,10 @@ export type VoiceInputControllerDependencies = {
   readonly recorder: VoiceRecorder;
   readonly recordingDurationMillis?: () => number | undefined;
   /** Some recorders allocate the path before writing any audio. Check after stop. */
-  readonly recordingHasAudio?: (uri: string) => boolean;
+  readonly recordingHasAudio?: (
+    uri: string,
+    durationMillis: number | undefined,
+  ) => boolean | Promise<boolean>;
   /** Chosen once per recording. A file attachment bypasses all transcription services. */
   readonly getRecordingHandler?: () => VoiceRecordingHandler | null;
   readonly canStart?: () => boolean;
@@ -770,17 +773,21 @@ export class VoiceInputController {
               : transcription.transcribe(recordingUri!, { signal }),
           ));
       } catch (error) {
-        if (this.isCurrent(operationToken)) {
-          const code = errorCode(error);
-          if (
-            this.dependencies.retryFailedRecording &&
-            durationMillis !== 0 &&
-            code !== "cancelled" &&
-            code !== "no-speech"
-          ) {
-            const uri = recordingUri ?? transcription.streaming?.retainRecording?.();
-            if (uri && this.dependencies.recordingHasAudio?.(uri) !== false) {
-              this.rememberRecordingUri(uri);
+        if (!this.isCurrent(operationToken)) return;
+        const code = errorCode(error);
+        if (
+          this.dependencies.retryFailedRecording &&
+          durationMillis !== 0 &&
+          code !== "cancelled" &&
+          code !== "no-speech"
+        ) {
+          const uri = recordingUri ?? transcription.streaming?.retainRecording?.();
+          if (uri) {
+            this.rememberRecordingUri(uri);
+            const hasAudio = this.dependencies.recordingHasAudio;
+            const usable = !hasAudio || (await hasAudio(uri, durationMillis));
+            if (!this.isCurrent(operationToken)) return;
+            if (usable) {
               this.retryRecording = {
                 uri,
                 ownerKey: capturedDraft.ownerKey,
@@ -793,8 +800,8 @@ export class VoiceInputController {
               };
             }
           }
-          this.setFailure(transcriptionFailure(error), "retry");
         }
+        this.setFailure(failure ?? transcriptionFailure(error), "retry");
         return;
       }
       if (!this.isCurrent(operationToken)) return;

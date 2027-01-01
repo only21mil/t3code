@@ -38,6 +38,21 @@ function createNativeRecorder(uri: string) {
 }
 
 describe("createLazyVoiceRecorder", () => {
+  it("rejects an Android stop that returned no URL despite a preallocated M4A path", async () => {
+    const recorder = createLazyVoiceRecorder({
+      getDestination: () => "environment",
+      create: () => ({
+        ...createNativeRecorder("file:///environment.m4a"),
+        stop: async () => ({ isRecording: false, durationMillis: 20 }),
+      }),
+      onStatus: () => {},
+    });
+    await recorder.prepareToRecordAsync();
+    recorder.record();
+    expect(recorder.uri).toBe("file:///environment.m4a");
+    await expect(recorder.stop()).rejects.toThrow();
+  });
+
   it("switches between local live capture and an encoded file only for the next recording", async () => {
     let destination: "local" | "environment" = "local";
     const local = createNativeRecorder("file:///local.pcm");
