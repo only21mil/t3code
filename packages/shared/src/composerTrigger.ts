@@ -122,15 +122,15 @@ const PATH_OR_SKILL_PREFIX = /^(?:\(?@|\p{Sc}|:(?=[\p{L}\p{N}_-]|$))/u;
 // mention once another starts, even after the new one ends (`@src，#123。`).
 export function composerTokenStart(word: string): number {
   let start = 0;
-  let segment = word;
   for (const match of word.matchAll(MENTION_BOUNDARY)) {
     if (match[0] === "#") {
       // A bracket can introduce a PR in prose, but can also belong to `@src/(#123`.
-      if (!segment.startsWith("/") && !PATH_OR_SKILL_PREFIX.test(segment)) start = match.index;
+      const token = word.slice(start);
+      if (!token.startsWith("/") && !PATH_OR_SKILL_PREFIX.test(token)) start = match.index;
       continue;
     }
     const next = match.index + match[0].length;
-    segment = word.slice(next);
+    const segment = word.slice(next);
     if (segment.startsWith("#") || PATH_OR_SKILL_PREFIX.test(segment)) start = next;
   }
   return start;

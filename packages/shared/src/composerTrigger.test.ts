@@ -207,8 +207,13 @@ describe("detectComposerTrigger", () => {
       rangeStart: "请看，@src/a.ts，".length,
       rangeEnd: text.length,
     });
-    const named = "@docs/说明，草稿";
-    expect(detectComposerTrigger(named, named.length)).toMatchObject({ query: "docs/说明，草稿" });
+    const named = "@docs/说明，草稿/(#123";
+    expect(detectComposerTrigger(named, named.length)).toEqual({
+      kind: "path",
+      query: "docs/说明，草稿/(#123",
+      rangeStart: 0,
+      rangeEnd: named.length,
+    });
   });
 
   it("opens a path mention after a word-leading parenthesis and closes on an extra )", () => {
