@@ -220,6 +220,9 @@ class GlobalVoiceSession {
   }
 
   start(target: VoiceInputTarget): Promise<void> {
+    if (target.recordingHandler && this.controller?.hasRetainedRetryFor(target.ownerKey)) {
+      target = { ...target, recordingHandler: null };
+    }
     const rawAudio = target.recordingHandler !== null;
     if (!canStartVoice(rawAudio)) return Promise.resolve();
     const controller = this.ensureController();

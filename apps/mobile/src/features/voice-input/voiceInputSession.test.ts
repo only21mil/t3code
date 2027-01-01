@@ -476,6 +476,28 @@ describe("global voice input", () => {
     }
   });
 
+  it("retries stale dictation before using a newly available audio attachment handler", async () => {
+    const { session, recorder } = createSession();
+    const commit = vi.fn();
+    let text = "old";
+    const target = createVoiceInputTarget("draft", () => text, commit, { start: 0, end: 0 });
+    await session.start(target);
+    text = "";
+    await session.controller.stop();
+    expect(session.getSnapshot().state.errorCode).toBe("draft-changed");
+
+    const recordingHandler = vi.fn(async () => {});
+    const audioTarget = { ...target, recordingHandler };
+    await session.start(audioTarget);
+    expect(recorder.record).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledWith("spoken text", expect.anything(), expect.any(Function));
+    expect(session.getSnapshot().rawAudio).toBe(false);
+
+    await session.start(audioTarget);
+    await session.controller.stop();
+    expect(recordingHandler).toHaveBeenCalledOnce();
+  });
+
   it("keeps a dictation whose transcription failed and retries the same audio", async () => {
     const deleteRecording = vi.fn();
     const { session, recorder, prepare } = createSession({ deleteRecording });

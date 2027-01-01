@@ -258,8 +258,12 @@ describe("environment voice input", () => {
   });
 
   it("reuses a retained cleaned transcript when retrying a stale draft", async () => {
+    const cleanupStarted = deferred<void>();
     const draftReady = deferred<void>();
-    const postProcess = vi.fn(async () => "cleaned text");
+    const postProcess = vi.fn(async () => {
+      cleanupStarted.resolve();
+      return "cleaned text";
+    });
     const harness = createHarness({
       postProcess,
       waitForDraft: () => draftReady.promise,
@@ -267,7 +271,7 @@ describe("environment voice input", () => {
 
     await harness.controller.start();
     const stopping = harness.controller.stop();
-    await vi.waitFor(() => expect(postProcess).toHaveBeenCalledOnce());
+    await cleanupStarted.promise;
     harness.setDraft(draft({ ownerKey: "environment:other" }));
     draftReady.resolve();
     await stopping;
@@ -328,6 +332,8 @@ describe("environment voice input", () => {
       errorCode: "draft-changed",
       hasRetainedRetry: true,
     });
+    expect(harness.controller.hasRetainedRetryFor("environment:thread")).toBe(true);
+    expect(harness.controller.hasRetainedRetryFor("environment:other")).toBe(false);
 
     harness.setDraft(null);
     await harness.controller.start();
@@ -343,6 +349,40 @@ describe("environment voice input", () => {
       { text: "hello new text", selection: { start: 14, end: 14 } },
     ]);
   });
+
+  it.each(["cancel", "dispose"] as const)(
+    "discards retained dictation on %s while retry waits for audio cleanup",
+    async (action) => {
+      const releasing = deferred<void>();
+      const released = deferred<void>();
+      const harness = createHarness({
+        releaseRecording: vi
+          .fn<() => Promise<void>>()
+          .mockRejectedValueOnce(new Error("busy"))
+          .mockImplementationOnce(() => {
+            releasing.resolve();
+            return released.promise;
+          }),
+      });
+      await harness.controller.start();
+      harness.setDraft(draft({ ownerKey: "environment:other" }));
+      const stopping = harness.controller.stop();
+      await releasing.promise;
+      harness.setDraft(draft());
+      const retrying = harness.controller.start();
+      expect(harness.controller.currentState.phase).toBe("preparing");
+      harness.controller[action]();
+      released.resolve();
+      await Promise.all([stopping, retrying]);
+
+      expect(harness.controller.currentState.hasRetainedRetry).toBeUndefined();
+      expect(harness.deleted).toEqual(["file:///voice.m4a"]);
+      await harness.controller.start();
+      expect(harness.commits).toEqual([]);
+      expect(harness.controller.currentState.phase).toBe("recording");
+      harness.controller.cancel();
+    },
+  );
 
   it("starts a new recording instead of retrying an empty stale transcript", async () => {
     const harness = createHarness({

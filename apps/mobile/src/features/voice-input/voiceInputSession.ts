@@ -261,6 +261,9 @@ export class VoiceInputSession {
   }
 
   start(target: VoiceInputTarget): Promise<void> {
+    if (target.recordingHandler && this.controller.hasRetainedRetryFor(target.ownerKey)) {
+      target = { ...target, recordingHandler: null };
+    }
     const rawAudio = Boolean(target.recordingHandler);
     if (!this.dependencies.canStart(rawAudio)) return Promise.resolve();
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();

@@ -436,6 +436,10 @@ export class VoiceInputController {
     return this.state;
   }
 
+  hasRetainedRetryFor(ownerKey: string): boolean {
+    return this.retryRecording?.ownerKey === ownerKey;
+  }
+
   async start(): Promise<void> {
     if (this.state.phase !== "idle" && this.state.phase !== "error") return;
     const initiatingDraft = this.dependencies.readDraft();
@@ -578,13 +582,11 @@ export class VoiceInputController {
     switch (this.state.phase) {
       case "idle":
         return;
+      case "preparing":
       case "error":
+        if (this.state.phase === "preparing") this.invalidateOperation();
         this.retryRecording = null;
         this.deleteOwnedRecordings();
-        this.setState(IDLE_STATE);
-        return;
-      case "preparing":
-        this.invalidateOperation();
         this.setState(IDLE_STATE);
         return;
       case "recording":
@@ -653,19 +655,7 @@ export class VoiceInputController {
   }
 
   dispose(): void {
-    switch (this.state.phase) {
-      case "idle":
-        return;
-      case "error":
-        this.cancel();
-        return;
-      case "recording":
-        this.discardRecording(null);
-        return;
-      default:
-        this.invalidateOperation();
-        this.setState(IDLE_STATE);
-    }
+    this.cancel();
   }
 
   private async finishRecording(
