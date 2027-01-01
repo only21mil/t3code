@@ -738,6 +738,18 @@ describe("inline code entry", () => {
     expect(roundTrip(draft).value).toBe(draft);
   });
 
+  it("keeps a literal backtick before italic code from pairing inside it on reload", () => {
+    const editor = editorFor();
+    editor.commands.insertContent([
+      { type: "text", text: "Use `" },
+      { type: "text", text: "`*`~`", marks: [{ type: "italic" }, { type: "code" }] },
+    ]);
+    const map = serializeEditorDoc(editor.state.doc);
+    expect(map.value).toBe("Use \\`*`` `*`~` ``*");
+    expect(flatToMarkdown(map, 4)).toBe(5);
+    expect(roundTrip(map.value).value).toBe(map.value);
+  });
+
   it.each([
     ["foo`bar", "``foo`bar``"],
     ["`users`", "`` `users` ``"],

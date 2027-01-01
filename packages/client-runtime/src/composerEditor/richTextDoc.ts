@@ -1498,7 +1498,8 @@ const normalizedInlineContents = new WeakMap<Fragment, ReturnType<typeof normali
 
 function normalizeInlineContent(content: Fragment) {
   const children: ProseMirrorNode[] = [];
-  content.forEach((child) => {
+  let escapedTicks: Set<number> | undefined;
+  content.forEach((child, _, index) => {
     if (!child.isText || child.marks.some((mark) => mark.type.name === "code")) {
       children.push(child);
       return;
@@ -1506,11 +1507,18 @@ function normalizeInlineContent(content: Fragment) {
     const text = child.text!;
     const start = text.length - text.trimStart().length;
     const end = Math.max(start, text.trimEnd().length);
+    // A lone literal backtick can merge with the next code opener or pair inside the span.
+    // Give it its own run so the escape counts as a delimiter for cursor mapping.
+    const escapeTick =
+      text.endsWith("`") &&
+      content.maybeChild(index + 1)?.marks.some((mark) => mark.type.name === "code") &&
+      /(?:^|[^`\\])(?:\\\\)*`$/.test(text);
     let offset = 0;
-    for (const boundary of [start, end, text.length]) {
+    for (const boundary of [start, escapeTick ? end - 1 : end, text.length]) {
       if (boundary > offset) children.push(child.cut(offset, boundary));
       offset = boundary;
     }
+    if (escapeTick) (escapedTicks ??= new Set()).add(children.length - 1);
   });
   for (const mark of MARK_NESTING_ORDER) {
     if (mark === "code") continue;
@@ -1569,7 +1577,7 @@ function normalizeInlineContent(content: Fragment) {
     }
     orderedMarks[index] = [...retained, ...marks.filter((mark) => !retained.includes(mark))];
   }
-  return { children, orderedMarks };
+  return { children, orderedMarks, escapedTicks };
 }
 
 const SINGLE_TICK = { open: RICH_TEXT_DELIMITERS.code, close: RICH_TEXT_DELIMITERS.code };
@@ -1584,7 +1592,7 @@ function appendInlineRuns(
   const cached = cacheable ? normalizedInlineContents.get(content) : undefined;
   const normalized = cached ?? normalizeInlineContent(content);
   if (cacheable && !cached) normalizedInlineContents.set(content, normalized);
-  const { children, orderedMarks } = normalized;
+  const { children, orderedMarks, escapedTicks } = normalized;
   const commonLength = (left: RichTextMark[], right: RichTextMark[]) => {
     let index = 0;
     while (index < left.length && left[index] === right[index]) index += 1;
@@ -1615,9 +1623,10 @@ function appendInlineRuns(
       const needsFence = span.startsWith("`") || span.endsWith("`") || /[^`]`[^`]/.test(span);
       code = needsFence ? inlineCodeDelimiters(span) : SINGLE_TICK;
     }
-    const open = opening
+    let open = opening
       .map((mark) => (mark === "code" ? code.open : RICH_TEXT_DELIMITERS[mark]))
       .join("");
+    if (escapedTicks?.has(index)) open += "\\";
     const close = marks
       .slice(commonLength(marks, orderedMarks[index + 1] ?? []))
       .reverse()
