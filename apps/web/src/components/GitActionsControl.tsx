@@ -466,7 +466,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   const [publishVisibility, setPublishVisibility] =
     useState<SourceControlRepositoryVisibility>("private");
   const [publishRemoteName, setPublishRemoteName] = useState("origin");
-  const [publishProtocol, setPublishProtocol] = useState<SourceControlCloneProtocol>("ssh");
+  const [publishProtocol, setPublishProtocol] = useState<SourceControlCloneProtocol | null>(null);
   const [publishWizardStep, setPublishWizardStep] = useState(0);
   const repositoryInputRef = useRef<HTMLInputElement>(null);
   const openingRef = useRef(0);
@@ -586,7 +586,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
         visibility: publishVisibility,
         ...(definitionPublishHost === null && publishHost ? { expectedHost: publishHost } : {}),
         remoteName: publishRemoteName.trim() || "origin",
-        protocol: publishProtocol,
+        ...(publishProtocol && { protocol: publishProtocol }),
       });
       // A dismissed attempt must not leak its outcome into the next opening.
       if (opening !== openingRef.current) return;
@@ -609,6 +609,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   const resetState = () => {
     openingRef.current += 1;
     setPublishRemoteName("origin");
+    setPublishProtocol(null);
     setPublishRepositoryOverride(null);
     setPublishVisibility("private");
     setPublishWizardStep(0);
@@ -864,7 +865,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                       <T>Protocol</T>
                     </span>
                     <ToggleGroup
-                      value={[publishProtocol]}
+                      value={publishProtocol ? [publishProtocol] : []}
                       onValueChange={(next) => {
                         const protocol = next[0];
                         if (protocol === "ssh" || protocol === "https") {
