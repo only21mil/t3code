@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { UsageSource } from "@t3tools/contracts/usage";
 
 import {
+  formatDateTimeShort,
+  formatHourShort,
   formatRelativeHourShort,
   formatTokens,
   makeWindow,
@@ -64,6 +66,25 @@ describe("token formatting", () => {
 });
 
 describe("hourly usage formatting", () => {
+  it.each(["en", "de", "fr", "ja", "ko", "zh"])(
+    "labels rolling buckets with the local 24-hour clock in %s",
+    (locale) => {
+      const start = "2026-08-11T09:07:00Z";
+      const zone = "Asia/Kolkata";
+      expect(formatHourShort(start, zone, false, locale)).toBe("14:00");
+      expect(formatDateTimeShort(start, zone, false, locale)).toMatch(/14:00$/);
+      expect(formatRelativeHourShort(start, start, zone, false, undefined, locale)).toBe(
+        "14:00 today",
+      );
+    },
+  );
+
+  it("separates the Chinese zone prefix from each repeated hour", () => {
+    const label = (start: string) => formatHourShort(start, "America/New_York", false, "zh");
+    expect(label("2026-11-01T05:37:00Z")).toBe("GMT-4 01:00");
+    expect(label("2026-11-01T06:37:00Z")).toBe("GMT-5 01:00");
+  });
+
   it("uses ISO day keys when Intl formats Canadian dates month first", () => {
     const DateTimeFormat = Intl.DateTimeFormat;
     using _legacyFormat = vi
