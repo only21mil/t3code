@@ -25,22 +25,29 @@ const file = JSON.stringify({
 });
 
 describe("mobile themes", () => {
-  it("corrects translucent muted text only when it is hard to read against the theme", () => {
-    const mutedText = (mutedForeground: string) => {
+  it.each([
+    ["light", "#ffffff", "#0000001a", null],
+    ["light", "#ffffff", "#000000cc", "rgba(0, 0, 0, 0.8)"],
+    ["dark", "#101010", "#ffffff1a", null],
+    ["dark", "#101010", "#ffffffcc", "rgba(255, 255, 255, 0.8)"],
+  ] as const)(
+    "keeps %s group counts readable on %s with %s and a white sidebar",
+    (appearance, canvas, mutedForeground, preserved) => {
       const source = JSON.stringify({
         version: 1,
-        name: "Pale",
-        appearance: "light",
-        colors: { canvas: "#ffffff", mutedForeground },
+        name: "Split",
+        appearance,
+        colors: { canvas, sidebar: "#ffffff", mutedForeground },
       });
       const { theme } = readMobileThemeImport(source, []);
-      return getCustomMobileThemeVariables(theme.colors, "light")["--color-foreground-muted"];
-    };
-
-    const painted = flattenThemeColor(mutedText("#0000001a"), "#ffffff");
-    expect(themeColorContrastRatio(painted, "#ffffff")).toBeGreaterThanOrEqual(4.5);
-    expect(mutedText("#000000cc")).toBe("rgba(0, 0, 0, 0.8)");
-  });
+      const muted = getCustomMobileThemeVariables(theme.colors, appearance)[
+        "--color-foreground-muted"
+      ];
+      const painted = flattenThemeColor(muted, canvas);
+      expect(themeColorContrastRatio(painted, canvas)).toBeGreaterThanOrEqual(4.5);
+      if (preserved) expect(muted).toBe(preserved);
+    },
+  );
 
   it("reads a theme file, survives a restart, and offers a copy when it is installed", () => {
     const { theme, replaces } = readMobileThemeImport(file, []);

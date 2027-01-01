@@ -369,11 +369,13 @@ export function themeColorWithContrast(
 ): string {
   const surfaces = typeof surface === "string" ? [surface] : surface;
   let accentChannels = rgbChannels(accent);
+  let primarySurface: string | undefined;
   if (!accentChannels || accent.length === 9) {
     // Keep the original transparency unless the painted color fails on a surface.
     accentChannels = null;
     for (const background of surfaces) {
       if (!rgbChannels(background)) continue;
+      primarySurface ??= background;
       const painted = flattenThemeColor(accent, background);
       if (themeColorContrastRatio(painted, background) < minimum) {
         accentChannels = rgbChannels(painted);
@@ -411,6 +413,10 @@ export function themeColorWithContrast(
     } else {
       lowerAmount = amount;
     }
+  }
+  // Conflicting backgrounds can rule out every shared color. Prioritize the first (the canvas for text).
+  if (primarySurface && surfaceChannels.length > 1 && minimumContrast(readable) < minimum) {
+    return themeColorWithContrast(accent, primarySurface, minimum);
   }
   return `#${readable.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }
