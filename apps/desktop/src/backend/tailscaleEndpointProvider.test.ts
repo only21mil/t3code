@@ -28,6 +28,7 @@ describe("tailscale endpoint provider", () => {
     Effect.gen(function* () {
       const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
         port: 3773,
+        networkAccessible: true,
         networkInterfaces: protonAndTailscaleInterfaces,
         statusJson: `{"Self":{"TailscaleIPs":["100.74.126.34"]}}`,
       });
@@ -44,6 +45,7 @@ describe("tailscale endpoint provider", () => {
       Effect.gen(function* () {
         const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: true,
           networkInterfaces: {
             utun3: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
             utun4: [
@@ -65,8 +67,9 @@ describe("tailscale endpoint provider", () => {
       const magicDnsStatus = (servedEnvironmentId: string) =>
         resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: false,
           serveEnabled: true,
-          networkInterfaces: {},
+          networkInterfaces: protonAndTailscaleInterfaces,
           statusJson: `{"Self":{"DNSName":"desktop.example.ts.net.","TailscaleIPs":[]}}`,
         }).pipe(
           Effect.map((endpoints) => endpoints.map((endpoint) => endpoint.status)),
@@ -105,6 +108,7 @@ describe("tailscale endpoint provider", () => {
       ) =>
         resolveTailscaleAdvertisedEndpoints({
           port: 3773,
+          networkAccessible: true,
           serveEnabled: true,
           servePort,
           networkInterfaces: protonAndTailscaleInterfaces,

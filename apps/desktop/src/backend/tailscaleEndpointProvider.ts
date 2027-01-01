@@ -178,6 +178,7 @@ const resolveTailscaleMagicDnsAdvertisedEndpoint = Effect.fn(
 export const resolveTailscaleAdvertisedEndpoints = Effect.fn("resolveTailscaleAdvertisedEndpoints")(
   function* (input: {
     readonly port: number;
+    readonly networkAccessible: boolean;
     readonly serveEnabled?: boolean;
     readonly servePort?: number;
     readonly networkInterfaces: NetworkInterfaces;
@@ -211,6 +212,11 @@ export const resolveTailscaleAdvertisedEndpoints = Effect.fn("resolveTailscaleAd
         ...(input.servePort === undefined ? {} : { servePort: input.servePort }),
         ...(input.probe === undefined ? {} : { probe: input.probe }),
       });
+    // Serve can proxy HTTPS to loopback, but direct Tailscale and VPN IPs need a network listener.
+    if (!input.networkAccessible) {
+      return Option.toArray(magicDnsEndpoint);
+    }
+
     const ipEndpoints = resolveTailscaleIpAdvertisedEndpoints({
       ...input,
       status,

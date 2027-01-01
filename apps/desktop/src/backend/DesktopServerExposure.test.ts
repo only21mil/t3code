@@ -457,6 +457,26 @@ describe("DesktopServerExposure", () => {
     );
   });
 
+  it.effect("does not advertise direct IPs when Serve is enabled on a local-only backend", () =>
+    withHarness(
+      tailnetNetworkInterfaces,
+      Effect.gen(function* () {
+        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setServerExposureMode("local-only");
+        yield* settings.setTailscaleServe({ enabled: true, port: Option.some(443) });
+        yield* serverExposure.configureFromSettings({ port: 4173 });
+
+        assert.equal((yield* serverExposure.backendConfig).bindHost, "127.0.0.1");
+        const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+        assert.deepEqual(
+          endpoints.map((endpoint) => endpoint.httpBaseUrl),
+          ["http://127.0.0.1:4173/"],
+        );
+      }),
+    ),
+  );
+
   it.effect("keeps Tailscale-only hosts network-accessible", () =>
     withHarness(
       tailnetNetworkInterfaces,
