@@ -4524,9 +4524,15 @@ it.effect.each(["default", "incognito"])(
           { profileId, isolated: profileId === "incognito" },
         ]);
         const error = yield* open(tabId).pipe(Effect.flip);
+        const retry = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { show: false, profileId, reuseExistingTab: false },
+        });
+        expect(retry.tabs).toHaveLength(3);
         expect(error).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
-          reason: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+          reason: "A tab keeps its browser profile. Set reuseExistingTab=false to open a new tab.",
         });
       }),
     ).pipe(Effect.provide(layer)),

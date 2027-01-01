@@ -3224,7 +3224,8 @@ const make = Effect.gen(function* () {
           if (request.tabIdExplicit)
             throw new ServerBrowserPage.ServerBrowserOperationError({
               tag: "PreviewAutomationExecutionError",
-              message: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+              message:
+                "A tab keeps its browser profile. Set reuseExistingTab=false to open a new tab.",
             });
           existing = undefined;
         }
