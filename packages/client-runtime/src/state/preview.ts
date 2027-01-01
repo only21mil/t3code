@@ -14,34 +14,59 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
 
-export interface BrowserTabSelection {
-  readonly tabId: string | null;
-  readonly openerTabId?: string | undefined;
+export interface ServerBrowserTabs {
+  readonly tabs: ReadonlyArray<PreviewSessionSnapshot>;
+  readonly loaded: boolean;
+  readonly openers: ReadonlyMap<string, string>;
 }
 
-// The closed popup is already gone from the live list, so its selection carries the opener.
+const MAX_RECENT_OPENERS = 200;
+
+// A close can be replayed over the first list, before the screen ever sees the popup.
+// Keep only recent ID pairs, including across list replacements in the same server epoch.
+export function rememberBrowserOpener(
+  openers: ReadonlyMap<string, string>,
+  tab: PreviewSessionSnapshot,
+): ReadonlyMap<string, string> {
+  if (tab.runtime !== "server" || !tab.openerTabId || openers.get(tab.tabId) === tab.openerTabId) {
+    return openers;
+  }
+  const next = new Map(openers);
+  next.set(tab.tabId, tab.openerTabId);
+  if (next.size > MAX_RECENT_OPENERS) next.delete(next.keys().next().value!);
+  return next;
+}
+
 export function resolveBrowserTab(
-  tabs: ReadonlyArray<PreviewSessionSnapshot>,
-  selection: BrowserTabSelection,
-  mode: "complete" | "partial" | "float",
+  { tabs, loaded, openers }: ServerBrowserTabs,
+  tabId: string | null,
 ) {
-  const selected = tabs.find((tab) => tab.tabId === selection.tabId);
-  if (selected) return selected;
-  const opener = browserTabOpener(tabs, selection);
-  // A partial list cannot establish that the opener is gone. Floats never switch to unrelated tabs.
-  if (opener || mode === "float" || (mode === "partial" && selection.tabId !== null)) return opener;
+  if (tabId !== null) {
+    const selected = tabs.find((tab) => tab.tabId === tabId);
+    if (selected) return selected;
+    const openerId = openers.get(tabId);
+    const opener = tabs.find((tab) => tab.tabId === openerId);
+    // A partial list cannot establish that the opener is gone.
+    if (opener || !loaded) return opener ?? null;
+  }
   return tabs.reduce<PreviewSessionSnapshot | null>(
     (latest, tab) => (latest === null || tab.updatedAt > latest.updatedAt ? tab : latest),
     null,
   );
 }
 
+export function floatingBrowserTab(
+  tabs: ReadonlyArray<PreviewSessionSnapshot>,
+  current: PreviewSessionSnapshot,
+) {
+  return tabs.find((tab) => tab.tabId === current.tabId) ?? browserTabOpener(tabs, current);
+}
+
 function browserTabOpener(
   tabs: ReadonlyArray<PreviewSessionSnapshot>,
-  selection: BrowserTabSelection,
+  current: PreviewSessionSnapshot,
 ) {
-  if (!selection.openerTabId) return null;
-  return tabs.find((tab) => tab.tabId === selection.openerTabId) ?? null;
+  return tabs.find((tab) => tab.tabId === current.openerTabId) ?? null;
 }
 
 // The stream can close before the list updates, or after dismissal or a newer reveal.

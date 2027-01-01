@@ -1,4 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { resolveBrowserTab } from "@t3tools/client-runtime/state/preview";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   PreviewEvent,
@@ -56,7 +57,7 @@ vi.mock("./session", () => ({
   environmentSession: { preparedConnectionValueAtom: () => Atom.make(null) },
   usePreparedConnection: () => null,
 }));
-vi.mock("@t3tools/client-runtime/state/preview", async () => {
+vi.mock("@t3tools/client-runtime/state/preview", async (importOriginal) => {
   const { AsyncResult: AR, Atom: A } = await import("effect/reactivity");
   const eventsAtom = A.make<AsyncResult.AsyncResult<PreviewEvent, never>>(AR.initial()).pipe(
     A.keepAlive,
@@ -83,6 +84,7 @@ vi.mock("@t3tools/client-runtime/state/preview", async () => {
     return atom;
   });
   return {
+    ...(await importOriginal<typeof import("@t3tools/client-runtime/state/preview")>()),
     createPreviewEnvironmentAtoms: () => ({
       list: ({ input }: { readonly input: { readonly threadId: string } }) =>
         listFamily(input.threadId),
@@ -99,6 +101,52 @@ afterEach(() => {
 });
 
 describe("mobile thread preview tabs", () => {
+  it.each(["before the list", "between renders"])(
+    "returns a popup link to its opener when it closes %s",
+    (order) => {
+      const threadId = ThreadId.make("thread-popup");
+      const opener = makeSnapshot(threadId, "B");
+      const popup = { ...makeSnapshot(threadId, "P"), openerTabId: opener.tabId };
+      const other = { ...makeSnapshot(threadId, "C"), updatedAt: "2026-01-02T00:00:00.000Z" };
+      const registry = AtomRegistry.make();
+      const tabsAtom = serverBrowserTabsAtom(scopedThreadKey({ environmentId: ENV_ID, threadId }));
+      registry.mount(tabsAtom);
+      const list = mockPreview.pendingLists.get(threadId)!.shift()!;
+      const event = {
+        threadId,
+        tabId: popup.tabId,
+        serverEpoch: "epoch",
+        createdAt: popup.updatedAt,
+      };
+      const close = () =>
+        registry.set(
+          mockPreview.eventsAtom!,
+          AsyncResult.success({ ...event, type: "closed", revision: 11 }),
+        );
+      if (order === "before the list") {
+        close();
+        list(
+          AsyncResult.success({
+            sessions: [opener, popup, other],
+            serverEpoch: "epoch",
+            revision: 10,
+          }),
+        );
+      } else {
+        list(AsyncResult.success({ sessions: [opener, other], serverEpoch: "epoch", revision: 9 }));
+        registry.set(
+          mockPreview.eventsAtom!,
+          AsyncResult.success({ ...event, type: "navigated", snapshot: popup, revision: 10 }),
+        );
+        close();
+      }
+      const state = registry.get(tabsAtom);
+      registry.dispose();
+      expect(state.tabs).toEqual([opener, other]);
+      expect(resolveBrowserTab(state, popup.tabId)).toBe(opener);
+    },
+  );
+
   it("fetches once on cold open and stays warm across quick unmount/remount within the 5m idle TTL", async () => {
     vi.useFakeTimers();
     const threadA = ThreadId.make("thread-mobile-preview-a");

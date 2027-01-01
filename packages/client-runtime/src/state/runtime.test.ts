@@ -44,6 +44,7 @@ import type * as RpcSession from "../rpc/session.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import {
   createPreviewEnvironmentAtoms,
+  floatingBrowserTab,
   floatingBrowserTabAfterGone,
   resolveBrowserTab,
 } from "./preview.ts";
@@ -1743,20 +1744,20 @@ describe("browser popup selection", () => {
   const other = { ...opener, tabId: "other", updatedAt: "2026-10-02T00:01:00.000Z" };
 
   it("keeps the requested popup and its opener through partial lists", () => {
-    expect(resolveBrowserTab([opener, popup, other], popup, "complete")).toBe(popup);
-    expect(resolveBrowserTab([other], { tabId: null }, "partial")).toBe(other);
-    expect(resolveBrowserTab([other], { tabId: popup.tabId }, "partial")).toBeNull();
-    expect(resolveBrowserTab([popup, other], popup, "partial")).toBe(popup);
-    expect(resolveBrowserTab([other], popup, "partial")).toBeNull();
-    expect(resolveBrowserTab([opener, other], popup, "complete")).toBe(opener);
-    expect(resolveBrowserTab([other], popup, "complete")).toBe(other);
-    expect(resolveBrowserTab([], popup, "complete")).toBeNull();
+    const partial = { loaded: false, tabs: [other], openers: new Map<string, string>() };
+    expect(resolveBrowserTab(partial, null)).toBe(other);
+    expect(resolveBrowserTab(partial, popup.tabId)).toBeNull();
+    expect(resolveBrowserTab({ ...partial, tabs: [popup, other] }, popup.tabId)).toBe(popup);
+    const closed = { ...partial, openers: new Map([[popup.tabId, opener.tabId]]) };
+    expect(resolveBrowserTab(closed, popup.tabId)).toBeNull();
+    expect(resolveBrowserTab({ ...closed, loaded: true }, popup.tabId)).toBe(other);
+    expect(resolveBrowserTab({ ...closed, loaded: true, tabs: [] }, popup.tabId)).toBeNull();
   });
 
   it("returns a float only to a live opener, whether the list or stream closes first", () => {
     const tabs = [opener, popup, other];
-    expect(resolveBrowserTab([opener, other], popup, "float")).toBe(opener);
-    expect(resolveBrowserTab([other], opener, "float")).toBeNull();
+    expect(floatingBrowserTab([opener, other], popup)).toBe(opener);
+    expect(floatingBrowserTab([other], opener)).toBeNull();
     expect(floatingBrowserTabAfterGone(tabs, popup, popup)).toBe(opener);
     expect(floatingBrowserTabAfterGone(tabs, opener, popup)).toBe(opener);
     expect(floatingBrowserTabAfterGone(tabs, null, popup)).toBeNull();

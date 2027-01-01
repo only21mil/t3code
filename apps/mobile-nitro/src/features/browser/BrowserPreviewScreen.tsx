@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { type BrowserTabSelection, resolveBrowserTab } from "@t3tools/client-runtime/state/preview";
+import { resolveBrowserTab } from "@t3tools/client-runtime/state/preview";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import { msg } from "gt-i18n";
@@ -53,19 +53,20 @@ export function BrowserPreviewScreen(props?: {
   const httpBaseUrl = prepared._tag === "Some" ? prepared.value.httpBaseUrl : null;
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  const [selection, setSelection] = useState<BrowserTabSelection>({ tabId: initialTabId ?? null });
+  const [selectedTabId, setSelectedTabId] = useState(initialTabId ?? null);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
   const [canControl, setCanControl] = useState(false);
   const streamRef = useRef<PreviewStreamRef>(null);
-  const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
-  const tab = resolveBrowserTab(tabs, selection, loaded ? "complete" : "partial");
+  const browser = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
+  const { tabs, loaded } = browser;
+  const tab = resolveBrowserTab(browser, selectedTabId);
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
-  if (tab && (tabId !== selection.tabId || tab.openerTabId !== selection.openerTabId)) {
-    if (tabId !== selection.tabId) setPictureInPicture(NO_PICTURE_IN_PICTURE);
-    setSelection({ tabId, openerTabId: tab.openerTabId });
+  if (tabId !== null && tabId !== selectedTabId) {
+    setPictureInPicture(NO_PICTURE_IN_PICTURE);
+    setSelectedTabId(tabId);
   }
   // Closes the focused route through the navigator once the thread has no browser tabs left.
   useEffect(() => {
@@ -80,7 +81,7 @@ export function BrowserPreviewScreen(props?: {
   };
   const selectTab = (next: string) => {
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
-    setSelection(tabs.find((entry) => entry.tabId === next) ?? { tabId: next });
+    setSelectedTabId(next);
     if (inspector === undefined) navigation.setParams({ tabId: next });
   };
   const live = (focused && foreground) || pictureInPicture.active;

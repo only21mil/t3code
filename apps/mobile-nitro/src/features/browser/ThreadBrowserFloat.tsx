@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  floatingBrowserTab,
   floatingBrowserTabAfterGone,
-  resolveBrowserTab,
 } from "@t3tools/client-runtime/state/preview";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
@@ -52,7 +52,7 @@ export function ThreadBrowserFloat(props: {
                 ? previous.get(tab.tabId) !== tab.revealRequest.id
                 : !previous.has(tab.tabId)),
           );
-    setTab(opened ?? (tab && resolveBrowserTab(tabs, tab, "float")));
+    setTab(opened ?? (tab && floatingBrowserTab(tabs, tab)));
   }
   const focused = useIsFocused();
   const foreground = useAppForeground();

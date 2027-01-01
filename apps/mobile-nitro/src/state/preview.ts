@@ -2,7 +2,11 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PREVIEW_STREAM_BASE_PATH } from "@t3tools/client-runtime/preview/server-browser-stream";
-import { createPreviewEnvironmentAtoms } from "@t3tools/client-runtime/state/preview";
+import {
+  createPreviewEnvironmentAtoms,
+  rememberBrowserOpener,
+  type ServerBrowserTabs,
+} from "@t3tools/client-runtime/state/preview";
 import { createPreviewTunnelUrlReader } from "@t3tools/client-runtime/state/previewTunnel";
 import { resolveDeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -33,6 +37,7 @@ interface ThreadPreviewTabs {
   readonly revision: number;
   readonly sessions: ReadonlyArray<PreviewSessionSnapshot>;
   readonly listed: boolean;
+  readonly openers: ReadonlyMap<string, string>;
 }
 
 const EMPTY_TABS: ThreadPreviewTabs = {
@@ -40,6 +45,7 @@ const EMPTY_TABS: ThreadPreviewTabs = {
   revision: 0,
   sessions: [],
   listed: false,
+  openers: new Map(),
 };
 const emptyTabsAtom = Atom.make(EMPTY_TABS).pipe(Atom.withLabel("nitro-preview-tabs:empty"));
 
@@ -49,8 +55,13 @@ function applyEvent(current: ThreadPreviewTabs, event: PreviewEvent): ThreadPrev
   if (event.revision <= current.revision) return current;
   const index = current.sessions.findIndex((session) => session.tabId === event.tabId);
   const sessions = [...current.sessions];
+  const next = { ...current, serverEpoch: event.serverEpoch, revision: event.revision, sessions };
   if (event.type === "closed") {
-    if (index !== -1) sessions.splice(index, 1);
+    const closed = sessions[index];
+    if (closed) {
+      next.openers = rememberBrowserOpener(current.openers, closed);
+      sessions.splice(index, 1);
+    }
   } else if (event.type === "failed") {
     const existing = sessions[index];
     if (existing) {
@@ -71,7 +82,7 @@ function applyEvent(current: ThreadPreviewTabs, event: PreviewEvent): ThreadPrev
   } else {
     sessions[index === -1 ? sessions.length : index] = event.snapshot;
   }
-  return { ...current, serverEpoch: event.serverEpoch, revision: event.revision, sessions };
+  return next;
 }
 
 const PREVIEW_TABS_IDLE_TTL_MS = 5 * 60_000;
@@ -102,7 +113,11 @@ const threadPreviewTabsAtom = Atom.family((threadKey: string) => {
       events = events.filter(
         (event) => event.serverEpoch === result.serverEpoch && event.revision > result.revision,
       );
-      return events.reduce<ThreadPreviewTabs>(applyEvent, { ...result, listed: true });
+      const openers =
+        state.serverEpoch === result.serverEpoch
+          ? state.sessions.reduce(rememberBrowserOpener, state.openers)
+          : EMPTY_TABS.openers;
+      return events.reduce<ThreadPreviewTabs>(applyEvent, { ...result, listed: true, openers });
     };
     get.addFinalizer(() => {
       disposed = true;
@@ -143,13 +158,9 @@ const threadPreviewTabsAtom = Atom.family((threadKey: string) => {
   );
 });
 
-interface ServerBrowserTabs {
-  readonly tabs: ReadonlyArray<PreviewSessionSnapshot>;
-  readonly loaded: boolean;
-}
-
 const sameServerBrowserTabs = (previous: ServerBrowserTabs, next: ServerBrowserTabs) =>
   previous.loaded === next.loaded &&
+  previous.openers === next.openers &&
   previous.tabs.length === next.tabs.length &&
   previous.tabs.every((tab, index) => tab === next.tabs[index]);
 
@@ -161,10 +172,15 @@ const serverBrowserTabsAtom = Atom.family((threadKey: string) =>
     return {
       tabs: tabs.sessions.filter((session) => session.runtime === "server"),
       loaded: tabs.listed,
+      openers: tabs.openers,
     };
   }).pipe(Atom.withEquality(sameServerBrowserTabs), Atom.setIdleTTL(1_000)),
 );
-const emptyServerBrowserTabsAtom = Atom.make<ServerBrowserTabs>({ tabs: [], loaded: false });
+const emptyServerBrowserTabsAtom = Atom.make<ServerBrowserTabs>({
+  tabs: [],
+  loaded: false,
+  openers: EMPTY_TABS.openers,
+});
 const serverBrowserTabCountAtom = Atom.family((threadKey: string) =>
   Atom.make((get) => get(serverBrowserTabsAtom(threadKey)).tabs.length),
 );

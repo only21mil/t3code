@@ -2,7 +2,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { type BrowserTabSelection, resolveBrowserTab } from "@t3tools/client-runtime/state/preview";
+import { resolveBrowserTab } from "@t3tools/client-runtime/state/preview";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { normalizePreviewUrl, previewPdfAssetUrl } from "@t3tools/shared/preview";
 import * as Option from "effect/Option";
@@ -90,19 +90,20 @@ function BrowserPreviewScreen({
   const httpBaseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : null;
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  const [selection, setSelection] = useState<BrowserTabSelection>({ tabId: initialTabId });
+  const [selectedTabId, setSelectedTabId] = useState(initialTabId);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
   const [canControl, setCanControl] = useState(false);
   const streamRef = useRef<PreviewStreamRef>(null);
-  const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
-  const tab = resolveBrowserTab(tabs, selection, loaded ? "complete" : "partial");
+  const browser = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
+  const { tabs, loaded } = browser;
+  const tab = resolveBrowserTab(browser, selectedTabId);
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
-  if (tab && (tabId !== selection.tabId || tab.openerTabId !== selection.openerTabId)) {
-    if (tabId !== selection.tabId) setPictureInPicture(NO_PICTURE_IN_PICTURE);
-    setSelection({ tabId, openerTabId: tab.openerTabId });
+  if (tabId !== null && tabId !== selectedTabId) {
+    setPictureInPicture(NO_PICTURE_IN_PICTURE);
+    setSelectedTabId(tabId);
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the focused route through the navigator once the thread has no browser tabs left
   useEffect(() => {
@@ -114,7 +115,7 @@ function BrowserPreviewScreen({
   };
   const selectTab = (next: string) => {
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
-    setSelection(tabs.find((entry) => entry.tabId === next) ?? { tabId: next });
+    setSelectedTabId(next);
   };
   const live = (focused && foreground) || pictureInPicture.active;
 
