@@ -161,19 +161,31 @@ function selectUsageModel(key: string | null): void {
   appAtomRegistry.set(selectedUsageModelKeyAtom, key);
 }
 
+type UsageModelDetails = Omit<Parameters<typeof UsageModelDialog>[0], "onSetPrice" | "onClose">;
+
 function UsageModelDialogHost({
   models,
+  waitingForResults,
   onSetPrice,
   ...dialogProps
-}: Omit<Parameters<typeof UsageModelDialog>[0], "model" | "onSetPrice" | "onClose"> & {
+}: Omit<UsageModelDetails, "model"> & {
   readonly models: MergedUsage["models"];
+  readonly waitingForResults: boolean;
   readonly onSetPrice: (model: string) => void;
 }) {
   const selectedKey = useAtomValue(selectedUsageModelKeyAtom);
+  const [lastMatch, setLastMatch] = useState<UsageModelDetails | null>(null);
   const model = selectedKey
     ? models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey)
     : undefined;
-  const isOpen = model !== undefined;
+  // A later environment can supply the model. Keep its chart and totals from the same result.
+  const details = model
+    ? { ...dialogProps, model }
+    : selectedKey && waitingForResults
+      ? lastMatch
+      : null;
+  if (details?.model !== lastMatch?.model) setLastMatch(details);
+  const isOpen = details !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the shared selected-model atom on unmount
   useEffect(() => {
     if (!isOpen) return;
@@ -182,11 +194,10 @@ function UsageModelDialogHost({
   if (!isOpen) return null;
   return (
     <UsageModelDialog
-      {...dialogProps}
-      model={model}
+      {...details}
       onSetPrice={() => {
         selectUsageModel(null);
-        onSetPrice(model.model);
+        onSetPrice(details.model.model);
       }}
       onClose={() => selectUsageModel(null)}
     />
@@ -233,6 +244,7 @@ export function UsagePage() {
     environments,
     selectedEnvironments,
     shown,
+    isPending,
     isPartial,
     refresh,
   } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
@@ -604,6 +616,7 @@ export function UsagePage() {
       {showingLimits ? null : (
         <UsageModelDialogHost
           models={merged.models}
+          waitingForResults={isPending || isPartial}
           environments={shown?.environments ?? selectedEnvironments}
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
