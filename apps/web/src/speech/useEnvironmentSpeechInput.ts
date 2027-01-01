@@ -699,14 +699,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       if (!stillCurrent()) return;
       setStatus({ prepared, value: latestStatus });
       if (!latestStatus.supported) {
-        destinationSession.cancel();
+        if (!retryingDictation) destinationSession.cancel();
         toastManager.add({
           type: "error",
           title: m(msg("Voice input is not available")),
           description: latestStatus.reason,
         });
       } else if (latestStatus.state === "missing-model") {
-        destinationSession.cancel();
+        if (!retryingDictation) destinationSession.cancel();
         await loadSetupCatalog(prepared, latestStatus.modelId, latestStatus.benchmarkTier, request);
       }
     };

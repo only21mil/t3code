@@ -35,6 +35,7 @@ const VoiceTranscriptionErrorCode = Schema.Literals([
   "unsupported-locale",
   "preparation-failed",
   "transcription-failed",
+  "no-speech",
   "cancelled",
 ]);
 export type VoiceTranscriptionErrorCode = typeof VoiceTranscriptionErrorCode.Type;

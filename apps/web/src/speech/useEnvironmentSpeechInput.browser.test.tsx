@@ -248,6 +248,10 @@ function mockPlatform(
                 ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
                 : environmentId,
             );
+            if (mocks.modelState === "missing-model" && mocks.voice.status?.supported) {
+              input.getStatusListener?.()?.({ ...mocks.voice.status, state: "missing-model" });
+              throw new Error("Missing model");
+            }
             const next = mocks.transcripts.shift() ?? "dictated";
             if (next instanceof Error) throw next;
             return next;
@@ -612,6 +616,23 @@ it.each([
   expect(mocks.voice.setup.error).toBe(error);
   expect(mocks.voice.setup.downloading).toBe(false);
   expect(mocks.voice.setup.step).toBe(landedState === "installed" && !error ? 1 : 0);
+});
+
+it("keeps the saved take when retry opens model setup", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("Offline"), "recovered"];
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.hasRetainedRetry).toBe(true);
+  mocks.modelState = "missing-model";
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.setup.open).toBe(true);
+  expect(mocks.voice.state.hasRetainedRetry).toBe(true);
+  mocks.modelState = "ready";
+  await act(() => mocks.voice.setup.startRecording());
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
 });
 
 it("reopens setup on a running download without abandoning it", async () => {

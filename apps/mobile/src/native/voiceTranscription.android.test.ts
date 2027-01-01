@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   checkAvailability: vi.fn<() => Promise<boolean>>(),
   prepare: vi.fn<(id: number) => Promise<{ locale: string; mode: number }>>(),
+  startLive: vi.fn<() => Promise<string | null>>(),
   transcribe: vi.fn<(id: number, uri: string, locale: string, mode: number) => Promise<string>>(),
   cancel: vi.fn<(id: number) => Promise<void>>(),
   LiveVoiceRecorder: class {
@@ -75,6 +76,8 @@ it.each([false, true])(
 it.each([
   ["preparation", "storage", /disk|storage|space/i],
   ["transcription", "storage", /disk|storage|space/i],
+  ["live", "no-speech", /no speech/i],
+  ["live", "busy", /busy/i],
 ] as const)("preserves an actionable %s error: %s", async (phase, code, expected) => {
   vi.resetAllMocks();
   resetVoiceInputGlobalsForTests();
@@ -83,7 +86,9 @@ it.each([
   mocks.transcribe.mockResolvedValue("Complete transcript.");
   mocks.cancel.mockResolvedValue(undefined);
   const rejection = Object.assign(new Error("Native SDK failure"), { code });
-  (phase === "preparation" ? mocks.prepare : mocks.transcribe).mockRejectedValue(rejection);
+  mocks.startLive.mockResolvedValue(null);
+  if (phase === "live") mocks.startLive.mockRejectedValueOnce(rejection);
+  else (phase === "preparation" ? mocks.prepare : mocks.transcribe).mockRejectedValue(rejection);
   const transcriber = await getLocalVoiceTranscriber();
   const commit = vi.fn();
   const draft = {
@@ -94,6 +99,8 @@ it.each([
   };
   const prepareToRecordAsync = vi.fn(async () => {});
   const controller = new VoiceInputController({
+    retryFailedRecording: true,
+    recordingDurationMillis: () => (code === "busy" ? 0 : 1000),
     recorder: {
       uri: "file:///acceptance.m4a",
       prepareToRecordAsync,
@@ -110,11 +117,17 @@ it.each([
     onStateChange: () => {},
   });
   await controller.start();
-  if (phase === "transcription") await controller.stop();
+  if (phase !== "preparation") await controller.stop();
 
   expect(controller.currentState).toMatchObject({ phase: "error", errorAction: "retry" });
   expect(commit).not.toHaveBeenCalled();
   expect(draft.text).toBe("Preserved draft.");
   expect(controller.currentState.error).toMatch(expected);
   expect(prepareToRecordAsync).toHaveBeenCalledTimes(phase === "preparation" ? 0 : 1);
+  if (phase === "live") {
+    expect(controller.currentState.hasRetainedRetry).toBeFalsy();
+    await controller.start();
+    expect(controller.currentState.phase).toBe("recording");
+    await controller.stop();
+  }
 });

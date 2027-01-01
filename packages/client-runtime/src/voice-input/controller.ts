@@ -130,6 +130,8 @@ export type VoiceRecordingHandler = (
 export type VoiceInputControllerDependencies = {
   readonly recorder: VoiceRecorder;
   readonly recordingDurationMillis?: () => number | undefined;
+  /** Some recorders allocate the path before writing any audio. Check after stop. */
+  readonly recordingHasAudio?: (uri: string) => boolean;
   /** Chosen once per recording. A file attachment bypasses all transcription services. */
   readonly getRecordingHandler?: () => VoiceRecordingHandler | null;
   readonly canStart?: () => boolean;
@@ -399,8 +401,8 @@ function transcriptionFailure(error: unknown): VoiceInputFailure {
   }
   if (isVoiceTranscriptionError(error)) {
     const failure = messageFromError(error);
-    return error.code === "transcription-failed"
-      ? { ...failure, code: "transcription-failed" }
+    return error.code === "transcription-failed" || error.code === "no-speech"
+      ? { ...failure, code: error.code }
       : failure;
   }
   return {
@@ -645,7 +647,8 @@ export class VoiceInputController {
       return;
     }
     if (this.state.phase !== "recording") return;
-    if (failure.code === "transcription-failed") return this.stop();
+    if (failure.code === "transcription-failed")
+      return this.finishRecording(false, completedUri, undefined, failure);
     this.rememberRecordingUri(completedUri);
     this.recordingUri = completedUri ?? this.recordingUri;
     return this.discardRecording(failure);
@@ -701,6 +704,7 @@ export class VoiceInputController {
     alreadyStopped: boolean,
     completedUri: string | null,
     knownTranscript?: string,
+    failure?: VoiceInputFailure,
   ): Promise<void> {
     if (this.finishing || (this.state.phase !== "recording" && this.state.phase !== "preparing"))
       return;
@@ -711,7 +715,7 @@ export class VoiceInputController {
     let pendingRelease: Promise<void> | undefined;
     try {
       let durationMillis: number | undefined;
-      if (this.recordingHandler && !alreadyStopped) {
+      if (!alreadyStopped && (this.recordingHandler || this.liveTranscription)) {
         // Native meters reset on stop. If unavailable, the WAV fallback carries its own duration.
         try {
           durationMillis = this.dependencies.recordingDurationMillis?.();
@@ -745,7 +749,8 @@ export class VoiceInputController {
         !this.transcriptionAbortController ||
         !this.capturedDraft
       ) {
-        this.setError(msg("Could not finish voice recording."), "retry", "finish-failed");
+        if (failure) this.setFailure(failure, "retry");
+        else this.setError(msg("Could not finish voice recording."), "retry", "finish-failed");
         return;
       }
 
@@ -766,9 +771,15 @@ export class VoiceInputController {
           ));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
-          if (this.dependencies.retryFailedRecording && errorCode(error) !== "cancelled") {
+          const code = errorCode(error);
+          if (
+            this.dependencies.retryFailedRecording &&
+            durationMillis !== 0 &&
+            code !== "cancelled" &&
+            code !== "no-speech"
+          ) {
             const uri = recordingUri ?? transcription.streaming?.retainRecording?.();
-            if (uri) {
+            if (uri && this.dependencies.recordingHasAudio?.(uri) !== false) {
               this.rememberRecordingUri(uri);
               this.retryRecording = {
                 uri,

@@ -561,6 +561,35 @@ describe("VoiceInputController", () => {
     expect(harness.deleted).toEqual(["file:///voice.m4a"]);
   });
 
+  it("discards the file if the recorder ran but wrote no data", async () => {
+    const { controller, deleted } = createHarness({
+      retryFailedRecording: true,
+      recordingDurationMillis: () => 20,
+      recordingHasAudio: () => false,
+      getTranscriber: () => ({
+        prepare: async () => ({
+          ...preparedTranscription(),
+          start: async () => {
+            throw new Error("Offline");
+          },
+        }),
+      }),
+    });
+    await controller.start();
+    await controller.stop();
+    expect(deleted).toEqual(["file:///voice.m4a"]);
+    expect(controller.currentState.hasRetainedRetry).toBeFalsy();
+  });
+
+  it("reports the preparation error when recording stops before the first sample", async () => {
+    const { controller, recorder } = createHarness({ retryFailedRecording: true });
+    recorder.uri = null;
+    await controller.start();
+    await controller.interruptRecording({ code: "transcription-failed", message: "Missing key" });
+    expect(controller.currentState.error).toBe("Missing key");
+    expect(controller.currentState.hasRetainedRetry).toBeFalsy();
+  });
+
   it("stops recording after a live inference failure and preserves the draft for retry", async () => {
     const transcript = deferred<string>();
     const released = deferred<void>();
