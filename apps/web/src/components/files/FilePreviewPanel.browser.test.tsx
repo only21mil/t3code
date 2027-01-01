@@ -1582,7 +1582,7 @@ describe("source file highlight quoting", () => {
     );
   });
 
-  it("switches file comments while keeping the open draft until the workspace changes", async () => {
+  it("keeps the open form and moves saved file comments through edits in a queued message", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
     const switchThread = { environmentId, threadId: ThreadId.make("comment-switch-thread") };
@@ -1639,6 +1639,38 @@ describe("source file highlight quoting", () => {
       .element(screen.getByRole("textbox", { name: "Comment on lines L2" }))
       .toHaveValue("Main draft");
 
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    // A pasted chip can reuse the original comment's ID in another message.
+    const store = useComposerDraftStore.getState();
+    const main = store.getComposerDraft(switchThread)!.reviewComments[0]!;
+    const queued = store.getComposerDraft(queuedDraftId)!.reviewComments[0]!;
+    store.setReviewComments(queuedDraftId, [{ ...queued, id: main.id }]);
+    await screen.rerender(view(queuedDraftId, "/workspace-a", repoAContents));
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Queued follow-up note");
+      expect(screen.container.textContent).not.toContain("Main draft");
+    });
+    const editor = screen.container.querySelector("diffs-container")!.shadowRoot!;
+    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="1"]')!);
+    await userEvent.keyboard("{Home}{Enter}");
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('[slot="annotation-2"]')?.textContent ?? "").toContain(
+        "Queued follow-up note",
+      ),
+    );
+
+    await screen.rerender(view(switchThread, "/workspace-a", repoAContents));
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('[slot="annotation-3"]')?.textContent ?? "").toContain(
+        "Main draft",
+      );
+      expect(
+        useComposerDraftStore.getState().getComposerDraft(switchThread)?.reviewComments,
+      ).toMatchObject([{ rangeLabel: "L3", diff: "const second = 2;" }]);
+      expect(screen.container.textContent).not.toContain("Queued follow-up note");
+    });
+
+    state.optimistic = null;
     useComposerDraftStore.getState().addReviewComment(
       switchThread,
       buildFileReviewComment({

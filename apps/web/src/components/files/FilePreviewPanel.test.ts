@@ -6,6 +6,7 @@ import { openEpub } from "./epubPreview";
 import { unlockOpenDocument } from "./openDocumentEncryption";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { DraftId } from "~/composerDraftStore";
 import { buildFileReviewComment } from "~/reviewCommentContext";
 import {
   type FileCommentLineAnnotation,
@@ -21,12 +22,15 @@ import {
 } from "./filePreviewMode";
 
 describe("file comment annotations", () => {
+  const target = DraftId.make("draft");
+  const identity = (id: string) => ({ key: JSON.stringify([target, id]), id, target });
   it("restores this file's comments under their last line, without quotes", () => {
     const comment = (id: string, filePath: string, startLine: number, text: string) =>
       buildFileReviewComment({ id, filePath, startLine, endLine: 3, text, contents: "a\nb\nc\n" });
 
     expect(
       restoreFileCommentAnnotations(
+        target,
         [
           comment("range", "a.ts", 1, "First"),
           comment("quote", "a.ts", 3, ""),
@@ -44,14 +48,14 @@ describe("file comment annotations", () => {
         metadata: {
           entries: [
             {
-              id: "range",
+              ...identity("range"),
               kind: "comment",
               startLine: 1,
               endLine: 3,
               text: "First",
             },
             {
-              id: "single",
+              ...identity("single"),
               kind: "comment",
               startLine: 3,
               endLine: 3,
@@ -67,13 +71,15 @@ describe("file comment annotations", () => {
     const draft: FileCommentLineAnnotation = {
       lineNumber: 2,
       metadata: {
-        entries: [{ id: "draft", kind: "draft", startLine: 2, endLine: 2, text: "" }],
+        entries: [{ ...identity("draft"), kind: "draft", startLine: 2, endLine: 2, text: "" }],
       },
     };
     const remapped: FileCommentLineAnnotation = {
       lineNumber: 3,
       metadata: {
-        entries: [{ id: "sent", kind: "comment", startLine: 3, endLine: 3, text: "Sent note" }],
+        entries: [
+          { ...identity("sent"), kind: "comment", startLine: 3, endLine: 3, text: "Sent note" },
+        ],
       },
     };
     const current = [draft, remapped];
@@ -85,9 +91,9 @@ describe("file comment annotations", () => {
       text: "Sent note",
       contents: "one\ntwo\nthree",
     });
-    expect(syncFileCommentAnnotations(current, [staleRollback], "a.ts", "one\ntwo\nthree")).toBe(
-      current,
-    );
+    expect(
+      syncFileCommentAnnotations(current, target, [staleRollback], "a.ts", "one\ntwo\nthree"),
+    ).toBe(current);
 
     const external = buildFileReviewComment({
       id: "external",
@@ -108,6 +114,7 @@ describe("file comment annotations", () => {
     expect(
       syncFileCommentAnnotations(
         current,
+        target,
         [staleRollback, external, sameLine],
         "a.ts",
         "one\ntwo\nthree",
@@ -118,7 +125,13 @@ describe("file comment annotations", () => {
         metadata: {
           entries: [
             draft.metadata.entries[0]!,
-            { id: "same-line", kind: "comment", startLine: 2, endLine: 2, text: "Check line 2" },
+            {
+              ...identity("same-line"),
+              kind: "comment",
+              startLine: 2,
+              endLine: 2,
+              text: "Check line 2",
+            },
           ],
         },
       },
@@ -127,7 +140,13 @@ describe("file comment annotations", () => {
         lineNumber: 1,
         metadata: {
           entries: [
-            { id: "external", kind: "comment", startLine: 1, endLine: 1, text: "Check line 1" },
+            {
+              ...identity("external"),
+              kind: "comment",
+              startLine: 1,
+              endLine: 1,
+              text: "Check line 1",
+            },
           ],
         },
       },
@@ -138,7 +157,9 @@ describe("file comment annotations", () => {
     {
       lineNumber,
       metadata: {
-        entries: [{ id: "comment", kind: "comment" as const, startLine, endLine, text: "Check" }],
+        entries: [
+          { ...identity("comment"), kind: "comment" as const, startLine, endLine, text: "Check" },
+        ],
       },
     },
   ];
