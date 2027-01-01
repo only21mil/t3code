@@ -157,6 +157,8 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
       return headerSemicolons === 0 ? "," : undefined;
     }
     dataRecords++;
+    // A section heading counts as a row but gives no evidence for either delimiter.
+    if (recordCommas === 0 && recordSemicolons === 0) return;
     // A comma-free header and a record that both hold semicolons are a ragged semicolon file, not
     // one column. Commas outside numbers mean a comma table under a title line with semicolons.
     if (recordSemicolons !== headerSemicolons)

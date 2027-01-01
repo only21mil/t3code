@@ -87,6 +87,10 @@ describe("delimited file previews", () => {
       [""],
       ["1", "2"],
     ]);
+    expect(
+      parseDelimitedPreview('Product;Price;Notes\nBeverages\n"Coffee";2,50;"Dark\nroast"', ",")
+        .rows,
+    ).toEqual([["Product", "Price", "Notes"], ["Beverages"], ["Coffee", "2,50", "Dark\nroast"]]);
     expect(parseDelimitedPreview("Name;Qty;Note\nTea;2\nCoffee;1;hot", ",").rows).toEqual([
       ["Name", "Qty", "Note"],
       ["Tea", "2"],
