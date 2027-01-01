@@ -145,6 +145,14 @@ export function classifyReachability(
       "Wait for this machine to reconnect to the network.",
     );
   }
+  const cloudflareError = endpoint?.kind === "status" ? endpoint.cloudflareError : undefined;
+  if (status === 530 && cloudflareError === "1016") {
+    return fail(
+      "dns_failed",
+      "The T3 Connect address no longer points to this machine's tunnel (Cloudflare error 1016). T3 Connect may have removed this environment.",
+      "Link this environment again. Turn T3 Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart T3 Code.",
+    );
+  }
   // The edge test is TCP only. With QUIC connections up, a 502 from a working tunnel, or
   // DNS already failing, a failed TCP test would hide the real cause.
   if (
@@ -184,7 +192,6 @@ export function classifyReachability(
       "Wait a minute. If it stays, check the network and the server log.",
     );
   }
-  const cloudflareError = endpoint.kind === "status" ? endpoint.cloudflareError : undefined;
   // Cloudflare answers 530 with error 1033 when the tunnel has no live connector. Other
   // codes, such as 1016 for a broken DNS record, are not fixed by restarting cloudflared.
   if (status === 530 && (cloudflareError === undefined || cloudflareError === "1033")) {
@@ -192,13 +199,6 @@ export function classifyReachability(
       "no_connector",
       "Cloudflare has no live connection from this machine for the tunnel.",
       restart,
-    );
-  }
-  if (status === 530 && cloudflareError === "1016") {
-    return fail(
-      "dns_failed",
-      "The T3 Connect address no longer points to this machine's tunnel (Cloudflare error 1016). T3 Connect may have removed this environment.",
-      "Link this environment again. Turn T3 Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart T3 Code.",
     );
   }
   if (status !== null) {

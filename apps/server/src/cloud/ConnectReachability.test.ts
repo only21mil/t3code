@@ -67,6 +67,22 @@ describe("classifyReachability", () => {
       { status: "unreachable", cause },
     );
   });
+
+  it.each([[true], [false]] as const)(
+    "prioritizes Cloudflare 1016 with zero ready connections and edge=%s",
+    (edgeReachable) => {
+      expect(
+        classifyReachability(
+          facts({
+            connector: { ...connected, readyConnections: 0 },
+            endpoint: { kind: "status", status: 530, cloudflareError: "1016" },
+            edgeReachable,
+          }),
+          checkedAt,
+        ),
+      ).toMatchObject({ status: "unreachable", cause: "dns_failed" });
+    },
+  );
 });
 
 interface ServedResponse {
