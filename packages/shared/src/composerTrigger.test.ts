@@ -139,6 +139,7 @@ describe("detectComposerTrigger", () => {
     for (const [text, query] of [
       ["请看，#", ""],
       ["请看，#123", "123"],
+      ["@src，(#123", "123"],
       ["请看，#123，#456", "456"],
     ] as const) {
       expect(detectComposerTrigger(text, text.length)).toEqual({
@@ -207,8 +208,14 @@ describe("detectComposerTrigger", () => {
       rangeStart: "请看，@src/a.ts，".length,
       rangeEnd: text.length,
     });
-    const named = "@docs/说明，草稿";
-    expect(detectComposerTrigger(named, named.length)).toMatchObject({ query: "docs/说明，草稿" });
+    for (const named of ["@docs/说明，草稿", "@docs/说明，草稿(#123", "@docs/说明，草稿/(#123"]) {
+      expect(detectComposerTrigger(named, named.length)).toEqual({
+        kind: "path",
+        query: named.slice(1),
+        rangeStart: 0,
+        rangeEnd: named.length,
+      });
+    }
   });
 
   it("opens a path mention after a word-leading parenthesis and closes on an extra )", () => {
