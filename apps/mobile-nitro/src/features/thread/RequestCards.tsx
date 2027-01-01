@@ -392,11 +392,8 @@ export function PendingUserInputCard(props: {
   const [collapsed, setCollapsed] = useState(false);
   const footer = useRef<ViewRef>(null);
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
-  const key = userInputDraftKey(
-    props.threadRef.environmentId,
-    props.threadRef.threadId,
-    request.requestId,
-  );
+  const { environmentId, threadId } = props.threadRef;
+  const key = userInputDraftKey(environmentId, threadId, request.requestId);
   const responding = useAtomValue(respondingRequestsAtom)[key] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
   const canRespond = request.responseCapability !== "not_resumable";

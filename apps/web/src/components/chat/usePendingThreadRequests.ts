@@ -417,7 +417,7 @@ export function usePendingThreadRequests(input: {
 
   const onRespondToUserInput = async (
     requestId: RuntimeRequestId,
-    answers: Record<string, unknown>,
+    answers: Record<string, unknown> | "dismiss",
   ) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
@@ -426,6 +426,7 @@ export function usePendingThreadRequests(input: {
     const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
     const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
     return whileResponding(registry, answerDraftKey, async () => {
+      if (answers === "dismiss") return dismissQuestion(activeThreadId, requestId);
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
       const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -520,28 +521,23 @@ export function usePendingThreadRequests(input: {
     });
   };
 
-  const onDismissUserInput = async (requestId: RuntimeRequestId) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
-      return;
-    const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
-    if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
-    const key = userInputDraftKey(environmentId, activeThreadId, requestId);
-    return whileResponding(registry, key, async () => {
-      const result = await dismissThreadUserInput({
-        environmentId,
-        input: { threadId: activeThreadId, requestId },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setThreadError(
-          activeThreadId,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to dismiss the question.")),
-        );
-      }
-      return result;
+  const dismissQuestion = async (threadId: ThreadId, requestId: RuntimeRequestId) => {
+    const result = await dismissThreadUserInput({
+      environmentId,
+      input: { threadId, requestId },
     });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      setThreadError(
+        threadId,
+        thrownErrorMessage(error, m) ?? m(msg("Failed to dismiss the question.")),
+      );
+    }
+    return result;
   };
-  const onDismissUserInputStable = useStableCallback(onDismissUserInput);
+  const onDismissUserInputStable = useStableCallback((requestId: RuntimeRequestId) =>
+    onRespondToUserInput(requestId, "dismiss"),
+  );
 
   const setActivePendingUserInputQuestionIndex = (nextQuestionIndex: number) => {
     if (!activePendingUserInput) {

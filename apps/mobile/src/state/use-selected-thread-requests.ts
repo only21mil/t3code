@@ -413,9 +413,9 @@ export function useThreadRequests(
       return;
     }
 
-    const { environmentId, id: threadId } = thread;
-    const { requestId } = activePendingUserInput;
     if (action === "dismiss") {
+      const { environmentId, id: threadId } = thread;
+      const { requestId } = activePendingUserInput;
       return whileResponding(appAtomRegistry, activeRequestKey, () =>
         dismissUserInput({ environmentId, input: { threadId, requestId } }),
       );
@@ -427,14 +427,20 @@ export function useThreadRequests(
       import("@t3tools/contracts/providerPolicy").UserInputAttachments[string]
     >();
     for (const question of activePendingUserInput.questions) {
-      const key = questionAttachmentDraftKey(environmentId, threadId, requestId, question.id);
+      const key = questionAttachmentDraftKey(
+        thread.environmentId,
+        thread.id,
+        activePendingUserInput.requestId,
+        question.id,
+      );
       if ((appAtomRegistry.get(questionAttachmentPreparationAtom)[key] ?? 0) > 0) return;
       const attachments = appAtomRegistry.get(composerDraftsAtom)[key]?.attachments ?? [];
       if (attachments.length === 0) continue;
       if (
         attachments.some(
           (attachment) =>
-            !attachment.uploadedAttachmentId || attachment.uploadEnvironmentId !== environmentId,
+            !attachment.uploadedAttachmentId ||
+            attachment.uploadEnvironmentId !== thread.environmentId,
         )
       ) {
         Dialog.alert(
@@ -454,14 +460,14 @@ export function useThreadRequests(
         })),
       );
     }
-    const threadKey = scopedThreadKey(environmentId, threadId);
+    const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
     return whileResponding(appAtomRegistry, activeRequestKey, async () => {
       const result = await respondToUserInput({
-        environmentId,
+        environmentId: thread.environmentId,
         input: {
-          threadId,
-          requestId,
+          threadId: thread.id,
+          requestId: activePendingUserInput.requestId,
           answers: activePendingUserInputAnswers,
           ...questionAnswerModel(activePendingUserInput, thread.modelSelection, pick),
           ...(attachmentsByQuestionId.size > 0
@@ -470,7 +476,11 @@ export function useThreadRequests(
         },
       });
       if (result._tag === "Success") {
-        collectAnsweredRequestDrafts(environmentId, threadId, requestId);
+        collectAnsweredRequestDrafts(
+          thread.environmentId,
+          thread.id,
+          activePendingUserInput.requestId,
+        );
       }
       return result;
     });

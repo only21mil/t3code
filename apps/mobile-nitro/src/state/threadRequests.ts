@@ -168,21 +168,14 @@ export async function declineForSend(
 }
 
 async function respondToUserInput<A>(
-  ref: ThreadRef,
-  request: ThreadPendingUserInput,
+  { environmentId, threadId }: ThreadRef,
+  { requestId, responseCapability }: ThreadPendingUserInput,
   run: () => Promise<A>,
 ) {
-  if (
-    request.responseCapability === "not_resumable" ||
-    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
-  ) {
-    return;
-  }
-  return whileResponding(
-    appAtomRegistry,
-    userInputDraftKey(ref.environmentId, ref.threadId, request.requestId),
-    run,
-  );
+  if (responseCapability === "not_resumable") return;
+  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+  const key = userInputDraftKey(environmentId, threadId, requestId);
+  return whileResponding(appAtomRegistry, key, run);
 }
 
 export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
