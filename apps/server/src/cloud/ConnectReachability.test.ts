@@ -23,7 +23,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
+import { CLOUD_ENDPOINT_CONFIRMED_ORIGIN, CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import { classifyReachability, type ReachabilityFacts } from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
@@ -112,7 +112,7 @@ const reachabilityLayer = (
   } = {},
 ) =>
   ConnectReachability.layer.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.mergeAll(
         Layer.succeed(
           ManagedEndpointRuntime.CloudManagedEndpointRuntime,
@@ -173,25 +173,6 @@ const reachabilityLayer = (
   );
 
 describe("ConnectReachability stale connector recovery", () => {
-  it.effect("reports Cloudflare 1016 when the connector has no ready connections", () =>
-    Effect.gen(function* () {
-      for (const edgeReachable of [true, false] as const) {
-        const layer = reachabilityLayer(
-          Effect.succeed({ status: 530, body: { cloudflareError: 1016 } }),
-          () => Effect.succeed(false),
-          {
-            connector: { ...connected, readyConnections: 0 },
-            probe: () => (edgeReachable ? true : ["ECONNREFUSED"]),
-          },
-        );
-        const result = yield* ConnectReachability.ConnectReachability.use(
-          (reachability) => reachability.check,
-        ).pipe(Effect.provide(layer));
-        expect(result).toMatchObject({ status: "unreachable", cause: "dns_failed" });
-      }
-    }),
-  );
-
   it.effect("reports recovery from a brief 530 without a new readiness event", () => {
     let status = 530;
     const layer = reachabilityLayer(
@@ -625,6 +606,46 @@ describe("ConnectReachability tailscale and edge probes", () => {
     );
   const noRestart = () => Effect.succeed(false);
 
+  it.effect("reports 1016 with zero connections before and after receiving the hostname", () => {
+    const config = { providerKind: "cloudflare_tunnel", connectorToken: "token" };
+    const connector = { ...notConnected, hostname: null as string | null };
+    const layer = reachabilityLayer(
+      (request) => {
+        if (isPublicDnsQuery(request.url))
+          return Effect.succeed({ status: 200, body: '{"Status":0}' });
+        expect(request.url).toBe("https://env.example.test/.well-known/t3/environment");
+        return Effect.succeed({ status: 530, body: { cloudflareError: 1016 } });
+      },
+      noRestart,
+      { connector, runtimeConfig: JSON.stringify(config), probe: () => ["ECONNREFUSED"] },
+    );
+    return Effect.gen(function* () {
+      const secrets = yield* ServerSecretStore.ServerSecretStore;
+      const { check } = yield* ConnectReachability.ConnectReachability;
+      const confirm = (connectorToken: string) =>
+        secrets.set(
+          CLOUD_ENDPOINT_CONFIRMED_ORIGIN,
+          new TextEncoder().encode(
+            JSON.stringify({
+              config: { ...config, connectorToken },
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              httpBaseUrl: "https://env.example.test/",
+            }),
+          ),
+        );
+      yield* confirm("previous-token");
+      expect(yield* check).toMatchObject({ cause: "edge_unreachable" });
+      yield* confirm(config.connectorToken);
+      expect(yield* check).toMatchObject({
+        cause: "dns_failed",
+        fix: expect.stringContaining("t3 connect link"),
+      });
+      yield* secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN);
+      connector.hostname = connected.hostname;
+      expect(yield* check).toMatchObject({ cause: "dns_failed" });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("accepts a connection to either region despite errors from the other", () =>
     Effect.gen(function* () {
       const result = yield* runCheck(
@@ -637,12 +658,27 @@ describe("ConnectReachability tailscale and edge probes", () => {
     }),
   );
 
-  it.effect("reports both regions' errors once and names the exit node", () =>
+  it.effect("keeps the stall timer running when the disconnected tunnel fails DNS lookup", () =>
+    Effect.gen(function* () {
+      const { check } = yield* ConnectReachability.ConnectReachability;
+      expect(yield* check).toMatchObject({ cause: "connector_not_ready", hint: null });
+      yield* TestClock.adjust(Duration.minutes(3));
+      expect(yield* check).toMatchObject({ hint: expect.stringContaining("rejecting the tunnel") });
+    }).pipe(
+      Effect.provide(
+        reachabilityLayer(lookupFailed("EAI_AGAIN"), noRestart, {
+          connector: { ...connected, readyConnections: 0 },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reports both regions' errors and the exit node when local DNS also fails", () =>
     Effect.gen(function* () {
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
-        reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
-          connector: notConnected,
+        reachabilityLayer(lookupFailed("ENOTFOUND"), noRestart, {
+          connector: { ...connected, readyConnections: 0 },
           spawner,
           resolveExecutable: tailscaleOnPath,
           probe: (host) =>
@@ -653,6 +689,7 @@ describe("ConnectReachability tailscale and edge probes", () => {
         cause: "edge_unreachable",
         reason: expect.stringContaining("(EACCES, ECONNREFUSED, ENETUNREACH)"),
         hint: exitNodeHint,
+        fix: expect.stringContaining("tailscale set --exit-node="),
       });
       expect(counter.spawns).toBe(1);
     }),

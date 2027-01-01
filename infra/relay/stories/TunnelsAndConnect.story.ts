@@ -362,7 +362,10 @@ describe("Spec: Managed Tunnels, Connect, Limits, T3 Chat, and Reaper", () => {
         Story.Host.registerRecovery(box, {
           origin: { localHttpHost: "127.0.0.1", localHttpPort: 4884 },
         }),
-        Story.ok({ status: "ready" }),
+        Story.response("confirms the address for the registered tunnel", (res) => {
+          expect(res.status).toBe(200);
+          expect(res.body).toMatchObject({ status: "ready", httpBaseUrl: initialBaseUrl });
+        }),
         Story.expect("Cloudflare ingress updated to port 4884", ({ ctx }) => {
           expect(ctx.cloudflare.tunnels.get(initialTunnelId)?.ingress[0]?.service).toBe(
             "http://127.0.0.1:4884",

@@ -30,10 +30,13 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { RuntimeConnectTunnel } from "../serverRuntimeState.ts";
 import { saveUptime } from "./alwaysOn.ts";
 import {
+  CLOUD_ENDPOINT_CONFIRMED_ORIGIN,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
+  decodeConfirmedOrigin,
   decodeRuntimeConfig,
 } from "./config.ts";
+import { managedEndpointRuntimeConfigsMatch } from "./linkChecks.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 
 // cloudflared finds the edge through the SRV record `_v2-origintunneld._tcp.argotunnel.com`,
@@ -100,6 +103,12 @@ function exitNodeHint(exitNode: TailscaleExitNode | null): string | null {
   return `Tailscale exit node${name} is on. Traffic to Cloudflare goes through it.`;
 }
 
+function isCloudflareDnsError(endpoint: EndpointProbe | null): boolean {
+  return (
+    endpoint?.kind === "status" && endpoint.status === 530 && endpoint.cloudflareError === "1016"
+  );
+}
+
 /** Turns what one check learned into the answer every surface shows. */
 export function classifyReachability(
   facts: ReachabilityFacts,
@@ -145,8 +154,7 @@ export function classifyReachability(
       "Wait for this machine to reconnect to the network.",
     );
   }
-  const cloudflareError = endpoint?.kind === "status" ? endpoint.cloudflareError : undefined;
-  if (status === 530 && cloudflareError === "1016") {
+  if (isCloudflareDnsError(endpoint)) {
     return fail(
       "dns_failed",
       "The T3 Connect address no longer points to this machine's tunnel (Cloudflare error 1016). T3 Connect may have removed this environment.",
@@ -192,6 +200,7 @@ export function classifyReachability(
       "Wait a minute. If it stays, check the network and the server log.",
     );
   }
+  const cloudflareError = endpoint.kind === "status" ? endpoint.cloudflareError : undefined;
   // Cloudflare answers 530 with error 1033 when the tunnel has no live connector. Other
   // codes, such as 1016 for a broken DNS record, are not fixed by restarting cloudflared.
   if (status === 530 && (cloudflareError === undefined || cloudflareError === "1033")) {
@@ -454,8 +463,13 @@ const make = Effect.gen(function* () {
   });
 
   const probeEndpoint = Effect.fn("ConnectReachability.probeEndpoint")(
-    function* (hostname: string, pid: number) {
-      yield* awaitPublication(pid, hostname);
+    function* (hostname: string, connector: ManagedEndpointRuntime.ConnectorFacts) {
+      if (connector.readyConnections === 0) {
+        // Don't start the publication deadline before the connector registers.
+        if ((yield* existsInPublicDns(hostname)) === false) return null;
+      } else {
+        yield* awaitPublication(connector.pid, hostname);
+      }
       // Like the relay's health check, a redirect is the endpoint's answer, never followed.
       const response = yield* httpClient
         .get(`https://${hostname}/.well-known/t3/environment`, { acceptJson: true })
@@ -480,9 +494,10 @@ const make = Effect.gen(function* () {
       ) satisfies EndpointProbe;
     },
     Effect.scoped,
-    (effect, hostname) =>
+    (effect, hostname, connector) =>
       effect.pipe(
         Effect.catch((error) => {
+          if (connector.readyConnections === 0) return Effect.succeed(null);
           if (networkUnreachable(error))
             return Effect.succeed<EndpointProbe>({ kind: "network_unreachable" });
           const code = dnsLookupErrorCode(error);
@@ -500,14 +515,35 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  // Before the first connection cloudflared has no ingress config. Only use the address
+  // the relay confirmed for this tunnel, never a previous link's address.
+  const confirmedHostname = Effect.fnUntraced(function* (stored: Uint8Array) {
+    const config = Option.getOrNull(decodeRuntimeConfig(new TextDecoder().decode(stored)));
+    if (!config) return null;
+    const bytes = yield* secrets
+      .get(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)
+      .pipe(Effect.orElseSucceed(Option.none));
+    if (Option.isNone(bytes)) return null;
+    const marker = Option.getOrNull(decodeConfirmedOrigin(new TextDecoder().decode(bytes.value)));
+    if (!marker?.httpBaseUrl || !managedEndpointRuntimeConfigsMatch(config, marker.config))
+      return null;
+    const url = URL.parse(marker.httpBaseUrl);
+    return url?.protocol === "https:" ? url.hostname : null;
+  });
+
   const gatherFacts = Effect.gen(function* () {
-    const managedTunnelConfigured = Option.isSome(
-      yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG).pipe(Effect.orElseSucceed(Option.none)),
-    );
+    const stored = yield* secrets
+      .get(CLOUD_ENDPOINT_RUNTIME_CONFIG)
+      .pipe(Effect.orElseSucceed(Option.none));
+    const managedTunnelConfigured = Option.isSome(stored);
     const connector = managedTunnelConfigured ? yield* runtime.inspectConnector : null;
-    const endpoint = connector?.hostname
-      ? yield* probeEndpoint(connector.hostname, connector.pid)
-      : null;
+    const disconnected = connector?.readyConnections === 0;
+    const hostname =
+      connector?.hostname ??
+      (disconnected && managedTunnelConfigured ? yield* confirmedHostname(stored.value) : null);
+    const probe = connector && hostname ? yield* probeEndpoint(hostname, connector) : null;
+    // Only 1016 diagnoses a broken link independently of the disconnected connector.
+    const endpoint = disconnected && !isCloudflareDnsError(probe) ? null : probe;
     const facts: ReachabilityFacts = {
       managedTunnelConfigured,
       connector,
@@ -519,6 +555,7 @@ const make = Effect.gen(function* () {
     };
     if (
       connector === null ||
+      isCloudflareDnsError(endpoint) ||
       endpoint?.kind === "network_unreachable" ||
       (endpoint?.kind === "status" && endpoint.status === 200)
     ) {

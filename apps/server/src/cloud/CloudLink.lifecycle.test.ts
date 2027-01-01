@@ -48,6 +48,7 @@ import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
   CLOUD_LINKED_USER_ID,
+  decodeConfirmedOrigin,
   decodeRuntimeConfig,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
@@ -442,7 +443,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
   it.effect("registers an existing tunnel and starts the confirmed connector", () => {
     const { values, applyConfigCalls, requests, run } = makeReleaseHarness(
       [tunnelSecret, ...linkSecrets, [CLOUD_CLI_LINK_REQUESTED_SECRET, "true"]],
-      { respond: () => Response.json({ status: "ready" }) },
+      {
+        respond: () =>
+          Response.json({ status: "ready", httpBaseUrl: "https://environment.example.test/" }),
+      },
     );
 
     return Effect.gen(function* () {
@@ -470,6 +474,13 @@ describe("releaseManagedTunnelOnShutdown", () => {
         });
       }
       expect(applyConfigCalls).toHaveLength(1);
+      expect(
+        Option.getOrNull(
+          decodeConfirmedOrigin(
+            new TextDecoder().decode(values.get(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)),
+          ),
+        ),
+      ).toMatchObject({ httpBaseUrl: "https://environment.example.test/" });
     }).pipe(run);
   });
 

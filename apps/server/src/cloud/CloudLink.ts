@@ -706,6 +706,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       readonly config: RelayManagedEndpointRuntimeConfig;
       readonly configJson: string;
       readonly origin: RelayManagedEndpointOrigin;
+      readonly httpBaseUrl: string | undefined;
     }) {
       return yield* endpointRuntime.withLinkStateLock(
         Effect.gen(function* () {
@@ -726,6 +727,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
           const marker = yield* encodeConfirmedOriginJson({
             config: input.config,
             origin: input.origin,
+            httpBaseUrl: input.httpBaseUrl,
           });
           yield* secrets.set(CLOUD_ENDPOINT_CONFIRMED_ORIGIN, stringToBytes(marker));
           return status;
@@ -739,6 +741,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       readonly config: RelayManagedEndpointRuntimeConfig;
       readonly configJson: string;
       readonly origin: RelayManagedEndpointOrigin;
+      readonly httpBaseUrl: string | undefined;
     },
     retryRuntimeFailures: boolean,
   ) => {
@@ -808,6 +811,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     options?: {
       readonly lockHeld?: boolean;
       readonly confirmedOrigin?: RelayManagedEndpointOrigin;
+      readonly httpBaseUrl?: string;
       readonly replaceRevokedLink?: boolean;
     },
   ) {
@@ -906,6 +910,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       const marker = yield* encodeConfirmedOriginJson({
         config: payload.endpointRuntime,
         origin: options.confirmedOrigin,
+        httpBaseUrl: options.httpBaseUrl,
       });
       yield* secrets.set(CLOUD_ENDPOINT_CONFIRMED_ORIGIN, stringToBytes(marker));
       return { ok: true, endpointRuntimeStatus } satisfies EnvironmentCloudRelayConfigResult;
@@ -968,7 +973,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         cloudMintPublicKey: link.cloudMintPublicKey,
         endpointRuntime: link.endpointRuntime,
       },
-      { lockHeld: true, ...options },
+      { lockHeld: true, httpBaseUrl: link.endpoint.httpBaseUrl, ...options },
     );
 
   const reconcileDesiredCloudLinkWith = Effect.fn("environment.cloud.reconcileDesiredLinkWith")(
@@ -1258,6 +1263,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         config,
         configJson,
         origin,
+        httpBaseUrl: registered.httpBaseUrl,
       },
       options?.retryRuntimeFailures === true,
     );
@@ -1373,6 +1379,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         config: recovered.endpointRuntime,
         configJson: encoded,
         origin,
+        httpBaseUrl: recovered.endpoint.httpBaseUrl,
       },
       options?.retryRuntimeFailures === true,
     );

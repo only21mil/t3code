@@ -692,7 +692,7 @@ export const registerEnvironmentTunnelRecovery = Effect.fn(
   if (!(yield* allocations.enableRecovery(input))) {
     return yield* new HttpApiError.Unauthorized({});
   }
-  return { status };
+  return { status, httpBaseUrl: link.endpoint.httpBaseUrl };
 });
 
 export const recoverEnvironmentTunnelRecord = Effect.fn(

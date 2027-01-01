@@ -217,6 +217,7 @@ export type RelayManagedEndpointRecoveryRegistrationRequest =
 
 export const RelayManagedEndpointRecoveryRegistrationResponse = Schema.Struct({
   status: Schema.Literals(["ready", "recovery_required"]),
+  httpBaseUrl: Schema.optional(TrimmedNonEmptyString),
 });
 export type RelayManagedEndpointRecoveryRegistrationResponse =
   typeof RelayManagedEndpointRecoveryRegistrationResponse.Type;

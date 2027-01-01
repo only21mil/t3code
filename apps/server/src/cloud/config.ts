@@ -34,6 +34,7 @@ export const decodeRuntimeConfig = Schema.decodeUnknownOption(
 export const ManagedEndpointConfirmedOrigin = Schema.Struct({
   config: RelayManagedEndpointRuntimeConfig,
   origin: RelayManagedEndpointOrigin,
+  httpBaseUrl: Schema.optional(Schema.String),
 });
 
 export const encodeConfirmedOriginJson = Schema.encodeEffect(
