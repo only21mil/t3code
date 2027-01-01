@@ -163,17 +163,25 @@ function selectUsageModel(key: string | null): void {
 
 function UsageModelDialogHost({
   models,
+  stillReporting,
   onSetPrice,
+  metric,
   ...dialogProps
 }: Omit<Parameters<typeof UsageModelDialog>[0], "model" | "onSetPrice" | "onClose"> & {
   readonly models: MergedUsage["models"];
+  readonly stillReporting: boolean;
   readonly onSetPrice: (model: string) => void;
 }) {
   const selectedKey = useAtomValue(selectedUsageModelKeyAtom);
   const model = selectedKey
     ? models.find((candidate) => `${candidate.provider}:${candidate.model}` === selectedKey)
     : undefined;
-  const isOpen = model !== undefined;
+  // A later environment may supply this model. Keep its chart and totals from the same window.
+  const current = model && { model, ...dialogProps };
+  const [previous, setPrevious] = useState(current);
+  const details = current ?? (stillReporting && selectedKey ? previous : undefined);
+  if (details?.model !== previous?.model) setPrevious(details);
+  const isOpen = details !== undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the shared selected-model atom on unmount
   useEffect(() => {
     if (!isOpen) return;
@@ -182,11 +190,11 @@ function UsageModelDialogHost({
   if (!isOpen) return null;
   return (
     <UsageModelDialog
-      {...dialogProps}
-      model={model}
+      {...details}
+      metric={metric}
       onSetPrice={() => {
         selectUsageModel(null);
-        onSetPrice(model.model);
+        onSetPrice(details.model.model);
       }}
       onClose={() => selectUsageModel(null)}
     />
@@ -233,6 +241,7 @@ export function UsagePage() {
     environments,
     selectedEnvironments,
     shown,
+    isPending,
     isPartial,
     refresh,
   } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
@@ -604,6 +613,7 @@ export function UsagePage() {
       {showingLimits ? null : (
         <UsageModelDialogHost
           models={merged.models}
+          stillReporting={isPending || isPartial}
           environments={shown?.environments ?? selectedEnvironments}
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
