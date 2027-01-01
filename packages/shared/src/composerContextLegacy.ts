@@ -324,25 +324,48 @@ function replaceReviewBlocks(
   const openings = new RegExp(REVIEW_OR_CONTEXT_BLOCK);
   const lastClose = text.lastIndexOf("</review_comment>");
   if (lastClose === -1) return text;
-  const overlapsFence = createMarkdownFenceScanner(text);
+  const fenceAt = createMarkdownFenceScanner(text);
   let consumed = 0;
   for (let opening = openings.exec(text); opening; opening = openings.exec(text)) {
     // Other context blocks own their payload, including any review-shaped source text.
     if (opening[2]) continue;
     // Nothing past the last close can be a block, so unfinished tags are never validated.
     if (openings.lastIndex > lastClose) break;
-    if (overlapsFence(opening.index, openings.lastIndex)) continue;
     // A tag that could never upgrade is prose; pairing it with a close would swallow a later block.
     if (!isReviewCommentContextRecord(reviewRecord(opening[1]!, "", 0))) continue;
     const bodyStart = openings.lastIndex;
+    const candidateFence = fenceAt(opening.index, bodyStart);
+    const openingFence =
+      candidateFence && candidateFence.start <= opening.index && bodyStart <= candidateFence.end
+        ? candidateFence
+        : undefined;
     const boundaries = /^(`{3,})([^\n]*)$|<\/review_comment>/gm;
     boundaries.lastIndex = bodyStart;
     let fenceLength = 0;
+    let openingFenceBroken = false;
+    let skippedTo = -1;
     for (let boundary = boundaries.exec(text); boundary; boundary = boundaries.exec(text)) {
+      if (openingFence && !openingFenceBroken && boundaries.lastIndex >= openingFence.end) {
+        if (fenceLength > 0 && text[openingFence.start] === "`") {
+          // An inner backtick fence of this review block supplied the closer that ended openingFence
+          // (for example, an unclosed backtick fence in prose above an appended review comment).
+          openingFenceBroken = true;
+        } else {
+          // The enclosing fence closed cleanly before any </review_comment>, so the opening tag
+          // was fenced prose rather than a real review block.
+          skippedTo = openingFence.end;
+          break;
+        }
+      }
       if (boundary[1]) {
         if (fenceLength === 0) fenceLength = boundary[2]?.includes("`") ? 0 : boundary[1].length;
         else if (boundary[1].length >= fenceLength && !boundary[2]?.trim()) fenceLength = 0;
       } else if (fenceLength === 0) {
+        if (openingFence && !openingFenceBroken) {
+          skippedTo = boundaries.lastIndex;
+          break;
+        }
+        if (fenceAt(boundary.index, boundaries.lastIndex)) continue;
         parts.push(text.slice(consumed, opening.index));
         consumed = boundaries.lastIndex;
         parts.push(
@@ -356,6 +379,10 @@ function replaceReviewBlocks(
         openings.lastIndex = consumed;
         break;
       }
+    }
+    if (skippedTo >= 0) {
+      openings.lastIndex = skippedTo;
+      continue;
     }
     if (consumed < bodyStart) break;
   }
@@ -423,6 +450,7 @@ function urlScanner(text: string): (at: number) => boolean {
 /** Where `label` first appears not glued to a word, path or address on either side, or -1. */
 export function indexOfStandaloneTerminalLabel(text: string, label: string): number {
   const isInsideUrl = urlScanner(text);
+  const fenceAt = createMarkdownFenceScanner(text);
   let at = text.indexOf(label);
   // Alternation instead of a character class: on Electron 44's V8 (15.2) a class
   // directly before `$` with the `u` flag never matches a code point outside the
@@ -431,7 +459,8 @@ export function indexOfStandaloneTerminalLabel(text: string, label: string): num
     at !== -1 &&
     (/(?:\p{L}|\p{N}|\p{M}|[_@.:/\\-])$/u.test(text.slice(Math.max(0, at - 2), at)) ||
       /^(?:[\p{L}\p{N}\p{M}_/\\-]|[.@]+[\p{L}\p{N}\p{M}_-])/u.test(text.slice(at + label.length)) ||
-      isInsideUrl(at))
+      isInsideUrl(at) ||
+      fenceAt(at, at + label.length) !== undefined)
   ) {
     at = text.indexOf(label, at + 1);
   }
@@ -522,11 +551,15 @@ export function upgradeLegacyContextMessage(text: string): UpgradedLegacyContext
   );
 
   let placeholderIndex = 0;
-  body = body.replace(new RegExp(PLACEHOLDER, "g"), () => {
-    const record = terminals[placeholderIndex];
-    placeholderIndex += 1;
-    return record ? formatComposerContextReference(record) : "";
-  });
+  if (body.includes(PLACEHOLDER)) {
+    const placeholderFenceAt = createMarkdownFenceScanner(body);
+    body = body.replace(new RegExp(PLACEHOLDER, "g"), (match, offset: number) => {
+      if (placeholderFenceAt(offset, offset + match.length)) return match;
+      const record = terminals[placeholderIndex];
+      placeholderIndex += 1;
+      return record ? formatComposerContextReference(record) : "";
+    });
+  }
 
   const placedTerminals = new Set(terminals.slice(0, placeholderIndex));
   for (const record of terminals) {

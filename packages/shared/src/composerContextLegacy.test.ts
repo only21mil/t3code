@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { legacyReviewCommentSpans, upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
+import { collectComposerContextReferences } from "./composerContextReferences.ts";
 import { formatReviewCommentContext, isUserAuthoredReviewComment } from "./reviewCommentFormat.ts";
 
 describe("upgradeLegacyContextMessage", () => {
@@ -277,6 +278,221 @@ describe("upgradeLegacyContextMessage", () => {
       text: `${prefix}[f.ts line](t3-context://v1/review-comment/legacy_review-comment_1)`,
       records: [{ text: "Needs a guard" }],
     });
+
+    const formatted = (filePath: string, note: string) =>
+      formatReviewCommentContext(
+        {
+          sectionId: "diff-1",
+          sectionTitle: "Changes",
+          filePath,
+          startIndex: 0,
+          endIndex: 0,
+          lines: [
+            {
+              change: "add",
+              oldLineNumber: null,
+              newLineNumber: 1,
+              oldPosition: 0,
+              newPosition: 0,
+              content: "const x = 1;",
+            },
+          ],
+        },
+        note,
+      );
+    const formattedExample = formatted("f.ts", "Example note");
+    const realComment = formatted("g.ts", "Real note");
+    for (const fenced of [
+      `\`\`\`\`xml\n${formattedExample}\n\`\`\`\``,
+      `~~~xml\n${formattedExample}\n~~~`,
+      `> ~~~xml\n> ${formattedExample.replaceAll("\n", "\n> ")}\n> ~~~`,
+    ]) {
+      const combined = `${fenced}\n\n${realComment}`;
+      expect(legacyReviewCommentSpans(combined)).toEqual([
+        { start: fenced.length + 2, end: combined.length },
+      ]);
+      expect(upgradeLegacyContextMessage(combined)).toMatchObject({
+        text: `${fenced}\n\n[g.ts +1](t3-context://v1/review-comment/legacy_review-comment_1)`,
+        records: [{ filePath: "g.ts", text: "Real note" }],
+      });
+    }
+  });
+
+  it("upgrades real review comments when an unclosed or mismatched fence precedes them", () => {
+    const formatted = (filePath: string, note: string, content = "const x = 1;") =>
+      formatReviewCommentContext(
+        {
+          sectionId: `file:${filePath}`,
+          sectionTitle: "File comment",
+          filePath,
+          startIndex: 0,
+          endIndex: 0,
+          lines: [
+            {
+              change: "context",
+              oldLineNumber: 1,
+              newLineNumber: 1,
+              oldPosition: 0,
+              newPosition: 0,
+              content,
+            },
+          ],
+        },
+        note,
+      );
+
+    const first = formatted("f.ts", "Real note");
+    const second = formatted("g.ts", "Second note");
+    const unclosedPrefix = "Why does this fail?\n```ts\nconst a = 1;\n\n";
+
+    const single = unclosedPrefix + first;
+    expect(legacyReviewCommentSpans(single)).toEqual([
+      { start: unclosedPrefix.length, end: single.length },
+    ]);
+    expect(upgradeLegacyContextMessage(single)).toMatchObject({
+      text: `${unclosedPrefix}[f.ts L1](t3-context://v1/review-comment/legacy_review-comment_1)`,
+      records: [{ filePath: "f.ts", text: "Real note", diff: "const x = 1;", fenceLanguage: "ts" }],
+    });
+
+    const pair = `${unclosedPrefix}${first}\n\n${second}`;
+    expect(legacyReviewCommentSpans(pair)).toEqual([
+      { start: unclosedPrefix.length, end: unclosedPrefix.length + first.length },
+      { start: pair.length - second.length, end: pair.length },
+    ]);
+    expect(upgradeLegacyContextMessage(pair).records).toMatchObject([
+      { filePath: "f.ts", text: "Real note" },
+      { filePath: "g.ts", text: "Second note" },
+    ]);
+
+    // A four-backtick excerpt fence containing triple backticks can close a three-backtick prose fence mid-excerpt.
+    const nestedBackticks = formatReviewCommentContext(
+      {
+        sectionId: "file:README.md",
+        sectionTitle: "File comment",
+        filePath: "README.md",
+        startIndex: 0,
+        endIndex: 2,
+        lines: ["```ts", "const x = 1;", "```"].map((content, index) => ({
+          change: "context" as const,
+          oldLineNumber: index + 1,
+          newLineNumber: index + 1,
+          oldPosition: index,
+          newPosition: index,
+          content,
+        })),
+      },
+      "Check fence",
+    );
+    expect(upgradeLegacyContextMessage(unclosedPrefix + nestedBackticks).records).toMatchObject([
+      { filePath: "README.md", text: "Check fence", diff: "```ts\nconst x = 1;\n```" },
+    ]);
+
+    // Three backticks around a formatted review comment break in CommonMark; do not drop the following real comment.
+    const mismatched = `\`\`\`xml\n${first}\n\`\`\`\n\n${second}`;
+    expect(legacyReviewCommentSpans(mismatched)).toHaveLength(2);
+    expect(upgradeLegacyContextMessage(mismatched).records).toMatchObject([
+      { filePath: "f.ts", text: "Real note" },
+      { filePath: "g.ts", text: "Second note" },
+    ]);
+  });
+
+  it("does not pair tags across closed Markdown fences or corrupt fenced examples", () => {
+    const openTag = '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">';
+    const review = `${openTag}\nNeeds a guard\n</review_comment>`;
+
+    for (const fenced of [
+      `> ~~~xml\n> ${review.replaceAll("\n", "\n> ")}\n> ~~~`,
+      `~~~xml\n${review}\n~~~`,
+      `> \`\`\`xml\n> ${review.replaceAll("\n", "\n> ")}\n> \`\`\``,
+    ]) {
+      const prompt = `Explain \`${openTag}\` in:\n\n${fenced}`;
+      expect(legacyReviewCommentSpans(prompt)).toEqual([]);
+      expect(upgradeLegacyContextMessage(prompt)).toEqual({ text: prompt, records: [] });
+    }
+
+    // A fenced example of only an opening tag must not swallow a following real review comment.
+    const real =
+      '<review_comment sectionId="s" filePath="g.ts" startIndex="1" endIndex="1">\nReal note\n```diff\n+const x = 1;\n```\n</review_comment>';
+    for (const fencedOpen of [
+      `\`\`\`xml\n${openTag}\n\`\`\``,
+      `~~~xml\n${openTag}\n~~~`,
+      `~~~xml\n${openTag}\n\`\`\`diff\n+unclosed\n~~~`,
+    ]) {
+      const prompt = `Explain:\n${fencedOpen}\n\n${real}`;
+      expect(legacyReviewCommentSpans(prompt)).toEqual([
+        { start: prompt.length - real.length, end: prompt.length },
+      ]);
+      expect(upgradeLegacyContextMessage(prompt)).toMatchObject({
+        text: `Explain:\n${fencedOpen}\n\n[g.ts line](t3-context://v1/review-comment/legacy_review-comment_1)`,
+        records: [{ filePath: "g.ts", text: "Real note", diff: "+const x = 1;" }],
+      });
+    }
+
+    // A real review comment whose note quotes </review_comment> inside a tilde or blockquoted fence stays intact.
+    for (const quoted of [
+      "~~~xml\n</review_comment>\n~~~",
+      "> ```xml\n> </review_comment>\n> ```",
+    ]) {
+      const comment = `${openTag}\nCheck this:\n\n${quoted}\n\n\`\`\`diff\n+const x = 1;\n\`\`\`\n</review_comment>`;
+      expect(legacyReviewCommentSpans(comment)).toEqual([{ start: 0, end: comment.length }]);
+      expect(upgradeLegacyContextMessage(comment).records).toMatchObject([
+        { filePath: "f.ts", text: `Check this:\n\n${quoted}`, diff: "+const x = 1;" },
+      ]);
+    }
+  });
+
+  it("keeps fenced examples literal during terminal placeholder and inline label placement", () => {
+    const inlineExample = [
+      "~~~xml",
+      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">',
+      "See @build:7",
+      "</review_comment>",
+      "~~~",
+    ].join("\n");
+    const withInline = [
+      inlineExample,
+      "See @build:7",
+      "",
+      "<terminal_context>",
+      "- Build line 7:",
+      "  7 | done",
+      "</terminal_context>",
+    ].join("\n");
+    const upgradedInline = upgradeLegacyContextMessage(withInline);
+    expect(upgradedInline.text).toBe(
+      `${inlineExample}\nSee [Build line 7](t3-context://v1/terminal/legacy_terminal_1)`,
+    );
+    expect(upgradedInline.records).toMatchObject([{ kind: "terminal", label: "Build line 7" }]);
+    expect(collectComposerContextReferences(upgradedInline.text)).toHaveLength(1);
+
+    const placeholderExample = [
+      "~~~xml",
+      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">',
+      "See ￼",
+      "</review_comment>",
+      "~~~",
+    ].join("\n");
+    const withPlaceholders = [
+      placeholderExample,
+      "See ￼ and ￼",
+      "",
+      "<terminal_context>",
+      "- Build line 7:",
+      "  7 | done",
+      "",
+      "- Test line 9:",
+      "  9 | pass",
+      "</terminal_context>",
+    ].join("\n");
+    const upgradedPlaceholders = upgradeLegacyContextMessage(withPlaceholders);
+    expect(upgradedPlaceholders.text).toBe(
+      `${placeholderExample}\nSee [Build line 7](t3-context://v1/terminal/legacy_terminal_1) and [Test line 9](t3-context://v1/terminal/legacy_terminal_2)`,
+    );
+    expect(upgradedPlaceholders.records).toMatchObject([
+      { kind: "terminal", label: "Build line 7" },
+      { kind: "terminal", label: "Test line 9" },
+    ]);
+    expect(collectComposerContextReferences(upgradedPlaceholders.text)).toHaveLength(2);
   });
 
   it("upgrades a review block after prose that mentions the tag", () => {

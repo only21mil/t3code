@@ -280,19 +280,20 @@ export function isInsideMarkdownCode(markdown: string, cursor: number): boolean 
   );
 }
 
-/** Test non-overlapping spans in source order against closed Markdown fences. */
+/** Find the closed Markdown fence overlapping each non-overlapping span in source order. */
 export function createMarkdownFenceScanner(text: string) {
   const firstTicks = text.indexOf("```");
   const firstTildes = text.indexOf("~~~");
   let fences: ReturnType<typeof codeRanges> | undefined;
   let fenceIndex = 0;
-  return (start: number, end: number) => {
+  return (start: number, end: number): { start: number; end: number } | undefined => {
     // A missing closer rules out every later span too.
     if ((firstTicks < 0 || firstTicks >= end) && (firstTildes < 0 || firstTildes >= end))
-      return false;
+      return undefined;
     fences ??= text.includes("```", start) || text.includes("~~~", start) ? codeRanges(text) : [];
     while (fenceIndex < fences.length && fences[fenceIndex]!.end <= start) fenceIndex += 1;
-    return fences[fenceIndex] !== undefined && end > fences[fenceIndex]!.start;
+    const fence = fences[fenceIndex];
+    return fence !== undefined && end > fence.start ? fence : undefined;
   };
 }
 
