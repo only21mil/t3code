@@ -582,10 +582,10 @@ const make = Effect.gen(function* () {
           ? recordedBranch
           : yield* gitWorkflow.currentBranch(worktreePath).pipe(
               Effect.filterOrElse(
-                (branch) => branch !== null || recordedBranch === null,
-                () =>
+                (branch) => branch === recordedBranch,
+                (branch) =>
                   isOwnCheckout(worktreePath).pipe(
-                    Effect.map((detached) => (detached ? null : recordedBranch)),
+                    Effect.map((own) => (own ? branch : recordedBranch)),
                   ),
               ),
               Effect.orElseSucceed(() => recordedBranch),

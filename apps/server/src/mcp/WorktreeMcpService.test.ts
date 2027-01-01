@@ -90,7 +90,6 @@ interface HarnessOptions {
   readonly realRefs?: boolean;
   readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
   readonly thread?: ThreadFixture;
-  readonly currentBranch?: string | null;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly dispatchDies?: boolean;
   readonly dispatchCause?: unknown;
@@ -307,10 +306,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         listRefs: options.realRefs ? real.listRefs : listRefs,
         listLocalBranchNames,
         repositoryRoot: options.realRefs ? real.repositoryRoot : (cwd) => Effect.succeed(cwd),
-        currentBranch: options.realRefs
-          ? real.currentBranch
-          : () =>
-              Effect.succeed(options.currentBranch === undefined ? "dev" : options.currentBranch),
+        currentBranch: options.realRefs ? real.currentBranch : () => Effect.succeed("dev"),
         prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
         fetchWorktreeBaseCommit,
         createWorktree,
@@ -604,7 +600,7 @@ describe("t3_worktree_handoff", () => {
 
 describe("t3_worktree_status", () => {
   it.live(
-    "reports no branch for a detached HEAD, and the saved one once the worktree is gone",
+    "reports branch switches and detached HEAD, then keeps the saved branch after worktree removal",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -624,8 +620,7 @@ describe("t3_worktree_status", () => {
           "-m",
           "base",
         );
-        yield* run("switch", "--detach");
-        yield* run("worktree", "add", "--detach", worktreePath);
+        yield* run("worktree", "add", "-b", "feature/start", worktreePath);
 
         const harness = makeHarness({
           realRefs: true,
@@ -633,12 +628,18 @@ describe("t3_worktree_status", () => {
         });
         yield* Effect.gen(function* () {
           const service = yield* WorktreeMcpService.WorktreeMcpService;
+          yield* run("-C", worktreePath, "switch", "-c", "feature/switched");
+          expect((yield* service.status(harness.scope)).branch).toBe("feature/switched");
+          expect(harness.refreshAfterCheckout).toHaveBeenCalledWith(worktreePath);
+          harness.refreshAfterCheckout.mockClear();
+
+          yield* run("-C", worktreePath, "switch", "--detach");
           expect((yield* service.status(harness.scope)).branch).toBeNull();
 
-          // Git now answers for the detached repository around the leftover folder.
           yield* run("worktree", "remove", worktreePath);
           yield* fs.makeDirectory(`${worktreePath}/node_modules`, { recursive: true });
           expect((yield* service.status(harness.scope)).branch).toBe("feature/start");
+          expect(harness.refreshAfterCheckout).not.toHaveBeenCalled();
         }).pipe(Effect.provide(harness.layer));
       }).pipe(
         Effect.provide(
@@ -650,21 +651,6 @@ describe("t3_worktree_status", () => {
         Effect.scoped,
       ),
   );
-
-  // regression: #51676 status returned the recorded branch after the agent switched it in the shell
-  it.effect("reports the branch Git has checked out in the thread's worktree", () => {
-    const harness = makeHarness({
-      thread: { branch: "feature/start", worktreePath: "/worktrees/project/feature/start" },
-      currentBranch: "feature/switched",
-      git: { currentBranch: () => Effect.succeed("feature/switched") },
-    });
-    return Effect.gen(function* () {
-      const service = yield* WorktreeMcpService.WorktreeMcpService;
-      const result = yield* service.status(harness.scope);
-      expect(result.branch).toBe("feature/switched");
-      expect(harness.refreshAfterCheckout).toHaveBeenCalledWith("/worktrees/project/feature/start");
-    }).pipe(Effect.provide(harness.layer));
-  });
 });
 
 it.live("lists project branches when a removed worktree folder keeps leftovers", () =>
