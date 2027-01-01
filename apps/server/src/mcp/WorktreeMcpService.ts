@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
+import type * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -28,7 +29,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
-import { isLeftoverWorktreeFolder } from "../workspace/restoreMissingWorktree.ts";
+import { makeFindRemovedWorktree } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
@@ -81,6 +82,7 @@ const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const findRemovedWorktree = yield* makeFindRemovedWorktree();
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
@@ -557,13 +559,16 @@ const make = Effect.gen(function* () {
   );
 
   // A removed worktree's leftover folder has no `.git`, so Git answers for a repository around it.
-  const isLiveCheckout = Effect.fn("WorktreeMcpService.isLiveCheckout")(function* (
-    worktreePath: string,
-    branch: string | null,
-  ) {
-    if (yield* isLeftoverWorktreeFolder(fileSystem, path, worktreePath)) return false;
-    return branch !== null || (yield* gitWorkflow.repositoryRoot(worktreePath)) !== null;
-  });
+  const isOwnCheckout = (worktreePath: string) =>
+    fileSystem
+      .exists(path.join(worktreePath, ".git"))
+      .pipe(
+        Effect.flatMap((hasGit) =>
+          hasGit
+            ? gitWorkflow.repositoryRoot(worktreePath).pipe(Effect.map((root) => root !== null))
+            : Effect.succeed(false),
+        ),
+      );
 
   const status: WorktreeMcpService["Service"]["status"] = Effect.fn("WorktreeMcpService.status")(
     function* (callerScope) {
@@ -580,11 +585,17 @@ const make = Effect.gen(function* () {
           ? recordedBranch
           : yield* gitWorkflow.currentBranch(worktreePath).pipe(
               Effect.filterOrElse(
-                (branch) => branch === recordedBranch,
+                (branch) => branch === recordedBranch || recordedBranch === null,
                 (branch) =>
-                  isLiveCheckout(worktreePath, branch).pipe(
-                    Effect.map((live) => (live ? branch : recordedBranch)),
-                  ),
+                  branch === null
+                    ? isOwnCheckout(worktreePath).pipe(
+                        Effect.map((detached) => (detached ? null : recordedBranch)),
+                      )
+                    : findRemovedWorktree(projection.thread).pipe(
+                        Effect.map((removed) =>
+                          Option.contains(removed, worktreePath) ? recordedBranch : branch,
+                        ),
+                      ),
               ),
               Effect.orElseSucceed(() => recordedBranch),
             );
@@ -634,6 +645,7 @@ export const layer: Layer.Layer<
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
   | Path.Path
+  | ServerConfig.ServerConfig
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService

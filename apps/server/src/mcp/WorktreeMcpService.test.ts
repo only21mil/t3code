@@ -22,6 +22,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -88,8 +89,10 @@ interface ThreadFixture {
 interface HarnessOptions {
   readonly workspaceRoot?: string;
   readonly realRefs?: boolean;
+  readonly worktreesDirectory?: string;
   readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
   readonly thread?: ThreadFixture;
+  readonly currentBranch?: string | null;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly dispatchDies?: boolean;
   readonly dispatchCause?: unknown;
@@ -167,6 +170,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
   }).pipe(Layer.provide(NodeServices.layer));
   const layerSettings = ServerSettings.layerTest({
     newWorktreesStartFromOrigin: false,
+    worktreesDirectory: options.worktreesDirectory ?? "",
     ...(options.projectNewWorktreesStartFromOrigin === undefined
       ? {}
       : {
@@ -306,7 +310,10 @@ const makeHarness = (options: HarnessOptions = {}) => {
         listRefs: options.realRefs ? real.listRefs : listRefs,
         listLocalBranchNames,
         repositoryRoot: options.realRefs ? real.repositoryRoot : (cwd) => Effect.succeed(cwd),
-        currentBranch: options.realRefs ? real.currentBranch : () => Effect.succeed("dev"),
+        currentBranch: options.realRefs
+          ? real.currentBranch
+          : () =>
+              Effect.succeed(options.currentBranch === undefined ? "dev" : options.currentBranch),
         prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
         fetchWorktreeBaseCommit,
         createWorktree,
@@ -606,54 +613,54 @@ describe("t3_worktree_status", () => {
         const fs = yield* FileSystem.FileSystem;
         const git = yield* GitVcsDriver.GitVcsDriver;
         const repo = yield* fs.makeTempDirectoryScoped({ prefix: "mcp-detached-" });
-        const worktreePath = `${repo}/worktree`;
+        const path = yield* Path.Path;
+        const worktreePath = path.join(repo, "project", "start");
         const run = (...args: ReadonlyArray<string>) =>
-          git.execute({ operation: "detached-test", cwd: repo, args });
+          git.execute({ operation: "status-test", cwd: repo, args });
         yield* run("init", "-b", "main");
-        yield* fs.makeDirectory(`${repo}/packages/app`, { recursive: true });
-        yield* fs.writeFileString(`${repo}/packages/app/package.json`, "{}");
-        yield* run("add", "packages/app");
-        yield* run(
-          "-c",
-          "user.name=Test",
-          "-c",
-          "user.email=test@example.test",
-          "commit",
-          "-m",
-          "base",
-        );
+        yield* run("config", "user.name", "Test");
+        yield* run("config", "user.email", "test@example.test");
+        yield* fs.writeFileString(path.join(repo, ".gitignore"), "node_modules/\n");
+        yield* run("add", ".gitignore");
+        yield* run("commit", "-m", "base");
         yield* run("worktree", "add", "-b", "feature/start", worktreePath);
-        yield* run("-C", worktreePath, "switch", "-c", "feature/switched");
 
-        const subfolder = `${worktreePath}/packages/app`;
-        for (const branch of ["feature/start", null]) {
-          const nested = makeHarness({
-            realRefs: true,
-            thread: { branch, worktreePath: subfolder },
-          });
+        const subfolder = path.join(worktreePath, "packages", "app");
+        yield* fs.makeDirectory(path.join(subfolder, "node_modules"), { recursive: true });
+        yield* fs.writeFileString(path.join(subfolder, "package.json"), "{}");
+        yield* run("-C", worktreePath, "add", "packages/app");
+        yield* run("-C", worktreePath, "commit", "-m", "add package");
+        yield* run("-C", worktreePath, "switch", "-c", "feature/switched", "main");
+        expect(yield* fs.readDirectory(subfolder)).toEqual(["node_modules"]);
+        const empty = path.join(worktreePath, "empty");
+        yield* fs.makeDirectory(empty);
+        for (const thread of [
+          { branch: "feature/start", worktreePath: subfolder },
+          { branch: null, worktreePath: empty },
+        ]) {
+          const nested = makeHarness({ realRefs: true, worktreesDirectory: repo, thread });
           const status = yield* WorktreeMcpService.WorktreeMcpService.pipe(
             Effect.flatMap((service) => service.status(nested.scope)),
             Effect.provide(nested.layer),
           );
           expect(status.branch).toBe("feature/switched");
-          expect(nested.refreshAfterCheckout).toHaveBeenCalledWith(subfolder);
+          expect(nested.refreshAfterCheckout).toHaveBeenCalledWith(thread.worktreePath);
         }
 
         const harness = makeHarness({
           realRefs: true,
+          worktreesDirectory: repo,
           thread: { branch: "feature/start", worktreePath },
         });
         yield* Effect.gen(function* () {
           const service = yield* WorktreeMcpService.WorktreeMcpService;
-          expect((yield* service.status(harness.scope)).branch).toBe("feature/switched");
-          expect(harness.refreshAfterCheckout).toHaveBeenCalledWith(worktreePath);
-          harness.refreshAfterCheckout.mockClear();
-
           yield* run("-C", worktreePath, "switch", "--detach");
           expect((yield* service.status(harness.scope)).branch).toBeNull();
 
           yield* run("worktree", "remove", worktreePath);
           yield* fs.makeDirectory(`${worktreePath}/node_modules`, { recursive: true });
+          expect((yield* service.status(harness.scope)).branch).toBe("feature/start");
+          yield* run("switch", "--detach");
           expect((yield* service.status(harness.scope)).branch).toBe("feature/start");
           expect(harness.refreshAfterCheckout).not.toHaveBeenCalled();
         }).pipe(Effect.provide(harness.layer));
@@ -667,6 +674,21 @@ describe("t3_worktree_status", () => {
         Effect.scoped,
       ),
   );
+
+  // regression: #51676 status returned the recorded branch after the agent switched it in the shell
+  it.effect("reports the branch Git has checked out in the thread's worktree", () => {
+    const harness = makeHarness({
+      thread: { branch: "feature/start", worktreePath: "/worktrees/project/feature/start" },
+      currentBranch: "feature/switched",
+      git: { currentBranch: () => Effect.succeed("feature/switched") },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const result = yield* service.status(harness.scope);
+      expect(result.branch).toBe("feature/switched");
+      expect(harness.refreshAfterCheckout).toHaveBeenCalledWith("/worktrees/project/feature/start");
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.live("lists project branches when a removed worktree folder keeps leftovers", () =>

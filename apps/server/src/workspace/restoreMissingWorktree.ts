@@ -68,7 +68,7 @@ interface WorktreeThread {
 }
 
 // Only folders holding nothing but leftovers are cleared, never user files.
-export const isLeftoverWorktreeFolder = (
+const isLeftoverWorktreeFolder = (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   worktreePath: string,
