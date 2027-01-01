@@ -12,7 +12,7 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 
 import { browserClientOs, type BrowserIdentity } from "~/connection/clientMetadata";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
@@ -173,7 +173,7 @@ export function filterRemoteCapableEditors(ids: ReadonlyArray<EditorId>): Readon
   return ids.filter((id) => REMOTE_CAPABLE_EDITOR_IDS.includes(id));
 }
 
-// Probed once per page: installed editors rarely change, and the probe spawns processes.
+// Probe on first use and when an empty result needs another chance. Probing spawns processes.
 const remoteCapableEditorsAtom = Atom.make((get): ReadonlyArray<EditorId> => {
   const probe = window.desktopBridge?.probeRemoteEditors;
   probe?.().then(
@@ -187,6 +187,10 @@ const remoteCapableEditorsAtom = Atom.make((get): ReadonlyArray<EditorId> => {
 
 export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
   return useAtomValue(remoteCapableEditorsAtom);
+}
+
+export function useRefreshRemoteCapableEditors(): () => void {
+  return useAtomRefresh(remoteCapableEditorsAtom);
 }
 
 /** Resolves false when the desktop refuses the URL, including unsupported editor schemes. */

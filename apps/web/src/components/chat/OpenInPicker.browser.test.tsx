@@ -6,7 +6,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render as renderUi } from "../../../test/render";
+import { act, render as renderUi, stubGlobal } from "../../../test/render";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import type { RemoteOpenState } from "../../remoteOpen";
 
@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   openUrl: vi.fn(),
   setPreferred: vi.fn(),
   markHintSeen: vi.fn(),
+  refreshEditors: vi.fn(),
+  remoteEditors: [] as readonly EditorId[],
   listeners: new Set<() => void>(),
 }));
 
@@ -73,7 +75,8 @@ vi.mock(import("../../editorPreferences"), async (importOriginal) => {
 vi.mock(import("../../remoteOpen"), async (importOriginal) => ({
   ...(await importOriginal()),
   useRemoteOpenState: () => state.remote,
-  useRemoteCapableEditors: () => editors,
+  useRemoteCapableEditors: () => state.remoteEditors,
+  useRefreshRemoteCapableEditors: () => state.refreshEditors,
   useRemoteOpenHint: () => [false, state.markHintSeen] as const,
   openRemoteEditorUrl: state.openUrl,
 }));
@@ -96,6 +99,8 @@ async function setup() {
   state.openUrl.mockReset().mockResolvedValue(true);
   state.setPreferred.mockReset();
   state.markHintSeen.mockReset();
+  state.refreshEditors.mockReset();
+  state.remoteEditors = editors;
   state.listeners.clear();
   window.localStorage.clear();
 
@@ -199,6 +204,21 @@ describe("host editor access", () => {
     expect(primaryButton().disabled).toBe(true);
     expect(byLabel("Choose editor").disabled).toBe(true);
     expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
+  });
+});
+
+describe("remote editor discovery", () => {
+  it("refreshes an empty desktop probe when the editor menu opens", async () => {
+    await using fixture = await setup();
+    const { renderPicker, byLabel, click } = fixture;
+    using _bridge = stubGlobal("desktopBridge", {});
+    state.remote = { mode: "remote-links", host: { kind: "tailscale", host: "sol.local" } };
+    state.remoteEditors = [];
+    await renderPicker();
+
+    await click(byLabel("Choose editor"));
+
+    expect(state.refreshEditors).toHaveBeenCalledTimes(1);
   });
 });
 
