@@ -522,6 +522,8 @@ export class GitVcsDriver extends Context.Service<
       fallbackBranch: string | null,
       options?: {
         readonly remoteName?: string | null;
+        /** Push only to this URL while tracking the named remote. */
+        readonly pinnedUrl?: string;
         /** Fails, pushing nothing, when the checkout is on another branch. */
         readonly expectedBranch?: string | null | undefined;
       },

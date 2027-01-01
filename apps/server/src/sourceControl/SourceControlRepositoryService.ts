@@ -635,8 +635,9 @@ export const make = Effect.gen(function* () {
         };
       }
 
-      const push = (pushUrl: string) =>
-        git.pushCurrentBranch(input.cwd, null, { remoteName, expectedBranch }).pipe(
+      const push = (pushUrl: string) => {
+        const target = pushUrl === remoteUrl ? { remoteName } : { remoteName, pinnedUrl: pushUrl };
+        return git.pushCurrentBranch(input.cwd, null, { ...target, expectedBranch }).pipe(
           Effect.map((result) => ({ branch: result.branch, remoteUrl: pushUrl })),
           Effect.mapError(
             (cause) =>
@@ -653,6 +654,21 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
+      };
+
+      // A remote can have multiple push destinations independent of its fetch URL.
+      const verifyPushUrl = (url: string) =>
+        git
+          .execute({
+            operation: "SourceControlRepositoryService.publishRepository.checkPushUrl",
+            cwd: input.cwd,
+            args: ["remote", "get-url", "--push", "--all", "--", remoteName],
+          })
+          .pipe(
+            Effect.filterOrFail(
+              ({ stdout, stdoutTruncated }) => !stdoutTruncated && stdout === `${url}\n`,
+            ),
+          );
 
       // Like clone, an auto-selected SSH remote switches to HTTPS when SSH is refused;
       // otherwise the remote keeps failing every later fetch and push.
@@ -663,17 +679,19 @@ export const make = Effect.gen(function* () {
         Effect.catchIf(
           (error) => canSwitchToHttps && isSshRejection(error),
           (sshError) =>
-            git
-              .execute({
-                operation: "SourceControlRepositoryService.publishRepository.switchToHttps",
-                cwd: input.cwd,
-                args: ["remote", "set-url", "--", remoteName, urls.url, sshUrlPattern],
-                writesSharedConfig: true,
-              })
-              .pipe(
-                Effect.mapError(() => sshError),
-                Effect.andThen(push(urls.url)),
+            verifyPushUrl(remoteUrl).pipe(
+              Effect.andThen(
+                git.execute({
+                  operation: "SourceControlRepositoryService.publishRepository.switchToHttps",
+                  cwd: input.cwd,
+                  args: ["remote", "set-url", "--", remoteName, urls.url, sshUrlPattern],
+                  writesSharedConfig: true,
+                }),
               ),
+              Effect.andThen(verifyPushUrl(urls.url)),
+              Effect.mapError(() => sshError),
+              Effect.andThen(() => push(urls.url)),
+            ),
         ),
       );
 

@@ -607,23 +607,38 @@ it.effect("publishes to the remote name returned by ensureRemote", () => {
 });
 
 // regression: an auto-selected SSH remote kept failing every later fetch after a refused push
-it.effect("switches an auto-selected remote to HTTPS when the SSH push is refused", () => {
+it.effect.each([
+  ["unchanged", undefined],
+  ["replaced", "https://github.com/octocat/other.git\n"],
+  ["extended", CLONE_URLS.sshUrl + "\nhttps://github.com/octocat/other.git\n"],
+] as const)("switches an auto-selected SSH remote only if unchanged (%s)", ([, edited]) => {
   const gitArgs: Array<ReadonlyArray<string>> = [];
-  const expectedBranches: Array<string | null | undefined> = [];
+  const pushes: Array<unknown> = [];
   return Effect.gen(function* () {
     const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-    const result = yield* service.publishRepository({
+    const publish = service.publishRepository({
       cwd: "/workspace",
       provider: SourceControlProviderKind.make("github"),
       repository: "octocat/t3code",
       visibility: "private",
     });
 
+    if (edited) {
+      yield* Effect.flip(publish);
+      assert.strictEqual(pushes.length, 1);
+      assert.isFalse(gitArgs.some((args) => args[1] === "set-url"));
+      return;
+    }
+    const result = yield* publish;
     assert.strictEqual(result.status, "pushed");
     assert.strictEqual(result.remoteUrl, CLONE_URLS.url);
-    assert.deepStrictEqual(expectedBranches, ["topic/release", "topic/release"]);
+    assert.deepStrictEqual(pushes, [
+      { remoteName: "origin", expectedBranch: "topic/release" },
+      { remoteName: "origin", expectedBranch: "topic/release", pinnedUrl: CLONE_URLS.url },
+    ]);
     assert.deepStrictEqual(gitArgs, [
       ["rev-parse", "--verify", "--symbolic-full-name", "HEAD"],
+      ["remote", "get-url", "--push", "--all", "--", "origin"],
       [
         "remote",
         "set-url",
@@ -632,6 +647,7 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
         CLONE_URLS.url,
         "^git@github\\.com:octocat/t3code\\.git$",
       ],
+      ["remote", "get-url", "--push", "--all", "--", "origin"],
     ]);
   }).pipe(
     Effect.provide(
@@ -640,11 +656,17 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
           execute: (input) =>
             Effect.sync(() => {
               gitArgs.push(input.args);
-              return { ...processOutput(), stdout: "refs/heads/topic/release\n" };
+              if (input.args[0] === "rev-parse") {
+                return { ...processOutput(), stdout: "refs/heads/topic/release\n" };
+              }
+              const url = gitArgs.some((args) => args[1] === "set-url")
+                ? CLONE_URLS.url
+                : CLONE_URLS.sshUrl;
+              return { ...processOutput(), stdout: edited ?? url + "\n" };
             }),
           pushCurrentBranch: (cwd, _fallbackBranch, options) => {
-            expectedBranches.push(options?.expectedBranch);
-            return expectedBranches.length === 1
+            pushes.push(options);
+            return pushes.length === 1
               ? Effect.fail(
                   new GitCommandError({
                     operation: "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",

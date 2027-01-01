@@ -7331,10 +7331,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const requestedRemoteName = options?.remoteName || null;
     if (requestedRemoteName) {
       const publishBranch = resolvePublishBranchName(branch, requestedRemoteName);
+      // A command-local remote cannot inherit a late pushurl edit. Its fetch mapping keeps
+      // the tracking ref up to date, which pushing directly to a URL would skip.
+      let target = requestedRemoteName;
+      const config: string[] = [];
+      if (options?.pinnedUrl) {
+        target = `t3-publish-${yield* random.uuidV4()}`;
+        config.push("-c", `remote.${target}.pushurl=${options.pinnedUrl}`);
+        config.push(
+          "-c",
+          `remote.${target}.fetch=+refs/heads/*:refs/remotes/${requestedRemoteName}/*`,
+        );
+      }
       yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
         cwd,
-        ["push", "--", requestedRemoteName, `${source}:refs/heads/${publishBranch}`],
+        [...config, "push", "--", target, `${source}:refs/heads/${publishBranch}`],
         { timeoutMs: null, pushes: true },
       );
       return {

@@ -12960,6 +12960,18 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(publishRemote, ["--git-dir=.", "log", "-1", "--pretty=%s", "main"]),
           "initial commit",
         );
+        // A push URL added after the publish service checked it must not redirect the retry.
+        yield* git(cwd, ["remote", "set-url", "--push", "origin-1", originRemote]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "private"]);
+        yield* driver.pushCurrentBranch(cwd, null, {
+          remoteName: "origin-1",
+          pinnedUrl: publishRemote,
+        });
+        assert.equal(
+          yield* git(publishRemote, ["--git-dir=.", "log", "-1", "--pretty=%s", "main"]),
+          "private",
+        );
+        assert.equal(yield* git(cwd, ["log", "-1", "--pretty=%s", "@{upstream}"]), "private");
         const originMain = yield* driver.execute({
           operation: "GitVcsDriver.test.originMainMissing",
           cwd: originRemote,
