@@ -71,15 +71,45 @@ it("keeps reference links working across image parts, including multiline defini
     {
       kind: "markdown",
       line: 0,
-      text: "[docs]:\n  https://example.com/docs\n\nSee [API docs][docs]\n",
+      text: "[docs]: https://example.com/docs\n\nSee [API docs][docs]\n",
     },
     { kind: "image", line: 2, image: { alt: "Shot", url: "https://example.com/a.png" } },
     {
       kind: "markdown",
       line: 3,
-      text: "[docs]:\n  https://example.com/docs\n\n\nMore text\n\n[docs]:\n  https://example.com/docs",
+      text: "[docs]: https://example.com/docs\n\n\nMore text\n\n[docs]:\n  https://example.com/docs",
     },
   ]);
+});
+
+it("flattens blockquoted reference definitions and ignores code or non-definition lines", () => {
+  expect(
+    markdownReferenceDefinitions(
+      [
+        "> See [API docs][docs]",
+        ">",
+        "> [docs]:",
+        ">   https://example.com/docs",
+        "",
+        ">     [bad]: https://example.com/code",
+        "",
+        "Example:",
+        "[bad]: https://example.com/paragraph",
+        "",
+        "<!--",
+        "[bad]: https://example.com/comment",
+        "-->",
+      ].join("\n"),
+    ),
+  ).toEqual(["[docs]: https://example.com/docs"]);
+});
+
+it("flattens blockquoted continuation titles", () => {
+  expect(
+    markdownReferenceDefinitions(
+      ["> [docs]: https://example.com/docs", '>   "API docs"'].join("\n"),
+    ),
+  ).toEqual(['[docs]: https://example.com/docs "API docs"']);
 });
 
 it("collects multiline definitions and ignores definitions inside list fences", () => {
@@ -96,7 +126,7 @@ it("collects multiline definitions and ignores definitions inside list fences", 
         "  https://example.com/shown",
       ].join("\n"),
     ),
-  ).toEqual(["[shown]:\n  https://example.com/shown"]);
+  ).toEqual(["[shown]: https://example.com/shown"]);
 });
 
 it("keeps artifact tasks read-only without changing links or code examples", () => {

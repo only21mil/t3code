@@ -540,6 +540,8 @@ const BLANK_LINE = /\n[ \t\r]*\n/;
 const BLANK_LINE_AFTER_NL = /[ \t\r]*\n/y;
 const BLOCKQUOTE_PREFIX = /(?: {0,3}>[ \t]?)+/y;
 const CONTAINER_PREFIX = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/;
+const REF_DEFINITION_CONTINUATION =
+  /(?:\r\n|\r|\n)(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/g;
 const LINK_LABEL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/y;
 const ANGLE_DEST = /<(?:\\[^\r\n]|[^<>\\\r\n])*>/y;
 const LINK_TITLE = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)/y;
@@ -1030,29 +1032,35 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
   const definitions: string[] = [];
-  let fence: OpenFence | null = null;
   let skipUntil = 0;
-  let offset = 0;
-  for (const line of markdown.split(/\r?\n/u)) {
-    if (offset >= skipUntil) {
-      fence = fenceSurvives(line, fence);
-      const marker = fenceMarker(line, fence);
-      if (fence !== null) {
-        if (marker !== undefined) fence = null;
-      } else if (marker !== undefined) {
-        fence = marker;
-      } else if (!/^(?: {4,}|\t)/.test(line)) {
-        const definition = refLinkDefinitionAt(markdown, offset, line);
-        if (definition !== null) {
-          const prefix = CONTAINER_PREFIX.exec(line)![0].length;
-          definitions.push(markdown.slice(offset + prefix, definition.end).trim());
-          skipUntil = definition.end;
-        }
-      }
+  let afterRefDef = false;
+  const visit = (line: string, start: number, code: boolean, boundary?: "start" | "around") => {
+    if (code) {
+      afterRefDef = false;
+      return;
     }
-    const lineBreak = markdown[offset + line.length] === "\r" ? 2 : 1;
-    offset += line.length + lineBreak;
-  }
+    if (/^(?: {4,}|\t)/.test(line)) {
+      afterRefDef = false;
+      return;
+    }
+    if (start < skipUntil) return;
+    if (boundary !== "start" && !afterRefDef) return;
+    const definition = refLinkDefinitionAt(markdown, start, line);
+    if (definition === null) {
+      afterRefDef = false;
+      return;
+    }
+    const prefix = CONTAINER_PREFIX.exec(line)![0].length;
+    definitions.push(
+      markdown
+        .slice(start + prefix, definition.end)
+        .trim()
+        .replace(REF_DEFINITION_CONTINUATION, " "),
+    );
+    skipUntil = definition.end;
+    afterRefDef = true;
+  };
+  visitMarkdownLines(markdown, visit, true);
   return definitions;
 }
 
