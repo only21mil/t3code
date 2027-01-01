@@ -30,10 +30,12 @@ const makeWindow = () => {
       });
     }
   };
-  const finishNavigation = (committed: boolean) => {
+  const finishNavigation = (result: "canceled" | "loaded" | "failed") => {
     if (Option.isNone(window)) return;
-    if (committed) window.value.webContents.emit("did-navigate");
-    window.value.webContents.emit("did-stop-loading");
+    const { webContents } = window.value;
+    if (result === "loaded") webContents.emit("did-navigate");
+    if (result === "failed") webContents.emit("did-fail-load", {}, -2, "ERR_FAILED", "", true);
+    webContents.emit("did-stop-loading");
   };
   const close = () => {
     const closed = window;
@@ -86,9 +88,9 @@ describe("DesktopWebLinks", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect(
-    "resumes queued links after cancellation and waits for a new listener after reload",
-    () => {
+  it.effect.each(["loaded", "failed"] as const)(
+    "resumes links on cancellation and waits for a new listener after a %s page",
+    (result) => {
       const { sent, layer, startNavigation, finishNavigation } = makeWindow();
       return Effect.gen(function* () {
         const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
@@ -96,12 +98,12 @@ describe("DesktopWebLinks", () => {
         startNavigation();
         yield* webLinks.receive("https://example.com/first");
         assert.deepStrictEqual(sent, []);
-        finishNavigation(false);
+        finishNavigation("canceled");
         assert.deepStrictEqual(sent, ["https://example.com/first"]);
 
         startNavigation();
         yield* webLinks.receive("https://example.com/second");
-        finishNavigation(true);
+        finishNavigation(result);
         assert.deepStrictEqual(sent, ["https://example.com/first"]);
         yield* webLinks.setRendererReady(true);
         assert.deepStrictEqual(sent, ["https://example.com/first", "https://example.com/second"]);

@@ -167,6 +167,8 @@ it.effect(
         yield* service.show({ ...input, id: "5b0c9c0e-3f2a-4d0e-9a55-0f2f6f7f3c11" });
         webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
         notifications[2]!.emit("click", {});
+        webContents.emit("did-fail-load", {}, -2, "ERR_FAILED", "", false);
+        webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "", true);
         assert.strictEqual(sent.length, 2);
         webContents.emit("did-stop-loading");
         assert.strictEqual(sent.length, 3);
@@ -190,6 +192,22 @@ it.effect(
     ).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("keeps a click queued through an error page until the app registers again", () => {
+  const { notifications, sent, webContents, layer } = setup();
+  return Effect.gen(function* () {
+    const service = yield* DesktopThreadNotifications.DesktopThreadNotifications;
+    yield* service.setRendererReady(true);
+    yield* service.show(input);
+    webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    notifications[0]!.emit("click", {});
+    webContents.emit("did-fail-load", {}, -2, "ERR_FAILED", "", true);
+    webContents.emit("did-stop-loading");
+    assert.deepStrictEqual(sent, []);
+    yield* service.setRendererReady(true);
+    assert.strictEqual(sent.length, 1);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect(
   "replays a cold activation after renderer readiness and rejects malformed destinations",

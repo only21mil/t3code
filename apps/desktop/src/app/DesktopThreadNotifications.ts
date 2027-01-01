@@ -19,6 +19,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronNotification from "../electron/ElectronNotification.ts";
 import { THREAD_NOTIFICATION_EVENT_CHANNEL } from "../ipc/channels.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import { watchRenderer } from "./watchRenderer.ts";
 
 const PREFIX = "t3-thread-v1:";
 const MAX_NOTIFICATIONS = 128;
@@ -232,28 +233,10 @@ const make = Effect.gen(function* () {
             })),
           });
         }
-        const onStopLoading = () => {
-          if (!navigating) return;
-          navigating = false;
-          flush();
-        };
-        const onNavigation = (
-          event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
-        ) => {
-          if (event.isMainFrame && !event.isSameDocument) navigating = true;
-        };
-        contents.on("did-start-navigation", onNavigation);
-        contents.on("did-navigate", stopListening);
-        contents.on("did-stop-loading", onStopLoading);
-        contents.on("render-process-gone", stopListening);
-        contents.once("destroyed", stopListening);
-        detach = () => {
-          contents.removeListener("did-start-navigation", onNavigation);
-          contents.removeListener("did-navigate", stopListening);
-          contents.removeListener("did-stop-loading", onStopLoading);
-          contents.removeListener("render-process-gone", stopListening);
-          contents.removeListener("destroyed", stopListening);
-        };
+        detach = watchRenderer(contents, stopListening, (active) => {
+          navigating = active;
+          if (!navigating) flush();
+        });
       }
       flush();
     }),

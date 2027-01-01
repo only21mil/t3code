@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { WEB_LINK_OPEN_CHANNEL } from "../ipc/channels.ts";
+import { watchRenderer } from "./watchRenderer.ts";
 
 export const isWebLink = (value: string) => {
   if (!URL.canParse(value)) return false;
@@ -60,28 +61,10 @@ const make = Effect.gen(function* () {
     stopListening();
     listening = webContents;
     rendererHasListened = true;
-    const onStopLoading = () => {
-      if (!navigating) return;
-      navigating = false;
-      runFork(flush);
-    };
-    const onNavigation = (
-      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
-    ) => {
-      if (event.isMainFrame && !event.isSameDocument) navigating = true;
-    };
-    webContents.on("did-start-navigation", onNavigation);
-    webContents.on("did-navigate", stopListening);
-    webContents.on("did-stop-loading", onStopLoading);
-    webContents.on("render-process-gone", stopListening);
-    webContents.once("destroyed", stopListening);
-    detachListening = () => {
-      webContents.removeListener("did-start-navigation", onNavigation);
-      webContents.removeListener("did-navigate", stopListening);
-      webContents.removeListener("did-stop-loading", onStopLoading);
-      webContents.removeListener("render-process-gone", stopListening);
-      webContents.removeListener("destroyed", stopListening);
-    };
+    detachListening = watchRenderer(webContents, stopListening, (active) => {
+      navigating = active;
+      if (!navigating) runFork(flush);
+    });
   });
 
   return DesktopWebLinks.of({

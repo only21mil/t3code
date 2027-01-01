@@ -152,19 +152,22 @@ describe("desktop app control server", () => {
       yield* complete("second");
       expect(yield* Fiber.join(second)).toMatchObject({ ok: true });
 
-      startNavigation();
-      const third = yield* open("third");
-      webContents.emit("did-navigate");
-      webContents.emit("did-stop-loading");
-      expect(sent).toEqual(["first", "second"]);
-      yield* activation.setRendererReady(true);
-      expect(sent).toEqual(["first", "second", "third"]);
-      yield* complete("third");
-      expect(yield* Fiber.join(third)).toMatchObject({ ok: true });
+      for (const id of ["reload", "failed-reload"]) {
+        startNavigation();
+        const pending = yield* open(id);
+        if (id === "reload") webContents.emit("did-navigate");
+        else webContents.emit("did-fail-load", {}, -2, "ERR_FAILED", "", true);
+        webContents.emit("did-stop-loading");
+        expect(sent).not.toContain(id);
+        yield* activation.setRendererReady(true);
+        expect(sent.at(-1)).toBe(id);
+        yield* complete(id);
+        expect(yield* Fiber.join(pending)).toMatchObject({ ok: true });
+      }
 
-      const fourth = yield* open("fourth");
+      const dispatched = yield* open("dispatched");
       webContents.emit("did-navigate");
-      expect(yield* Fiber.join(fourth)).toMatchObject({ code: "renderer-unavailable" });
+      expect(yield* Fiber.join(dispatched)).toMatchObject({ code: "renderer-unavailable" });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

@@ -34,6 +34,7 @@ import * as DesktopWindow from "../window/DesktopWindow.ts";
 import { DesktopAppActivationBroker } from "./DesktopAppActivationBroker.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import { watchRenderer } from "./watchRenderer.ts";
 
 const MAX_REQUEST_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -394,25 +395,11 @@ export const make = Effect.gen(function* () {
       if (registeredWebContents !== webContents) {
         clearRegisteredRenderer();
         registeredWebContents = webContents;
-        const onUnavailable = () => clearRegisteredRenderer();
-        const onStopLoading = () => broker.setNavigating(false);
-        const onNavigation = (
-          event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
-        ) => {
-          if (event.isMainFrame && !event.isSameDocument) broker.setNavigating(true);
-        };
-        webContents.on("did-start-navigation", onNavigation);
-        webContents.on("did-navigate", onUnavailable);
-        webContents.on("did-stop-loading", onStopLoading);
-        webContents.on("render-process-gone", onUnavailable);
-        webContents.once("destroyed", onUnavailable);
-        detachRendererListeners = () => {
-          webContents.removeListener("did-start-navigation", onNavigation);
-          webContents.removeListener("did-navigate", onUnavailable);
-          webContents.removeListener("did-stop-loading", onStopLoading);
-          webContents.removeListener("render-process-gone", onUnavailable);
-          webContents.removeListener("destroyed", onUnavailable);
-        };
+        detachRendererListeners = watchRenderer(
+          webContents,
+          clearRegisteredRenderer,
+          (navigating) => broker.setNavigating(navigating),
+        );
       }
 
       broker.registerRenderer((request) => {
