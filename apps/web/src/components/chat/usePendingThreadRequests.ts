@@ -337,9 +337,7 @@ export function usePendingThreadRequests(input: {
       ? composerDraftTarget
       : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
-  const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
-    RuntimeRequestId[]
-  >([]);
+  const [respondingUserInputKeys, setRespondingUserInputKeys] = useState<string[]>([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
   const pendingRequests =
@@ -373,7 +371,7 @@ export function usePendingThreadRequests(input: {
   };
   const activePendingIsResponding = activePendingUserInput
     ? activePendingUserInput.responseCapability === "not_resumable" ||
-      respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
+      respondingUserInputKeys.includes(activePendingRequestKey)
     : false;
   const activePendingApproval = pendingApprovals[0] ?? null;
 
@@ -414,6 +412,17 @@ export function usePendingThreadRequests(input: {
   };
   const onRespondToApprovalStable = useStableCallback(onRespondToApproval);
 
+  const runUserInputResponse = async <A>(key: string, respond: () => Promise<A>) => {
+    const inFlight = userInputResponsesInFlight.current;
+    if (inFlight.has(key)) return;
+    inFlight.add(key);
+    setRespondingUserInputKeys([...inFlight]);
+    return respond().finally(() => {
+      inFlight.delete(key);
+      setRespondingUserInputKeys([...inFlight]);
+    });
+  };
+
   const onRespondToUserInput = async (
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
@@ -422,15 +431,9 @@ export function usePendingThreadRequests(input: {
       return;
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
-    const responseKey = JSON.stringify([environmentId, activeThreadId, requestId]);
-    if (userInputResponsesInFlight.current.has(responseKey)) return;
-    userInputResponsesInFlight.current.add(responseKey);
     const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
     const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
-    setRespondingUserInputRequestIds((existing) =>
-      existing.includes(requestId) ? existing : [...existing, requestId],
-    );
-    const prepareAndRespond = async () => {
+    return runUserInputResponse(answerDraftKey, async () => {
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
       const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -522,32 +525,27 @@ export function usePendingThreadRequests(input: {
         );
       }
       return result;
-    };
-    return prepareAndRespond().finally(() => {
-      userInputResponsesInFlight.current.delete(responseKey);
-      setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
     });
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
-    if (!activeThreadId) return;
-
-    setRespondingUserInputRequestIds((existing) =>
-      existing.includes(requestId) ? existing : [...existing, requestId],
-    );
-    const result = await dismissThreadUserInput({
-      environmentId,
-      input: { threadId: activeThreadId, requestId },
+    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+      return;
+    const key = userInputDraftKey(environmentId, activeThreadId, requestId);
+    return runUserInputResponse(key, async () => {
+      const result = await dismissThreadUserInput({
+        environmentId,
+        input: { threadId: activeThreadId, requestId },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThreadId,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to dismiss the question.")),
+        );
+      }
+      return result;
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      setThreadError(
-        activeThreadId,
-        thrownErrorMessage(error, m) ?? m(msg("Failed to dismiss the question.")),
-      );
-    }
-    setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
-    return result;
   };
   const onDismissUserInputStable = useStableCallback(onDismissUserInput);
 
