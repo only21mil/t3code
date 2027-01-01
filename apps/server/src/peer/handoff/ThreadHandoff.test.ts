@@ -1047,6 +1047,8 @@ it.live.each([
   { limit: "session history", count: 40, length: 3_000 },
   // More than a move carries.
   { limit: "move", count: 215, length: 20_000 },
+  // Enough short prompts to fill the newest timeline page without filling the byte budget.
+  { limit: "message count", count: 2_000, length: 64 },
 ])("a moved thread keeps the user's instructions ahead of automated prompts: $limit", (automated) =>
   Effect.scoped(
     Effect.gen(function* () {

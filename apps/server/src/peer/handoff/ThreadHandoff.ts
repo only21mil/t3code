@@ -149,6 +149,7 @@ const stillFenced = (threadId: ThreadId) =>
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them and move it: it brings their reports and, where it can, the files they changed so far.";
 
+const MAX_MOVED_MESSAGES = 2_000;
 const MAX_SUBAGENTS_CARRIED = 500;
 const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
@@ -554,7 +555,6 @@ const make = Effect.gen(function* () {
     titles: Map<ThreadId, string>,
   ) {
     const { createdBy, creationSource, scheduledTaskId, senderThreadId } = item;
-    if (createdBy === "user" && scheduledTaskId === undefined) return undefined;
     let from = item.linkedSender;
     if (from === undefined && senderThreadId !== undefined) {
       let title = titles.get(senderThreadId);
@@ -589,15 +589,21 @@ const make = Effect.gen(function* () {
     const newestFirst: Array<OrchestratorMcpImportedMessage> = [];
     const titles = new Map<ThreadId, string>();
     const promotedAtMs = captain == null ? Infinity : Date.parse(captain.promotedAt);
+    let firstInstruction: OrchestratorMcpImportedMessage | undefined;
+    let lastInstruction: OrchestratorMcpImportedMessage | undefined;
+    let hasAutomation = false;
     let beforePosition = Number.POSITIVE_INFINITY;
-    while (newestFirst.length < 2_000) {
+    while (newestFirst.length < MAX_MOVED_MESSAGES || hasAutomation) {
       const page = yield* threads.getTimelinePage(threadId, {
         // What a captain told the user sits in its tool calls.
         view: captain == null && captainEndedAt == null ? "messages" : "activity",
         beforePosition,
-        limit: 2_000,
+        limit: MAX_MOVED_MESSAGES,
       });
       for (const { item } of page.items.toReversed()) {
+        // Once the recent window is full, only the user's first and last instructions can fit.
+        const full = newestFirst.length === MAX_MOVED_MESSAGES;
+        if (full && item.type !== "user_message") continue;
         const startedAt = item.startedAt ?? item.updatedAt;
         if (item.type === "dynamic_tool" && item.status === "completed") {
           const text = sentMessageFromToolItem(item);
@@ -621,21 +627,38 @@ const make = Effect.gen(function* () {
           item.text.trim() === ""
         )
           continue;
+        const automated =
+          item.type === "user_message" &&
+          (item.createdBy !== "user" || item.scheduledTaskId !== undefined);
+        hasAutomation ||= automated;
+        if (full && automated) continue;
         const context = item.type === "user_message" ? importableContext(item.context) : undefined;
-        const sender =
-          item.type === "user_message" ? yield* senderFor(item, destination, titles) : undefined;
-        newestFirst.push({
-          role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
+        const sender = automated ? yield* senderFor(item, destination, titles) : undefined;
+        const message: OrchestratorMcpImportedMessage = {
+          role: item.type === "user_message" ? "user" : "assistant",
           text: item.text.slice(0, 200_000),
           createdAt: DateTime.formatIso(startedAt),
           ...(context ? { context } : {}),
           ...(sender ? { sender } : {}),
-        });
+        };
+        if (!full) newestFirst.push(message);
+        if (message.role === "user" && !automated && !isCompactionCommandMessage(message)) {
+          lastInstruction ??= message;
+          firstInstruction = message;
+        }
       }
       if (!page.hasEarlier) break;
       beforePosition = page.items[0]!.position;
     }
-    return newestFirst;
+    const held = new Set(
+      hasAutomation && lastInstruction && firstInstruction
+        ? [lastInstruction, firstInstruction]
+        : [],
+    );
+    for (const instruction of held) {
+      if (!newestFirst.includes(instruction)) newestFirst.push(instruction);
+    }
+    return { items: newestFirst, held };
   });
 
   /** Picks the messages a move carries. Without context, its room goes to older messages. */
@@ -645,7 +668,7 @@ const make = Effect.gen(function* () {
     reports: ReadonlyArray<string>,
   ) =>
     shownMessages(thread, destination).pipe(
-      Effect.zipWith(DateTime.now, (items, now) => (withContext: boolean) => {
+      Effect.zipWith(DateTime.now, ({ items, held }, now) => (withContext: boolean) => {
         const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
           role: "assistant",
           text,
@@ -654,20 +677,10 @@ const make = Effect.gen(function* () {
         const sizeOf = (message: OrchestratorMcpImportedMessage) =>
           Buffer.byteLength(JSON.stringify(message)) + 1;
         let room = 4 * 1024 * 1024 - chunks.reduce((sum, message) => sum + sizeOf(message), 0);
-        // Automated prompts can fill a move by themselves. Hold room for the instructions the
-        // agent's history protects there: the first and the last the user typed.
-        const held = new Set<OrchestratorMcpImportedMessage>();
-        if (items.some((item) => item.sender !== undefined)) {
-          const typed = (item: OrchestratorMcpImportedMessage) =>
-            item.role === "user" && item.sender === undefined && !isCompactionCommandMessage(item);
-          for (const item of [items.find(typed), items.findLast(typed)]) {
-            if (item === undefined || held.has(item)) continue;
-            held.add(item);
-            const { context: _context, ...textOnly } = item;
-            room -= sizeOf(textOnly);
-          }
+        for (const { context: _context, ...textOnly } of held) {
+          room -= sizeOf(textOnly);
         }
-        let slots = 2_000 - chunks.length - held.size;
+        let slots = MAX_MOVED_MESSAGES - chunks.length - held.size;
         let full = false;
         // Newest first, so recent context outlasts old messages. The cap keeps it from
         // taking the whole conversation's place.
