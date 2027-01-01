@@ -22,13 +22,16 @@ const makeWindow = () => {
     return { webContents } as unknown as Electron.BrowserWindow;
   };
   let window = Option.some(open());
-  const reload = () => {
+  const startNavigation = () => {
     if (Option.isSome(window)) {
       window.value.webContents.emit("did-start-navigation", {
         isMainFrame: true,
         isSameDocument: false,
       });
     }
+  };
+  const commitNavigation = () => {
+    if (Option.isSome(window)) window.value.webContents.emit("did-navigate");
   };
   const close = () => {
     const closed = window;
@@ -55,7 +58,7 @@ const makeWindow = () => {
       ),
     ),
   );
-  return { sent, revealed, layer, reload, close, reopen };
+  return { sent, revealed, layer, startNavigation, commitNavigation, close, reopen };
 };
 
 describe("DesktopWebLinks", () => {
@@ -78,6 +81,23 @@ describe("DesktopWebLinks", () => {
       yield* webLinks.receive("https://example.com/fourth");
       assert.strictEqual(sent.length, 3);
       assert.strictEqual(revealed.length, 2);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps delivering links until navigation commits", () => {
+    const { sent, layer, startNavigation, commitNavigation } = makeWindow();
+    return Effect.gen(function* () {
+      const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+      yield* webLinks.setRendererReady(true);
+      startNavigation();
+      yield* webLinks.receive("https://example.com/first");
+      assert.deepStrictEqual(sent, ["https://example.com/first"]);
+
+      commitNavigation();
+      yield* webLinks.receive("https://example.com/second");
+      assert.deepStrictEqual(sent, ["https://example.com/first"]);
+      yield* webLinks.setRendererReady(true);
+      assert.deepStrictEqual(sent, ["https://example.com/first", "https://example.com/second"]);
     }).pipe(Effect.provide(layer));
   });
 

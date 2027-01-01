@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- This adapter test binds a real local socket or Windows named pipe and verifies its cleanup.
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
@@ -12,10 +13,17 @@ import type {
 } from "@t3tools/contracts/desktopAppActivation";
 import { resolveDesktopAppControlAddress } from "@t3tools/shared/desktopAppControl";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Queue from "effect/Queue";
 import { afterEach, describe, expect } from "vite-plus/test";
-import { startDesktopAppControlServer } from "./DesktopAppActivation.ts";
+import { ElectronWindow } from "../electron/ElectronWindow.ts";
+import { DesktopWindow } from "../window/DesktopWindow.ts";
+import { DesktopEnvironment } from "./DesktopEnvironment.ts";
+import { make, startDesktopAppControlServer } from "./DesktopAppActivation.ts";
 
 const openServers: Array<{ close: () => Promise<void> }> = [];
 
@@ -85,6 +93,55 @@ function exchange(address: string, payload: DesktopAppActivationRequest) {
 }
 
 describe("desktop app control server", () => {
+  it.effect("keeps in-flight activations alive until navigation commits", () =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+      const { address } = makeTarget(stateDir, platform, yield* HostProcess.UserId);
+      const sent = yield* Queue.unbounded<string>();
+      const webContents = Object.assign(new NodeEvents.EventEmitter(), {
+        isDestroyed: () => false,
+        send: (_channel: string, input: DesktopAppActivationRequest) =>
+          Queue.offerUnsafe(sent, input.requestId),
+      });
+      const window = { webContents } as unknown as Electron.BrowserWindow;
+      const activation = yield* make.pipe(
+        Effect.provideService(DesktopEnvironment, {
+          stateDir,
+          platform,
+        } as DesktopEnvironment["Service"]),
+        Effect.provideService(DesktopWindow, {
+          activate: Effect.void,
+        } as unknown as DesktopWindow["Service"]),
+        Effect.provideService(ElectronWindow, {
+          main: Effect.succeedSome(window),
+        } as ElectronWindow["Service"]),
+      );
+      yield* activation.start;
+      yield* activation.setRendererReady(true);
+
+      const open = (id: string) =>
+        Effect.promise(() => exchange(address, request(id, platform))).pipe(Effect.forkChild);
+      const first = yield* open("first");
+      expect(yield* Queue.take(sent)).toBe("first");
+      webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+      yield* activation.complete({
+        version: 1,
+        requestId: "first",
+        ok: true,
+        projectId: ProjectId.make("project-1"),
+        threadId: ThreadId.make("thread-1"),
+      });
+      expect(yield* Fiber.join(first)).toMatchObject({ ok: true });
+
+      const second = yield* open("second");
+      expect(yield* Queue.take(sent)).toBe("second");
+      webContents.emit("did-navigate");
+      expect(yield* Fiber.join(second)).toMatchObject({ code: "renderer-unavailable" });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps a newer app's socket when an older app on the same state dir quits", () =>
     Effect.gen(function* () {
       const platform = yield* HostProcess.Platform;

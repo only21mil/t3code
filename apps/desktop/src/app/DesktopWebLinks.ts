@@ -57,16 +57,11 @@ const make = Effect.gen(function* () {
     stopListening();
     listening = webContents;
     rendererHasListened = true;
-    const onNavigation = (
-      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
-    ) => {
-      if (event.isMainFrame && !event.isSameDocument) stopListening();
-    };
-    webContents.on("did-start-navigation", onNavigation);
+    webContents.on("did-navigate", stopListening);
     webContents.on("render-process-gone", stopListening);
     webContents.once("destroyed", stopListening);
     detachListening = () => {
-      webContents.removeListener("did-start-navigation", onNavigation);
+      webContents.removeListener("did-navigate", stopListening);
       webContents.removeListener("render-process-gone", stopListening);
       webContents.removeListener("destroyed", stopListening);
     };
