@@ -46,9 +46,10 @@ function snapShotSetupSummary(
       ? resolve(msg("Connecting your shortcut…"))
       : resolve(msg("Waiting for shortcut permission"));
   if (state.shortcutVerified) return resolve(msg("Ready to capture"));
-  if (state.linuxBackend === "niri" && state.shortcutBinding)
-    return resolve(msg("Use your shortcut from another app"));
-  if (state.linuxBackend === "hyprland" && state.shortcutActionRegistered)
+  if (
+    (state.linuxBackend === "niri" || state.linuxBackend === "hyprland") &&
+    state.shortcutActionRegistered
+  )
     return resolve(msg("Use your shortcut from another app"));
   if (state.shortcutRegistered)
     return state.shortcutLabel ? resolve(msg("Ready to capture")) : resolve(msg("Shortcut saved"));

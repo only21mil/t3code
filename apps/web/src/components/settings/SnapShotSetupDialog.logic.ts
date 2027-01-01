@@ -77,10 +77,9 @@ export function captureSetupCheckMessage(
 
 export function captureSetupShortcutReady(state: DesktopSnapShotState, unsaved: boolean): boolean {
   if (unsaved || !captureSetupAccessReady(state)) return false;
-  if (state.linuxBackend === "hyprland") return Boolean(state.shortcutActionRegistered);
-  return state.linuxBackend === "niri"
-    ? Boolean(state.shortcutBinding)
-    : state.shortcutRegistered || Boolean(state.shortcutPending);
+  if (state.linuxBackend === "niri" || state.linuxBackend === "hyprland")
+    return Boolean(state.shortcutActionRegistered);
+  return state.shortcutRegistered || Boolean(state.shortcutPending);
 }
 
 export function captureSetupInitialStep(

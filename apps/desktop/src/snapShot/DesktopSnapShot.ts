@@ -1250,13 +1250,25 @@ export const make = Effect.gen(function* () {
       return;
     }
     if (mode === "portal" && niriSocketPath()) {
+      const disconnected = configurationMutex.withPermits(1)(
+        Effect.gen(function* () {
+          if (generation !== shortcutGeneration) return;
+          const state = yield* Ref.get(stateRef);
+          if (!state.shortcutActionRegistered) return;
+          shortcutVerified = false;
+          yield* Ref.set(stateRef, {
+            ...state,
+            shortcutActionRegistered: false,
+            shortcutMessage: "The Niri capture endpoint disconnected. Restart T3 Code.",
+          });
+          yield* emit({ type: "shortcut-changed" });
+        }),
+      );
       const registered = yield* Effect.tryPromise({
         try: async () => {
           const { startNiriCaptureShortcut } = await import("./NiriCaptureShortcut.ts");
           return startNiriCaptureShortcut(linuxAppId, onCurrentShortcut, () => {
-            void runPromise(
-              setShortcutFailure("The Niri capture endpoint disconnected. Restart T3 Code."),
-            ).catch(() => undefined);
+            void runPromise(disconnected).catch(() => undefined);
           });
         },
         catch: shortcutFailure,
