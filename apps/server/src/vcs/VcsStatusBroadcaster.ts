@@ -1499,12 +1499,17 @@ export const make = Effect.gen(function* () {
       const head = yield* awaitInitializedHead(cwd, yield* Deferred.make<void>(), true);
       if (head) return head;
 
-      // A checkout can remove the project. Watch its entry only while it is missing,
+      // A checkout can remove several levels. Watch the first missing entry from above,
       // checking once after registration in case it already returned.
+      let entry = cwd;
+      while (!(yield* fs.exists(path.dirname(entry)))) {
+        if (entry === path.dirname(entry)) return yield* Effect.never;
+        entry = path.dirname(entry);
+      }
       const ready = yield* Deferred.make<void>();
-      const restored = yield* watchDirectoryEntry(cwd, ready).pipe(
+      const restored = yield* watchDirectoryEntry(entry, ready).pipe(
         Stream.merge(Stream.fromEffect(Deferred.await(ready)), { haltStrategy: "left" }),
-        Stream.filterEffect(() => fs.exists(cwd)),
+        Stream.filterEffect(() => fs.exists(entry)),
         Stream.runHead,
       );
       if (Option.isNone(restored)) return yield* Effect.never;
@@ -1518,7 +1523,6 @@ export const make = Effect.gen(function* () {
     watching: Deferred.Deferred<void>,
     refreshOnReady: boolean,
   ) {
-    const registered = refreshOnReady ? yield* Deferred.make<void>() : null;
     const headDirectory = path.dirname(headPath);
     const isDir = (dir: string) =>
       fs.stat(dir).pipe(
@@ -1540,7 +1544,6 @@ export const make = Effect.gen(function* () {
     const markReady = (dir: string) => {
       readyDirs.add(dir);
       if (readyDirs.size < 1 + reftableDirs.length) return;
-      if (registered) Deferred.doneUnsafe(registered, Exit.void);
       Deferred.doneUnsafe(watching, Exit.void);
       Deferred.doneUnsafe(ready, Exit.void);
     };
@@ -1598,8 +1601,8 @@ export const make = Effect.gen(function* () {
           ),
         // A new repository may have moved HEAD before its watch was ready, so it reads once then.
         (headEvents) =>
-          registered
-            ? Stream.merge(headEvents, Stream.fromEffect(Deferred.await(registered)))
+          refreshOnReady
+            ? Stream.merge(headEvents, Stream.fromEffect(Deferred.await(watching)))
             : headEvents,
         // On arrival: the cache keeps the old branch until reads below land, and they can retry.
         Stream.tap(() =>
@@ -1635,22 +1638,32 @@ export const make = Effect.gen(function* () {
     watching: Deferred.Deferred<void>,
   ) {
     const existing = yield* workflow.headPath(cwd);
-    const head = existing ?? (yield* awaitInitializedHead(cwd, ready));
-    if (!head) return;
-    const watch = watchHeadDirectory(cwd, head.path, ready, watching, existing === null);
-    if (!head.inherited) return yield* watch;
-
-    // Only a confirmed local repository should displace the parent HEAD watch.
-    const initialized = yield* Effect.raceFirst(
-      watch.pipe(Effect.as(null)),
-      awaitProjectHead(cwd).pipe(
-        Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
-          () => Effect.never,
-        ),
-      ),
-    );
-    if (initialized) yield* watchHeadDirectory(cwd, initialized.path, ready, watching, true);
+    let head = existing ?? (yield* awaitInitializedHead(cwd, ready));
+    let parent: typeof head = null;
+    while (head) {
+      const registered = parent ? yield* Deferred.make<void>() : watching;
+      const refreshOnReady = existing === null || parent !== null;
+      const watch = watchHeadDirectory(cwd, head.path, ready, registered, refreshOnReady);
+      if (head.inherited) {
+        parent = head;
+        // Reserve the parent watch first. A failed optional watch must not stop it.
+        head = yield* Effect.raceFirst(
+          watch.pipe(Effect.as(null)),
+          Deferred.await(registered).pipe(
+            Effect.andThen(() => awaitProjectHead(cwd)),
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              () => Effect.never,
+            ),
+          ),
+        );
+      } else {
+        yield* watch;
+        if (!parent) return;
+        // Undoing git init exposes the parent again, even if the project also went away.
+        head = (yield* workflow.headPath(cwd)) ?? parent;
+      }
+    }
   });
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (

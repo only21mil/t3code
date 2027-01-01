@@ -1563,26 +1563,27 @@ describe("VcsStatusBroadcaster", () => {
     }).pipe(Effect.provide(layerTestFor(state)));
   });
 
-  it.live("an open subfolder adopts a repository initialized there and follows its HEAD", () =>
+  it.live("an open subfolder follows git init and returns to its parent after undo", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const driver = yield* GitVcsDriver.GitVcsDriver;
       const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
       const parent = yield* fs.makeTempDirectoryScoped();
-      const cwd = path.join(parent, "project");
+      const packages = path.join(parent, "packages");
+      const cwd = path.join(packages, "project");
       const git = (cwd: string, ...args: string[]) =>
         driver.execute({ operation: "nestedInit.test.git", cwd, args });
-      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(cwd, { recursive: true });
       yield* git(parent, "init", "-b", "outer");
       const branches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd }));
       assert.deepEqual(yield* branches, [{ refName: "outer", isRepo: true }]);
 
-      yield* fs.remove(cwd);
+      yield* fs.remove(packages, { recursive: true });
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/docs");
       assert.deepEqual(yield* branches, [{ refName: null, isRepo: false }]);
 
-      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(cwd, { recursive: true });
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/parent-topic");
       assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
 
@@ -1590,6 +1591,11 @@ describe("VcsStatusBroadcaster", () => {
       assert.deepEqual(yield* branches, [{ refName: "inner", isRepo: true }]);
       yield* git(cwd, "symbolic-ref", "HEAD", "refs/heads/topic");
       assert.deepEqual(yield* branches, [{ refName: "topic", isRepo: true }]);
+
+      yield* fs.rename(path.join(cwd, ".git"), path.join(parent, "removed"));
+      assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
+      yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/next");
+      assert.deepEqual(yield* branches, [{ refName: "next", isRepo: true }]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
