@@ -129,6 +129,7 @@ import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import {
+  collectComposerContextReferences,
   replaceComposerContextReferences,
   toComposerContextId,
   toKindScopedComposerContextId,
@@ -198,6 +199,44 @@ export function readStoredComposerDrafts() {
   return Object.values(readStoredComposerDraftState()?.draftsByThreadKey ?? {});
 }
 
+function mergeQueuedAttachments<T extends string | { readonly id: string }>(
+  saved: readonly T[] = [],
+  local: readonly T[] = [],
+  previous: readonly T[] = [],
+) {
+  const byId = (items: readonly T[]) =>
+    new Map(items.map((item) => [typeof item === "string" ? item : item.id, item]));
+  const merged = byId(saved);
+  const before = byId(previous);
+  const after = byId(local);
+  for (const id of before.keys()) if (!after.has(id)) merged.delete(id);
+  for (const [id, item] of after) if (!Equal.equals(item, before.get(id))) merged.set(id, item);
+  return [...merged.values()];
+}
+
+// Dropping an attachment also edits the prompt. On a conflict, keep the edited text and
+// apply only the other tab's chip additions and removals, including before uploads finish.
+function mergeQueuedPrompt(saved: string, local: string, previous: string) {
+  if (local === previous) return saved;
+  if (saved === previous || saved === local) return local;
+  const split = (prompt: string) => {
+    const chips = collectComposerContextReferences(prompt).filter(
+      ({ kind }) => kind === "image" || kind === "file",
+    );
+    const ids = new Set(chips.map((chip) => chip.contextId));
+    return { chips, ids, text: removeInlineContextReference(prompt, ids).prompt.trimEnd() };
+  };
+  const before = split(previous);
+  const here = split(local);
+  const chipsOnly = here.text === before.text;
+  const changes = chipsOnly ? here : split(saved);
+  const removed = new Set([...before.ids].filter((id) => !changes.ids.has(id)));
+  return ensureInlineContextReferences(
+    removeInlineContextReference(chipsOnly ? saved : local, removed).prompt,
+    changes.chips.filter((chip) => !before.ids.has(chip.contextId)),
+  );
+}
+
 /** Writes only what this tab changed since its last write over what other tabs saved since. */
 function mergeComposerDraftStates(
   stored: PersistedComposerDraftStoreState,
@@ -216,17 +255,27 @@ function mergeComposerDraftStates(
       baseline.draftsByThreadKey,
       (draft, previous, saved, key) => {
         if (saved && key.startsWith(QUEUED_RUN_EDIT_DRAFT_PREFIX) && !cleared.has(key)) {
-          // Text and replacement uploads can change independently. Apply removals and restores
-          // per original attachment so a stale tab cannot undo another tab's choices.
+          if (Equal.equals(saved, previous)) return draft;
           const merged = mergeTabRecord<unknown>(saved, draft, previous);
-          const removed = new Set(saved.removedQueuedAttachmentIds);
-          const before = previous.removedQueuedAttachmentIds ?? [];
-          const after = draft.removedQueuedAttachmentIds ?? [];
-          for (const id of before) if (!after.includes(id)) removed.delete(id);
-          for (const id of after) if (!before.includes(id)) removed.add(id);
-          if (removed.size) merged.removedQueuedAttachmentIds = [...removed];
+          const removed = mergeQueuedAttachments(
+            saved.removedQueuedAttachmentIds,
+            draft.removedQueuedAttachmentIds,
+            previous.removedQueuedAttachmentIds,
+          );
+          if (removed.length) merged.removedQueuedAttachmentIds = removed;
           else delete merged.removedQueuedAttachmentIds;
-          return merged as PersistedComposerThreadDraftState;
+          const files = mergeQueuedAttachments(saved.files, draft.files, previous.files);
+          if (files.length) merged.files = files;
+          else delete merged.files;
+          return {
+            ...merged,
+            prompt: mergeQueuedPrompt(saved.prompt, draft.prompt, previous.prompt),
+            attachments: mergeQueuedAttachments(
+              saved.attachments,
+              draft.attachments,
+              previous.attachments,
+            ),
+          };
         }
         // An edit that leaves this tab's images alone keeps the ones another tab added, replaced or
         // removed. A message typed after a send has no images of its own and must not gain any.

@@ -94,8 +94,15 @@ import {
   addPreparingComposerImages,
   getPreparingComposerImages,
 } from "./components/chat/preparingComposerImages";
-import { insertInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-import { buildMessageContext, terminalContextReference } from "./lib/composerContextRecords";
+import {
+  appendInlineContextReference,
+  insertInlineContextReference,
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import {
+  buildMessageContext,
+  imageContextReference,
+  terminalContextReference,
+} from "./lib/composerContextRecords";
 import {
   environmentContextRecord,
   threadContextRecord,
@@ -764,32 +771,68 @@ describe("composerDraftStore context persistence", () => {
       expect(savedDraft()).toMatchObject({ prompt: "edited draft", attachments: [image] });
     });
 
+    const target = queuedRunEditDraftId(threadRef, "run:edit");
+    const replaceQueuedImage = async (
+      tab: DraftActions,
+      original: string,
+      replacement: typeof image,
+    ) => {
+      const upload = hydrateImagesFromPersisted([replacement])[0]!;
+      tab.setQueuedAttachmentRemoved(target, original, true);
+      tab.addImages(target, [upload]);
+      const prompt = tab.getComposerDraft(target)!.prompt;
+      tab.setPrompt(target, appendInlineContextReference(prompt, imageContextReference(upload)));
+      await tab.syncPersistedAttachments(target, [replacement]);
+      await vi.advanceTimersByTimeAsync(300);
+    };
+
     it.each(["before", "after"])(
       "keeps a queued image replacement saved %s another tab edits the prompt",
       async (order) => {
-        const target = queuedRunEditDraftId(threadRef, "run:edit");
         const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, "draft"));
         const editText = async () => {
           editor.setPrompt(target, "edited draft");
           await vi.advanceTimersByTimeAsync(300);
         };
         if (order === "after") await editText();
-        uploader.setQueuedAttachmentRemoved(target, "original", true);
-        uploader.addImages(target, hydrateImagesFromPersisted([image]));
-        await uploader.syncPersistedAttachments(target, [image]);
-        await vi.advanceTimersByTimeAsync(300);
+        await replaceQueuedImage(uploader, "original", image);
         if (order === "before") await editText();
 
         expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
-          prompt: "edited draft",
+          prompt: "edited draft ![image.png](t3-context://v1/image/image_first) ",
           removedQueuedAttachmentIds: ["original"],
           persistedAttachments: [image],
         });
       },
     );
 
+    it("keeps both replacements when tabs replace different queued images", async () => {
+      const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, "draft"));
+      const second = {
+        ...image,
+        id: "second",
+        name: "other.png",
+        dataUrl: "data:image/png;base64,AQ==",
+      };
+      await replaceQueuedImage(uploader, "x", image);
+      await replaceQueuedImage(editor, "y", second);
+
+      expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
+        persistedAttachments: [image, second],
+        removedQueuedAttachmentIds: ["x", "y"],
+        prompt:
+          "draft ![image.png](t3-context://v1/image/image_first) ![other.png](t3-context://v1/image/image_second) ",
+      });
+
+      editor.removeImage(target, second.id);
+      await vi.advanceTimersByTimeAsync(300);
+      expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
+        persistedAttachments: [image],
+        prompt: "draft ![image.png](t3-context://v1/image/image_first)",
+      });
+    });
+
     it("restores a queued attachment without undoing another tab's removal", async () => {
-      const target = queuedRunEditDraftId(threadRef, "run:edit");
       const { uploader, editor } = await openTabs((tab) => {
         tab.setPrompt(target, "draft");
         tab.setQueuedAttachmentRemoved(target, "first", true);
