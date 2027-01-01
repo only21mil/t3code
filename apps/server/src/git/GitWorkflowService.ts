@@ -80,7 +80,9 @@ export class GitWorkflowService extends Context.Service<
     readonly readRefSnapshot: GitVcsDriver.GitVcsDriver["Service"]["readRefSnapshot"];
     readonly invalidateStatus: (cwd: string) => Effect.Effect<void, never>;
     /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
-    readonly headPath: (cwd: string) => Effect.Effect<string | null, never>;
+    readonly headPath: (
+      cwd: string,
+    ) => Effect.Effect<{ readonly path: string; readonly inherited: boolean } | null>;
     readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
     readonly autoPullDefaultBranch: (
       cwd: string,
@@ -464,11 +466,19 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         .execute({
           operation: "GitWorkflowService.headPath",
           cwd,
-          args: ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"],
+          args: ["rev-parse", "--show-cdup", "--path-format=absolute", "--git-path", "HEAD"],
           allowNonZeroExit: true,
         })
         .pipe(
-          Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+          Effect.map((result) => {
+            if (result.exitCode !== 0) return null;
+            // --show-cdup prints ../ per level below the checkout, even in linked worktrees
+            // where the location of HEAD alone cannot tell us whether cwd is the root.
+            const output = result.stdout.trim();
+            const inherited = output.startsWith("../");
+            const path = inherited ? output.slice(output.indexOf("\n") + 1) : output;
+            return path ? { path, inherited } : null;
+          }),
           Effect.orElseSucceed(() => null),
         );
     }),

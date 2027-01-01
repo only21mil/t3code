@@ -321,7 +321,7 @@ function layerTestFor(state: {
               Effect.andThen(
                 Effect.sync(() => {
                   state.headPathCalls = (state.headPathCalls ?? 0) + 1;
-                  return state.headPath ?? null;
+                  return state.headPath ? { path: state.headPath, inherited: false } : null;
                 }),
               ),
             ),
@@ -1562,6 +1562,44 @@ describe("VcsStatusBroadcaster", () => {
       assert.equal(state.remoteStatusCalls, 2);
     }).pipe(Effect.provide(layerTestFor(state)));
   });
+
+  it.live("an open subfolder adopts a repository initialized there and follows its HEAD", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const parent = yield* fs.makeTempDirectoryScoped();
+      const cwd = path.join(parent, "project");
+      const git = (cwd: string, ...args: string[]) =>
+        driver.execute({ operation: "nestedInit.test.git", cwd, args });
+      yield* fs.makeDirectory(cwd);
+      yield* git(parent, "init", "-b", "outer");
+      const branches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd }));
+      assert.deepEqual(yield* branches, [{ refName: "outer", isRepo: true }]);
+
+      yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/parent-topic");
+      assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
+
+      yield* git(cwd, "init", "-b", "inner");
+      assert.deepEqual(yield* branches, [{ refName: "inner", isRepo: true }]);
+      yield* git(cwd, "symbolic-ref", "HEAD", "refs/heads/topic");
+      assert.deepEqual(yield* branches, [{ refName: "topic", isRepo: true }]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        VcsStatusBroadcaster.layer.pipe(
+          Layer.provide(layerBackgroundPolicy(() => false)),
+          Layer.provide(GitWorkflowService.layerGitOnly),
+          Layer.provide(VcsDriverRegistry.layer),
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-nested-init-" })),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
 
   it.effect("a terminal checkout publishes the new branch without waiting for a poll", () =>
     Effect.gen(function* () {
