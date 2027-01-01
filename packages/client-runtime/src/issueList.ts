@@ -183,7 +183,10 @@ export function createIssuePageRereader() {
 
 /** The cursors of one tracker host, so its "Load more" leaves the other trackers where they are. */
 export function issueCursorsForHost(cursors: IssueListCursors, host: string): IssueListCursors {
-  return Object.fromEntries(Object.entries(cursors).filter(([key]) => key.startsWith(`${host} `)));
+  const prefix = `${host.toLowerCase()} `;
+  return Object.fromEntries(
+    Object.entries(cursors).filter(([key]) => key.toLowerCase().startsWith(prefix)),
+  );
 }
 
 export function issueMoreFailureForHost(page: HeldIssuePage, host: string): string | null {
@@ -271,7 +274,7 @@ export function groupIssues(
       if (!byTracker.has(key)) byTracker.set(key, { tracker, rows: [], errors: [], more: [] });
       const group = byTracker.get(key)!;
       if (!group.tracker.configured && tracker.configured) group.tracker = tracker;
-      if (Object.keys(page.nextCursors).some((c) => c.startsWith(`${tracker.host} `)))
+      if (Object.keys(issueCursorsForHost(page.nextCursors, tracker.host)).length > 0)
         group.more.push(environmentId);
     }
     for (const entry of page.entries) {

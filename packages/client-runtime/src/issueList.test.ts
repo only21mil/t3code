@@ -71,6 +71,12 @@ describe("continueIssuePage", () => {
     expect(retried.moreFailed).toBe(false);
   });
 
+  it("matches cursor hosts without depending on tracker host casing", () => {
+    expect(issueCursorsForHost({ "gitlab.example acme/app": "c1" }, "GitLab.Example")).toEqual({
+      "gitlab.example acme/app": "c1",
+    });
+  });
+
   it("moves only the cursors asked for and keeps the other trackers' errors", () => {
     const first = hold(answer({ nextCursors: cursors }));
     const linear = issueCursorsForHost(cursors, "linear.app");
@@ -250,6 +256,15 @@ describe("groupIssues", () => {
     configured: true,
     detail: null,
   } as IssueTrackerSummary;
+
+  it("keeps a mixed-case tracker host continuable when cursor keys are canonical", () => {
+    const page = answer({
+      trackers: [{ ...github, host: "GitHub.COM" }],
+      nextCursors: { "github.com acme/api": "c1" },
+    });
+    const [group] = groupIssues(holdIssuePages([[environmentId, page]], new Map()), "", []);
+    expect(group!.more).toEqual([environmentId]);
+  });
 
   it("lists an issue once when two environments hold the same repository", () => {
     const page = answer({
