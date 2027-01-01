@@ -1624,7 +1624,17 @@ function appendInlineRuns(
       .map((mark) => (mark === "code" ? code.close : RICH_TEXT_DELIMITERS[mark]))
       .join("");
     const docLen = child.isText ? source.length : 1;
-    const mdText = open + source + close;
+    // An unmatched tick can merge with the opening fence or pair with a tick inside
+    // the code across an emphasis marker. Keep existing escapes and closers intact.
+    const escapeTick =
+      child.isText &&
+      source.endsWith("`") &&
+      !marks.includes("code") &&
+      orderedMarks[index + 1]?.includes("code") &&
+      /(?<![\\`])(?:\\\\)*`$/.test(source) &&
+      (source.indexOf("`") === source.length - 1 ||
+        inlineMarkdownUnitMarks(source).at(-1) !== null);
+    const mdText = open + (escapeTick ? source.slice(0, -1) + "\\`" : source) + close;
     acc.runs.push({
       kind: child.isText ? "text" : "token",
       flatStart: acc.flat,

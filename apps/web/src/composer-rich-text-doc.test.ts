@@ -751,6 +751,17 @@ describe("inline code entry", () => {
     expect(roundTrip(expected).value).toBe(expected);
   });
 
+  it("keeps a draft intact when a literal backtick precedes italic code", () => {
+    const editor = editorFor();
+    editor.commands.insertContent([
+      { type: "text", text: "`" },
+      { type: "text", text: "`*`~`", marks: [{ type: "italic" }, { type: "code" }] },
+    ]);
+    const draft = serializeEditorDoc(editor.state.doc).value;
+    expect(draft).toBe("\\`*`` `*`~` ``*");
+    expect(roundTrip(draft).value).toBe(draft);
+  });
+
   function type(editor: Editor, text: string) {
     for (const ch of text) {
       const { from, to } = editor.state.selection;
