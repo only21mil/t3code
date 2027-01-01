@@ -12,7 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -117,6 +117,42 @@ const withState = <A, E>(
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
 };
+
+it.live("never links a discovered repository displaced by the added folder limit", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      state.workspaceRoot = path.join(tmp, "shop");
+      yield* repository("shop/services/api");
+      const external = yield* repository("external");
+      state.trackedFolders = tracked(
+        external,
+        ...Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX - 1 }, (_, i) =>
+          path.join(tmp, `added-${i}`),
+        ),
+      );
+
+      const { taskFolder, branch } = yield* create("feature");
+      assert.deepEqual(
+        taskFolder.repositories.map((repo) => repo.repositoryPath),
+        [external],
+      );
+      const omitted = path.join(taskFolder.projectPath, "services", "api");
+      assert.isFalse(yield* fileSystem.exists(omitted));
+
+      yield* fileSystem.remove(taskFolder.projectPath, { recursive: true });
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      yield* taskFolders.restore({
+        taskFolder,
+        branch,
+        projectCommands: "permitted",
+        recreate: () => Effect.die("the external checkout is still present"),
+      });
+      assert.isTrue(yield* fileSystem.exists(taskFolder.projectPath));
+      assert.isFalse(yield* fileSystem.exists(omitted));
+    }),
+  ),
+);
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
