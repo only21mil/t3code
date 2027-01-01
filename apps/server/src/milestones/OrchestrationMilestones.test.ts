@@ -6,6 +6,7 @@ import {
   GuestMessageId,
   GuestShareId,
   MessageId,
+  NodeId,
   ProjectId,
   RuntimeRequestId,
   ThreadId,
@@ -340,6 +341,70 @@ it.effect("tells each thread transition once, with its lineage", () =>
     assert.notInclude(
       (yield* hub.recent()).events.map((event) => event.threadId),
       childThreadId,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("recovers pending runtime requests when milestones restart", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const feeder = yield* OrchestrationMilestones.OrchestrationMilestones;
+    const hub = yield* MilestoneHub.MilestoneHub;
+    const threadId = ThreadId.make("thread:milestone-restart");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-milestone-restart"),
+      threadId,
+      projectId: ProjectId.make("project:milestones"),
+      title: "Restart",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const now = yield* DateTime.now;
+    const request = {
+      id: RuntimeRequestId.make("request:milestone-restart"),
+      nodeId: NodeId.make("node:milestone-restart"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "command" as const,
+      status: "pending" as const,
+      responseCapability: { type: "message" as const },
+      createdAt: DateTime.subtract(now, { minutes: 1 }),
+      resolvedAt: null,
+    };
+    yield* projections.apply({
+      id: EventId.make("event:milestone-restart-request"),
+      threadId,
+      occurredAt: request.createdAt,
+      type: "runtime-request.updated",
+      payload: request,
+    });
+    yield* feeder.start();
+    const recovered = (yield* hub.recent()).events.filter(
+      (event) => event.type === "thread.needs_input",
+    );
+    assert.deepStrictEqual(
+      recovered.map((event) => event.requestId),
+      [request.id],
+    );
+    yield* feeder.handle({
+      id: EventId.make("event:milestone-restart-request-again"),
+      threadId,
+      occurredAt: now,
+      type: "runtime-request.updated",
+      payload: { ...request, createdAt: now },
+    });
+    assert.deepStrictEqual(
+      (yield* hub.recent()).events
+        .filter((event) => event.type === "thread.needs_input")
+        .map((event) => event.requestId),
+      [request.id],
     );
   }).pipe(Effect.provide(layerTest)),
 );

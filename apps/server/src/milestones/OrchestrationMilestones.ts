@@ -1,3 +1,4 @@
+import { EventId } from "@t3tools/contracts/baseSchemas";
 import type { GuestMessageId, GuestShareId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type MilestoneActor,
@@ -169,7 +170,7 @@ const make = Effect.gen(function* () {
           const kind = inputKind(request.kind);
           if (kind === null) return;
           if (request.status === "pending") {
-            if (!isNew(request.createdAt)) return;
+            if (!isNew(request.createdAt) && event.cleanup !== true) return;
             const thread = yield* projections.getThread(event.threadId);
             out.push({
               ...envelope(`thread.needs_input:${request.id}`, thread, request.createdAt, {
@@ -253,6 +254,30 @@ const make = Effect.gen(function* () {
         ),
       );
     if (snapshot) guestPending = snapshot.pending;
+    const shells = yield* projections.readShellSnapshot().pipe(
+      Effect.flatten,
+      Effect.orElseSucceed(() => null),
+    );
+    if (shells) {
+      for (const thread of shells.threads) {
+        if (thread.pendingRuntimeRequest === null) continue;
+        const { runtimeRequests } = yield* projections
+          .getThreadRecords(thread.id, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          })
+          .pipe(Effect.orElseSucceed(() => ({ runtimeRequests: [] })));
+        for (const request of runtimeRequests) {
+          yield* handle({
+            id: EventId.make(`milestone-recovery:${request.id}`),
+            threadId: thread.id,
+            cleanup: true,
+            occurredAt: request.createdAt,
+            type: "runtime-request.updated",
+            payload: request,
+          });
+        }
+      }
+    }
     const events = snapshot
       ? engine.streamDomainEventsFrom(snapshot.snapshotSequence)
       : engine.streamDomainEvents;
