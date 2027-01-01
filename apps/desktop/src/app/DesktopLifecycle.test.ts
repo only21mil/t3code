@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -328,10 +329,22 @@ describe("DesktopLifecycle", () => {
   );
 
   it.effect.each([
-    { executable: "/opt/T3 Code/t3code", appImage: undefined },
-    { executable: "/tmp/.mount_T3Code/t3code", appImage: "/opt/T3 Code.AppImage" },
-  ])("relaunches $executable without replaying app links", ({ executable, appImage }) =>
+    { executable: "/opt/T3 Code/t3code", appImage: undefined, appDir: undefined, useImage: false },
+    {
+      executable: "/opt/T3 Code/t3code",
+      appImage: "/opt/Other.AppImage",
+      appDir: "/tmp/.mount_Other",
+      useImage: false,
+    },
+    {
+      executable: "/tmp/.mount_T3Code/t3code",
+      appImage: "/opt/T3 Code.AppImage",
+      appDir: "/tmp/.mount_T3Code",
+      useImage: true,
+    },
+  ] as const)("relaunches $executable with $appDir without replaying app links", (input) =>
     Effect.gen(function* () {
+      const { executable, appImage, appDir, useImage } = input;
       const exited = yield* Deferred.make<number>();
       const relaunch = vi.fn((_options: Electron.RelaunchOptions) => Effect.void);
       using relaunchAppImage = vi
@@ -340,6 +353,7 @@ describe("DesktopLifecycle", () => {
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
         platform: "linux",
         appImagePath: Option.fromUndefinedOr(appImage),
+        path: yield* Path.Path.pipe(Effect.provide(Path.layer)),
         isDevelopment: false,
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer(() => {}).pipe(
@@ -367,6 +381,7 @@ describe("DesktopLifecycle", () => {
       }).pipe(
         Effect.provide(layer),
         Effect.provideService(HostProcess.ExecutablePath, executable),
+        Effect.provideService(HostProcess.Environment, { APPDIR: appDir }),
         Effect.provideService(HostProcess.Arguments, [
           executable,
           "--no-sandbox",
@@ -376,7 +391,7 @@ describe("DesktopLifecycle", () => {
       );
 
       assert.equal(exitCode, 0);
-      if (appImage) {
+      if (useImage) {
         assert.deepEqual(relaunchAppImage.mock.calls, [[appImage, ["--no-sandbox"]]]);
         assert.isEmpty(relaunch.mock.calls);
       } else {

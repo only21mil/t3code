@@ -35,3 +35,24 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))("stopChildProcessesBeforeEx
     }
   });
 });
+
+it.runIf(NodeFS.existsSync("/proc/self/task"))("extracts outside the old TMPDIR", () => {
+  const moduleUrl = new URL("./DesktopExitChildren.ts", import.meta.url).href;
+  const launcher = `
+    import { relaunchAppImage } from ${JSON.stringify(moduleUrl)};
+    import { mkdtempSync, rmdirSync } from "node:fs";
+    process.env.TMPDIR = mkdtempSync("/tmp/t3-launch-");
+    process.env.APPIMAGE_EXTRACT_AND_RUN = "1";
+    const probe = 'test "$APPIMAGE_EXTRACT_AND_RUN" = 1 && mkdir "$TMPDIR/app" && echo "$TMPDIR"';
+    relaunchAppImage("/bin/sh", ["-c", probe]);
+    rmdirSync(process.env.TMPDIR);
+    process.exit(0);
+  `;
+  const args = ["--input-type=module", "-e", launcher];
+  const dir = NodeChildProcess.execFileSync(process.execPath, args, {
+    encoding: "utf8",
+    timeout: 5_000,
+  }).trim();
+  assert.isNotEmpty(dir);
+  assert.isFalse(NodeFS.existsSync(dir));
+});

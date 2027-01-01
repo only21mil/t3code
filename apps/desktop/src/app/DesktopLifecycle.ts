@@ -329,7 +329,14 @@ const make = (
           : args.slice(1).filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix)),
       };
       const { platform, appImagePath } = environment;
-      if (!channelSwitch && platform === "linux" && Option.isSome(appImagePath)) {
+      // A .deb launched from another AppImage can inherit both APPIMAGE and APPDIR.
+      if (
+        !channelSwitch &&
+        platform === "linux" &&
+        Option.isSome(appImagePath) &&
+        environment.path.dirname(options.execPath) ===
+          (yield* HostProcess.Environment).APPDIR?.replace(/\/+$/u, "")
+      ) {
         relaunchAppImage(appImagePath.value, options.args);
       } else {
         yield* electronApp.relaunch(options);
