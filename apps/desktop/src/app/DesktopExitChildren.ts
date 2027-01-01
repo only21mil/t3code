@@ -1,5 +1,18 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Runs synchronously in the process "exit" event, where nothing async completes.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+
+import { CLOSE_INHERITED_FDS_THEN_EXEC } from "../electron/appImageRelaunch.ts";
+
+// Electron's relauncher runs from the disappearing mount and can't remount the image.
+// Wait for main to release the profile lock by closing the pipe, as on Wayland fallback.
+export const relaunchAppImage = (path: string, args: readonly string[]): void => {
+  const script = `read -r; exec </dev/null; ${CLOSE_INHERITED_FDS_THEN_EXEC}`;
+  NodeChildProcess.spawn("bash", ["-p", "-c", script, "t3code", path, ...args], {
+    detached: true,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+};
 
 // Matches the backend's quit budget: SIGTERM, 5 s grace, SIGKILL, 1 s wait.
 const TERMINATE_GRACE_MS = 5_000;

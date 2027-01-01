@@ -14,7 +14,11 @@ import type * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
-import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
+import {
+  relaunchAppImage,
+  stopChildProcessesBeforeExit,
+  stopZygotesBeforeExit,
+} from "./DesktopExitChildren.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -318,12 +322,18 @@ const make = (
       // Startup already acted on the app link that launched it; passing it on replays it.
       const appLinkPrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`;
       const args = yield* HostProcess.Arguments;
-      yield* electronApp.relaunch({
+      const options = {
         execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
         args: channelSwitch
           ? []
           : args.slice(1).filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix)),
-      });
+      };
+      const { platform, appImagePath } = environment;
+      if (!channelSwitch && platform === "linux" && Option.isSome(appImagePath)) {
+        relaunchAppImage(appImagePath.value, options.args);
+      } else {
+        yield* electronApp.relaunch(options);
+      }
       yield* electronApp.exit(0);
     }).pipe(
       Effect.catchCause((cause) => {
