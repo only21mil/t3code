@@ -11,6 +11,7 @@ import {
   bareThreadLinkHref,
   formatThreadLink,
   guessThreadLinkRef,
+  hasThreadLinks,
   hostedThreadLink,
   parseThreadLinkHref,
   replaceThreadLinks,
@@ -382,6 +383,34 @@ describe("hosted thread links", () => {
     for (const path of ["/api/environment", "/settings/about", "/draft/draft-1", "/a/b/c"]) {
       expect(parseThreadLinkHref(`https://t3.example.com:8443${path}`, origins)).toBeNull();
     }
+  });
+
+  it("titles thread routes only on the message server and outside code", () => {
+    const origins = ["https://devbox.ts.net/", "http://192.168.1.5:8080"];
+    const short = "https://devbox.ts.net/local/t1";
+    const full = "http://192.168.1.5:8080/threads/local/task%3A2";
+    const untouched = [
+      `\`${short}\``,
+      `${short}?prompt=go`,
+      `${short}#part`,
+      `${short}/extra`,
+      "https://devbox.ts.net/api/t1",
+      "https://devbox.ts.net.example/local/t1",
+      "http://192.168.1.5:8081/threads/local/t1",
+    ].join(" ");
+    const markdown = `See ${short}, ${full}. [old](${short}) <${full}>\n${untouched}`;
+    expect(hasThreadLinks(markdown)).toBe(false);
+    expect(hasThreadLinks(markdown, origins)).toBe(true);
+    expect(threadLinkRefs(markdown, local, origins)).toEqual([
+      ref("local", "t1"),
+      ref("local", "task:2"),
+    ]);
+    const title = titlesIn({ local: { t1: "One", "task:2": "Two" } });
+    const one = "[One](t3-thread://v2/local/t1)";
+    const two = "[Two](t3-thread://v2/local/task:2)";
+    expect(relabelThreadLinks(markdown, local, title, mSource, origins)).toBe(
+      `See ${one}, ${two}. ${one} ${two}\n${untouched}`,
+    );
   });
 
   it("escapes every id character a sentence or path could claim, and reads it back", () => {

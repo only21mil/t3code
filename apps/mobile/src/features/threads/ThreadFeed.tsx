@@ -116,7 +116,11 @@ import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thr
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
-import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import {
+  mayHaveThreadLinks,
+  hostedThreadLink,
+  parseThreadLinkHref,
+} from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
@@ -3073,7 +3077,7 @@ function renderFeedEntry(
                       <CollapsibleUserMessageBody
                         foldKey={
                           // Linked titles can change the line count without updating the message.
-                          hasThreadLinks(renderedText)
+                          mayHaveThreadLinks(renderedText)
                             ? null
                             : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }

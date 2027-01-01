@@ -131,7 +131,7 @@ import {
   type ThreadInspectorPreviewTarget,
   useThreadInspectorPreviewOpener,
 } from "./threadInspectorContext.ts";
-import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
+import { mayHaveThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
@@ -947,7 +947,7 @@ function MessageMarkdownWithWorkspaceRoot(
  * every other row costs no subscription.
  */
 export const MessageMarkdown = memo(function MessageMarkdown(props: MessageMarkdownProps) {
-  if (hasThreadLinks(props.text) || hasMentionCandidates(props.text)) {
+  if (mayHaveThreadLinks(props.text) || hasMentionCandidates(props.text)) {
     return <LiveLinkMarkdown {...props} />;
   }
   return props.workspaceRoot === undefined ? (

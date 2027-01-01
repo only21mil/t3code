@@ -13,6 +13,7 @@ import { useMemo } from "react";
 
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useLinkedEnvironments } from "../../state/peerLinks";
+import { environmentSession } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
 
 /** Stands for the localized fallback title, resolved where the link renders. */
@@ -61,7 +62,10 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
 export function useLiveThreadLinkLabels(markdown: string, environmentId: EnvironmentId): string {
   const resolve = useMessages();
   const gt = useGT();
-  const parsed = useAtomValue(useMemo(() => createThreadLinksAtom(markdown), [markdown]));
+  const connection = environmentSession.preparedConnectionValueAtom(environmentId);
+  const parsed = useAtomValue(
+    useMemo(() => createThreadLinksAtom(markdown, connection), [markdown, connection]),
+  );
   const refs = parsed ? threadLinkRefs(parsed, environmentId) : [];
   const linked = useLinkedEnvironments(
     refs.length ? environmentId : null,
