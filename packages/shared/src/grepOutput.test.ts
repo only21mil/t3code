@@ -119,6 +119,12 @@ describe("parseGrepOutput", () => {
       { fileName: log, line: 3, preview: "12:35:00 failed again" },
     ]);
     const prefixed = "File: notes.md";
+    const multiFile = `ordinary.txt:1:needle\n${prefixed}:4:needle\nL2:3:needle`;
+    expect(parseGrepOutput(multiFile, ".")).toEqual([
+      { fileName: "ordinary.txt", line: 1, preview: "needle" },
+      { fileName: prefixed, line: 4, preview: "needle" },
+      { fileName: "L2", line: 3, preview: "needle" },
+    ]);
     expect(parseGrepOutput(`${prefixed}:4:needle`, prefixed, searchedFile)).toEqual([
       { fileName: prefixed, line: 4, preview: "needle" },
     ]);
@@ -131,7 +137,7 @@ describe("parseGrepOutput", () => {
     const output = [
       'Found 2 matches for pattern "needle" in path "src":',
       "---",
-      "File: one.ts",
+      "File: one:12:draft.ts",
       "L2: const needle = 1;",
       "---",
       "File: two.ts",
@@ -139,7 +145,7 @@ describe("parseGrepOutput", () => {
       "---",
     ].join("\n");
     expect(parseGrepOutput(output, "src")).toEqual([
-      { fileName: "one.ts", line: 2, preview: "const needle = 1;" },
+      { fileName: "one:12:draft.ts", line: 2, preview: "const needle = 1;" },
       { fileName: "two.ts", line: 7, preview: "needle();" },
     ]);
   });

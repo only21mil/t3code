@@ -79,19 +79,21 @@ export function parseGrepOutput(
       continue;
     }
     if (trimmed === "--" || trimmed === "---" || SUMMARY_LINE.test(trimmed)) continue;
+    const nextLine = lines[index + 1] ?? "";
+    const inline = inlineMatch(line, options?.searchedFile === true ? root : undefined);
     const heading = FILE_HEADING.exec(trimmed);
     // A searched file named `File: …` is ripgrep's `-H` name, not a Gemini heading.
     const namesSearchedFile =
       options?.searchedFile === true &&
       (line === root ||
         (line.startsWith(`${root}:`) && RIPGREP_NUMBERED_LINE.test(line.slice(root.length + 1))));
-    if (heading && !namesSearchedFile) {
+    // Until the format is known, an L-numbered row identifies a Gemini path containing `:N:`.
+    const inlineRow = inline && (ripgrepFormat === "inline" || !/^\s*L\d+:/.test(nextLine));
+    if (heading && !namesSearchedFile && !inlineRow) {
       file = heading[1];
       ripgrepFormat = undefined;
       continue;
     }
-    const nextLine = lines[index + 1] ?? "";
-    const inline = inlineMatch(line, options?.searchedFile === true ? root : undefined);
     // Check for path-N-text context before a numeric filename can be read as a line number.
     if (
       inline &&
