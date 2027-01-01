@@ -57,12 +57,19 @@ async function renderConfig(desktop: "niri" | "hyprland" = "niri") {
     shortcutConfigPath: preview.path,
     shortcutBinding: "manual binding",
   };
-  const screen = await render(<CaptureShortcutConfig state={state} onComplete={complete} />);
+  const onSaved = vi.fn(async () => state);
+  const config = (current: DesktopSnapShotState) => (
+    <CaptureShortcutConfig state={current} onSaved={onSaved} onComplete={complete} />
+  );
+  const screen = await render(config(state));
   const { container } = screen;
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find((element) => element.textContent === label);
   const recorder = () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
   return Object.assign(screen, {
+    state,
+    onSaved,
+    config,
     button,
     recorder,
     diff: () => container.querySelector('[aria-label="Shortcut changes"]'),
@@ -107,3 +114,23 @@ it.each(["niri"] as const)(
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "success" }));
   },
 );
+
+it("keeps setup open when Niri disconnects while saving the shortcut", async () => {
+  using _env = setup();
+  await using screen = await renderConfig();
+  await screen.click("Review changes");
+  const disconnected = {
+    ...screen.state,
+    shortcutActionRegistered: false,
+    shortcutMessage: "The Niri capture endpoint disconnected. Restart T3 Code.",
+  };
+  screen.onSaved.mockResolvedValue(disconnected);
+  await screen.click("Save shortcut");
+  expect(bridge.applySnapShotConfig).toHaveBeenCalledExactlyOnceWith(preview.id);
+  expect(complete).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  await screen.rerender(screen.config(disconnected));
+  expect(screen.container.textContent).toContain("Restart T3 Code to finish connecting");
+  expect(screen.container.textContent).not.toContain("from another app");
+  expect(screen.advanced().textContent).toContain("/config/backup");
+});

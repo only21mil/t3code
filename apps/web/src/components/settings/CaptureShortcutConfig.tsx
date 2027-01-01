@@ -33,7 +33,7 @@ export function CaptureShortcutConfig({
   state: DesktopSnapShotState;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
-  onSaved?: () => Promise<unknown>;
+  onSaved: () => Promise<DesktopSnapShotState | undefined>;
   onComplete?: () => Promise<void>;
 }) {
   const gt = useGT();
@@ -42,7 +42,9 @@ export function CaptureShortcutConfig({
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const [preview, setPreview] = useState<DesktopCaptureConfigPreview | null>(null);
-  const [result, setResult] = useState<DesktopCaptureConfigApplied | null>(null);
+  const [result, setResult] = useState<
+    (DesktopCaptureConfigApplied & { needsAttention: boolean }) | null
+  >(null);
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
   const [working, setWorking] = useState<"reading" | "writing" | null>(null);
   const [keys, setKeys] = useState<string | null>(null);
@@ -119,9 +121,15 @@ export function CaptureShortcutConfig({
     begin("writing");
     const saved = await settlePromise(async () => {
       const applied = await bridge.applySnapShotConfig(preview.id);
-      setResult(applied);
-      await onSaved?.();
-      if (!applied.warning && preview.operation === "install" && onComplete) {
+      const refreshed = await onSaved();
+      const install = preview.operation === "install";
+      const needsAttention =
+        Boolean(applied.warning) ||
+        (install &&
+          niri &&
+          (refreshed?.linuxBackend !== "niri" || !refreshed.shortcutActionRegistered));
+      setResult({ ...applied, needsAttention });
+      if (install && !needsAttention && onComplete) {
         toastManager.add({
           type: "success",
           title: gt`Shortcut saved`,
@@ -156,7 +164,7 @@ export function CaptureShortcutConfig({
       </p>
       {result ? (
         <p role="status">
-          {result.warning
+          {result.needsAttention
             ? gt`Saved, but the shortcut needs attention. Check Advanced for help.`
             : preview?.operation === "remove"
               ? gt`Shortcut removed.`
