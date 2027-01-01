@@ -96,6 +96,40 @@ const bootstrapsLayer = (instances: ReadonlyArray<DesktopBackendManager.DesktopB
   Layer.merge(DesktopBackendPool.layerTest([...instances]), backendConfigurationLayer);
 
 describe("getLocalEnvironmentBootstraps", () => {
+  it.effect("omits stopped secondary backends even when they retain their launch config", () =>
+    Effect.gen(function* () {
+      const stopped = {
+        ...defaultWslInstance,
+        snapshot: Effect.succeed({
+          desiredRunning: false,
+          ready: false,
+          activePid: Option.none<number>(),
+          restartAttempt: 0,
+          restartScheduled: false,
+        }),
+      };
+      const layer = bootstrapsLayer([
+        { ...stopped, id: DesktopBackendManager.PRIMARY_INSTANCE_ID },
+        stopped,
+        {
+          ...stopped,
+          id: DesktopBackendManager.BackendInstanceId("wsl:Debian"),
+          currentConfig: Effect.succeedNone,
+        },
+      ]);
+      const result = yield* getLocalEnvironmentBootstraps.handler().pipe(Effect.provide(layer));
+      assert.deepEqual(result, [
+        {
+          id: "primary",
+          label: "WSL (Ubuntu)",
+          runningDistro: "Ubuntu",
+          httpBaseUrl: "http://127.0.0.1:3774/",
+          wsBaseUrl: "ws://127.0.0.1:3774/",
+        },
+      ]);
+    }),
+  );
+
   it.effect("hands out the current window's token to a backend launched with the secret", () =>
     Effect.gen(function* () {
       const result = yield* getLocalEnvironmentBootstraps.handler();
