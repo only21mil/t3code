@@ -62,12 +62,14 @@ export function findDiffExcerpt(
           : lines.findIndex((line) => line[side] === number);
       return index >= 0 && fitsSpan(index) && matchesAt(index) ? index : null;
     };
-    const uniqueInsertion = (position: number) => {
+    const nearestInsertion = (position: number) => {
       let match: number | null = null;
       for (let index = 0; fitsSpan(index); index += 1) {
         if (lines[index]!.oldPosition !== position || !matchesAt(index)) continue;
-        if (match !== null) return null;
-        match = index;
+        if (match === null || Math.abs(index - nearIndex) < Math.abs(match - nearIndex)) {
+          match = index;
+        }
+        if (index >= nearIndex) break;
       }
       return match;
     };
@@ -75,11 +77,14 @@ export function findDiffExcerpt(
     let original =
       (marker === "+" ? null : atLine("oldLineNumber", Number(oldStart))) ??
       (marker === "-" ? null : atLine("newLineNumber", Number(newStart)));
-    // A zero-length old range names the line before the insertion. Repeated additions
-    // at that same position still need the new line to distinguish them.
-    const position = Number(oldStart) + (oldCount === "0" ? 1 : 0);
-    if (marker === "+" && (original === null || lines[original]!.oldPosition !== position)) {
-      original = uniqueInsertion(position) ?? original;
+    if (marker === "+") {
+      // A zero-length old range names the line before the insertion.
+      const position = Number(oldStart) + (oldCount === "0" ? 1 : 0);
+      // Restoring deletions above moves new line numbers forward while the diff rows
+      // move back. An earlier copy can now have both of the saved coordinates.
+      if (original === null || original < nearIndex || lines[original]!.oldPosition !== position) {
+        original = nearestInsertion(position) ?? original;
+      }
     }
     if (original !== null) return { startIndex: original, endIndex: original + span - 1 };
   }

@@ -600,11 +600,11 @@ function relocateDiffReviewCommentUncached(
   fileDiff: FileDiffMetadata,
   comment: ReviewCommentContext,
 ): ReviewCommentContext | null {
-  // Identical text at the saved selection can belong to a different base line after a refresh.
   const inPlace = comment.selection
     ? buildDiffReviewComment({ ...comment, fileDiff, range: comment.selection })
     : null;
-  if (inPlace?.diff === comment.diff) return inPlace;
+  // An earlier duplicate can inherit even the saved header when deletions are undone.
+  if (inPlace?.diff === comment.diff && inPlace.startIndex >= comment.startIndex) return inPlace;
   const rows = buildDiffReviewLines(fileDiff, !fileDiff.isPartial);
   const found = findDiffExcerpt(
     rows,

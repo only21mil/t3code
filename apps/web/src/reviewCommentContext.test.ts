@@ -357,6 +357,21 @@ describe("review comment context parsing", () => {
     expect(restoreDiffReviewCommentRange(refreshed, commentOn(81, original))).toEqual(at(83));
     const pair = reviewCommentFromRecord(reviewCommentContextRecord(commentOn(80, original, 81)));
     expect(restoreDiffReviewCommentRange(refreshed, pair)).toEqual(at(82, 83));
+
+    // Both copies share the same insertion point and the first now has the saved header.
+    const additions = ["+dup", "+keep", "+dup"];
+    const deleted = patch("deleted-above", [
+      "@@ -10,2 +9,0 @@",
+      "-x",
+      "-y",
+      "@@ -80,0 +79,3 @@",
+      ...additions,
+    ]);
+    const undone = patch("undone-above", ["@@ -80,0 +81,3 @@", ...additions]);
+    const second = commentOn(81, deleted);
+    const saved = reviewCommentFromRecord(reviewCommentContextRecord(second));
+    expect(restoreDiffReviewCommentRange(undone, second)).toEqual(at(83));
+    expect(restoreDiffReviewCommentRange(undone, saved)).toEqual(at(83));
   });
 
   it("relocates a patch comment onto CRLF working-tree lines", () => {
