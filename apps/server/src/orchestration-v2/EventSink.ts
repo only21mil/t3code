@@ -1203,15 +1203,27 @@ const layerBase: Layer.Layer<
           if (imported?.nativeThreadRef != null) {
             const owners = yield* sql`
               SELECT 1
-              FROM orchestration_v2_projection_provider_threads
-              WHERE driver = ${imported.driver}
-                AND provider_instance_id = ${imported.providerInstanceId}
-                AND thread_id IS NOT ${imported.appThreadId}
+              FROM orchestration_v2_projection_provider_threads AS owner
+              LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = owner.thread_id
+              LEFT JOIN projection_projects AS project ON project.project_id = thread.project_id
+              WHERE owner.driver = ${imported.driver}
+                AND owner.provider_instance_id = ${imported.providerInstanceId}
+                AND owner.thread_id IS NOT ${imported.appThreadId}
                 AND (
                   CASE
-                    WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+                    WHEN json_valid(owner.payload_json) THEN json_extract(owner.payload_json, '$.nativeThreadRef.nativeId')
                   END
                 ) = ${imported.nativeThreadRef.nativeId}
+                -- A removed project retains provider rows. A thread deleted on its own still owns its session.
+                AND (
+                  thread.deleted_at IS NULL OR project.deleted_at IS NULL
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+                    WHERE effect.thread_id = owner.thread_id
+                      AND effect.status IN ('pending', 'running')
+                      AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
+                  )
+                )
               LIMIT 1
             `;
             if (owners.length > 0) return { committed: [], outcomes: [] };

@@ -3,7 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { AgentSessionSource } from "@t3tools/contracts/agentSessions";
 import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
-import { EventId, ProjectId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  ProjectId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
@@ -28,6 +35,7 @@ import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -255,7 +263,7 @@ const makeImporter = Effect.fn(function* (
     prefix: "t3-agent-importer-",
   }).pipe(Layer.provide(layerNode));
   const layerProjectStore = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
-  const layerSeedProject = Layer.effectDiscard(
+  const seedProject = (projectId: ProjectId) =>
     Effect.gen(function* () {
       const store = yield* ProjectStore.ProjectStoreV2;
       yield* store.apply({
@@ -279,8 +287,7 @@ const makeImporter = Effect.fn(function* (
           updatedAt: timestamp,
         },
       });
-    }),
-  ).pipe(Layer.provide(layerProjectStore));
+    }).pipe(Effect.provide(layerProjectStore));
   const baseSinkLayer = Layer.fresh(EventSink.layerFromStores).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -319,7 +326,7 @@ const makeImporter = Effect.fn(function* (
     Layer.provide(
       Layer.mergeAll(
         layerProjectStore,
-        layerSeedProject,
+        Layer.effectDiscard(seedProject(projectId)),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
         baseSinkLayer,
         Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
@@ -368,7 +375,7 @@ const makeImporter = Effect.fn(function* (
   );
   const context = yield* Layer.build(
     AgentSessionImporter.layer.pipe(
-      Layer.provide(
+      Layer.provideMerge(
         Layer.mergeAll(
           layerOrchestrator,
           layerProjectService,
@@ -402,6 +409,10 @@ const makeImporter = Effect.fn(function* (
   const importer = Context.get(context, AgentSessionImporter.AgentSessionImporter);
   return {
     run: importer.importRecentAgentThreads({ projectId }),
+    seedProject,
+    projects: Context.get(context, ProjectService.ProjectService),
+    worker: Context.get(context, EffectWorker.OrchestrationEffectWorkerV2),
+    importRecentAgentThreads: importer.importRecentAgentThreads,
     importNativeHistory: importer.importNativeHistory,
     published,
   };
@@ -732,6 +743,35 @@ it.effect("re-import brings back an import thread deleted with its previous proj
       deletedAt: null,
       messages: ["Fix it", "Fixed"],
     });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("a removed project releases its native sessions after thread cleanup", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const source = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "9c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f",
+      "claudeAgent",
+    );
+    const importer = yield* makeImporter([source]);
+    yield* seedOwner(source);
+    yield* importer.projects.delete({
+      commandId: CommandId.make("remove-project"),
+      projectId,
+      force: true,
+    });
+    const nextProjectId = ProjectId.make("re-added-project");
+    yield* importer.seedProject(nextProjectId);
+    const run = importer.importRecentAgentThreads({ projectId: nextProjectId });
+    expect(yield* run).toEqual({ importedCount: 0, skippedCount: 0 });
+
+    yield* importer.worker.drain();
+    expect(yield* run).toEqual({ importedCount: 1, skippedCount: 0 });
+    expect(yield* run).toEqual({ importedCount: 0, skippedCount: 0 });
+    const restored = yield* projections.getThreadRecords(importId(source), ["messages"]);
+    expect(restored.thread.projectId).toBe(nextProjectId);
+    expect(restored.messages.map((message) => message.text)).toEqual(["Fix it", "Fixed"]);
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
