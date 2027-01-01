@@ -1456,20 +1456,20 @@ function needsBlankLineBetween(blocks: readonly ProseMirrorNode[], index: number
   );
 }
 
-// Blank-line runs own no document characters; offsets clamp to the start of the next block.
-function pushBlankLineRun(acc: RichAccumulator, pmPos: number): void {
+// Prefixes own no document characters. Offsets clamp to the next run.
+function pushPrefixRun(acc: RichAccumulator, pmPos: number, prefix: string): void {
   acc.runs.push({
     kind: "prefix",
     flatStart: acc.flat,
     docLen: 0,
-    mdLen: 1,
+    mdLen: prefix.length,
     openLen: 0,
     closeLen: 0,
     pmPos,
     mdStart: acc.md,
   });
-  acc.value += "\n";
-  acc.md += 1;
+  acc.value += prefix;
+  acc.md += prefix.length;
 }
 
 // Moves an offset into a parsed `value` past the blank lines its serialization inserted,
@@ -1498,7 +1498,8 @@ const normalizedInlineContents = new WeakMap<Fragment, ReturnType<typeof normali
 
 function normalizeInlineContent(content: Fragment) {
   const children: ProseMirrorNode[] = [];
-  content.forEach((child) => {
+  let escapedTicks: Set<number> | undefined;
+  content.forEach((child, _, index) => {
     if (!child.isText || child.marks.some((mark) => mark.type.name === "code")) {
       children.push(child);
       return;
@@ -1506,11 +1507,20 @@ function normalizeInlineContent(content: Fragment) {
     const text = child.text!;
     const start = text.length - text.trimStart().length;
     const end = Math.max(start, text.trimEnd().length);
+    // A literal tick can join the next code fence or pair across emphasis with a tick inside it.
+    // Isolate it so the escape has its own cursor offset without opening a style.
+    const escapeTick =
+      child.marks.length === 0 &&
+      text.endsWith("`") &&
+      content.maybeChild(index + 1)?.marks.some((mark) => mark.type.name === "code") &&
+      /(?:^|[^`\\])(?:\\\\)*`$/.test(text) &&
+      (text.indexOf("`") === text.length - 1 || inlineMarkdownUnitMarks(text).at(-1) !== null);
     let offset = 0;
-    for (const boundary of [start, end, text.length]) {
+    for (const boundary of [start, escapeTick ? end - 1 : end, text.length]) {
       if (boundary > offset) children.push(child.cut(offset, boundary));
       offset = boundary;
     }
+    if (escapeTick) (escapedTicks ??= new Set()).add(children.length - 1);
   });
   for (const mark of MARK_NESTING_ORDER) {
     if (mark === "code") continue;
@@ -1569,7 +1579,7 @@ function normalizeInlineContent(content: Fragment) {
     }
     orderedMarks[index] = [...retained, ...marks.filter((mark) => !retained.includes(mark))];
   }
-  return { children, orderedMarks };
+  return { children, orderedMarks, escapedTicks };
 }
 
 const SINGLE_TICK = { open: RICH_TEXT_DELIMITERS.code, close: RICH_TEXT_DELIMITERS.code };
@@ -1584,7 +1594,7 @@ function appendInlineRuns(
   const cached = cacheable ? normalizedInlineContents.get(content) : undefined;
   const normalized = cached ?? normalizeInlineContent(content);
   if (cacheable && !cached) normalizedInlineContents.set(content, normalized);
-  const { children, orderedMarks } = normalized;
+  const { children, orderedMarks, escapedTicks } = normalized;
   const commonLength = (left: RichTextMark[], right: RichTextMark[]) => {
     let index = 0;
     while (index < left.length && left[index] === right[index]) index += 1;
@@ -1599,6 +1609,7 @@ function appendInlineRuns(
       pushBreakRun(acc, pmPos);
       return;
     }
+    if (escapedTicks?.has(index)) pushPrefixRun(acc, pmPos, "\\");
     const marks = orderedMarks[index]!;
     const source = child.isText ? child.text! : readAtomSource(child);
     const opening = marks.slice(commonLength(marks, orderedMarks[index - 1] ?? []));
@@ -2086,7 +2097,7 @@ function serializeDoc(doc: ProseMirrorNode): RichDocMap {
   blocks.forEach((block, blockIndex) => {
     if (blockIndex > 0 && !isTrailingLineAfterRule(doc, blockIndex)) pushBreakRun(acc);
     if (blockIndex > 0 && needsBlankLineBetween(blocks, blockIndex)) {
-      pushBlankLineRun(acc, pmBlockStart + 1);
+      pushPrefixRun(acc, pmBlockStart + 1, "\n");
     }
     if (LIST_NODE_NAMES.has(block.type.name)) {
       walkList(block, pmBlockStart, acc);

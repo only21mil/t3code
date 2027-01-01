@@ -751,6 +751,25 @@ describe("inline code entry", () => {
     expect(roundTrip(expected).value).toBe(expected);
   });
 
+  it.each(["", "Use "])("keeps a literal backtick before italic code after %j", (prefix) => {
+    const editor = editorFor();
+    const code = "`*`~`";
+    const from = prefix.length + 2;
+    editor
+      .chain()
+      .insertContent({ type: "text", text: prefix + "`" + code })
+      .setTextSelection({ from, to: from + code.length })
+      .toggleItalic()
+      .toggleCode()
+      .run();
+    const { doc, selection } = editor.state;
+    const map = serializeEditorDoc(doc);
+    expect(map.value).toBe(prefix + "\\`*`` `*`~` ``*");
+    expect(flatToMarkdown(map, prefix.length)).toBe(prefix.length + 1);
+    expect(serializeSelection(doc, selection.from, selection.to)).toBe("*`` `*`~` ``*");
+    expect(roundTrip(map.value).value).toBe(map.value);
+  });
+
   function type(editor: Editor, text: string) {
     for (const ch of text) {
       const { from, to } = editor.state.selection;
