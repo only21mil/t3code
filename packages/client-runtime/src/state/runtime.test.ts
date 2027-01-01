@@ -42,7 +42,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
-import { createPreviewEnvironmentAtoms } from "./preview.ts";
+import { createPreviewEnvironmentAtoms, resolveBrowserTab } from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import {
@@ -1725,6 +1725,25 @@ it.effect(
       expect(legacy.sources[0]!.files).toEqual([untrackedFile, trackedFile]);
     }),
 );
+
+it("returns to a closed popup's opener even when another tab updated more recently", () => {
+  const opener = {
+    threadId: "thread",
+    tabId: "dashboard",
+    navStatus: { _tag: "Idle" } as const,
+    canGoBack: false,
+    canGoForward: false,
+    updatedAt: "2026-10-02T00:00:00.000Z",
+  };
+  const popup = { ...opener, tabId: "report", openerTabId: opener.tabId };
+  const other = { ...opener, tabId: "other", updatedAt: "2026-10-02T00:01:00.000Z" };
+  const selection = { tabId: popup.tabId, openerTabId: popup.openerTabId };
+
+  expect(resolveBrowserTab([opener, popup, other], selection)).toBe(popup);
+  expect(resolveBrowserTab([opener, other], selection)).toBe(opener);
+  expect(resolveBrowserTab([other], selection)).toBe(other);
+  expect(resolveBrowserTab([], selection)).toBeNull();
+});
 
 describe("preview event subscriptions", () => {
   it.effect("delivers every open and close when RPC events arrive in batches", () =>

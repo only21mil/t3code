@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { HtmlPreviewColor } from "@t3tools/contracts/preview";
+import { HtmlPreviewColor, type PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { HtmlRenderTheme } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
@@ -13,6 +13,28 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
+
+export interface BrowserTabSelection {
+  readonly tabId: string | null;
+  readonly openerTabId?: string | undefined;
+}
+
+// The closed popup is already gone from the live list, so its selection carries the opener.
+export function resolveBrowserTab(
+  tabs: ReadonlyArray<PreviewSessionSnapshot>,
+  selection: BrowserTabSelection,
+) {
+  const selected = tabs.find((tab) => tab.tabId === selection.tabId);
+  if (selected) return selected;
+  if (selection.openerTabId) {
+    const opener = tabs.find((tab) => tab.tabId === selection.openerTabId);
+    if (opener) return opener;
+  }
+  return tabs.reduce<PreviewSessionSnapshot | null>(
+    (latest, tab) => (latest === null || tab.updatedAt > latest.updatedAt ? tab : latest),
+    null,
+  );
+}
 
 const idleHtmlPreviewTheme = Atom.make(null);
 const isHtmlPreviewColor = Schema.is(HtmlPreviewColor);
