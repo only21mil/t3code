@@ -548,6 +548,7 @@ describe("DesktopBackendManager", () => {
         yield* TestClock.adjust(Duration.seconds(1));
         yield* Deferred.await(published);
         const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
+          networkAccessible: false,
           networkInterfaces: {},
           port: 3773,
           serveEnabled: true,
