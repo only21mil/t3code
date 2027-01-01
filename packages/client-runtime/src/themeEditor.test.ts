@@ -1,4 +1,9 @@
-import { getCustomMobileThemeVariables, readSavedMobileThemes } from "@t3tools/shared/mobileTheme";
+import {
+  flattenThemeColor,
+  getCustomMobileThemeVariables,
+  readSavedMobileThemes,
+  themeColorContrastRatio,
+} from "@t3tools/shared/mobileTheme";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -20,6 +25,23 @@ const file = JSON.stringify({
 });
 
 describe("mobile themes", () => {
+  it("corrects translucent muted text only when it is hard to read against the theme", () => {
+    const mutedText = (mutedForeground: string) => {
+      const source = JSON.stringify({
+        version: 1,
+        name: "Pale",
+        appearance: "light",
+        colors: { canvas: "#ffffff", mutedForeground },
+      });
+      const { theme } = readMobileThemeImport(source, []);
+      return getCustomMobileThemeVariables(theme.colors, "light")["--color-foreground-muted"];
+    };
+
+    const painted = flattenThemeColor(mutedText("#0000001a"), "#ffffff");
+    expect(themeColorContrastRatio(painted, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(mutedText("#000000cc")).toBe("rgba(0, 0, 0, 0.8)");
+  });
+
   it("reads a theme file, survives a restart, and offers a copy when it is installed", () => {
     const { theme, replaces } = readMobileThemeImport(file, []);
     expect(replaces).toBe(false);

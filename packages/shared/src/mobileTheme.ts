@@ -367,10 +367,21 @@ export function themeColorWithContrast(
   surface: string | ReadonlyArray<string>,
   minimum = 4.5,
 ): string {
-  const accentChannels = rgbChannels(accent);
-  const surfaceChannels = (typeof surface === "string" ? [surface] : surface)
-    .map(rgbChannels)
-    .filter((channels) => channels !== null);
+  const surfaces = typeof surface === "string" ? [surface] : surface;
+  let accentChannels = rgbChannels(accent);
+  if (!accentChannels || accent.length === 9) {
+    // Keep the original transparency unless the painted color fails on a surface.
+    accentChannels = null;
+    for (const background of surfaces) {
+      if (!rgbChannels(background)) continue;
+      const painted = flattenThemeColor(accent, background);
+      if (themeColorContrastRatio(painted, background) < minimum) {
+        accentChannels = rgbChannels(painted);
+        break;
+      }
+    }
+  }
+  const surfaceChannels = surfaces.map(rgbChannels).filter((channels) => channels !== null);
   const minimumContrast = (channels: readonly [number, number, number]) =>
     Math.min(...surfaceChannels.map((surface) => contrastRatio(channels, surface)));
   if (
