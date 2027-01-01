@@ -71,6 +71,7 @@ export interface NetServiceShape {
 
   readonly hasListenerOnHost: (port: number, host: string) => Effect.Effect<boolean>;
 
+  /** Returns a candidate only. The probe closes before return, so the caller must handle a competing bind. */
   readonly reserveLoopbackPort: (host?: string) => Effect.Effect<number, NetError>;
 
   readonly findAvailablePort: (preferred: number, host?: string) => Effect.Effect<number, NetError>;
@@ -79,6 +80,13 @@ export interface NetServiceShape {
 export class NetService extends Context.Service<NetService, NetServiceShape>()(
   "@t3tools/shared/Net/NetService",
 ) {}
+
+/** After a failed child startup, retry only if a competing listener is confirmed. */
+export const isPortInUse = (net: NetServiceShape, port: number, host: string) =>
+  net.probeListenOnHost(port, host).pipe(
+    Effect.map((available) => !available),
+    Effect.orElseSucceed(() => false),
+  );
 
 /** @public */
 export const make = () => {

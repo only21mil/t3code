@@ -15,7 +15,6 @@ import {
   resolveNodeExecutable,
   type NodeRuntimeUnavailableError,
 } from "@t3tools/shared/nodeRuntime";
-import * as NetService from "@t3tools/shared/Net";
 import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -274,7 +273,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
-  const net = yield* NetService.NetService;
   const runner = yield* ProcessRunner.ProcessRunner;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
@@ -457,17 +455,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     // The hub records its token in this folder, kept with the rest of the server's state.
     const hubStateDir = path.join(config.stateDir, "device", "hub");
     yield* prepareDirectory(hubStateDir);
-    const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
-      Effect.mapError(
-        (cause) =>
-          new DeviceHost.DeviceHostError({
-            hostId,
-            step: "reserving a port for the device hub",
-            cause,
-          }),
-      ),
-    );
-    const origin = `http://127.0.0.1:${port}`;
     const scope = yield* Scope.make("sequential");
     // The hub is not recorded yet; stop it on failure or interruption from spawn onward.
     return yield* Effect.gen(function* () {
@@ -478,7 +465,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             [
               ...deviceHubNodeArgs(hubTool.entryPath, hostPlatform),
               "--port",
-              String(port),
+              "0",
               "--host",
               "127.0.0.1",
               // Only the server, which reads the token the hub prints, talks to the hub.
@@ -509,20 +496,10 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ),
         );
       const startedAtMillis = yield* Clock.currentTimeMillis;
-      const announcedToken = yield* Deferred.make<string>();
-      yield* Effect.forkIn(observeHubOutput(child, announcedToken), scope);
-      yield* waitForHttpReady({
-        baseUrl: origin,
-        path: "/readyz",
-        timeoutMs: HUB_READY_TIMEOUT_MS,
-        makeError: (info) =>
-          new DeviceHost.DeviceHostError({
-            hostId,
-            step: "waiting for the device hub to answer",
-            cause: info.cause,
-          }),
-      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
-      const token = yield* Deferred.await(announcedToken).pipe(
+      // Let the hub bind an ephemeral port and use the link it prints after listening.
+      const announced = yield* Deferred.make<{ port: number; token: string }>();
+      yield* Effect.forkIn(observeHubOutput(child, announced), scope);
+      const { port, token } = yield* Deferred.await(announced).pipe(
         Effect.timeoutOrElse({
           duration: Duration.millis(HUB_READY_TIMEOUT_MS),
           orElse: () =>
@@ -535,6 +512,18 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             ),
         }),
       );
+      const origin = `http://127.0.0.1:${port}`;
+      yield* waitForHttpReady({
+        baseUrl: origin,
+        path: "/readyz",
+        timeoutMs: HUB_READY_TIMEOUT_MS,
+        makeError: (info) =>
+          new DeviceHost.DeviceHostError({
+            hostId,
+            step: "waiting for the device hub to answer",
+            cause: info.cause,
+          }),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
       const hub: HubProcess = {
         child,
         scope,
@@ -554,7 +543,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   // The hub generates its session token and prints it in its startup link; keep it out of logs.
   const observeHubOutput = (
     child: ChildProcessSpawner.ChildProcessHandle,
-    announcedToken: Deferred.Deferred<string>,
+    announced: Deferred.Deferred<{ port: number; token: string }>,
   ) =>
     child.all.pipe(
       Stream.decodeText(),
@@ -563,7 +552,12 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Stream.filter((line) => line.length > 0),
       Stream.runForEach((line) => {
         const token = HUB_TOKEN_PATTERN.exec(line)?.[1];
-        return (token === undefined ? Effect.void : Deferred.succeed(announcedToken, token)).pipe(
+        const port = Number(/http:\/\/(?:localhost|127\.0\.0\.1):(\d+)\//.exec(line)?.[1]);
+        return (
+          token !== undefined && port > 0 && port <= 65535
+            ? Deferred.succeed(announced, { port, token })
+            : Effect.void
+        ).pipe(
           Effect.andThen(
             Effect.logDebug("Device hub output", {
               pid: Number(child.pid),

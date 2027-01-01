@@ -17,7 +17,6 @@ import type * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import * as NetService from "@t3tools/shared/Net";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
@@ -70,7 +69,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     yield* fs.writeFileString(path.join(stateDir, "daemon.json"), JSON.stringify(previousDaemon));
   }
   const host = yield* LocalDeviceHost.make().pipe(
-    Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+    Effect.provide(ServerConfig.layerTest(baseDir, baseDir)),
     Effect.provideService(HostProcess.Environment, { HOME: baseDir, PATH: "" }),
     Effect.provideService(HostProcess.IsExecutable, false),
     Effect.provideService(HostProcess.Platform, "darwin"),
@@ -239,7 +238,10 @@ describe("AgentDevice startup", () => {
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const { host, hub, baseDir } = yield* agentFixture(() => Effect.succeed(processOutput(0)));
-      expect(hub.spawnedArgs[0]).toContain("--require-token");
+      const args = hub.spawnedArgs[0]!;
+      expect(args).toContain("--require-token");
+      expect(args[args.indexOf("--port") + 1]).toBe("0");
+      expect((yield* host.current)?.hub.origin).toBe("http://127.0.0.1:1");
       expect(hub.spawnedEnvironments[0]?.EXPO_DEVICE_HUB_STATE_DIR).toBe(
         path.join(baseDir, "userdata", "device", "hub"),
       );
@@ -459,7 +461,7 @@ it.effect("keeps local Android and iOS available without ffmpeg", () =>
         Effect.provideService(HostProcess.Platform, "darwin"),
       );
     const host = yield* LocalDeviceHost.make().pipe(
-      Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+      Effect.provide(ServerConfig.layerTest(baseDir, baseDir)),
       onTestHost,
       Effect.provideService(
         HttpClient.HttpClient,
@@ -491,7 +493,7 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-consent-" });
       const host = yield* LocalDeviceHost.make().pipe(
-        Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+        Effect.provide(ServerConfig.layerTest(baseDir, baseDir)),
         Effect.provideService(HostProcess.Environment, { HOME: baseDir, PATH: "" }),
         Effect.provideService(HostProcess.Platform, "linux"),
         Effect.provideService(

@@ -112,7 +112,7 @@ export interface OpenCodeServerConnection {
 }
 
 const OPENCODE_RUNTIME_ERROR_TAG = "OpenCodeRuntimeError";
-const OpenCodeStartupFailureReason = Schema.Literal("databaseLocked");
+const OpenCodeStartupFailureReason = Schema.Literals(["databaseLocked", "portInUse"]);
 export type OpenCodeStartupFailureReason = typeof OpenCodeStartupFailureReason.Type;
 
 export class OpenCodeRuntimeError extends Schema.TaggedError<OpenCodeRuntimeError>()(
@@ -625,7 +625,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     const hostname = input.hostname ?? DEFAULT_HOSTNAME;
     const port =
       input.port ??
-      (yield* netService.findAvailablePort(0).pipe(
+      (yield* netService.findAvailablePort(0, hostname).pipe(
         Effect.mapError(
           (cause) =>
             new OpenCodeRuntimeError({
@@ -759,7 +759,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           const stdout = (yield* Ref.get(stdoutRef)) ?? "";
           const stderr = (yield* Ref.get(stderrRef)) ?? "";
           const exitCode = Number(code);
-          const reason = classifyStartupExit(stderr);
+          if (yield* Deferred.isDone(readyDeferred)) return;
+          // Some OpenCode versions print only "ServeError" on a bind collision.
+          const portTaken =
+            input.port === undefined && (yield* NetService.isPortInUse(netService, port, hostname));
+          const reason = portTaken ? "portInUse" : classifyStartupExit(stderr);
           yield* Deferred.fail(
             readyDeferred,
             new OpenCodeRuntimeError({
@@ -844,12 +848,12 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           Effect.onError((cause) => Scope.close(attemptScope, Exit.failCause(cause))),
         );
       });
-      // Shared opencode.db locks are transient; retry those, not configuration/executable errors.
+      // Each attempt closes its process scope before choosing a new port.
       return yield* attempt.pipe(
         Effect.retry({
           times: 3,
           schedule: Schedule.spaced("250 millis"),
-          while: (error) => error.reason === "databaseLocked",
+          while: (error) => error.reason === "databaseLocked" || error.reason === "portInUse",
         }),
       );
     });

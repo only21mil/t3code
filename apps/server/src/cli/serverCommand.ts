@@ -60,7 +60,14 @@ const runServerCommand = Effect.fnUntraced(
     );
     const logLevel = yield* GlobalFlag.LogLevel;
     const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-    const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+    let fallbackPort: ReturnType<typeof selectAutomaticPort> | undefined;
+    const config = yield* resolveServerConfig(flags, logLevel, {
+      ...options,
+      selectAutomaticPort: (preferred, host) => {
+        fallbackPort = selectAutomaticPort(0, host);
+        return selectAutomaticPort(preferred, host);
+      },
+    });
     // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
     if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
       return yield* new CliError.UserError({
@@ -69,10 +76,7 @@ const runServerCommand = Effect.fnUntraced(
       });
     }
     const run = Effect.raceFirst(
-      DatabaseMaintenance.withReclaimOnExit(
-        config,
-        runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
-      ),
+      DatabaseMaintenance.withReclaimOnExit(config, runServer(config, fallbackPort)),
       awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
     );
     if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;

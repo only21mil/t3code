@@ -28,8 +28,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -75,7 +75,7 @@ const REMOTE_MIGRATION_GRACE_MS = 120_000;
 const REMOTE_LAUNCH_BASE_TIMEOUT_MS = 90_000;
 // Matches the node-script launch command's ssh run without the launch lock wait.
 const SSH_TUNNEL_CONNECT_TIMEOUT_MS = REMOTE_LAUNCH_BASE_TIMEOUT_MS;
-const SSH_TUNNEL_FORWARD_PROBE_INTERVAL_MS = 100;
+const FORWARD_HELD = "t3-ssh-forward-held";
 // Cold archive launches download and extract ~70 MB and may wait on an install lock.
 // Lock waits must outlast both downloads and extraction; SSH must outlast install or wait plus readiness.
 // Leave slack for verification and extraction, which have no timeout.
@@ -1763,16 +1763,21 @@ const reserveLocalTunnelPort = Effect.fn("ssh/tunnel.reserveLocalTunnelPort")(fu
   return yield* net.reserveLoopbackPort();
 });
 
-// ssh only binds the forward after it connects, which can take ConnectTimeout per dead address.
+// A different process can answer on the candidate port before ssh connects. With
+// ExitOnForwardFailure the remote command only runs once ssh has bound the forward.
 const waitForTunnelForward = Effect.fn("ssh/tunnel.waitForTunnelForward")(function* (input: {
   readonly target: DesktopSshEnvironmentTarget;
-  readonly localPort: number;
+  readonly child: ChildProcessSpawner.ChildProcessHandle;
 }) {
-  const net = yield* NetService.NetService;
-  yield* net.hasListenerOnHost(input.localPort, "127.0.0.1").pipe(
-    Effect.repeat({
-      schedule: Schedule.spaced(Duration.millis(SSH_TUNNEL_FORWARD_PROBE_INTERVAL_MS)),
-      until: (listening) => listening,
+  yield* input.child.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.filter((line) => line === FORWARD_HELD),
+    Stream.runHead,
+    // On EOF let the exit waiter report ssh's diagnostics, including authentication errors.
+    Effect.matchEffect({
+      onFailure: () => Effect.never,
+      onSuccess: (marker) => (Option.isSome(marker) ? Effect.void : Effect.never),
     }),
     Effect.timeoutOrElse({
       duration: Duration.millis(SSH_TUNNEL_CONNECT_TIMEOUT_MS),
@@ -1830,54 +1835,37 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     ),
   );
   const remoteForwardTarget = `${input.remoteHost === "::1" ? "[::1]" : input.remoteHost}:${input.remotePort}`;
-  const directArgs = [
+  const { controlPath, scope } = input;
+  const forward = `127.0.0.1:${input.localPort}:${remoteForwardTarget}`;
+  const args = [
     ...baseSshArgs(input.resolvedTarget, {
-      batchMode: input.authOptions.batchMode ?? "no",
+      batchMode: controlPath === null ? (input.authOptions.batchMode ?? "no") : "yes",
     }),
+    ...(controlPath === null
+      ? [
+          "-o",
+          "ControlPath=none",
+          "-o",
+          "ControlPersist=no",
+          "-o",
+          "ServerAliveInterval=15",
+          "-o",
+          "ServerAliveCountMax=3",
+        ]
+      : controlMasterArgs(controlPath)),
     "-o",
     "ExitOnForwardFailure=yes",
     "-o",
+    "ClearAllForwardings=no",
+    "-o",
     "ControlMaster=no",
-    "-o",
-    "ControlPath=none",
-    "-o",
-    "ControlPersist=no",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    "-n",
-    "-N",
+    "-T",
     "-L",
-    `${input.localPort}:${remoteForwardTarget}`,
+    forward,
     "--",
     hostSpec,
+    `sh -c 'echo ${FORWARD_HELD}; exec cat >/dev/null'`,
   ];
-  const { controlPath, scope } = input;
-  // The master's own GatewayPorts would otherwise decide the bind address.
-  const controlMasterForward = `127.0.0.1:${input.localPort}:${remoteForwardTarget}`;
-  const { args, stdin } =
-    controlPath === null
-      ? { args: directArgs, stdin: { stream: Stream.empty, endOnDone: true } }
-      : {
-          // A mux client with -N exits once the master takes the forward, so hold a session
-          // open on stdin to keep a process whose exit means the tunnel is gone.
-          args: [
-            ...baseSshArgs(input.resolvedTarget, { batchMode: "yes" }),
-            ...controlMasterArgs(controlPath),
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ControlMaster=no",
-            "-T",
-            "-L",
-            controlMasterForward,
-            "--",
-            hostSpec,
-            "sh -c 'exec cat >/dev/null'",
-          ],
-          stdin: "pipe" as const,
-        };
   const sshCommand = yield* resolveSshCommand;
   const tunnelCommand = [sshCommand, ...args];
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1888,13 +1876,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     yield* Scope.addFinalizer(
       scope,
       runSshCommand(input.resolvedTarget, {
-        preHostArgs: [
-          ...controlMasterArgs(controlPath),
-          "-O",
-          "cancel",
-          "-L",
-          controlMasterForward,
-        ],
+        preHostArgs: [...controlMasterArgs(controlPath), "-O", "cancel", "-L", forward],
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, fileSystemService),
@@ -1916,7 +1898,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
       ChildProcess.make(sshCommand, args, {
         env: childEnvironment,
         extendEnv: true,
-        stdin,
+        stdin: "pipe",
       }),
     )
     .pipe(
@@ -2008,7 +1990,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     }),
   );
   yield* Effect.raceFirst(
-    waitForTunnelForward({ target: input.resolvedTarget, localPort: input.localPort }).pipe(
+    waitForTunnelForward({ target: input.resolvedTarget, child }).pipe(
       Effect.andThen(
         waitForHttpReady({
           baseUrl: input.httpBaseUrl,
@@ -2302,34 +2284,46 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       remotePort,
       remoteServerKind: remoteLaunch.remoteServerKind,
     });
-    const localPort = yield* reserveLocalTunnelPort(preferredPorts.get(input.key));
-    const httpBaseUrl = `http://127.0.0.1:${localPort}/`;
-    const wsBaseUrl = `ws://127.0.0.1:${localPort}/`;
-    yield* Effect.logDebug("ssh.environment.localPort.reserved", {
-      ...sshTargetLogFields(input.resolvedTarget),
-      key: input.key,
-      localPort,
-      remotePort,
-    });
-    const entryScope = yield* Scope.make("sequential");
     const tunnelEntry = yield* runWithSshAuth({
       key: input.key,
       target: input.resolvedTarget,
       operation: (authOptions) => {
-        const start = (controlPath: string | null) =>
-          startSshTunnel({
-            key: input.key,
-            resolvedTarget: input.resolvedTarget,
-            remotePort,
-            remoteHost: remoteLaunch.remoteHost,
-            localPort,
-            httpBaseUrl,
-            wsBaseUrl,
-            authOptions,
-            controlPath,
-            remoteServerKind: remoteLaunch.remoteServerKind,
-            scope: entryScope,
-          });
+        const start = Effect.fn("ssh/tunnel.startForward")(function* (controlPath: string | null) {
+          const net = yield* NetService.NetService;
+          for (let attempt = 0; ; attempt++) {
+            const localPort = yield* reserveLocalTunnelPort(
+              attempt === 0 ? preferredPorts.get(input.key) : undefined,
+            );
+            const scope = yield* Scope.make("sequential");
+            const result = yield* startSshTunnel({
+              key: input.key,
+              resolvedTarget: input.resolvedTarget,
+              remotePort,
+              remoteHost: remoteLaunch.remoteHost,
+              localPort,
+              httpBaseUrl: `http://127.0.0.1:${localPort}/`,
+              wsBaseUrl: `ws://127.0.0.1:${localPort}/`,
+              authOptions,
+              controlPath,
+              remoteServerKind: remoteLaunch.remoteServerKind,
+              scope,
+            }).pipe(
+              Effect.onError(() => Scope.close(scope, Exit.void)),
+              Effect.result,
+            );
+            if (result._tag === "Success") return result.success;
+            const error = result.failure;
+            if (
+              attempt >= 2 ||
+              error._tag !== "SshCommandError" ||
+              error.exitCode === null ||
+              SshAuth.isSshAuthFailure(error) ||
+              !(yield* NetService.isPortInUse(net, localPort, "127.0.0.1"))
+            ) {
+              return yield* error;
+            }
+          }
+        });
         // A fresh login cannot answer a second factor such as Duo, but the user's signed-in
         // ControlMaster already has. Without one, the auth failure goes on to the password prompt.
         return start(null).pipe(
@@ -2342,7 +2336,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           ),
         );
       },
-    }).pipe(Effect.onError(() => Scope.close(entryScope, Exit.void).pipe(Effect.ignore)));
+    });
+    const { localPort, scope: entryScope } = tunnelEntry;
     tunnels.set(input.key, tunnelEntry);
     preferredPorts.set(input.key, localPort);
     const spawnerService = yield* ChildProcessSpawner.ChildProcessSpawner;

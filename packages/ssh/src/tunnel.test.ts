@@ -59,7 +59,9 @@ const makeSuccessfulProcess = (stdout: string) => {
   });
 };
 
-const makeRunningProcess = (onKill: () => void) => {
+const forwardHeld = Stream.encodeText(Stream.make("t3-ssh-forward-held\n"));
+
+const makeRunningProcess = (onKill: () => void, stdout = forwardHeld) => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
     finish = (code) => resume(Effect.succeed(code));
@@ -69,7 +71,7 @@ const makeRunningProcess = (onKill: () => void) => {
   });
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
-    stdout: Stream.empty,
+    stdout,
     stderr: Stream.empty,
     all: Stream.empty,
     exitCode,
@@ -390,11 +392,16 @@ describe("ssh tunnel scripts", () => {
           Effect.map((now) => port === LOCAL_PORT && now >= forwardListensAt),
         );
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Effect.gen(function* () {
               forwardListensAt = (yield* Clock.currentTimeMillis) + SSH_CONNECT_MS;
               yield* Deferred.succeed(tunnelSpawned, undefined);
-              return makeRunningProcess(() => undefined);
+              return makeRunningProcess(
+                () => undefined,
+                Stream.unwrap(
+                  Effect.as(Effect.sleep(Duration.millis(SSH_CONNECT_MS)), forwardHeld),
+                ),
+              );
             })
           : Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n')),
       );
@@ -479,7 +486,7 @@ describe("ssh tunnel scripts", () => {
       let reservations = 0;
       const forwardPorts: string[] = [];
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Effect.sync(() => {
               const args = commandArgs(command);
               forwardPorts.push(args[args.indexOf("-L") + 1]!);
@@ -557,8 +564,8 @@ describe("ssh tunnel scripts", () => {
         assert.equal(outcome, replaced ? "replaced the forward" : result.success.httpBaseUrl);
         if (serverGone) {
           assert.deepEqual(forwardPorts, [
-            "41773:127.0.0.1:3773",
-            `${portTaken ? 41774 : 41773}:127.0.0.1:3773`,
+            "127.0.0.1:41773:127.0.0.1:3773",
+            `127.0.0.1:${portTaken ? 41774 : 41773}:127.0.0.1:3773`,
           ]);
           yield* TestClock.adjust(Duration.seconds(60));
           const restored = yield* Fiber.join(reconnect);
@@ -576,12 +583,12 @@ describe("ssh tunnel scripts", () => {
       let staleRequests = 0;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
-          if (!commandArgs(command).includes("-N"))
+          if (!commandArgs(command).includes("-L"))
             return makeSuccessfulProcess('{"remotePort":3773}\n');
           const first = ++forwards === 1;
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
-            stdout: Stream.empty,
+            stdout: forwardHeld,
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: Effect.never,
@@ -649,7 +656,7 @@ describe("ssh tunnel scripts", () => {
               makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport ${configPort}\n`),
             );
           }
-          if (args.includes("-N")) {
+          if (args.includes("-L")) {
             const port = Number(args[args.indexOf("-p") + 1]);
             return Effect.succeed(makeRunningProcess(() => killedPorts.push(port)));
           }
@@ -692,49 +699,75 @@ describe("ssh tunnel scripts", () => {
       }),
   );
 
-  it.effect("reuses the local port when an idle tunnel is rebuilt", () =>
-    Effect.gen(function* () {
-      let reservations = 0;
-      const spawner = ChildProcessSpawner.make((command) => {
-        const args = commandArgs(command);
-        if (args.includes("-G")) {
-          return Effect.succeed(
-            makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport 22\n`),
-          );
-        }
-        if (args.includes("-N")) {
-          return Effect.succeed(makeRunningProcess(() => undefined));
-        }
-        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
-      });
-      const layer = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HttpClient.HttpClient, testHttpClient),
-        Layer.succeed(
-          NetService.NetService,
-          NetService.NetService.of({
-            ...testNetService,
-            reserveLoopbackPort: () => Effect.sync(() => 41_773 + reservations++),
-          }),
-        ),
-        SshAuth.SshPasswordPrompt.disabledLayer,
-        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
-      );
-      yield* Effect.gen(function* () {
-        const manager = yield* SshTunnel.SshEnvironmentManager;
-        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
-        const first = yield* manager.ensureEnvironment(target, { claimTunnel: true });
-        assert(first.tunnelClaim !== undefined);
-        yield* manager.finishTunnelClaim(first.tunnelClaim, false);
-        const second = yield* manager.ensureEnvironment(target, { claimTunnel: true });
-        assert(second.tunnelClaim !== undefined);
-        assert.strictEqual(second.httpBaseUrl, "http://127.0.0.1:41773/");
-        assert.strictEqual(reservations, 1);
-        yield* manager.finishTunnelClaim(second.tunnelClaim, false);
-      }).pipe(Effect.provide(layer), Effect.scoped);
-    }),
+  it.effect.each([false, true])(
+    "rebuilds an idle tunnel when its preferred port races: %s",
+    (collision) =>
+      Effect.gen(function* () {
+        let reservations = 0;
+        let forwards = 0;
+        const requests: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) {
+            return Effect.succeed(
+              makeSuccessfulProcess(`hostname 127.0.0.1\nuser developer\nport 22\n`),
+            );
+          }
+          if (args.includes("-L")) {
+            if (++forwards === 2 && collision) {
+              return Effect.succeed({
+                ...makeSuccessfulProcess(""),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+                stderr: Stream.make(
+                  new TextEncoder().encode(
+                    "bind [127.0.0.1]:41773: Address already in use\nCould not request local forwarding.\n",
+                  ),
+                ),
+              });
+            }
+            return Effect.succeed(makeRunningProcess(() => undefined));
+          }
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        });
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.sync(() => {
+                requests.push(request.url);
+                return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+              }),
+            ),
+          ),
+          Layer.succeed(
+            NetService.NetService,
+            NetService.NetService.of({
+              ...testNetService,
+              probeListenOnHost: () => Effect.succeed(!collision),
+              reserveLoopbackPort: () => Effect.sync(() => 41_773 + reservations++),
+            }),
+          ),
+          SshAuth.SshPasswordPrompt.disabledLayer,
+          SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+        );
+        yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+          const first = yield* manager.ensureEnvironment(target, { claimTunnel: true });
+          assert(first.tunnelClaim !== undefined);
+          yield* manager.finishTunnelClaim(first.tunnelClaim, false);
+          const second = yield* manager.ensureEnvironment(target, { claimTunnel: true });
+          assert(second.tunnelClaim !== undefined);
+          const expected = collision ? "http://127.0.0.1:41774/" : first.httpBaseUrl;
+          assert.strictEqual(second.httpBaseUrl, expected);
+          assert.deepEqual(requests, [first.httpBaseUrl, expected]);
+          assert.strictEqual(reservations, collision ? 2 : 1);
+          yield* manager.finishTunnelClaim(second.tunnelClaim, false);
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
   );
 
   it.effect("fails with a readiness error when ssh never connects", () =>
@@ -742,12 +775,12 @@ describe("ssh tunnel scripts", () => {
       const tunnelSpawned = yield* Deferred.make<void>();
       let tunnelKilled = false;
       const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
+        commandArgs(command).includes("-L")
           ? Deferred.succeed(tunnelSpawned, undefined).pipe(
               Effect.as(
                 makeRunningProcess(() => {
                   tunnelKilled = true;
-                }),
+                }, Stream.never),
               ),
             )
           : Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n')),
@@ -888,7 +921,7 @@ describe("ssh tunnel scripts", () => {
               }
               return makeSuccessfulProcess("");
             }
-            if (args.includes("-N")) {
+            if (args.includes("-L")) {
               const tunnel = makeRunningProcess(() => undefined);
               if (isTarget && ++tunnels === 1 && stalledStep === "local tunnel") {
                 return {

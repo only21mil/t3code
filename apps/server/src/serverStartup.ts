@@ -1,5 +1,6 @@
 import * as NodeUtil from "node:util";
 
+import type { NetError } from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl } from "@t3tools/shared/hostClassification";
 import { PosixProbeTimeoutStart } from "@t3tools/shared/shell";
@@ -49,12 +50,34 @@ const layerServer = Layer.unwrap(
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 
-export const runServer = Layer.launch(
+const launch = Layer.launch(
   layerServer.pipe(
     // For the application's layers whose spawner requirement is not met by one of them.
     Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(SpawnWorker.layerServer))),
   ),
-).pipe(
+);
+
+export const runServer = Effect.fnUntraced(
+  function* (
+    config: ServerConfig.ServerConfig["Service"],
+    fallbackPort?: Effect.Effect<number, NetError | CliError.UserError>,
+  ) {
+    let current = config;
+    for (let attempt = 0; ; attempt++) {
+      const error = yield* launch.pipe(
+        Effect.provideService(ServerConfig.ServerConfig, current),
+        Effect.catchTags({ ServeError: (error) => Effect.succeed(error) }),
+      );
+      if (
+        !fallbackPort ||
+        attempt >= 2 ||
+        (error.cause as NodeJS.ErrnoException).code !== "EADDRINUSE"
+      ) {
+        return yield* error;
+      }
+      current = { ...config, port: yield* fallbackPort };
+    }
+  },
   // Its own message is empty; the system error under it has the address and the reason.
   Effect.catchTags({
     ServeError: (error) => {
