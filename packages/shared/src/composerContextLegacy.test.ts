@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
+import { legacyReviewCommentSpans, upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
 import { formatReviewCommentContext, isUserAuthoredReviewComment } from "./reviewCommentFormat.ts";
 
 describe("upgradeLegacyContextMessage", () => {
@@ -259,6 +259,24 @@ describe("upgradeLegacyContextMessage", () => {
         fenceLanguage: "diff",
       },
     ]);
+  });
+
+  it("keeps fenced review examples literal and upgrades only the following comment", () => {
+    const review = [
+      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">',
+      "Needs a guard",
+      "</review_comment>",
+    ].join("\n");
+    const example = ["Explain this XML:", "```xml", review, "```"].join("\n");
+    expect(upgradeLegacyContextMessage(example)).toEqual({ text: example, records: [] });
+
+    const prefix = `${example}\n\n> ~~~xml\n> ${review.replaceAll("\n", "\n> ")}\n> ~~~\n\n`;
+    const text = prefix + review;
+    expect(legacyReviewCommentSpans(text)).toEqual([{ start: prefix.length, end: text.length }]);
+    expect(upgradeLegacyContextMessage(text)).toMatchObject({
+      text: `${prefix}[f.ts line](t3-context://v1/review-comment/legacy_review-comment_1)`,
+      records: [{ text: "Needs a guard" }],
+    });
   });
 
   it("upgrades a review block after prose that mentions the tag", () => {

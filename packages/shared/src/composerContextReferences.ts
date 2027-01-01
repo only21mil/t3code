@@ -280,25 +280,32 @@ export function isInsideMarkdownCode(markdown: string, cursor: number): boolean 
   );
 }
 
+/** Test non-overlapping spans in source order against closed Markdown fences. */
+export function createMarkdownFenceScanner(text: string) {
+  const firstTicks = text.indexOf("```");
+  const firstTildes = text.indexOf("~~~");
+  let fences: ReturnType<typeof codeRanges> | undefined;
+  let fenceIndex = 0;
+  return (start: number, end: number) => {
+    // A missing closer rules out every later span too.
+    if ((firstTicks < 0 || firstTicks >= end) && (firstTildes < 0 || firstTildes >= end))
+      return false;
+    fences ??= text.includes("```", start) || text.includes("~~~", start) ? codeRanges(text) : [];
+    while (fenceIndex < fences.length && fences[fenceIndex]!.end <= start) fenceIndex += 1;
+    return fences[fenceIndex] !== undefined && end > fences[fenceIndex]!.start;
+  };
+}
+
 export function collectComposerContextReferences(
   text: string,
 ): ComposerContextReferenceOccurrence[] {
   const occurrences: ComposerContextReferenceOccurrence[] = [];
   if (!text.includes("](t3-context:")) return occurrences;
-  const firstTicks = text.indexOf("```");
-  const firstTildes = text.indexOf("~~~");
-  let fences: ReturnType<typeof codeRanges> | undefined;
-  let fenceIndex = 0;
+  const overlapsFence = createMarkdownFenceScanner(text);
   for (const match of text.matchAll(CONTEXT_LINK)) {
     const start = match.index;
     const end = start + match[0].length;
-    // A closed fence must open before the link ends and close after it starts.
-    // Links are ordered, so a missing closer rules out every later link too.
-    if ((firstTicks >= 0 && firstTicks < end) || (firstTildes >= 0 && firstTildes < end)) {
-      fences ??= text.includes("```", start) || text.includes("~~~", start) ? codeRanges(text) : [];
-      while (fenceIndex < fences.length && fences[fenceIndex]!.end <= start) fenceIndex += 1;
-      if (fences[fenceIndex] !== undefined && end > fences[fenceIndex]!.start) continue;
-    }
+    if (overlapsFence(start, end)) continue;
     const parsed = parseComposerContextHref(match[3]!);
     if (!parsed) continue;
     occurrences.push({
