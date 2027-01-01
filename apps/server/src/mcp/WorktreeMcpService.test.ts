@@ -610,17 +610,34 @@ describe("t3_worktree_status", () => {
         const run = (...args: ReadonlyArray<string>) =>
           git.execute({ operation: "detached-test", cwd: repo, args });
         yield* run("init", "-b", "main");
+        yield* fs.makeDirectory(`${repo}/packages/app`, { recursive: true });
+        yield* fs.writeFileString(`${repo}/packages/app/package.json`, "{}");
+        yield* run("add", "packages/app");
         yield* run(
           "-c",
           "user.name=Test",
           "-c",
           "user.email=test@example.test",
           "commit",
-          "--allow-empty",
           "-m",
           "base",
         );
         yield* run("worktree", "add", "-b", "feature/start", worktreePath);
+        yield* run("-C", worktreePath, "switch", "-c", "feature/switched");
+
+        const subfolder = `${worktreePath}/packages/app`;
+        for (const branch of ["feature/start", null]) {
+          const nested = makeHarness({
+            realRefs: true,
+            thread: { branch, worktreePath: subfolder },
+          });
+          const status = yield* WorktreeMcpService.WorktreeMcpService.pipe(
+            Effect.flatMap((service) => service.status(nested.scope)),
+            Effect.provide(nested.layer),
+          );
+          expect(status.branch).toBe("feature/switched");
+          expect(nested.refreshAfterCheckout).toHaveBeenCalledWith(subfolder);
+        }
 
         const harness = makeHarness({
           realRefs: true,
@@ -628,7 +645,6 @@ describe("t3_worktree_status", () => {
         });
         yield* Effect.gen(function* () {
           const service = yield* WorktreeMcpService.WorktreeMcpService;
-          yield* run("-C", worktreePath, "switch", "-c", "feature/switched");
           expect((yield* service.status(harness.scope)).branch).toBe("feature/switched");
           expect(harness.refreshAfterCheckout).toHaveBeenCalledWith(worktreePath);
           harness.refreshAfterCheckout.mockClear();

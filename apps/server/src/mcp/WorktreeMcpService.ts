@@ -28,6 +28,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import { isLeftoverWorktreeFolder } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
@@ -556,16 +557,13 @@ const make = Effect.gen(function* () {
   );
 
   // A removed worktree's leftover folder has no `.git`, so Git answers for a repository around it.
-  const isOwnCheckout = (worktreePath: string) =>
-    fileSystem
-      .exists(path.join(worktreePath, ".git"))
-      .pipe(
-        Effect.flatMap((hasGit) =>
-          hasGit
-            ? gitWorkflow.repositoryRoot(worktreePath).pipe(Effect.map((root) => root !== null))
-            : Effect.succeed(false),
-        ),
-      );
+  const isLiveCheckout = Effect.fn("WorktreeMcpService.isLiveCheckout")(function* (
+    worktreePath: string,
+    branch: string | null,
+  ) {
+    if (yield* isLeftoverWorktreeFolder(fileSystem, path, worktreePath)) return false;
+    return branch !== null || (yield* gitWorkflow.repositoryRoot(worktreePath)) !== null;
+  });
 
   const status: WorktreeMcpService["Service"]["status"] = Effect.fn("WorktreeMcpService.status")(
     function* (callerScope) {
@@ -584,8 +582,8 @@ const make = Effect.gen(function* () {
               Effect.filterOrElse(
                 (branch) => branch === recordedBranch,
                 (branch) =>
-                  isOwnCheckout(worktreePath).pipe(
-                    Effect.map((own) => (own ? branch : recordedBranch)),
+                  isLiveCheckout(worktreePath, branch).pipe(
+                    Effect.map((live) => (live ? branch : recordedBranch)),
                   ),
               ),
               Effect.orElseSucceed(() => recordedBranch),
