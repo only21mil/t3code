@@ -1,4 +1,9 @@
 import { appLinkIcon } from "@t3tools/client-runtime/app-links";
+import {
+  decodeMarkdownImageDestination,
+  inlineImageDestinations,
+  markdownMediaDestination,
+} from "@t3tools/client-runtime/markdown-images";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { splitCodexArtifactTemplateMarkdown } from "@t3tools/shared/codexMarkdownDirectives";
 import { fileLinkLabel } from "@t3tools/shared/fileLinks";
@@ -643,10 +648,6 @@ function unescapeMarkdownText(value: string): string {
 
 const WEB_DESTINATION = /^(?:https?:)?\/\//i;
 
-function imageDestination(url: string): string {
-  return WEB_DESTINATION.test(url) ? decodeMarkdownString(url) : url;
-}
-
 function isEscapedAt(text: string, index: number): boolean {
   let backslashes = 0;
   for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) backslashes += 1;
@@ -765,7 +766,7 @@ function parseMarkdownImageAt(
       destStart,
       destEnd,
       angled,
-      image: { alt, url: imageDestination(url) },
+      image: { alt, url: decodeMarkdownImageDestination(url) },
     };
   }
 
@@ -829,7 +830,7 @@ function collectReferenceDefinitions(lines: ReadonlyArray<string>): Map<string, 
     if (match !== null) {
       const label = normalizeRefLabel(match[1]!);
       if (!definitions.has(label)) {
-        definitions.set(label, imageDestination((match[2] ?? match[3]!).trim()));
+        definitions.set(label, decodeMarkdownImageDestination((match[2] ?? match[3]!).trim()));
       }
     }
   }
@@ -1147,15 +1148,6 @@ export function extractInlineMarkdownImageUrls(markdown: string): ReadonlyArray<
   return urls;
 }
 
-/** Keep pipes inside table cells and leave URL ampersands literal for the Android renderer. */
-function mediaDestination(url: string): string {
-  return url
-    .replace(/[\r\n]/g, "")
-    .replace(/</g, "%3C")
-    .replace(/>/g, "%3E")
-    .replace(/\|/g, "%7C");
-}
-
 function mediaMarkdown(alt: string, destination: string, kind: "image" | "link"): string {
   const escapedAlt = alt.replace(kind === "image" ? /[\\[\]&|]/g : /[\\[\]&|`*_~<>]/g, "\\$&");
   return `${kind === "image" ? "!" : ""}[${escapedAlt}](<${destination}>)`;
@@ -1236,7 +1228,7 @@ export function rewriteInlineMarkdownImageUrls(
         const parsed = parseHtmlImgTag(tag);
         if (parsed !== null && (replacements.size === 0 || replacements.has(parsed.url))) {
           out += source.slice(cursor, pos);
-          const destination = mediaDestination(replacements.get(parsed.url) ?? parsed.url);
+          const destination = markdownMediaDestination(replacements.get(parsed.url) ?? parsed.url);
           out += mediaMarkdown(parsed.alt, destination, "image");
           cursor = pos + tag.length;
         }
@@ -1263,30 +1255,20 @@ export function rewriteInlineMarkdownImageUrls(
 
 const NO_REPLACEMENTS: ReadonlyMap<string, string> = new Map();
 
-/** Native taps carry only the displayed URL. Distinguish shared assets without changing the request. */
 export function inlineImageLinks(
   markdown: string,
   signedByHref: ReadonlyMap<string, string>,
   inlineHrefs: ReadonlySet<string>,
   galleryIndex: ReadonlyMap<string, number>,
 ) {
-  const replacements = new Map<string, string>();
-  const hrefs = new Map<string, string>();
-  for (const href of inlineHrefs) {
-    const url = mediaDestination(signedByHref.get(href) ?? href);
-    if (url === href) continue;
-    let destination = url;
-    let suffix = hrefs.size;
-    // Standalone images also use the reverse map, and HTML entities can hide their URLs in source.
-    while (galleryIndex.has(destination) || hrefs.has(destination)) {
-      destination = `${url}#t3-image-${suffix++}`;
-    }
-    replacements.set(href, destination);
-    hrefs.set(destination, href);
-  }
+  const { replacements, originalHref } = inlineImageDestinations(
+    signedByHref,
+    inlineHrefs,
+    galleryIndex,
+  );
   return {
     text: replacements.size ? rewriteInlineMarkdownImageUrls(markdown, replacements) : markdown,
-    originalHref: (url: string) => hrefs.get(url) ?? url,
+    originalHref,
   };
 }
 
@@ -1304,7 +1286,7 @@ export function inlineVideoLinks<T extends { readonly name: string }>(
   const aliases: string[] = [];
   const rendered = decodeMarkdownString(markdown);
   for (const [href, video] of videos) {
-    let encoded = mediaDestination(href);
+    let encoded = markdownMediaDestination(href);
     // A literal entity such as `\&amp;` must survive the native parser's second pass.
     if (WEB_DESTINATION.test(href) && decodeMarkdownString(encoded) !== encoded) {
       encoded = encoded.replace(/[\\&]/g, encodeURIComponent);
