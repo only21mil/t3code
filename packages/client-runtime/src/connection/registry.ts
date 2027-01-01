@@ -1186,6 +1186,10 @@ export const make = Effect.gen(function* () {
         // Another tab may have paired a reported address since this lease started.
         let next = entry;
         yield* registrations.setRoutes(input.environmentId, (stored) => {
+          if (stored.length === 0) {
+            next = entry;
+            return stored;
+          }
           const current = savedRoutes(stored);
           const routes = Equal.equals(current, connectionRoutes(entry))
             ? proposed
@@ -1243,9 +1247,13 @@ export const make = Effect.gen(function* () {
 
   const dropConnectRoutes = Effect.fn("EnvironmentRegistry.dropConnectRoutes")(function* (
     environmentId: EnvironmentId,
+    reason: "unlisted" | "sign-out",
   ) {
     const entry = yield* userEntry(environmentId);
-    yield* registrations.remove(environmentId, { connectOnly: true });
+    yield* registrations.remove(environmentId, {
+      connectOnly: true,
+      signOut: reason === "sign-out",
+    });
     // Read back, because another tab may have saved a route this one does not hold.
     const kept = yield* Effect.forEach(
       (yield* storage.list).filter((target) => target.environmentId === environmentId),
@@ -1267,7 +1275,7 @@ export const make = Effect.gen(function* () {
       if (options.adopt !== (yield* Ref.get(relayGeneration))) return;
       for (const [environmentId, entry] of yield* SubscriptionRef.get(entries)) {
         if (listed.has(environmentId) || !hasRelayRoute(entry)) continue;
-        yield* withLeaseLock(environmentId, dropConnectRoutes(environmentId)).pipe(
+        yield* withLeaseLock(environmentId, dropConnectRoutes(environmentId, "unlisted")).pipe(
           Effect.catch((error) =>
             Effect.logWarning("Could not drop a machine T3 Connect no longer lists.", {
               environmentId,
@@ -1354,15 +1362,9 @@ export const make = Effect.gen(function* () {
       yield* Effect.forEach(
         relayEnvironmentIds,
         (environmentId) =>
-          withLeaseLock(
-            environmentId,
-            Effect.gen(function* () {
-              const entry = yield* userEntry(environmentId);
-              const remaining = routesAfterSignOut(connectionRoutes(entry));
-              if (remaining.length === 0) return yield* removeLocked(environmentId);
-              yield* replaceRoutesLocked(entry, remaining);
-            }),
-          ).pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void })),
+          withLeaseLock(environmentId, dropConnectRoutes(environmentId, "sign-out")).pipe(
+            Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
+          ),
         {
           concurrency: "unbounded",
           discard: true,

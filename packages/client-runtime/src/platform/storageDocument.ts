@@ -9,9 +9,14 @@ import {
   ConnectionProfile,
 } from "../connection/catalog.ts";
 import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
-import { connectionRouteId, RELAY_ROUTE_ID, routesAfterRemoving } from "../connection/routes.ts";
+import {
+  connectionRouteId,
+  RELAY_ROUTE_ID,
+  routesAfterRemoving,
+  routesAfterSignOut,
+} from "../connection/routes.ts";
 import * as TokenStore from "../authorization/tokenStore.ts";
-import type { RouteUpdate } from "./persistence.ts";
+import type { ConnectionRemovalOptions, RouteUpdate } from "./persistence.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
 
 export const StoredConnectionCredential = Schema.Struct({
@@ -128,7 +133,6 @@ export function setRoutesInCatalog(
 ): ConnectionCatalogDocument {
   const stored = catalogRoutes(document, environmentId);
   if (typeof update === "function") {
-    if (stored.length === 0) return document;
     const profiles = new Map(document.profiles.map((profile) => [profile.connectionId, profile]));
     const routes = update(
       stored.map((target) => ({
@@ -136,6 +140,7 @@ export function setRoutesInCatalog(
         profile: Option.fromUndefinedOr(profiles.get(routeKey(target))),
       })),
     );
+    if (stored.length === 0) return document;
     for (const { profile } of routes) {
       if (Option.isSome(profile)) profiles.set(profile.value.connectionId, profile.value);
     }
@@ -206,14 +211,13 @@ export function registerConnectionInCatalog(
 export function routesWithoutConnect(
   targets: ReadonlyArray<PersistedConnectionTarget>,
   profileOf: (connectionId: string) => ConnectionProfile | undefined,
+  signOut = false,
 ): ReadonlyArray<PersistedConnectionTarget> {
-  const kept = routesAfterRemoving(
-    targets.map((target) => ({
-      target,
-      profile: Option.fromUndefinedOr(profileOf(routeKey(target))),
-    })),
-    RELAY_ROUTE_ID,
-  );
+  const routes = targets.map((target) => ({
+    target,
+    profile: Option.fromUndefinedOr(profileOf(routeKey(target))),
+  }));
+  const kept = signOut ? routesAfterSignOut(routes) : routesAfterRemoving(routes, RELAY_ROUTE_ID);
   return targets.filter((target) => kept.some((route) => route.target === target));
 }
 
@@ -221,11 +225,13 @@ export function routesWithoutConnect(
 export function removeConnectionFromCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
-  options?: { readonly preservePin?: boolean; readonly connectOnly?: boolean },
+  options?: ConnectionRemovalOptions,
 ): ConnectionCatalogDocument {
   if (options?.connectOnly === true) {
-    const kept = routesWithoutConnect(catalogRoutes(document, environmentId), (connectionId) =>
-      document.profiles.find((profile) => profile.connectionId === connectionId),
+    const kept = routesWithoutConnect(
+      catalogRoutes(document, environmentId),
+      (connectionId) => document.profiles.find((profile) => profile.connectionId === connectionId),
+      options.signOut,
     );
     const next = setRoutesInCatalog(document, environmentId, kept);
     if (kept.length > 0) return next;

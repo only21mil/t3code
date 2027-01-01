@@ -50,7 +50,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -580,8 +579,9 @@ export interface CatalogBackend {
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
   readonly write: (
     raw: string,
+    expected: string | null,
     sshTunnelClaim?: string,
-  ) => Effect.Effect<void, ConnectionTransientError>;
+  ) => Effect.Effect<boolean, ConnectionTransientError>;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
 
@@ -593,14 +593,14 @@ function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
       }),
-      write: (raw, sshTunnelClaim) =>
+      write: (raw, _expected, sshTunnelClaim) =>
         Effect.tryPromise({
           try: () => bridge.setConnectionCatalog(raw, sshTunnelClaim),
           catch: (cause) => catalogError("save", cause),
         }).pipe(
           Effect.flatMap((stored) =>
             stored
-              ? Effect.void
+              ? Effect.succeed(true)
               : catalogFailure(
                   "save",
                   null,
@@ -615,7 +615,16 @@ function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
     read: readDatabaseValue(database, CATALOG_STORE_NAME, CATALOG_KEY).pipe(
       Effect.map((value) => (typeof value === "string" ? value : null)),
     ),
-    write: (raw) => writeDatabaseValue(database, CATALOG_STORE_NAME, CATALOG_KEY, raw),
+    write: (raw, expected) =>
+      withDatabase(database, (opened) =>
+        replaceDatabaseValueOnConnection(
+          opened,
+          CATALOG_STORE_NAME,
+          CATALOG_KEY,
+          raw,
+          (stored) => (typeof stored === "string" ? stored : null) === expected,
+        ),
+      ),
     quarantine: (raw) =>
       writeDatabaseValue(database, CATALOG_STORE_NAME, `${CATALOG_KEY}:corrupt:${Date.now()}`, raw),
   };
@@ -634,16 +643,10 @@ interface CatalogStore {
 export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStore")(function* (
   backend: CatalogBackend,
 ) {
-  const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
   const lock = yield* Semaphore.make(1);
+  let cached: ConnectionCatalogDocumentType | undefined;
 
-  // Other tabs and windows write this document too. `stored` skips the cached copy, so a write
-  // here starts from their changes and does not undo them, such as a removal record.
-  const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* (stored = false) {
-    const cached = yield* Ref.get(state);
-    if (!stored && Option.isSome(cached)) {
-      return cached.value;
-    }
+  const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* () {
     const raw = yield* backend.read;
     let catalog = EMPTY_CONNECTION_CATALOG_DOCUMENT;
     if (raw !== null && raw.trim() !== "") {
@@ -663,7 +666,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
               );
             }
             const encoded = yield* encodeCatalog(EMPTY_CONNECTION_CATALOG_DOCUMENT);
-            yield* backend.write(encoded).pipe(
+            yield* backend.write(encoded, raw).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Could not persist the recovered web connection catalog.", {
                   error: cause.message,
@@ -675,19 +678,32 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
         ),
       );
     }
-    yield* Ref.set(state, Option.some(catalog));
-    return catalog;
+    return { raw, catalog };
   });
 
-  const read = lock.withPermits(1)(loadUnlocked());
-  const readStored = lock.withPermits(1)(loadUnlocked(true));
+  const readUnlocked = Effect.gen(function* () {
+    const { catalog } = yield* loadUnlocked();
+    cached = catalog;
+    return catalog;
+  });
+  const read = lock.withPermits(1)(
+    Effect.suspend(() => (cached === undefined ? readUnlocked : Effect.succeed(cached))),
+  );
+  const readStored = lock.withPermits(1)(readUnlocked);
   const update: CatalogStore["update"] = Effect.fn("web.connectionStorage.updateCatalog")(
     function* (transform, sshTunnelClaim) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          const next = transform(yield* loadUnlocked(true));
-          yield* backend.write(yield* encodeCatalog(next), sshTunnelClaim);
-          yield* Ref.set(state, Option.some(next));
+          // The semaphore covers this tab. IndexedDB rejects a write if another tab won.
+          while (true) {
+            const { raw, catalog } = yield* loadUnlocked();
+            const next = transform(catalog);
+            const encoded = yield* encodeCatalog(next);
+            if (yield* backend.write(encoded, raw, sshTunnelClaim)) {
+              cached = next;
+              return;
+            }
+          }
         }),
       );
     },

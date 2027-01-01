@@ -1,5 +1,5 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 
 import { BearerConnectionCredential, BearerConnectionProfile } from "../src/connection/catalog.ts";
 import { BearerConnectionTarget } from "../src/connection/model.ts";
@@ -8,56 +8,78 @@ import * as Story from "../testkit/story/Story.ts";
 const { Auth, Connection, Onboarding } = Story;
 
 describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
-  it.effect("keeps a Tailscale pairing another tab saved before discovery", () => {
-    const tailnet = "https://studio.tail.ts.net";
-    const host = Story.Host.define("env-tabs", {
-      label: "Studio",
-      httpBaseUrl: "https://studio.example.test",
-      aliasOrigins: [tailnet],
-    });
-    const { environmentId } = host;
-    const address = {
-      environmentId,
-      label: "Studio",
-      httpBaseUrl: tailnet,
-      wsBaseUrl: "wss://studio.tail.ts.net",
-    };
-    const orphan = { ...address, connectionId: `learned:${environmentId}:${tailnet}@old` };
-    const pairing = { ...address, connectionId: "tab-2" };
+  it.effect.each(["discovery", "sign-out"])(
+    "keeps a Tailscale pairing another tab saved before %s",
+    (event) => {
+      const tailnet = "https://studio.tail.ts.net";
+      const host = Story.Host.define("env-tabs", {
+        label: "Studio",
+        httpBaseUrl: "https://studio.example.test",
+        aliasOrigins: [tailnet],
+      });
+      const { environmentId } = host;
+      const address = {
+        environmentId,
+        label: "Studio",
+        httpBaseUrl: tailnet,
+        wsBaseUrl: "wss://studio.tail.ts.net",
+      };
+      const orphan = { ...address, connectionId: `learned:${environmentId}:${tailnet}@old` };
+      const pairing = { ...address, connectionId: "tab-2" };
 
-    return Story.make({ name: "pair-in-another-tab", hosts: [host] })(
-      Story.Client.pair(host),
-      Story.Client.setEnabled(host, false),
-      Story.do("restore a route learned from a replaced pairing", ({ storage }) => {
-        storage.targetsByEnv.get(environmentId)!.unshift(new BearerConnectionTarget(orphan));
-        storage.profiles.set(
-          orphan.connectionId,
-          new BearerConnectionProfile({ ...orphan, learned: true }),
-        );
-      }),
-      Story.Client.restart(),
-      Connection.expectEntry(host, { hasLearnedBearerRoute: false, alternateRouteCount: 0 }),
-      Story.do("another tab pairs the Tailscale address", ({ storage }) => {
-        storage.targetsByEnv.get(environmentId)![0] = new BearerConnectionTarget(pairing);
-        storage.profiles.delete(orphan.connectionId);
-        storage.profiles.set(pairing.connectionId, new BearerConnectionProfile(pairing));
-        storage.credentials.set(
-          pairing.connectionId,
-          new BearerConnectionCredential({ token: "independent" }),
-        );
-      }),
-      Story.Client.setEnabled(host, true),
-      Story.Client.awaitConnected(host),
-      Connection.pushDiscovery(host, {
-        directEndpoints: [{ httpBaseUrl: tailnet, kind: "tailnet" }],
-      }),
-      Story.Client.awaitConnected(host, { minGeneration: 2 }),
-      Connection.expectStorage(host, {
-        bearerCredential: { connectionId: pairing.connectionId, token: "independent" },
-      }),
-      Connection.expectEntry(host, { hasLearnedBearerRoute: false, alternateRouteCount: 1 }),
-    );
-  });
+      const signOut = event === "sign-out";
+      return Story.make({
+        name: `pair-in-another-tab-${event}`,
+        hosts: [host],
+        initialCloudAccount: { accountId: "account" },
+      })(
+        ...(signOut
+          ? [Story.Relay.linkHost(host), Story.Client.registerRelay(host)]
+          : [Story.Client.pair(host)]),
+        Story.Client.setEnabled(host, false),
+        Story.do("restore a route learned from a replaced pairing", ({ storage }) => {
+          storage.targetsByEnv.get(environmentId)!.unshift(new BearerConnectionTarget(orphan));
+          storage.profiles.set(
+            orphan.connectionId,
+            new BearerConnectionProfile({ ...orphan, learned: true }),
+          );
+        }),
+        Story.Client.restart(),
+        Connection.expectEntry(host, { hasLearnedBearerRoute: false, alternateRouteCount: 0 }),
+        Story.do("another tab pairs the Tailscale address", ({ storage }) => {
+          storage.targetsByEnv.get(environmentId)![0] = new BearerConnectionTarget(pairing);
+          storage.profiles.delete(orphan.connectionId);
+          storage.profiles.set(pairing.connectionId, new BearerConnectionProfile(pairing));
+          storage.credentials.set(
+            pairing.connectionId,
+            new BearerConnectionCredential({ token: "independent" }),
+          );
+        }),
+        ...(signOut
+          ? [
+              Story.Relay.signOut(),
+              Story.do("keeps drafts", ({ storage }) => {
+                expect(storage.ownedDataCleared).not.toContain(environmentId);
+              }),
+            ]
+          : [
+              Story.Client.setEnabled(host, true),
+              Story.Client.awaitConnected(host),
+              Connection.pushDiscovery(host, {
+                directEndpoints: [{ httpBaseUrl: tailnet, kind: "tailnet" }],
+              }),
+              Story.Client.awaitConnected(host, { minGeneration: 2 }),
+            ]),
+        Connection.expectStorage(host, {
+          bearerCredential: { connectionId: pairing.connectionId, token: "independent" },
+        }),
+        Connection.expectEntry(host, {
+          hasLearnedBearerRoute: false,
+          alternateRouteCount: signOut ? 0 : 1,
+        }),
+      );
+    },
+  );
 
   it.effect("relearns a Tailscale route after pairing again at an edited address", () => {
     const moved = "https://moved.example.test";

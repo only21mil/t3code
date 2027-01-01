@@ -38,7 +38,11 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       const quarantined: string[] = [];
       const store = yield* ConnectionStorage.makeCatalogStore({
         read: Effect.succeed("{not-json"),
-        write: (raw) => Effect.sync(() => writes.push(raw)),
+        write: (raw) =>
+          Effect.sync(() => {
+            writes.push(raw);
+            return true;
+          }),
         quarantine: (raw) => Effect.sync(() => quarantined.push(raw)),
       });
 
@@ -57,26 +61,38 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       });
       const store = yield* ConnectionStorage.makeCatalogStore({
         read: Effect.fail(failure),
-        write: () => Effect.void,
+        write: () => Effect.succeed(true),
       });
 
       expect(yield* Effect.flip(store.read)).toBe(failure);
     }),
   );
 
-  it.effect("a write keeps what another tab stored after this tab last read", () =>
+  it.effect("retries a catalog update when another tab commits between its read and write", () =>
     Effect.gen(function* () {
       let stored = encodeCatalog(emptyCatalog);
       const backend = {
         read: Effect.sync(() => stored),
-        write: (raw: string) => Effect.sync(() => void (stored = raw)),
+        write: (raw: string, expected: string | null) =>
+          Effect.sync(() => {
+            if (stored !== expected) return false;
+            stored = raw;
+            return true;
+          }),
       };
       const first = yield* ConnectionStorage.makeCatalogStore(backend);
-      const second = yield* ConnectionStorage.makeCatalogStore(backend);
-      yield* second.read;
       const removed = EnvironmentId.make("removed");
-
-      yield* first.update((document) => ({ ...document, removedEnvironmentIds: [removed] }));
+      let overlap = true;
+      const second = yield* ConnectionStorage.makeCatalogStore({
+        ...backend,
+        read: backend.read.pipe(
+          Effect.tap(() => {
+            if (!overlap) return Effect.void;
+            overlap = false;
+            return first.update((document) => ({ ...document, removedEnvironmentIds: [removed] }));
+          }),
+        ),
+      });
       yield* second.update((document) => ({ ...document, disabledEnvironmentIds: [removed] }));
 
       expect(decodeCatalog(stored)).toMatchObject({
@@ -194,7 +210,7 @@ describe("browser GitHub routing permissions", () => {
         read: Effect.succeed(
           encodeCatalog({ ...emptyCatalog, githubRoutingPermissions: oldPermissions }),
         ),
-        write: () => Effect.void,
+        write: () => Effect.succeed(true),
       });
       yield* staleCatalog.read;
       const listening = yield* Deferred.make<void>();

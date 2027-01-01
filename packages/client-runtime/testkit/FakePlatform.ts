@@ -319,7 +319,11 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             const prevRoutes = targetsByEnv.get(environmentId) ?? [];
             const kept =
               options?.connectOnly === true
-                ? routesWithoutConnect(prevRoutes, (connectionId) => profiles.get(connectionId))
+                ? routesWithoutConnect(
+                    prevRoutes,
+                    (connectionId) => profiles.get(connectionId),
+                    options.signOut,
+                  )
                 : [];
             for (const prev of prevRoutes) {
               if (kept.includes(prev)) continue;
@@ -337,7 +341,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             disabledEnvs.delete(environmentId);
             dpopTokens.delete(environmentId);
             lastConnectedRoutes.delete(environmentId);
-            if (options?.preservePin !== true) {
+            if (options?.connectOnly === true || options?.preservePin !== true) {
               pinnedEnvs.delete(environmentId);
             }
             (options?.connectOnly === true ? unlistedEnvs : removedEnvs).add(environmentId);

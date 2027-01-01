@@ -75,6 +75,11 @@ export type RouteUpdate =
   | ReadonlyArray<PersistedConnectionTarget>
   | ((stored: ReadonlyArray<ConnectionRoute>) => ReadonlyArray<ConnectionRoute>);
 
+export type ConnectionRemovalOptions =
+  | { readonly connectOnly?: false; readonly preservePin?: boolean }
+  // Sign-out also removes addresses paired using a code minted through T3 Connect.
+  | { readonly connectOnly: true; readonly signOut?: boolean };
+
 export class ConnectionRegistrationStore extends Context.Service<
   ConnectionRegistrationStore,
   {
@@ -99,7 +104,7 @@ export class ConnectionRegistrationStore extends Context.Service<
      */
     readonly remove: (
       environmentId: EnvironmentId,
-      options?: { readonly preservePin?: boolean; readonly connectOnly?: boolean },
+      options?: ConnectionRemovalOptions,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly setEnabled: (
       environmentId: EnvironmentId,
