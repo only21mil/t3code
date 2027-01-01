@@ -301,6 +301,11 @@ describe("upgradeLegacyContextMessage", () => {
 
     const formattedExample = fileReview("f.ts", "Example note");
     const realComment = fileReview("g.ts", "Real note");
+    const betweenReviews = review + "\n\n~~~xml\n" + formattedExample + "\n~~~\n\n";
+    expect(legacyReviewCommentSpans(betweenReviews + realComment)).toEqual([
+      { start: 0, end: review.length },
+      { start: betweenReviews.length, end: betweenReviews.length + realComment.length },
+    ]);
     for (const fenced of [
       `\`\`\`\`xml\n${formattedExample}\n\`\`\`\``,
       `~~~xml\n${formattedExample}\n~~~`,
@@ -317,19 +322,24 @@ describe("upgradeLegacyContextMessage", () => {
     }
   });
 
-  it.each([
-    '<review_comment sectionId="s" filePath="example.ts" startIndex="1" endIndex="1">',
-    "</review_comment>",
-  ])("keeps a literal %s inside the review excerpt", (content) => {
-    const comment = fileReview("a.md", "Check this", content);
-    for (const prefix of ["", "Why?\n```ts\n"]) {
-      const text = prefix + comment;
-      expect(legacyReviewCommentSpans(text)).toEqual([{ start: prefix.length, end: text.length }]);
-      expect(upgradeLegacyContextMessage(text).records).toMatchObject([
-        { filePath: "a.md", text: "Check this", diff: content },
-      ]);
-    }
-  });
+  const openTag = '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">';
+  const unfinished = "Why?\n```ts\nconst a = 1;\n\n";
+
+  it.each([openTag, fileReview("in.ts", "Saved review"), "</review_comment>"])(
+    "keeps a literal %s inside the review excerpt",
+    (content) => {
+      const comment = fileReview("a.md", "Check this", content);
+      for (const prefix of ["", unfinished]) {
+        const text = prefix + comment;
+        expect(legacyReviewCommentSpans(text)).toEqual([
+          { start: prefix.length, end: text.length },
+        ]);
+        expect(upgradeLegacyContextMessage(text).records).toMatchObject([
+          { filePath: "a.md", text: "Check this", diff: content },
+        ]);
+      }
+    },
+  );
 
   it.each([
     ["bare note fence", "```ts", "Use this instead:\n```\nfoo()\n```", "const x = 1;"],
@@ -397,11 +407,11 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("does not pair a prose or fenced opening tag with a later review", () => {
-    const openTag = '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">';
     const review = `${openTag}\nNeeds a guard\n</review_comment>`;
     const real = fileReview("g.ts", "Real note");
     for (const example of [
       `~~~xml\n${review}\n~~~`,
+      `~~~xml\n${review}\n~~~\n\n${unfinished.trimEnd()}`,
       `> ~~~xml\n> ${review.replaceAll("\n", "\n> ")}\n> ~~~`,
       ["> ```xml", "> " + review.replaceAll("\n", "\n> "), "> ```"].join("\n"),
       ["```xml", openTag, "```"].join("\n"),
@@ -422,19 +432,55 @@ describe("upgradeLegacyContextMessage", () => {
         records: [{ filePath: "g.ts", text: "Real note", diff: "const x = 1;" }],
       });
     }
+  });
 
-    // Quoted tags in a real note belong to that review.
-    for (const quoted of [
-      `~~~xml\n${openTag.replace("f.ts", "g.ts")}\n~~~`,
-      "~~~xml\n</review_comment>\n~~~",
-      "> ```xml\n> </review_comment>\n> ```",
-    ]) {
-      const comment = `${openTag}\nCheck this:\n\n${quoted}\n\n\`\`\`diff\n+const x = 1;\n\`\`\`\n</review_comment>`;
-      expect(legacyReviewCommentSpans(comment)).toEqual([{ start: 0, end: comment.length }]);
-      expect(upgradeLegacyContextMessage(comment).records).toMatchObject([
-        { filePath: "f.ts", text: `Check this:\n\n${quoted}`, diff: "+const x = 1;" },
+  it.each(["```", "~~~", "> ~~~"])(
+    "keeps an opening inside %s separate from a prose close",
+    (fence) => {
+      const example = `${fence}xml\n${fence.startsWith(">") ? "> " : ""}${openTag}\n${fence}`;
+      for (const close of ["</review_comment>", "`</review_comment>`"]) {
+        const prompt = `I send this:\n\n${example}\n\nand it never gets its ${close}. Why?`;
+        expect(legacyReviewCommentSpans(prompt)).toEqual([]);
+        expect(upgradeLegacyContextMessage(prompt)).toEqual({ text: prompt, records: [] });
+      }
+    },
+  );
+
+  it.each([
+    "Explain `" + openTag + "` here",
+    "Explain `" + openTag + "note</review_comment>` here",
+    `~~~xml\n${openTag}\n~~~`,
+    `~~~xml\n${fileReview("in.ts", "Saved review")}\n~~~`,
+    "~~~xml\n</review_comment>\n~~~",
+    "> ```xml\n> </review_comment>\n> ```",
+    "```xml\n</review_comment>\n```",
+    "```xml\n" + openTag + "\n```",
+    "```xml\n" + openTag + "\nx\n</review_comment>\n```",
+    "```xml\n</review_comment>\n" + openTag + "\n```",
+  ])("preserves quoted tags in a review note: %s", (quoted) => {
+    const note = `Check this:\n\n${quoted}`;
+    for (const prefix of ["", unfinished, "Why?\n~~~md\n"]) {
+      const text = prefix + fileReview("g.ts", note);
+      expect(legacyReviewCommentSpans(text)).toEqual([{ start: prefix.length, end: text.length }]);
+      expect(upgradeLegacyContextMessage(text).records).toMatchObject([
+        { filePath: "g.ts", text: note, diff: "const x = 1;" },
       ]);
     }
+  });
+
+  it("keeps an unfinished note fence separate from later prose", () => {
+    const note = "Start with:\n~~~md\nexample";
+    const first = fileReview("a.ts", note);
+    const prose = "\n\nTry instead:\n~~~\nfixed()\n~~~\n\n";
+    const text = first + prose + fileReview("b.ts", "Next");
+    expect(legacyReviewCommentSpans(text)).toEqual([
+      { start: 0, end: first.length },
+      { start: first.length + prose.length, end: text.length },
+    ]);
+    expect(upgradeLegacyContextMessage(text).records).toMatchObject([
+      { filePath: "a.ts", text: note },
+      { filePath: "b.ts", text: "Next" },
+    ]);
   });
 
   it("keeps fenced examples literal during terminal placeholder and inline label placement", () => {

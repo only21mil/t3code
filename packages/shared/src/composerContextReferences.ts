@@ -269,6 +269,10 @@ function codeRanges(
   return ranges;
 }
 
+export function markdownCodeRanges(markdown: string) {
+  return codeRanges(markdown, "inline");
+}
+
 export function markdownLinkExclusionRanges(markdown: string) {
   return codeRanges(markdown, "display");
 }

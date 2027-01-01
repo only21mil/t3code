@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   createMarkdownFenceScanner,
   formatComposerContextReference,
+  markdownCodeRanges,
   sanitizeComposerContextLabel,
 } from "./composerContextReferences.ts";
 
@@ -315,27 +316,34 @@ function stripTrailing(
   return { text: text.slice(0, match.index), match };
 }
 
+interface ReviewTag {
+  start: number;
+  end: number;
+  attributes: string | undefined;
+  excerptStart: number | undefined;
+}
+
 function reviewTags(text: string) {
   const lastClose = text.lastIndexOf("</review_comment>");
-  const tags: RegExpExecArray[] = [];
+  const tags: ReviewTag[] = [];
   if (lastClose === -1) return tags;
-  const excerpts = new Map<number, number>();
+  const excerpts = new Map<number, { start: number; count: number }>();
+  let excerptStart: number | undefined;
   for (const tag of text.matchAll(REVIEW_BOUNDARY)) {
     if (tag.index > lastClose) break;
+    const end = tag.index + tag[0].length;
     if (tag[3]) {
-      // The formatter ends each review with a language fence longer than any run in the
-      // excerpt. Discard literal tags in that excerpt before interpreting the surrounding prose.
+      // The formatter's excerpt fence is longer than any backtick run in its source.
+      // Closing a quoted review must leave the enclosing excerpt pending.
       const length = tag[3].length;
       if (tag[4]?.trim()) {
-        if (tags.at(-1)?.[1] !== undefined) excerpts.set(length, tags.length);
+        if (tags.length) excerpts.set(length, { start: tag.index, count: tags.length });
       } else {
-        const start = excerpts.get(length);
-        if (
-          start !== undefined &&
-          /^\r?\n<\/review_comment>/.test(text.slice(tag.index + tag[0].length))
-        ) {
-          tags.length = start;
-          excerpts.clear();
+        const open = excerpts.get(length);
+        if (open && /^\r?\n<\/review_comment>/.test(text.slice(end))) {
+          tags.length = open.count;
+          excerptStart = open.start;
+          for (const size of excerpts.keys()) if (size < length) excerpts.delete(size);
         }
         excerpts.delete(length);
       }
@@ -345,53 +353,99 @@ function reviewTags(text: string) {
     if (tag[2]) continue;
     if (tag[1] !== undefined && !isReviewCommentContextRecord(reviewRecord(tag[1], "", 0)))
       continue;
-    tags.push(tag);
+    tags.push({ start: tag.index, end, attributes: tag[1], excerptStart });
+    excerptStart = undefined;
   }
   return tags;
+}
+
+function* unquotedReviewTags(text: string) {
+  const tags = reviewTags(text);
+  if (!tags.length) return;
+  const ranges = markdownCodeRanges(text).reverse();
+  let scopedThrough = -1;
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i]!;
+    while (ranges.length && ranges.at(-1)!.end <= tag.start) ranges.pop();
+    const code = ranges.at(-1);
+    const quoted = code && code.start < tag.end;
+    if (i <= scopedThrough || tag.attributes === undefined) {
+      if (!quoted) yield tag;
+      continue;
+    }
+
+    // A prose fence can borrow a delimiter from an appended review's note or excerpt.
+    // Only reconsider it if it runs into a review with a matching excerpt.
+    let after = i + 1;
+    if (quoted) {
+      while (after < tags.length && tags[after]!.start < code.end) after++;
+    } else {
+      while (after < tags.length && tags[after]!.excerptStart === undefined) after++;
+    }
+    // A note can quote a whole formatted review, including its excerpt and close.
+    while (tags[after]?.excerptStart !== undefined && tags[after + 1]?.excerptStart !== undefined)
+      after++;
+    const close = tags[after];
+    if (close?.excerptStart !== undefined) {
+      const endsInNote = quoted && code.end <= close.excerptStart;
+      const note =
+        after > i + 1 || endsInNote
+          ? markdownCodeRanges(text.slice(tag.end, close.excerptStart))
+          : [];
+      if (
+        endsInNote &&
+        !note.some(({ start, end }) => tag.end + start < code.end && code.end <= tag.end + end)
+      ) {
+        i = after - 1;
+        continue;
+      }
+      // Keep enclosing examples intact. An unfinished note can reach past its own
+      // excerpt into later prose, but cannot enclose another review's opening.
+      while (ranges.length && ranges.at(-1)!.start < close.start) {
+        const range = ranges.at(-1)!;
+        if (
+          range.end > close.start &&
+          tags
+            .slice(i + 1, after)
+            .some((inner) => inner.start >= range.start && inner.attributes !== undefined)
+        )
+          break;
+        ranges.pop();
+      }
+      for (const range of note.reverse())
+        ranges.push({ start: tag.end + range.start, end: tag.end + range.end });
+    } else if (quoted) {
+      i = after - 1;
+      continue;
+    }
+    scopedThrough = after;
+    yield tag;
+  }
 }
 
 function replaceReviewBlocks(
   text: string,
   replace: (whole: string, attributes: string, body: string, start: number) => string,
 ): string {
-  const tags = reviewTags(text);
-  if (!tags.length) return text;
   const parts: string[] = [];
-  const fenceAt = createMarkdownFenceScanner(text);
   let consumed = 0;
-  let opening: RegExpExecArray | undefined;
-  let ignoredFenceEnd = 0;
-  for (let i = 0; i < tags.length; i++) {
-    const tag = tags[i]!;
-    const fence = fenceAt(tag.index, tag.index + tag[0].length);
-    if (fence && fence.end > ignoredFenceEnd) {
-      let after = i + 1;
-      while (after < tags.length && tags[after]!.index < fence.end) after++;
-      // An unfinished prose fence can borrow a delimiter from an appended note or excerpt.
-      // A tag quoted inside an already open review belongs to its note.
-      const endsInReview =
-        (!opening || tag[1] === undefined) &&
-        tags[after - 1]![1] !== undefined &&
-        tags[after]?.[0] === "</review_comment>";
-      if (!endsInReview) {
-        i = after - 1;
-        continue;
-      }
-      ignoredFenceEnd = fence.end;
-    }
-
-    if (tag[1] !== undefined) {
-      // A prose mention before a fenced example cannot claim the following review's close.
-      opening = tag;
+  let opening: ReviewTag | undefined;
+  for (const tag of unquotedReviewTags(text)) {
+    if (tag.attributes !== undefined) {
+      if (
+        !opening ||
+        (opening.start > 0 && text[opening.start - 1] !== "\n" && text[tag.start - 1] === "\n")
+      )
+        opening = tag;
     } else if (opening) {
-      parts.push(text.slice(consumed, opening.index));
-      consumed = tag.index + tag[0].length;
+      parts.push(text.slice(consumed, opening.start));
+      consumed = tag.end;
       parts.push(
         replace(
-          text.slice(opening.index, consumed),
-          opening[1]!,
-          text.slice(opening.index + opening[0].length, tag.index),
-          opening.index,
+          text.slice(opening.start, consumed),
+          opening.attributes!,
+          text.slice(opening.end, tag.start),
+          opening.start,
         ),
       );
       opening = undefined;
