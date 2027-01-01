@@ -1222,8 +1222,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportFailure: false,
     reportDefect: false,
   });
-  const [savingKeys, setSavingKeys] = useState(false);
-  const savingRef = useRef(false);
+  type SecretSaveTarget = {
+    readonly key: string;
+    readonly target: Parameters<typeof readComposerDraftPrompt>[0];
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly draftId: DraftId | null;
+    readonly canStore: boolean;
+    readonly questionDraft: ReturnType<typeof createPendingUserInputVoicePersistentDraft> | null;
+  };
+  type SecretInsertAt = { readonly prompt: string; readonly at: number };
+  const savingTargetsRef = useRef<ReadonlySet<string>>(new Set());
+  const queuedSavesRef = useRef(new Map<string, { readonly insertAt?: SecretInsertAt }>());
+  const [savingTargetKeys, setSavingTargetKeys] = useState<ReadonlySet<string>>(new Set());
+  const setSavingForTarget = (targetKey: string, saving: boolean) => {
+    if (savingTargetsRef.current.has(targetKey) === saving) return;
+    const next = new Set(savingTargetsRef.current);
+    if (saving) next.add(targetKey);
+    else next.delete(targetKey);
+    savingTargetsRef.current = next;
+    setSavingTargetKeys(next);
+  };
+  const savingKeys = savingTargetKeys.has(attachmentTargetKey);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -4254,26 +4274,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   /** `insertAt` places the references where the dialog opened, while the draft is unchanged. */
   const saveKeys = async (
     pending: typeof keys,
-    insertAt?: { readonly prompt: string; readonly at: number },
+    target: SecretSaveTarget,
+    insertAt?: SecretInsertAt,
   ) => {
     try {
       const saved = [];
       for (const key of pending) {
-        const threadId = activeThreadId ?? routeThreadRef.threadId;
         const result = await storeKey({
-          environmentId,
+          environmentId: target.environmentId,
           input:
             key.reference === undefined
-              ? { threadId, value: key.value }
-              : { threadId, reference: key.reference },
+              ? { threadId: target.threadId, value: key.value }
+              : { threadId: target.threadId, reference: key.reference },
         });
         if (
-          !composerMountedRef.current ||
-          attachmentTargetKey !== attachmentTargetKeyRef.current ||
-          !isPendingKey(attachmentTargetKey, key) ||
-          (draftId &&
-            useComposerDraftStore.getState().getDraftSession(draftId)?.environmentId !==
-              environmentId)
+          !isPendingKey(target.key, key) ||
+          (target.draftId &&
+            useComposerDraftStore.getState().getDraftSession(target.draftId)?.environmentId !==
+              target.environmentId)
         )
           return;
         if (result._tag !== "Success") {
@@ -4289,49 +4307,118 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         saved.push({ key, file: result.value.file });
       }
+      const livePrompt =
+        target.questionDraft === null
+          ? readComposerDraftPrompt(target.target)
+          : target.questionDraft.readStoredText();
       const liveNames = new Set(
-        pastedSecretReferenceFiles(promptRef.current).map((ref) => ref.name),
+        pastedSecretReferenceFiles(livePrompt ?? "").map((ref) => ref.name),
       );
       const ready = saved.filter(({ key }) => !liveNames.has(key.name));
       const references = ready.map(({ key, file }) => pastedSecretReference(key.name, file));
-      const insertOptions = { ensureLeadingBoundary: true, reservedDraftKey: attachmentTargetKey };
       const text = references.join(" ") + " ";
-      if (
-        references.length &&
-        (insertAt?.prompt === promptRef.current
-          ? insertComposerTextStable(text, insertAt.at, insertOptions)
-          : insertComposerTextAtEndStable(text, insertOptions))
-      ) {
+      const prompt = livePrompt;
+      const sameDraft =
+        composerMountedRef.current &&
+        attachmentTargetKeyRef.current === target.key &&
+        prompt !== null;
+      let inserted = false;
+      if (references.length && prompt !== null) {
+        if (sameDraft) {
+          const insertOptions = { ensureLeadingBoundary: true, reservedDraftKey: target.key };
+          inserted =
+            insertAt?.prompt === prompt
+              ? insertComposerTextStable(text, insertAt.at, insertOptions)
+              : insertComposerTextAtEndStable(text, insertOptions);
+        } else {
+          const at = insertAt?.prompt === prompt ? insertAt.at : prompt.length;
+          const replacement = `${leadingBoundary(prompt, at)}${text}`;
+          const nextPrompt = replaceTextRange(
+            prompt,
+            at,
+            extendReplacementRangeForTrailingSpace(prompt, at, replacement),
+            replacement,
+          ).text;
+          if (target.questionDraft) {
+            target.questionDraft.commitStoredText(nextPrompt);
+            inserted = true;
+          } else {
+            const liveTarget = resolveLiveComposerDraftTarget(target.target);
+            if (liveTarget !== null) {
+              useComposerDraftStore.getState().setPrompt(liveTarget, nextPrompt);
+              inserted = true;
+            }
+          }
+        }
+      }
+      if (inserted) {
         const inserted = new Set(ready.map(({ key }) => key));
-        setPendingKeys((current) => current.filter((key) => !inserted.has(key)));
+        setPendingKeys((current) => current.filter((key) => !inserted.has(key)), target.key);
       }
     } catch {
       toastManager.add({ type: "error", title: gt`Could not secure all keys. Try again.` });
     }
   };
   // A key added while another save runs is saved right after it instead of being left pending.
-  const queuedSave = useRef<{ readonly insertAt?: Parameters<typeof saveKeys>[1] } | null>(null);
-  const secureKeys = function secure(
+  const createSaveTarget = (): SecretSaveTarget => ({
+    key: attachmentTargetKey,
+    target: attachmentDraftTarget,
+    environmentId,
+    threadId: activeThreadId ?? routeThreadRef.threadId,
+    draftId,
+    canStore: canStorePastedSecrets,
+    questionDraft:
+      questionAttachmentTarget &&
+      activeThreadId &&
+      questionRequest &&
+      activePendingProgress?.activeQuestion
+        ? createPendingUserInputVoicePersistentDraft({
+            environmentId,
+            threadId: activeThreadId,
+            requestId: questionRequest.requestId,
+            question: activePendingProgress.activeQuestion,
+            questionIndex: activePendingProgress.questionIndex,
+            onOpen: () => undefined,
+          })
+        : null,
+  });
+  const secureForTarget = (
+    target: SecretSaveTarget,
     pending: typeof keys = keys,
-    insertAt?: Parameters<typeof saveKeys>[1],
-  ) {
-    if (!canStorePastedSecrets || duplicateNames) return;
-    if (savingRef.current) {
-      queuedSave.current = insertAt === undefined ? {} : { insertAt };
+    insertAt?: SecretInsertAt,
+  ) => {
+    const targetPrompt =
+      target.questionDraft?.readStoredText() ?? readComposerDraftPrompt(target.target);
+    const names = new Set(
+      targetPrompt === null
+        ? []
+        : pastedSecretReferenceFiles(targetPrompt).map((reference) => reference.name),
+    );
+    const hasDuplicates = pending.some((key) => {
+      if (names.has(key.name)) return true;
+      names.add(key.name);
+      return false;
+    });
+    if (!target.canStore || hasDuplicates || pending.length === 0) return;
+    if (savingTargetsRef.current.has(target.key)) {
+      queuedSavesRef.current.set(target.key, insertAt === undefined ? {} : { insertAt });
       return;
     }
-    savingRef.current = true;
-    setSavingKeys(true);
-    const draftKey = attachmentTargetKey;
-    pendingDraftWork.begin(draftKey);
-    void saveKeys(pending, insertAt).finally(() => {
-      pendingDraftWork.end(draftKey);
-      savingRef.current = false;
-      setSavingKeys(false);
-      const queued = queuedSave.current;
-      queuedSave.current = null;
-      if (queued !== null) secure(getPendingKeys(draftKey), queued.insertAt);
+    setSavingForTarget(target.key, true);
+    pendingDraftWork.begin(target.key);
+    void saveKeys(pending, target, insertAt).finally(() => {
+      pendingDraftWork.end(target.key);
+      setSavingForTarget(target.key, false);
+      const queued = queuedSavesRef.current.get(target.key);
+      queuedSavesRef.current.delete(target.key);
+      if (queued !== undefined) {
+        secureForTarget(target, getPendingKeys(target.key), queued.insertAt);
+      }
     });
+  };
+  const secureKeys = function secure(pending: typeof keys = keys, insertAt?: SecretInsertAt) {
+    if (!canStorePastedSecrets || duplicateNames) return;
+    secureForTarget(createSaveTarget(), pending, insertAt);
   };
   const secureKeysStable = useStableCallback(secureKeys);
   const openAddSecret = useStableCallback(() =>
