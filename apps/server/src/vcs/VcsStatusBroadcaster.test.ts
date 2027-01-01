@@ -1578,6 +1578,11 @@ describe("VcsStatusBroadcaster", () => {
       const branches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd }));
       assert.deepEqual(yield* branches, [{ refName: "outer", isRepo: true }]);
 
+      yield* fs.remove(cwd);
+      yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/docs");
+      assert.deepEqual(yield* branches, [{ refName: null, isRepo: false }]);
+
+      yield* fs.makeDirectory(cwd);
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/parent-topic");
       assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
 

@@ -40,6 +40,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { watchDirectoryEntry } from "../watchDirectoryReplacements.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
@@ -1446,7 +1447,7 @@ export const make = Effect.gen(function* () {
   const awaitInitializedHead = Effect.fnUntraced(function* (
     cwd: string,
     ready: Deferred.Deferred<void>,
-    inherited: boolean,
+    parentWatched = false,
   ) {
     return yield* fs.watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
       // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
@@ -1470,11 +1471,11 @@ export const make = Effect.gen(function* () {
           events,
         ),
       // No need to probe the parent again if the project still has no .git of its own.
-      Stream.filter((times) => !inherited || times > 0),
+      Stream.filter((times) => !parentWatched || times > 0),
       Stream.mapEffect((times) =>
         workflow.headPath(cwd).pipe(
           // During init Git can still report the parent until the new repository is complete.
-          Effect.map((head) => (head && !head.inherited ? head.path : null)),
+          Effect.map((head) => (parentWatched && head?.inherited ? null : head)),
           Effect.repeat({
             schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
             times,
@@ -1491,6 +1492,23 @@ export const make = Effect.gen(function* () {
         () => Effect.succeed(null),
       ),
     );
+  });
+
+  const awaitProjectHead = Effect.fnUntraced(function* (cwd: string) {
+    while (true) {
+      const head = yield* awaitInitializedHead(cwd, yield* Deferred.make<void>(), true);
+      if (head) return head;
+
+      // A checkout can remove the project. Watch its entry only while it is missing,
+      // checking once after registration in case it already returned.
+      const ready = yield* Deferred.make<void>();
+      const restored = yield* watchDirectoryEntry(cwd, ready).pipe(
+        Stream.merge(Stream.fromEffect(Deferred.await(ready)), { haltStrategy: "left" }),
+        Stream.filterEffect(() => fs.exists(cwd)),
+        Stream.runHead,
+      );
+      if (Option.isNone(restored)) return yield* Effect.never;
+    }
   });
 
   const watchHeadDirectory = Effect.fnUntraced(function* (
@@ -1616,25 +1634,23 @@ export const make = Effect.gen(function* () {
     ready: Deferred.Deferred<void>,
     watching: Deferred.Deferred<void>,
   ) {
-    const head = yield* workflow.headPath(cwd);
-    if (head && !head.inherited) {
-      return yield* watchHeadDirectory(cwd, head.path, ready, watching, false);
-    }
+    const existing = yield* workflow.headPath(cwd);
+    const head = existing ?? (yield* awaitInitializedHead(cwd, ready));
+    if (!head) return;
+    const watch = watchHeadDirectory(cwd, head.path, ready, watching, existing === null);
+    if (!head.inherited) return yield* watch;
 
-    // Keep following parent checkouts until Git recognizes the project's own repository.
-    // The folder watch must not release subscribers before the parent HEAD watch is ready.
-    const initialized = head
-      ? yield* Effect.raceFirst(
-          watchHeadDirectory(cwd, head.path, ready, watching, false).pipe(Effect.as(null)),
-          // If the project folder cannot be watched, keep the working parent watch.
-          awaitInitializedHead(cwd, yield* Deferred.make<void>(), true).pipe(
-            Effect.catch(() => Effect.never),
-          ),
-        )
-      : yield* awaitInitializedHead(cwd, ready, false);
-    if (initialized !== null) {
-      yield* watchHeadDirectory(cwd, initialized, ready, watching, true);
-    }
+    // Only a confirmed local repository should displace the parent HEAD watch.
+    const initialized = yield* Effect.raceFirst(
+      watch.pipe(Effect.as(null)),
+      awaitProjectHead(cwd).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.never,
+        ),
+      ),
+    );
+    if (initialized) yield* watchHeadDirectory(cwd, initialized.path, ready, watching, true);
   });
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (
