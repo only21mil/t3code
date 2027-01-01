@@ -246,7 +246,7 @@ function isPastedFolderPath(value: string): boolean {
  * What a folder box holds after a change. A full path pasted into it replaces the box, even after
  * the text already there, because `~/'/a b'` would create that nested folder.
  */
-export function resolvePastedPath(previous: string, next: string): string {
+export function resolvePastedPath(previous: string, next: string, hostOs?: string): string {
   const isTyping = next.startsWith(previous)
     ? next.length === previous.length + 1
     : previous.startsWith(next);
@@ -267,12 +267,11 @@ export function resolvePastedPath(previous: string, next: string): string {
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
   const path = afterFolder ? next.slice(previous.length) : next;
   if (!isPastedFolderPath(path)) {
-    // A paste over its own parent looks like an append. The parent can contain literal backslashes.
+    // A paste over its parent looks like an append. Even after ~/ a backslash can separate folders.
+    if (hostOs !== "linux" && hostOs !== "darwin") return next;
     if (!afterFolder || !previous.endsWith("/") || isNetworkPath(previous)) return next;
     if (!previous.startsWith("/") && !previous.startsWith("~/")) return next;
-    // A remaining backslash may be a Windows separator, so keep the whole suffix in that case.
-    const decoded = path.replace(SHELL_ESCAPE, "$1");
-    return decoded.includes("\\") ? next : previous + decoded;
+    return previous + path.replace(SHELL_ESCAPE, "$1");
   }
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;

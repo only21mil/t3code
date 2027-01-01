@@ -41,6 +41,7 @@ export interface AddProjectEnvironment {
   readonly label: string;
   /** `navigator.platform`-style, as the shared path helpers take it. */
   readonly platform: string;
+  readonly os: string | undefined;
   readonly baseDirectory: string | null;
   readonly newProjectsRoot: string | null;
   readonly connectionState: EnvironmentConnectionPhase;
@@ -74,6 +75,7 @@ export const addProjectEnvironmentsAtom = Atom.make((get) => {
           environmentId: environment.environmentId,
           label: environment.environmentLabel,
           platform: platformFromOs(config?.environment.platform.os),
+          os: config?.environment.platform.os,
           baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
           newProjectsRoot: config?.newProjectDestination ?? config?.newProjectsRoot ?? null,
           connectionState: environment.connectionState,

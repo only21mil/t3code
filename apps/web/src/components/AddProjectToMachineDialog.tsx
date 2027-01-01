@@ -140,6 +140,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     (protocol === "ssh" ? sshUrl : protocol === "https" ? httpsUrl : null) ?? sourceUrl;
 
   const targetEnvironment = environments.find((env) => env.environmentId === target?.environmentId);
+  const targetOs = targetEnvironment?.serverConfig?.environment.platform.os;
   const defaultPath = getCloneDestinationPath(
     getAddProjectInitialQuery(targetEnvironment?.serverConfig?.settings.addProjectBaseDirectory),
     getCloneDirectoryPath(
@@ -243,7 +244,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     if (
       hasUnrepresentableProjectPathWhitespace(
         destinationPath.trim(),
-        getEnvironmentBrowsePlatform(targetEnvironment?.serverConfig?.environment.platform.os),
+        getEnvironmentBrowsePlatform(targetOs),
       )
     ) {
       setError(m(projectPathWhitespaceMessage));
@@ -439,7 +440,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 value={destinationPath}
                 readOnly={submitting}
                 onChange={(event) => {
-                  setPathOverride(resolvePastedPath(destinationPath, event.target.value));
+                  setPathOverride(resolvePastedPath(destinationPath, event.target.value, targetOs));
                   setError(null);
                 }}
                 spellCheck={false}

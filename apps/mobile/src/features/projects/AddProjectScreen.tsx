@@ -127,6 +127,7 @@ interface EnvironmentOption {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly platform: string;
+  readonly os: string | undefined;
   readonly machine: EnvironmentMachineKind;
   readonly baseDirectory: string | null;
   readonly newProjectsRoot: string | null;
@@ -354,7 +355,7 @@ function ProjectPathInput(props: {
       className="rounded-[24px] px-4 py-0 text-base leading-snug"
       value={props.value}
       editable={!props.disabled}
-      onChangeText={(text) => props.onChangeText(resolvePastedPath(props.value, text))}
+      onChangeText={props.onChangeText}
       autoCapitalize="none"
       autoCorrect={false}
       placeholder="~/projects/my-app"
@@ -407,7 +408,7 @@ function useBrowsePathInput(
   const setPathInput = (path: string) => {
     browseNavigation.invalidate();
     setNavigatingEnvironmentId(undefined);
-    commitPathInput(path);
+    commitPathInput(resolvePastedPath(pathInput, path, environment?.os));
   };
   const navigateToBrowsePath = async (input: {
     readonly browseDirectoryPath: string;
@@ -495,6 +496,7 @@ function useEnvironmentOptions(
         environmentId: connection.environmentId,
         label: connection.environmentLabel,
         platform: platformFromOs(config?.environment.platform.os ?? null),
+        os: config?.environment.platform.os,
         machine: resolveEnvironmentMachineKind(config ?? null),
         baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
         newProjectsRoot: config?.newProjectDestination ?? config?.newProjectsRoot ?? null,

@@ -441,7 +441,8 @@ function usePathInput(environment: AddProjectEnvironment | null, cloneDirectoryP
   const fieldProps = {
     inputRef: attachInput,
     defaultValue: path,
-    resolveEdit: resolvePastedPath,
+    resolveEdit: (previous: string, proposed: string) =>
+      resolvePastedPath(previous, proposed, environment?.os),
     onChange: commit,
   };
   // Registered roots are absolute and `~` expands on the host, so ask the host for its home.

@@ -52,13 +52,20 @@ describe("resolvePastedPath", () => {
     ["Finder, a space", "", "'/Users/me/Monarch Money'", "/Users/me/Monarch Money"],
     ["Finder, an apostrophe", "", "/Users/me/Bob\\'s\\ Stuff", "/Users/me/Bob's Stuff"],
     ["Bash printf %q", "", "/work/Acme\\,\\ Inc", "/work/Acme, Inc"],
-    ["Bash over the parent folder", "/tmp/", "/tmp/My\\ Repo", "/tmp/My Repo"],
     ["Bash escaped comma after three slashes", "", "///work/Acme\\,Inc", "///work/Acme,Inc"],
     ["Bash escaped comma after the root", "", "/\\,work/repo", "/,work/repo"],
     ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
     ["after a prefilled folder", "~/", "~/'/Users/me/My Code'", "/Users/me/My Code"],
   ])("reads the path copied from %s", (_source, previous, next, expected) => {
     expect(resolvePastedPath(previous, next)).toBe(expected);
+  });
+
+  it("decodes a paste over its parent folder only on a POSIX host", () => {
+    expect(resolvePastedPath("/tmp/", "/tmp/My\\ Repo", "linux")).toBe("/tmp/My Repo");
+    const path = "~/work\\[archive]";
+    expect(resolvePastedPath("~/", path, "darwin")).toBe("~/work[archive]");
+    expect(resolvePastedPath("~/", path, "windows")).toBe(path);
+    expect(resolvePastedPath("~/", path)).toBe(path);
   });
 
   it.each([
