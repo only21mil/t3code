@@ -17,19 +17,22 @@ const collectComposerInlineTokens = (
 
 describe("collectComposerInlineTokens", () => {
   it("does not chip file links or mentions inside Markdown code", () => {
-    const fencedText = [
-      "Use @outside.md",
-      "",
-      "```",
-      "@inside.md [inside.md](inside.md)",
-      "```",
-    ].join("\n");
+    const fencedText = ["Use @outside.md", "", "```", "[inside.md](inside.md)", "```"].join("\n");
     const inlineText = "Use @outside.md with `@inline.md [inline.md](inline.md)` ";
 
     expect(collectComposerInlineTokens(fencedText).map(({ value }) => value)).toEqual([
       "outside.md",
     ]);
     expect(collectComposerInlineTokens(inlineText).map(({ value }) => value)).toEqual([
+      "outside.md",
+    ]);
+  });
+
+  it("keeps fence lines inside a multiline file mention", () => {
+    const text = ['Use @"dir', "```", 'file.txt" and @outside.md '].join("\n");
+
+    expect(collectComposerInlineTokens(text).map(({ value }) => value)).toEqual([
+      "dir\n```\nfile.txt",
       "outside.md",
     ]);
   });
