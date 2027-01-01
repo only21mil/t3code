@@ -74,6 +74,9 @@ import {
 const gitSubcommand = (args: ReadonlyArray<string>) => {
   let index = 0;
   while (args[index] === "-C" || args[index] === "-c") index += 2;
+  if (args[index] === "ls-files" && args.includes("--others") && args.includes("--ignored")) {
+    return "ls-files --others --ignored";
+  }
   return args[index] ?? "";
 };
 
@@ -952,7 +955,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         // second diff-tree checks no .gitattributes changed under it. After rev-parse the reflog,
         // the config and the previous checkpoint are read together.
         const read = ["rev-parse", "log", "config", "log"];
-        const stage = [...read, "diff-tree", "cat-file", "add"];
+        const add = ["ls-files --others --ignored", "add"];
+        const stage = [...read, "diff-tree", "cat-file", ...add];
         const publish = ["commit-tree", "update-ref"];
         const snapshot = [...stage, "write-tree", "diff-tree", ...publish];
 
@@ -994,18 +998,16 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             "log",
           ].toSorted(),
         );
-        // An index that only Git can compare, as every large one: with nothing new staged, no
-        // ls-files lists the repository's ignored paths.
         yield* thread.git(root, "update-index", "--index-version", "4");
         const compare = [...read, "diff-tree", "diff"];
         const compared = yield* capture(5, Effect.void);
-        assert.deepEqual(compared.commands.slice(0, 7), [...compare, "add"]);
+        assert.deepEqual(compared.commands.slice(0, 8), [...compare, ...add]);
         // When Git fails to compare it, the listing decides and the checkpoint is still saved. Here
         // a change is staged and the configured order file is not on this branch.
         yield* thread.git(root, "config", "diff.orderFile", "only-on-another-branch");
         yield* thread.git(root, "rm", "--cached", "README.md");
         const failed = yield* capture(6, Effect.void);
-        assert.deepEqual(failed.commands.slice(0, 8), [...compare, "ls-files", "add"]);
+        assert.deepEqual(failed.commands.slice(0, 9), [...compare, "ls-files", ...add]);
         assert.include(failed.commands, "update-ref");
       }),
     ),
