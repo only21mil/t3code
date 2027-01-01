@@ -7,6 +7,8 @@ import {
   PROJECT_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
   pushHooksApprovalRows,
+  respondingRequestsAtom,
+  userInputDraftKey,
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -32,7 +34,6 @@ import { copyText } from "../../platform/native.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
   dismissUserInput,
-  respondingRequestsAtom,
   respondToApproval,
   selectUserInputOption,
   setUserInputCustomAnswer,
@@ -391,7 +392,12 @@ export function PendingUserInputCard(props: {
   const [collapsed, setCollapsed] = useState(false);
   const footer = useRef<ViewRef>(null);
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
-  const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
+  const key = userInputDraftKey(
+    props.threadRef.environmentId,
+    props.threadRef.threadId,
+    request.requestId,
+  );
+  const responding = useAtomValue(respondingRequestsAtom)[key] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
   const canRespond = request.responseCapability !== "not_resumable";
   const disabled = !canRespond || responding;
@@ -623,7 +629,7 @@ export function PendingUserInputCard(props: {
             label={m(msg("Dismiss without answering"))}
             tone="text"
             fullWidth
-            disabled={responding}
+            disabled={!props.canOperate || disabled}
             onPress={() => void dismissUserInput(props.threadRef, request)}
           />
         ) : null}

@@ -1,3 +1,4 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { composerQuestions } from "@t3tools/client-runtime/state/captain";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -13,14 +14,16 @@ import type {
 import {
   type PendingThreadRequests,
   questionAnswerModel,
+  respondingRequestsAtom,
   seedUserInputDraftAnswers,
   userInputDraftKey,
+  whileResponding,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState, type RefObject, type SetStateAction } from "react";
+import { useContext, useRef, useState, type RefObject, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   type ComposerThreadDraftState,
@@ -321,7 +324,7 @@ export function usePendingThreadRequests(input: {
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
-  const userInputResponsesInFlight = useRef(new Set<string>());
+  const registry = useContext(RegistryContext);
   // In the order the text went into the thread draft, which is how a copy is found again.
   const displacedAnswers = useRef<
     Array<{
@@ -337,7 +340,7 @@ export function usePendingThreadRequests(input: {
       ? composerDraftTarget
       : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
-  const [respondingUserInputKeys, setRespondingUserInputKeys] = useState<string[]>([]);
+  const respondingRequests = useAtomValue(respondingRequestsAtom);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
   const pendingRequests =
@@ -371,7 +374,7 @@ export function usePendingThreadRequests(input: {
   };
   const activePendingIsResponding = activePendingUserInput
     ? activePendingUserInput.responseCapability === "not_resumable" ||
-      respondingUserInputKeys.includes(activePendingRequestKey)
+      respondingRequests[activePendingRequestKey] === true
     : false;
   const activePendingApproval = pendingApprovals[0] ?? null;
 
@@ -412,17 +415,6 @@ export function usePendingThreadRequests(input: {
   };
   const onRespondToApprovalStable = useStableCallback(onRespondToApproval);
 
-  const runUserInputResponse = async <A>(key: string, respond: () => Promise<A>) => {
-    const inFlight = userInputResponsesInFlight.current;
-    if (inFlight.has(key)) return;
-    inFlight.add(key);
-    setRespondingUserInputKeys([...inFlight]);
-    return respond().finally(() => {
-      inFlight.delete(key);
-      setRespondingUserInputKeys([...inFlight]);
-    });
-  };
-
   const onRespondToUserInput = async (
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
@@ -433,7 +425,7 @@ export function usePendingThreadRequests(input: {
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
     const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
-    return runUserInputResponse(answerDraftKey, async () => {
+    return whileResponding(registry, answerDraftKey, async () => {
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
       const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -531,8 +523,10 @@ export function usePendingThreadRequests(input: {
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
+    const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
+    if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const key = userInputDraftKey(environmentId, activeThreadId, requestId);
-    return runUserInputResponse(key, async () => {
+    return whileResponding(registry, key, async () => {
       const result = await dismissThreadUserInput({
         environmentId,
         input: { threadId: activeThreadId, requestId },

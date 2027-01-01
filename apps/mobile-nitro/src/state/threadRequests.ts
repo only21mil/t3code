@@ -19,7 +19,9 @@ import {
   type ThreadUserInputQuestion,
   unsentCustomAnswers,
   userInputDraftKey,
+  whileResponding,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as Atom from "effect/reactivity/Atom";
@@ -27,6 +29,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { queueComposerDraft } from "../features/thread/Composer.tsx";
 import { readComposerDraft, waitForComposerDraftsLoaded } from "./composerDrafts.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { readEnvironmentScope } from "./server.ts";
 import {
   composerSettingsAtom,
   environmentThreadDetails,
@@ -40,11 +43,6 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export const userInputDraftsAtom = Atom.make<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >({}).pipe(Atom.keepAlive);
-
-/** The request a response is in flight for, so its buttons disable until the server answers. */
-export const respondingRequestsAtom = Atom.make<Readonly<Record<string, true>>>({}).pipe(
-  Atom.keepAlive,
-);
 
 // Another device, an interrupt or the turn ending can resolve a request; its drafts go with it.
 // Stop, expiry or dismissal sent nothing, so typed answers move to the thread's composer first.
@@ -124,18 +122,6 @@ export function setUserInputCustomAnswer(
   );
 }
 
-async function whileResponding<A>(requestId: RuntimeRequestId, run: () => Promise<A>) {
-  const current = appAtomRegistry.get(respondingRequestsAtom);
-  if (current[requestId]) return undefined;
-  appAtomRegistry.set(respondingRequestsAtom, { ...current, [requestId]: true });
-  try {
-    return await run();
-  } finally {
-    const { [requestId]: _done, ...rest } = appAtomRegistry.get(respondingRequestsAtom);
-    appAtomRegistry.set(respondingRequestsAtom, rest);
-  }
-}
-
 export function respondToApproval(
   ref: ThreadRef,
   requestId: RuntimeRequestId,
@@ -146,7 +132,7 @@ export function respondToApproval(
     .get(environmentThreadDetails.pendingRequestsAtom(ref))
     ?.approvals.find((entry) => entry.requestId === requestId);
   if (approval?.responseCapability !== "live") return Promise.resolve(undefined);
-  return whileResponding(requestId, () =>
+  return whileResponding(appAtomRegistry, requestId, () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.respondToApproval, {
       environmentId: ref.environmentId,
       input: {
@@ -181,18 +167,34 @@ export async function declineForSend(
   return declinePendingApprovals(approvals, respond);
 }
 
-export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
-  const answers = buildPendingUserInputAnswers(
-    request.questions,
-    userInputDrafts(appAtomRegistry.get(userInputDraftsAtom), ref, request),
-  );
-  if (answers === null || request.responseCapability === "not_resumable") {
-    return Promise.resolve(undefined);
+async function respondToUserInput<A>(
+  ref: ThreadRef,
+  request: ThreadPendingUserInput,
+  run: () => Promise<A>,
+) {
+  if (
+    request.responseCapability === "not_resumable" ||
+    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
+  ) {
+    return;
   }
-  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
-  const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
-  const selection = questionAnswerModel(request, thread?.projection.thread.modelSelection, pick);
-  return whileResponding(request.requestId, async () => {
+  return whileResponding(
+    appAtomRegistry,
+    userInputDraftKey(ref.environmentId, ref.threadId, request.requestId),
+    run,
+  );
+}
+
+export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
+  return respondToUserInput(ref, request, async () => {
+    const answers = buildPendingUserInputAnswers(
+      request.questions,
+      userInputDrafts(appAtomRegistry.get(userInputDraftsAtom), ref, request),
+    );
+    if (answers === null) return;
+    const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+    const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
+    const selection = questionAnswerModel(request, thread?.projection.thread.modelSelection, pick);
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.respondToUserInput, {
       environmentId: ref.environmentId,
       input: {
@@ -210,7 +212,7 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
 }
 
 export function dismissUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
-  return whileResponding(request.requestId, () =>
+  return respondToUserInput(ref, request, () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.dismissUserInput, {
       environmentId: ref.environmentId,
       input: { threadId: ref.threadId, requestId: request.requestId },

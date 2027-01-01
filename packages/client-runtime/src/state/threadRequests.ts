@@ -14,6 +14,7 @@ import type {
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   getProjectionArrayReplacementIndex,
@@ -405,6 +406,27 @@ export function userInputDraftKey(
   requestId: string | undefined,
 ): string {
   return JSON.stringify([environmentId, threadId, requestId]);
+}
+
+/** Both actions claim the same key before dispatch, even if the card has not re-rendered. */
+export const respondingRequestsAtom = Atom.make<Readonly<Record<string, true>>>({}).pipe(
+  Atom.keepAlive,
+);
+
+export async function whileResponding<A>(
+  registry: AtomRegistry.AtomRegistry,
+  key: string,
+  run: () => Promise<A>,
+) {
+  const current = registry.get(respondingRequestsAtom);
+  if (current[key]) return undefined;
+  registry.set(respondingRequestsAtom, { ...current, [key]: true });
+  try {
+    return await run();
+  } finally {
+    const { [key]: _done, ...rest } = registry.get(respondingRequestsAtom);
+    registry.set(respondingRequestsAtom, rest);
+  }
 }
 
 /**

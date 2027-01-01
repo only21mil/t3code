@@ -797,6 +797,60 @@ describe("mobile task permissions", () => {
     },
   );
 
+  it("keeps dismiss and submit mutually exclusive per question across thread switches", async () => {
+    state.grantedEnvironments.add("secondary");
+    const requestId = RuntimeRequestId.make("shared-id");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId,
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "message",
+          dismissible: true,
+          questions: [{ ...state.question, initialAnswer: "TypeScript" }],
+        },
+      ],
+    };
+    const first = useSelectedThreadRequests();
+    const dismiss = first.onDismissUserInput();
+    const repeat = first.onDismissUserInput();
+    const submit = first.onSubmitUserInput();
+    const original = state.thread;
+    state.thread = { ...original, id: "other" };
+    const second = useSelectedThreadRequests();
+    const other = second.onSubmitUserInput();
+    const blocked = second.onDismissUserInput();
+    state.thread = original;
+    const back = useSelectedThreadRequests();
+    const retry = back.onDismissUserInput();
+    await Promise.all([dismiss, repeat, submit, other, blocked, retry]);
+    expect(state.dismiss).toHaveBeenCalledOnce();
+    expect(state.answer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ input: expect.objectContaining({ threadId: "other" }) }),
+    );
+    expect(back.respondingUserInputId).toBe(requestId);
+    expect(useSelectedThreadRequests().respondingUserInputId).toBeNull();
+  });
+
+  it("does not dismiss a question the provider can no longer resume", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId: RuntimeRequestId.make("interrupted"),
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "not_resumable",
+          dismissible: true,
+          questions: [state.question],
+        },
+      ],
+    };
+    await useSelectedThreadRequests().onDismissUserInput();
+    expect(state.dismiss).not.toHaveBeenCalled();
+  });
+
   it.each([
     { closed: "cancelled", status: "cancelled" },
     { closed: "expired", status: "expired" },
@@ -852,8 +906,8 @@ describe("mobile task permissions", () => {
         {
           requestId: RuntimeRequestId.make("input"),
           createdAt: "2026-09-05T00:00:00.000Z",
-          responseCapability: "live",
-          dismissible: false,
+          responseCapability: "message",
+          dismissible: true,
           questions: [state.question],
         },
       ],
@@ -865,6 +919,8 @@ describe("mobile task permissions", () => {
     expect(requests.activePendingUserInputAnswers).toEqual({ language: "TypeScript" });
     state.grantedEnvironments.delete("secondary");
     await requests.onSubmitUserInput();
+    await requests.onDismissUserInput();
+    expect(state.dismiss).not.toHaveBeenCalled();
     expect(state.answer).not.toHaveBeenCalled();
     expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
       language: "TypeScript",
