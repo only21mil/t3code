@@ -17,6 +17,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import type { ApprovalRedirect } from "../../state/use-thread-composer-state";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
@@ -84,6 +85,7 @@ import {
 } from "@t3tools/shared/codexArtifactTemplates";
 import {
   declinePendingApprovals,
+  isValidApprovalFeedback,
   sendApprovalFeedback,
   type ApprovalResponder,
   type ThreadUserInputQuestion,
@@ -367,10 +369,7 @@ export interface ThreadDetailScreenProps {
   readonly offersSideChat: boolean;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
-    beforeDispatch?: (
-      text: string,
-      hasAttachmentsOrContext: boolean,
-    ) => Promise<boolean | "responded">,
+    beforeDispatch?: ApprovalRedirect,
     onWillEnqueue?: () => void,
   ) => Promise<MessageId | null>;
   /** Queues a standalone text command, such as `/goal clear`, without touching the draft. */
@@ -1640,37 +1639,35 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
-    const declineBeforeDispatch =
-      approvalsToDecline.length > 0 && props.activePendingUserInput === null
-        ? async (text: string, hasAttachmentsOrContext: boolean) => {
-            if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
-              return false;
-            const feedbackTarget = approvalsToDecline[0];
-            if (feedbackTarget?.supportsFeedback) {
-              if (hasAttachmentsOrContext) {
-                Dialog.alert(
-                  gt`Approval feedback`,
-                  gt`Send approval feedback without attachments or added context.`,
-                );
-                return false;
+    const feedbackTarget = approvalsToDecline[0];
+    const canRedirect = () =>
+      !scope.aborted &&
+      stillSendable?.() !== false &&
+      props.respondingApprovalId === null &&
+      !currentPendingApprovals().some(
+        (approval) => !approvalsToDecline.some((shown) => shown.requestId === approval.requestId),
+      );
+    const declineBeforeDispatch: ApprovalRedirect | undefined =
+      feedbackTarget && props.activePendingUserInput === null
+        ? {
+            supportsFeedback: feedbackTarget.supportsFeedback === true,
+            respond: async (text, hasAttachmentsOrContext) => {
+              if (!canRedirect()) return false;
+              if (feedbackTarget.supportsFeedback) {
+                if (!isValidApprovalFeedback(text, hasAttachmentsOrContext)) {
+                  Dialog.alert(
+                    gt`Approval feedback`,
+                    gt`Send approval feedback without attachments or added context.`,
+                  );
+                  return false;
+                }
+                return sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval);
               }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
-                ? ("responded" as const)
-                : false;
-            }
-            return (
-              props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
-              !scope.aborted &&
-              // A draft edited or pasted into during the decline isn't what the user sent.
-              stillSendable?.() !== false &&
-              // An approval that arrived during the decline would block the redirect; the draft
-              // stays so the next send declines it too.
-              !currentPendingApprovals().some(
-                (approval) =>
-                  !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
-              )
-            );
+              return (
+                (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
+                canRedirect()
+              );
+            },
           }
         : undefined;
     let dismissingKeyboard = false;

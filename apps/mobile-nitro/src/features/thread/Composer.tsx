@@ -29,9 +29,10 @@ import {
   composerRunsDraftLocally,
   FORK_UNAVAILABLE,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import type {
-  ThreadPendingApproval,
-  ThreadPendingUserInput,
+import {
+  isValidApprovalFeedback,
+  type ThreadPendingApproval,
+  type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
@@ -1423,11 +1424,10 @@ export const Composer = memo(function Composer(props: {
     if (approvalDraft !== null && approvalDraft.text !== typed) return;
     if (
       approvals[0]?.supportsFeedback &&
-      (!text ||
-        sending.length > 0 ||
-        records.length > 0 ||
-        sendingReviewCommentIds.size > 0 ||
-        collectAssistantCitations(text).length > 0)
+      !isValidApprovalFeedback(
+        text,
+        sending.length > 0 || records.length > 0 || sendingReviewCommentIds.size > 0,
+      )
     ) {
       void showAlert(
         m(msg("Approval feedback")),
@@ -1449,16 +1449,26 @@ export const Composer = memo(function Composer(props: {
       references = uploaded.references;
     }
     if (approvalDraft !== null) {
+      const draftChanged = () => {
+        if (readComposerDraft(draftKey) !== approvalDraft) return true;
+        // A reopened composer can have a native edit whose change event is still queued.
+        const loader = draftLoaders.get(composerKey);
+        const live =
+          loader?.draftKey === draftKey ? loader.editor.current?.readDocument() : undefined;
+        if (live === undefined || live.text === approvalDraft.text) return false;
+        setComposerDraftText(draftKey, live.text);
+        return true;
+      };
       const redirectChanged = () =>
         latestDraftKey.current !== draftKey ||
-        readComposerDraft(draftKey) !== approvalDraft ||
+        draftChanged() ||
         !attachmentsCurrent() ||
         appAtomRegistry.get(pendingReviewCommentsAtom(props.threadRef)) !== pendingReviews ||
         hasNewLiveApproval(props.threadRef, approvals);
       if (redirectChanged()) return;
       const declined = await declineForSend(props.threadRef, approvals, text);
       if (declined === "responded") {
-        if (readComposerDraft(draftKey) === approvalDraft) {
+        if (!draftChanged()) {
           clearDraft();
           if (latestDraftKey.current === draftKey) editor.current?.blur();
           void flushComposerDrafts();

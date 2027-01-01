@@ -30,6 +30,7 @@ import {
   derivePendingThreadRequests,
   approvalTextParts,
   declinePendingApprovals,
+  isValidApprovalFeedback,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
   onThreadRequestsResolved,
@@ -88,6 +89,15 @@ describe("declining approvals before sending", () => {
       ),
     ).toBe(true);
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("allows plain mentions and file links but keeps added context out of approval feedback", () => {
+    const quote =
+      "[Assistant quote](t3-citation://v1/env/thread/message?text=Hi&start=0&end=2&prefix=&suffix=)";
+    expect(isValidApprovalFeedback("Use @review and [file](src/index.ts)", false)).toBe(true);
+    expect(isValidApprovalFeedback("  ", false)).toBe(false);
+    expect(isValidApprovalFeedback("See attached", true)).toBe(false);
+    expect(isValidApprovalFeedback(quote, false)).toBe(false);
   });
 
   it("sends feedback only to the displayed request, leaving other approvals pending", async () => {

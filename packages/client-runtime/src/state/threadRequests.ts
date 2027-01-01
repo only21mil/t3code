@@ -13,6 +13,7 @@ import type {
   ProviderApprovalDecision,
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as Atom from "effect/reactivity/Atom";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
@@ -32,6 +33,13 @@ export type ApprovalResponder = (
   decision: ProviderApprovalDecision,
   feedback?: string,
 ) => Promise<AtomCommandResult<unknown, unknown> | undefined>;
+
+/** Approval responses carry plain text only. Citations embed their context in the text itself. */
+export function isValidApprovalFeedback(text: string, hasAttachmentsOrContext: boolean): boolean {
+  return (
+    !hasAttachmentsOrContext && text.trim() !== "" && collectAssistantCitations(text).length === 0
+  );
+}
 
 /** Feedback belongs to the displayed request, which may be a native child's tool call. */
 export async function sendApprovalFeedback(

@@ -41,6 +41,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import { wasBootstrapThreadDeleted, wasLaunchThreadIdTaken } from "@t3tools/client-runtime/errors";
 import {
   declinePendingApprovals,
+  isValidApprovalFeedback,
   sendApprovalFeedback,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -1441,7 +1442,12 @@ export function useComposerSend(input: ComposerSendInput) {
         respondingRequestIdsRef.current.includes(approval.requestId),
       );
       if (approvalFeedbackTarget !== undefined) {
-        if (composerAttachmentsSnapshot.length > 0 || outgoingMessageContext !== undefined) {
+        if (
+          !isValidApprovalFeedback(
+            messageTextForSend,
+            composerAttachmentsSnapshot.length > 0 || outgoingMessageContext !== undefined,
+          )
+        ) {
           setThreadError(
             threadIdForSend,
             m(msg("Send approval feedback without attachments or added context.")),

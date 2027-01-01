@@ -23,6 +23,9 @@ import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
+import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
+import * as Effect from "effect/Effect";
+import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -318,16 +321,64 @@ beforeEach(() => {
 });
 
 describe("mobile task permissions", () => {
+  it("declines only after a successful upload of the unchanged draft", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.draft.attachments = [
+      {
+        id: "shot",
+        type: "image",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+        previewUri: "file:///shot.png",
+      },
+    ];
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(
+      Effect.fail(attachmentUploadError(new Error("Upload failed"))),
+    );
+    const decline = vi.fn(async () => true);
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const redirect = { supportsFeedback: false, respond: decline };
+    expect(await composer.onSendMessage(undefined, redirect)).toBeNull();
+    expect(decline).not.toHaveBeenCalled();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+
+    const uploaded = {
+      ...state.draft.attachments[0]!,
+      uploadedAttachmentId: "uploaded-shot",
+      uploadEnvironmentId: EnvironmentId.make("secondary"),
+    };
+    const prepared = Effect.succeed({
+      status: "ready" as const,
+      attachments: [uploaded],
+      draftAttachments: [uploaded],
+      pendingAttachmentIds: ["uploaded-shot"],
+    });
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(prepared);
+    const sending = composer.onSendMessage(undefined, redirect);
+    state.draft = { ...state.draft, text: "New draft" };
+    expect(await sending).toBeNull();
+    expect(decline).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(prepared);
+    expect(await composer.onSendMessage(undefined, redirect)).toBe("message");
+    expect(decline).toHaveBeenCalledOnce();
+    expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "New draft", attachments: [uploaded] }),
+    );
+  });
+
   it("consumes an approval reply without queueing a parent message", async () => {
     state.grantedEnvironments.add("secondary");
     const composer = useThreadComposerState(NO_SIDE_CHATS);
     const requests = useSelectedThreadRequests();
     const approval = { ...state.pendingRequests.approvals[0]!, supportsFeedback: true };
-    const messageId = await composer.onSendMessage(undefined, async (text) =>
-      (await sendApprovalFeedback(approval, text, requests.onRespondToApproval))
-        ? "responded"
-        : false,
-    );
+    const messageId = await composer.onSendMessage(undefined, {
+      supportsFeedback: true,
+      respond: (text) => sendApprovalFeedback(approval, text, requests.onRespondToApproval),
+    });
     expect(messageId).toBeNull();
     expect(state.approve).toHaveBeenCalledWith({
       environmentId: "secondary",

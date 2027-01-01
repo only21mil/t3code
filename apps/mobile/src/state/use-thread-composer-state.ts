@@ -276,6 +276,11 @@ export function useThreadDraftForThread(input: {
   };
 }
 
+export interface ApprovalRedirect {
+  readonly supportsFeedback: boolean;
+  readonly respond: (text: string, hasAttachmentsOrContext: boolean) => Promise<boolean>;
+}
+
 export function useThreadComposerState(input: {
   readonly workspaceMissing?: boolean;
   /** Forks the thread into a side chat that gets `message`; resolves false when it did not start. */
@@ -683,10 +688,7 @@ export function useThreadComposerState(input: {
 
   const onSendMessage = async (
     followUpOverride?: ActiveTurnComposerAction,
-    beforeDispatch?: (
-      text: string,
-      hasAttachmentsOrContext: boolean,
-    ) => Promise<boolean | "responded">,
+    beforeDispatch?: ApprovalRedirect,
     onWillEnqueue?: () => void,
   ) => {
     if (
@@ -766,6 +768,17 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    const prepareAttachments = () =>
+      Effect.runPromise(
+        prepareTurnAttachments({
+          environmentId: thread.environmentId,
+          attachments,
+          supportsImageUploads: true,
+          uploadAttachment: (attachment) =>
+            uploadComposerAttachmentShared(thread.environmentId, attachment),
+        }),
+      );
+
     // A redirect's text answers its approval, so `/side` there is that text, not the command.
     const sideChatCommand = beforeDispatch === undefined ? parseSideChatCommand(text) : null;
     if (sideChatCommand) {
@@ -790,15 +803,7 @@ export function useThreadComposerState(input: {
           .filter(isFileBackedComposerAttachment)
           .map(retainComposerAttachmentFileForPreview);
         const starting = settlePromise(async () => {
-          const prepared = await Effect.runPromise(
-            prepareTurnAttachments({
-              environmentId: thread.environmentId,
-              attachments,
-              supportsImageUploads: true,
-              uploadAttachment: (attachment) =>
-                uploadComposerAttachmentShared(thread.environmentId, attachment),
-            }),
-          );
+          const prepared = await prepareAttachments();
           if (prepared.status !== "ready") return false;
           return input.startSideChat(
             { environmentId: thread.environmentId, threadId: thread.id },
@@ -918,27 +923,34 @@ export function useThreadComposerState(input: {
       return null;
     }
 
+    let outgoingAttachments = attachments;
     if (beforeDispatch !== undefined) {
-      const response = await beforeDispatch(
+      // Uploads add server references to the draft. Compare local IDs so only user edits cancel it.
+      const draftChanged = () => {
+        if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return true;
+        const current = getComposerDraftSnapshot(threadKey);
+        return (
+          current.text !== draft.text ||
+          JSON.stringify(current.context) !== JSON.stringify(draft.context) ||
+          JSON.stringify(current.modelSelection) !== JSON.stringify(draft.modelSelection) ||
+          current.runtimeMode !== draft.runtimeMode ||
+          current.interactionMode !== draft.interactionMode ||
+          current.attachments.length !== attachments.length ||
+          current.attachments.some((attachment, index) => attachment.id !== attachments[index]?.id)
+        );
+      };
+      if (!beforeDispatch.supportsFeedback && attachments.length > 0) {
+        const prepared = await settlePromise(prepareAttachments);
+        if (AsyncResult.isFailure(prepared) || prepared.value.status !== "ready" || draftChanged())
+          return null;
+        outgoingAttachments = prepared.value.draftAttachments;
+      }
+      const responded = await beforeDispatch.respond(
         text,
         attachments.length > 0 || draft.context !== undefined,
       );
-      if (!response) return null;
-      // A context paste still landing, or any draft or settings change while approvals were
-      // declined, means this snapshot is no longer what the user sent.
-      if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
-      const current = getComposerDraftSnapshot(threadKey);
-      if (
-        current.text !== draft.text ||
-        JSON.stringify(current.context) !== JSON.stringify(draft.context) ||
-        JSON.stringify(current.modelSelection) !== JSON.stringify(draft.modelSelection) ||
-        current.runtimeMode !== draft.runtimeMode ||
-        current.interactionMode !== draft.interactionMode ||
-        current.attachments.length !== attachments.length ||
-        current.attachments.some((attachment, index) => attachment.id !== attachments[index]?.id)
-      )
-        return null;
-      if (response === "responded") {
+      if (!responded || draftChanged()) return null;
+      if (beforeDispatch.supportsFeedback) {
         clearComposerDraftContent(threadKey);
         return null;
       }
@@ -983,7 +995,7 @@ export function useThreadComposerState(input: {
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
-      attachments,
+      attachments: outgoingAttachments,
       context: draft.context,
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
