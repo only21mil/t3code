@@ -52,6 +52,7 @@ import {
   entryWithLabel,
   entryWithRoutes,
   findRouteToSameAddress,
+  hasCredentialRoute,
   hasRelayRoute,
   hasSavedBearerRoute,
   hasSavedPairing,
@@ -294,10 +295,7 @@ export const make = Effect.gen(function* () {
       const id = connectionRouteId(route.target);
       if (seen.has(id)) return false;
       seen.add(id);
-      return (
-        !(id.startsWith("learned:") && Option.isNone(route.profile)) &&
-        hasSavedPairing(loaded, route)
-      );
+      return hasSavedPairing(loaded, route);
     });
     return usable.length > 0 ? usable : loaded.slice(0, 1);
   };
@@ -1186,7 +1184,8 @@ export const make = Effect.gen(function* () {
         // Another tab may have paired a reported address since this lease started.
         let next = entry;
         yield* registrations.setRoutes(input.environmentId, (stored) => {
-          if (stored.length === 0) {
+          // A report from a removed pairing cannot replace the live session's routes.
+          if (!hasCredentialRoute(stored, input.activeRoute)) {
             next = entry;
             return stored;
           }

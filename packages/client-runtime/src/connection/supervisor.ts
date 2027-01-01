@@ -1238,12 +1238,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
   });
 
-  const isRelayLease = (lease: ConnectionDriver.EnvironmentConnectionLease) =>
-    lease.prepared.target._tag === "RelayConnectionTarget";
-
   const connectedLeaseEnd = Effect.fnUntraced(function* (
     next: ConnectedLeaseSignal,
-    lease: ConnectionDriver.EnvironmentConnectionLease,
+    lease: ConnectedLease,
   ) {
     // A lease that ends on request drops its replacement, which would carry its credential.
     if (next._tag === "DisconnectRequested") {
@@ -1259,17 +1256,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       replacementReady = true;
       return "reset" as const;
     }
-    // Only a session that signed in through T3 Connect holds the old account's credential. A
-    // learned direct route does too.
+    // Discovery can withdraw the route after this socket signed in.
     if (
       next._tag === "Wakeup" &&
       next.reason === "credentials-changed" &&
-      (isRelayLease(lease) ||
-        signsInThroughConnect(
-          (yield* currentRoutes).find(
-            (route) => connectionRouteId(route.target) === connectionRouteId(lease.prepared.target),
-          ),
-        ))
+      (lease.prepared.target._tag === "RelayConnectionTarget" ||
+        signsInThroughConnect(lease.activeRoute))
     ) {
       yield* logManagedRelayAccountChange;
       yield* dropReplacement;

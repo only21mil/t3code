@@ -324,6 +324,8 @@ it.effect("signing out ends a direct session that signed in through T3 Connect",
       Stream.runHead,
     );
 
+    // Discovery can withdraw the direct route while its socket is still connected.
+    yield* supervisor.updateEntry!(RELAY_ENTRY);
     yield* Queue.offer(wakeups, "credentials-changed");
     yield* TestClock.adjust("1 second");
     expect(Option.isNone(yield* SubscriptionRef.get(supervisor.session))).toBe(true);

@@ -327,7 +327,7 @@ export function hasRelayRoute(
   );
 }
 
-function hasCredentialRoute(routes: ReadonlyArray<ConnectionRoute>, route: ConnectionRoute) {
+export function hasCredentialRoute(routes: ReadonlyArray<ConnectionRoute>, route: ConnectionRoute) {
   const id = isRelayLearnedRoute(route)
     ? RELAY_ROUTE_ID
     : credentialConnectionId(connectionRouteId(route.target));
@@ -338,6 +338,8 @@ function hasCredentialRoute(routes: ReadonlyArray<ConnectionRoute>, route: Conne
 
 /** Older catalogs may still contain addresses learned through a replaced pairing. */
 export function hasSavedPairing(routes: ReadonlyArray<ConnectionRoute>, route: ConnectionRoute) {
+  // A stale reorder can restore a learned target after discovery deleted its profile.
+  if (Option.isNone(route.profile)) return !connectionRouteId(route.target).startsWith("learned:");
   return !isLearned(route) || hasCredentialRoute(routes, route);
 }
 

@@ -81,6 +81,41 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
     },
   );
 
+  it.effect(
+    "clears relay data when another tab restored a learned target without its profile",
+    () => {
+      const host = Story.Host.define("env-stale", {
+        label: "Studio",
+        httpBaseUrl: "https://studio.example.test",
+      });
+      const { environmentId } = host;
+      return Story.make({
+        name: "sign-out-after-stale-reorder",
+        hosts: [host],
+        initialCloudAccount: { accountId: "account" },
+      })(
+        Story.Relay.linkHost(host),
+        Story.Client.registerRelay(host),
+        Story.Client.setEnabled(host, false),
+        Story.do("a stale reorder restores only the target", ({ storage }) => {
+          storage.targetsByEnv.get(environmentId)!.unshift(
+            new BearerConnectionTarget({
+              environmentId,
+              label: "Studio",
+              connectionId: `learned:${environmentId}:https://studio.tail.ts.net`,
+            }),
+          );
+        }),
+        Story.Client.restart(),
+        Story.Relay.signOut(),
+        Connection.expectEntry(host, { present: false }),
+        Story.do("clears drafts", ({ storage }) => {
+          expect(storage.ownedDataCleared).toContain(environmentId);
+        }),
+      );
+    },
+  );
+
   it.effect("relearns a Tailscale route after pairing again at an edited address", () => {
     const moved = "https://moved.example.test";
     const tailnet = "https://studio.tail.ts.net";
