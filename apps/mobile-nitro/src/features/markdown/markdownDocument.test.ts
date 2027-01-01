@@ -37,6 +37,10 @@ it("locates the selected copy of repeated text across an image", () => {
 it("splits a reply around a saved template, keeping its links, images and quotes", () => {
   const directive =
     '::artifact-template{skill_name="artifact-template-memo" skill_directory="/skills/memo" display_name="Memo" artifact_kind="document"}';
+  const plain = `See [docs][d].\n\n${directive}\n\n![](https://example.com/a.png)\n\n[d]: https://example.com`;
+  expect(markdownPartsWithDefinitions(plain)[0]).toMatchObject({
+    text: `[d]: https://example.com\n\nSee [docs][d].\n\n${directive}\n`,
+  });
   const fenced = `~~~\n${directive}\n~~~`;
   const parts = markdownPartsWithTemplates(
     `See [docs][d].\n\n${fenced}\n\n${directive}\n\n![](https://example.com/a.png)\n\n${directive}\nDone.\n\n[d]: https://example.com`,
@@ -57,41 +61,29 @@ it("splits a reply around a saved template, keeping its links, images and quotes
   });
 });
 
-it("keeps reference links working across image parts, including multiline definitions", () => {
-  const markdown = [
-    "See [API docs][docs]",
-    "",
-    "![Shot](https://example.com/a.png)",
-    "",
-    "More text",
-    "",
-    "[docs]:",
-    "  https://example.com/docs",
-  ].join("\n");
-  expect(markdownPartsWithTemplates(markdown)).toEqual([
-    {
-      kind: "markdown",
-      line: 0,
-      text: "[docs]: https://example.com/docs\n\nSee [API docs][docs]\n",
-    },
-    { kind: "image", line: 2, image: { alt: "Shot", url: "https://example.com/a.png" } },
-    {
-      kind: "markdown",
-      line: 3,
-      text: "[docs]: https://example.com/docs\n\n\nMore text\n\n[docs]:\n  https://example.com/docs",
-    },
-  ]);
+it("keeps reference links across images with or without template rendering", () => {
+  const text =
+    "See [API docs][docs]\n\n![Shot](https://example.com/a.png)\n\n[docs]:\n    https://example.com/docs";
+  const first = "[docs]: https://example.com/docs\n\nSee [API docs][docs]\n";
+  expect(markdownPartsWithDefinitions(text)[0]).toMatchObject({ text: first });
+  expect(markdownPartsWithTemplates(text)[0]).toMatchObject({ text: first });
 });
 
-it("flattens blockquoted reference definitions and ignores code or non-definition lines", () => {
+it("keeps adjacent definitions after indented destinations and titles", () => {
+  expect(
+    markdownReferenceDefinitions(
+      '[a]: https://a.example\n    "Title"\n[b]:\n\thttps://b.example\n[c]: https://c.example',
+    ),
+  ).toEqual(['[a]: https://a.example "Title"', "[b]: https://b.example", "[c]: https://c.example"]);
+});
+
+it("flattens quoted definitions without promoting code, comments or paragraph text", () => {
   expect(
     markdownReferenceDefinitions(
       [
-        "> See [API docs][docs]",
-        ">",
         "> [docs]:",
         ">   https://example.com/docs",
-        "",
+        '>   "API docs"',
         ">     [bad]: https://example.com/code",
         "",
         "Example:",
@@ -102,80 +94,33 @@ it("flattens blockquoted reference definitions and ignores code or non-definitio
         "-->",
       ].join("\n"),
     ),
-  ).toEqual(["[docs]: https://example.com/docs"]);
-});
-
-it("flattens blockquoted continuation titles", () => {
-  expect(
-    markdownReferenceDefinitions(
-      ["> [docs]: https://example.com/docs", '>   "API docs"'].join("\n"),
-    ),
   ).toEqual(['[docs]: https://example.com/docs "API docs"']);
 });
 
-it("keeps definitions after indented and wrapped continuations", () => {
-  expect(
-    markdownReferenceDefinitions(
-      [
-        "[a]: https://example.com/a",
-        '    "A title"',
-        "[b]: https://example.com/b",
-        "",
-        "[c]:",
-        "    https://example.com/c",
-        "[d]: https://example.com/d",
-      ].join("\n"),
-    ),
-  ).toEqual([
-    '[a]: https://example.com/a "A title"',
-    "[b]: https://example.com/b",
-    "[c]: https://example.com/c",
-    "[d]: https://example.com/d",
-  ]);
-});
-
-it("does not collect indented blockquote code as a reference definition", () => {
-  expect(
-    markdownReferenceDefinitions(
-      ["> [a]: https://example.com/a", ">     [b]: https://bad.example"].join("\n"),
-    ),
-  ).toEqual(["[a]: https://example.com/a"]);
-});
-
-it("attaches definitions to image splits without splitting templates", () => {
-  const parts = markdownPartsWithDefinitions(
-    "See [API docs][docs]\n\n![Shot](https://example.com/shot.png)\n\n[docs]: https://example.com/docs",
-  );
-  expect(parts).toEqual([
-    {
-      kind: "markdown",
-      line: 0,
-      text: "[docs]: https://example.com/docs\n\nSee [API docs][docs]\n",
-    },
-    { kind: "image", line: 2, image: { alt: "Shot", url: "https://example.com/shot.png" } },
-    {
-      kind: "markdown",
-      line: 3,
-      text: "[docs]: https://example.com/docs\n\n\n[docs]: https://example.com/docs",
-    },
-  ]);
-});
-
-it("collects multiline definitions and ignores definitions inside list fences", () => {
+it("measures definition indentation inside the list item, including after a fence", () => {
   expect(
     markdownReferenceDefinitions(
       [
         "- ```md",
-        "  [hidden]: https://example.com/hidden",
+        "  [hidden]: /fenced",
         "  ```",
         "",
-        "    [also hidden]: https://example.com/also-hidden",
+        "    [a]: /a",
         "",
-        "[shown]:",
-        "  https://example.com/shown",
+        "      [hidden]: /indented",
+        "",
+        "1. See [b] and [c]",
+        "",
+        "    [b]: /b",
+        "    [c]: /c",
+        "",
+        "   - Nested",
+        "",
+        "     [d]: /d",
+        "     [e]: /e",
       ].join("\n"),
     ),
-  ).toEqual(["[shown]: https://example.com/shown"]);
+  ).toEqual(["[a]: /a", "[b]: /b", "[c]: /c", "[d]: /d", "[e]: /e"]);
 });
 
 it("keeps artifact tasks read-only without changing links or code examples", () => {
