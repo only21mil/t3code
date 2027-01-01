@@ -97,7 +97,7 @@ import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { composerTargetKey, type DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import {
   buildFileReviewComment,
   fileLineRange,
@@ -1285,26 +1285,11 @@ function EditableFileSurface({
     annotation.metadata.entries.some((entry) => entry.kind === "draft"),
   );
   const [syncedReviewComments, setSyncedReviewComments] = useState(reviewComments);
-  const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
-  const [syncedComposerDraftTargetKey, setSyncedComposerDraftTargetKey] =
-    useState(composerDraftTargetKey);
-  const composerDraftTargetChanged = syncedComposerDraftTargetKey !== composerDraftTargetKey;
   const contentsChanged = contents !== (editedContents ?? externalFile.contents);
   const reviewCommentsChanged = syncedReviewComments !== reviewComments;
-  if (contentsChanged || reviewCommentsChanged || composerDraftTargetChanged) {
+  if (contentsChanged || reviewCommentsChanged) {
+    // Keep inactive comments in the editor so edits move them too. Only the active prompt renders them.
     let nextAnnotations = lineAnnotations;
-    if (composerDraftTargetChanged) {
-      setSyncedComposerDraftTargetKey(composerDraftTargetKey);
-      // Pierre keys groups by index. Keep the slots before an open form so it stays mounted.
-      nextAnnotations = hasOpenCommentForm
-        ? lineAnnotations.map((annotation) => ({
-            ...annotation,
-            metadata: {
-              entries: annotation.metadata.entries.filter((entry) => entry.kind === "draft"),
-            },
-          }))
-        : [];
-    }
     if (contentsChanged) {
       setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
       setEditedContents(null);

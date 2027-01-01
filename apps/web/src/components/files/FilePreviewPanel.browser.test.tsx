@@ -1582,7 +1582,7 @@ describe("source file highlight quoting", () => {
     );
   });
 
-  it("switches file comments while keeping the open draft until the workspace changes", async () => {
+  it("preserves drafts and moves hidden comments when editing a file with a queued message open", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
     const switchThread = { environmentId, threadId: ThreadId.make("comment-switch-thread") };
@@ -1639,6 +1639,25 @@ describe("source file highlight quoting", () => {
       .element(screen.getByRole("textbox", { name: "Comment on lines L2" }))
       .toHaveValue("Main draft");
 
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    await screen.rerender(view(queuedDraftId, "/workspace-a", repoAContents));
+    await expect.element(screen.getByText("Queued follow-up note")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Main draft");
+
+    const editor = screen.container.querySelector("diffs-container")!.shadowRoot!;
+    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="1"]')!);
+    await userEvent.keyboard("{Home}{Enter}");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(`\n${repoAContents}`));
+    await screen.rerender(view(switchThread, "/workspace-a", repoAContents));
+    await expect.element(screen.getByText("Main draft")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Queued follow-up note");
+    await vi.waitFor(() => {
+      const slot = screen.getByText("Main draft").element().closest("[slot]")?.assignedSlot;
+      const line = slot?.closest("[data-line-annotation]")?.previousElementSibling;
+      expect(line?.getAttribute("data-line")).toBe("3");
+    });
+
+    state.optimistic = null;
     useComposerDraftStore.getState().addReviewComment(
       switchThread,
       buildFileReviewComment({
