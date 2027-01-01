@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { MarkedText } from "../errors/translatable.ts";
-import type { ConnectionRegistration } from "../connection/catalog.ts";
+import type { ConnectionRegistration, ConnectionRoute } from "../connection/catalog.ts";
 import type { DeferredShellSnapshot } from "../state/shellPullRequests.ts";
 import type { ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
 import type { ShellCacheOrigin } from "./orchestrationCache.ts";
@@ -70,6 +70,11 @@ export class ConnectionTargetStore extends Context.Service<
   }
 >()("@t3tools/client-runtime/platform/persistence/ConnectionTargetStore") {}
 
+/** Discovery updates the routes and their profiles together against the latest catalog. */
+export type RouteUpdate =
+  | ReadonlyArray<PersistedConnectionTarget>
+  | ((stored: ReadonlyArray<ConnectionRoute>) => ReadonlyArray<ConnectionRoute>);
+
 export class ConnectionRegistrationStore extends Context.Service<
   ConnectionRegistrationStore,
   {
@@ -86,7 +91,7 @@ export class ConnectionRegistrationStore extends Context.Service<
      */
     readonly setRoutes: (
       environmentId: EnvironmentId,
-      routes: ReadonlyArray<PersistedConnectionTarget>,
+      routes: RouteUpdate,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * `connectOnly` drops just the T3 Connect routes. It is decided on the stored routes, so one

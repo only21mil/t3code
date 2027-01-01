@@ -54,6 +54,7 @@ import {
   findRouteToSameAddress,
   hasRelayRoute,
   hasSavedBearerRoute,
+  hasSavedPairing,
   isRelayLearnedRoute,
   mergeLearnedRoutes,
   routesAfterRemoving,
@@ -287,19 +288,25 @@ export const make = Effect.gen(function* () {
         : Option.none();
     return { target, profile } satisfies ConnectionRoute;
   });
-  const loadEntry = Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* (
-    targets: ReadonlyArray<ConnectionTarget>,
-    saved: { readonly enabled: boolean; readonly pinned: boolean },
-  ) {
-    const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
+  const savedRoutes = (loaded: ReadonlyArray<ConnectionRoute>) => {
     const seen = new Set<string>();
     const usable = loaded.filter((route) => {
       const id = connectionRouteId(route.target);
       if (seen.has(id)) return false;
       seen.add(id);
-      return !(id.startsWith("learned:") && Option.isNone(route.profile));
+      return (
+        !(id.startsWith("learned:") && Option.isNone(route.profile)) &&
+        hasSavedPairing(loaded, route)
+      );
     });
-    const routes = usable.length > 0 ? usable : loaded.slice(0, 1);
+    return usable.length > 0 ? usable : loaded.slice(0, 1);
+  };
+  const loadEntry = Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* (
+    targets: ReadonlyArray<ConnectionTarget>,
+    saved: { readonly enabled: boolean; readonly pinned: boolean },
+  ) {
+    const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
+    const routes = savedRoutes(loaded);
     const first = routes[0]!;
     return entryWithRoutes(
       {
@@ -1167,31 +1174,26 @@ export const make = Effect.gen(function* () {
         }
         const entry = (yield* SubscriptionRef.get(entries)).get(input.environmentId);
         if (entry === undefined) return Option.none<ConnectionCatalogEntry>();
-        const routes = mergeLearnedRoutes({
-          entry,
-          activeRoute: input.activeRoute,
-          reported: input.reported,
-          allowInsecure: allowInsecureRoutes,
+        const merge = (current: ConnectionCatalogEntry) =>
+          mergeLearnedRoutes({
+            entry: current,
+            activeRoute: input.activeRoute,
+            reported: input.reported,
+            allowInsecure: allowInsecureRoutes,
+          });
+        const proposed = merge(entry);
+        if (proposed === null) return Option.none<ConnectionCatalogEntry>();
+        // Another tab may have paired a reported address since this lease started.
+        let next = entry;
+        yield* registrations.setRoutes(input.environmentId, (stored) => {
+          const current = savedRoutes(stored);
+          const routes = Equal.equals(current, connectionRoutes(entry))
+            ? proposed
+            : (merge(entryWithRoutes(entry, current)) ?? current);
+          next = entryWithRoutes(entry, routes);
+          return routes;
         });
-        if (routes === null) return Option.none<ConnectionCatalogEntry>();
-        const next = entryWithRoutes(entry, routes);
-        const previousProfiles = new Map(
-          connectionRoutes(entry).map((route) => [
-            connectionRouteId(route.target),
-            Option.getOrNull(route.profile),
-          ]),
-        );
-        for (const route of routes) {
-          const profile = Option.getOrNull(route.profile);
-          if (
-            profile === null ||
-            previousProfiles.get(connectionRouteId(route.target)) === profile
-          ) {
-            continue;
-          }
-          yield* profiles.put(profile);
-        }
-        yield* registrations.setRoutes(input.environmentId, persistedRoutes(next));
+        if (next === entry) return Option.none<ConnectionCatalogEntry>();
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(input.environmentId);
         if (lease !== undefined) {
           yield* lease.supervisor.updateEntry?.(next) ?? Effect.void;

@@ -327,10 +327,18 @@ export function hasRelayRoute(
   );
 }
 
-function credentialRouteId(route: ConnectionRoute): string {
-  return isRelayLearnedRoute(route)
+function hasCredentialRoute(routes: ReadonlyArray<ConnectionRoute>, route: ConnectionRoute) {
+  const id = isRelayLearnedRoute(route)
     ? RELAY_ROUTE_ID
     : credentialConnectionId(connectionRouteId(route.target));
+  return routes.some(
+    (candidate) => !isLearned(candidate) && connectionRouteId(candidate.target) === id,
+  );
+}
+
+/** Older catalogs may still contain addresses learned through a replaced pairing. */
+export function hasSavedPairing(routes: ReadonlyArray<ConnectionRoute>, route: ConnectionRoute) {
+  return !isLearned(route) || hasCredentialRoute(routes, route);
 }
 
 export function mergeLearnedRoutes(input: {
@@ -347,8 +355,7 @@ export function mergeLearnedRoutes(input: {
     return null;
   }
   // A discovery report can arrive after its pairing or T3 Connect was removed.
-  const savedIds = new Set(saved.map((route) => connectionRouteId(route.target)));
-  if (!savedIds.has(credentialRouteId(input.activeRoute))) return null;
+  if (!hasCredentialRoute(saved, input.activeRoute)) return null;
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
   const authorization =
     active._tag === "RelayConnectionTarget" ||
@@ -393,8 +400,7 @@ export function mergeLearnedRoutes(input: {
       ];
     }
     if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
-    // Older catalogs can still have a learned address whose pairing was replaced.
-    if (!savedIds.has(credentialRouteId(route))) return [];
+    if (!hasCredentialRoute(saved, route)) return [];
     if (sendsTokenInClear(saved, route, tailscaleOrigins.has(normalized(url)))) return [];
     known.add(normalized(url));
     return [withNetwork(route, tailscaleOrigins.has(normalized(url)))];
@@ -488,7 +494,9 @@ export function sendsTokenInClear(
 /** Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over. */
 export function usableRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   const routes = connectionRoutes(entry);
-  return routes.filter((route) => !sendsTokenInClear(routes, route));
+  return routes.filter(
+    (route) => hasSavedPairing(routes, route) && !sendsTokenInClear(routes, route),
+  );
 }
 
 export interface ReportedEndpoint {
@@ -604,13 +612,8 @@ export function routesAfterRemoving(
   routes: ReadonlyArray<ConnectionRoute>,
   removedId: string,
 ): ReadonlyArray<ConnectionRoute> {
-  const removed = routes.find((route) => connectionRouteId(route.target) === removedId);
-  if (removed === undefined) return routes;
-  return routes.filter((route) => {
-    if (route === removed) return false;
-    if (!isLearned(route)) return true;
-    return credentialRouteId(route) !== removedId;
-  });
+  const remaining = routes.filter((route) => connectionRouteId(route.target) !== removedId);
+  return remaining.filter((route) => hasSavedPairing(remaining, route));
 }
 
 /**

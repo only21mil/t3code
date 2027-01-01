@@ -33,6 +33,7 @@ import { connectionRouteId } from "../src/connection/routes.ts";
 import {
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   markDpopTunnelFailedInCatalog,
+  setRoutesInCatalog,
   routesWithoutConnect,
 } from "../src/platform/storageDocument.ts";
 import {
@@ -270,11 +271,21 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             },
           ),
           setRoutes: Effect.fn("InMemoryRegistrationStore.setRoutes")(
-            function* (environmentId, routes) {
+            function* (environmentId, update) {
+              const prevRoutes = targetsByEnv.get(environmentId) ?? [];
+              const { targets: routes, profiles: saved } = setRoutesInCatalog(
+                {
+                  ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+                  targets: prevRoutes,
+                  profiles: [...profiles.values()],
+                },
+                environmentId,
+                update,
+              );
               if (storage.beforeSetRoutes !== undefined) {
                 yield* storage.beforeSetRoutes(environmentId, routes);
               }
-              const prevRoutes = targetsByEnv.get(environmentId) ?? [];
+              for (const profile of saved) profiles.set(profile.connectionId, profile);
               const keptIds = new Set(
                 routes.flatMap((route) =>
                   route._tag === "BearerConnectionTarget" || route._tag === "SshConnectionTarget"

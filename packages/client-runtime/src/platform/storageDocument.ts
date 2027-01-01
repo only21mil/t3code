@@ -11,6 +11,7 @@ import {
 import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
 import { connectionRouteId, RELAY_ROUTE_ID, routesAfterRemoving } from "../connection/routes.ts";
 import * as TokenStore from "../authorization/tokenStore.ts";
+import type { RouteUpdate } from "./persistence.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
 
 export const StoredConnectionCredential = Schema.Struct({
@@ -123,12 +124,30 @@ export function catalogRoutes(
 export function setRoutesInCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
-  routes: ReadonlyArray<PersistedConnectionTarget>,
+  update: RouteUpdate,
 ): ConnectionCatalogDocument {
+  const stored = catalogRoutes(document, environmentId);
+  if (typeof update === "function") {
+    if (stored.length === 0) return document;
+    const profiles = new Map(document.profiles.map((profile) => [profile.connectionId, profile]));
+    const routes = update(
+      stored.map((target) => ({
+        target,
+        profile: Option.fromUndefinedOr(profiles.get(routeKey(target))),
+      })),
+    );
+    for (const { profile } of routes) {
+      if (Option.isSome(profile)) profiles.set(profile.value.connectionId, profile.value);
+    }
+    return setRoutesInCatalog(
+      { ...document, profiles: [...profiles.values()] },
+      environmentId,
+      routes.map(({ target }) => target as PersistedConnectionTarget),
+    );
+  }
+  const routes = update;
   const kept = new Set(routes.map(routeKey));
-  const dropped = catalogRoutes(document, environmentId).filter(
-    (target) => !kept.has(routeKey(target)),
-  );
+  const dropped = stored.filter((target) => !kept.has(routeKey(target)));
   const firstIndex = document.targets.findIndex((target) => target.environmentId === environmentId);
   const others = document.targets.filter((target) => target.environmentId !== environmentId);
   const insertAt =

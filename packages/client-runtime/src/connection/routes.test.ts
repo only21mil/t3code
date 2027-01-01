@@ -13,6 +13,7 @@ import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions
 import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import {
   canEditRouteAddress,
+  canRemoveRoute,
   connectionRouteId,
   connectionRouteKind,
   connectionRouteLabelText,
@@ -23,6 +24,7 @@ import {
   isDirectUploadConnection,
   routeKeepsItsHost,
   routesAfterRemoving,
+  routesAfterSignOut,
   sendsTokenInClear,
   upsertRoute,
   usableRoutes,
@@ -233,11 +235,26 @@ describe("learned routes", () => {
       reported: [{ httpBaseUrl: origin }],
       allowInsecure: true,
     };
+    expect(ids(usableRoutes(input.entry))).toEqual(["public"]);
+    expect(canRemoveRoute([stale, PUBLIC], PUBLIC)).toBe(false);
     expect(mergeLearnedRoutes({ ...input, activeRoute: stale, reported: [] })).toBeNull();
     expect(ids(mergeLearnedRoutes({ ...input, activeRoute: PUBLIC }))).toEqual([
       `learned:${ENVIRONMENT_ID}:${origin}@public`,
       "public",
     ]);
+  });
+
+  it("leaves no orphan behind when signing out removes the last pairing", () => {
+    const stale = learned(
+      "learned:desk:https://desk.tail1234.ts.net@old",
+      "https://desk.tail1234.ts.net/",
+    );
+    const profile = profileOf(PUBLIC) as BearerConnectionProfile;
+    const paired = {
+      ...PUBLIC,
+      profile: Option.some(new BearerConnectionProfile({ ...profile, pairedOver: "t3-connect" })),
+    };
+    expect(routesAfterSignOut([stale, paired])).toEqual([]);
   });
 
   it("keeps a token paired over HTTPS off plain HTTP addresses outside the tailnet", () => {
