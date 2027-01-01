@@ -9,6 +9,7 @@ import type { WrappedHistory } from "@t3tools/contracts/wrapped";
 import * as Schema from "effect/Schema";
 
 import { type ComputerUsage, usageByComputer } from "./usageMerge.ts";
+import { wrappedModelName } from "./wrappedReport.ts";
 
 export interface WrappedMachine {
   readonly id: string;
@@ -79,8 +80,10 @@ export function wrappedMachines(
   const claims = new Map<string, { source: WrappedMachineSource; driver: string; usd: number }>();
   for (const source of sources) {
     const { threads, models, spend } = source.history;
+    const modelNames = models.map(({ name }) => wrappedModelName(name));
     for (const { t, m, d = "", usd } of spend?.items ?? []) {
-      const key = `${threads[t]}\n${m === undefined ? "" : models[m]?.name}\n${d}`;
+      const model = m === undefined ? undefined : modelNames[m];
+      const key = `${threads[t]}\n${model ?? ""}\n${d}`;
       const claim = claims.get(key);
       if (!claim || usd > claim.usd) claims.set(key, { source, driver: d, usd });
     }
