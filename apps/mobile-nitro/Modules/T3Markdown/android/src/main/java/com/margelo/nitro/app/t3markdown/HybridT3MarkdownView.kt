@@ -1797,6 +1797,11 @@ private constructor(
           inLinkLabel && (imgUrl != null || linkUrl != null || autolink != null ||
             mailAutolink != null || bareUrl != null) -> sb.append(match.value)
           imgUrl != null -> {
+            // Web image destinations can escape literal Markdown entities. Keep local path separators.
+            if (imgUrl.contains('\\') && (imgUrl.startsWith("https://", true) ||
+                imgUrl.startsWith("http://", true) || imgUrl.startsWith("//"))) {
+              imgUrl = imgUrl.replace(ESCAPE_RE, "\$1")
+            }
             val bitmap = context.image(imgUrl)
             sb.append("\uFFFC")
             sb.setSpan(
