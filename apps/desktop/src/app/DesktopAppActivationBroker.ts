@@ -34,6 +34,7 @@ export class DesktopAppActivationBroker {
   readonly #requestTimeoutMs: number;
   readonly #activate: () => void;
   #renderer: RendererSender | null = null;
+  #navigating = false;
   #closed = false;
 
   constructor(input: { readonly requestTimeoutMs: number; readonly activate: () => void }) {
@@ -81,7 +82,15 @@ export class DesktopAppActivationBroker {
     this.#flush();
   }
 
+  // The current page can finish its request, but only the surviving page should get new ones.
+  setNavigating(navigating: boolean): void {
+    if (this.#navigating === navigating) return;
+    this.#navigating = navigating;
+    if (!navigating) this.#flush();
+  }
+
   clearRenderer(): void {
+    this.#navigating = false;
     this.#renderer = null;
     for (const pending of this.#pending.values()) {
       if (pending.dispatched) {
@@ -118,7 +127,7 @@ export class DesktopAppActivationBroker {
 
   #flush(): void {
     const renderer = this.#renderer;
-    if (renderer === null) return;
+    if (this.#navigating || renderer === null) return;
     if ([...this.#pending.values()].some((pending) => pending.dispatched)) return;
 
     for (const pending of this.#pending.values()) {

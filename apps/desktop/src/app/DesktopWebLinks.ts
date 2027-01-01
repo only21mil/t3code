@@ -26,21 +26,24 @@ export class DesktopWebLinks extends Context.Service<
 const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const pending: Array<string> = [];
   let listening: Electron.WebContents | null = null;
   let detachListening: (() => void) | null = null;
+  let navigating = false;
   let rendererHasListened = false;
 
   const stopListening = () => {
     detachListening?.();
     detachListening = null;
     listening = null;
+    navigating = false;
   };
 
   const flush = Effect.gen(function* () {
     if (listening === null || pending.length === 0) return;
     const window = yield* electronWindow.currentMainOrFirst;
-    if (Option.isNone(window) || window.value.webContents !== listening) return;
+    if (navigating || Option.isNone(window) || window.value.webContents !== listening) return;
     if (listening.isDestroyed()) {
       stopListening();
       return;
@@ -57,11 +60,25 @@ const make = Effect.gen(function* () {
     stopListening();
     listening = webContents;
     rendererHasListened = true;
+    const onStopLoading = () => {
+      if (!navigating) return;
+      navigating = false;
+      runFork(flush);
+    };
+    const onNavigation = (
+      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    ) => {
+      if (event.isMainFrame && !event.isSameDocument) navigating = true;
+    };
+    webContents.on("did-start-navigation", onNavigation);
     webContents.on("did-navigate", stopListening);
+    webContents.on("did-stop-loading", onStopLoading);
     webContents.on("render-process-gone", stopListening);
     webContents.once("destroyed", stopListening);
     detachListening = () => {
+      webContents.removeListener("did-start-navigation", onNavigation);
       webContents.removeListener("did-navigate", stopListening);
+      webContents.removeListener("did-stop-loading", onStopLoading);
       webContents.removeListener("render-process-gone", stopListening);
       webContents.removeListener("destroyed", stopListening);
     };

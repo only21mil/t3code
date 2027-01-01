@@ -76,12 +76,14 @@ const make = Effect.gen(function* () {
   let queued: DesktopThreadNotificationTarget | null = null;
   let listening: Electron.WebContents | null = null;
   let detach: (() => void) | null = null;
+  let navigating = false;
   let quitting = false;
 
   const stopListening = () => {
     detach?.();
     detach = null;
     listening = null;
+    navigating = false;
   };
   const remember = (id: string) => {
     activated.add(id);
@@ -100,12 +102,16 @@ const make = Effect.gen(function* () {
   const send = (event: DesktopThreadNotificationEvent) =>
     listening?.send(THREAD_NOTIFICATION_EVENT_CHANNEL, event);
   const reportFailure = (entry: PendingNotification) => {
-    if (!listening || pending.get(entry.input.tag) !== entry) return;
+    if (navigating || !listening || pending.get(entry.input.tag) !== entry) return;
     pending.delete(entry.input.tag);
     send({ type: "failed", notification: entry.input });
   };
   const flush = () => {
-    if (!queued || !listening) return;
+    if (navigating || !listening) return;
+    for (const entry of pending.values()) {
+      if (entry.state === "failed") reportFailure(entry);
+    }
+    if (!queued) return;
     send({ type: "activated", target: queued });
     queued = null;
   };
@@ -225,20 +231,26 @@ const make = Effect.gen(function* () {
               visitedAtMs: input.visitedAtMs,
             })),
           });
-          for (const entry of pending.values()) {
-            if (entry.state === "failed") reportFailure(entry);
-          }
         }
+        const onStopLoading = () => {
+          if (!navigating) return;
+          navigating = false;
+          flush();
+        };
         const onNavigation = (
           event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
         ) => {
-          if (event.isMainFrame && !event.isSameDocument) stopListening();
+          if (event.isMainFrame && !event.isSameDocument) navigating = true;
         };
         contents.on("did-start-navigation", onNavigation);
+        contents.on("did-navigate", stopListening);
+        contents.on("did-stop-loading", onStopLoading);
         contents.on("render-process-gone", stopListening);
         contents.once("destroyed", stopListening);
         detach = () => {
           contents.removeListener("did-start-navigation", onNavigation);
+          contents.removeListener("did-navigate", stopListening);
+          contents.removeListener("did-stop-loading", onStopLoading);
           contents.removeListener("render-process-gone", stopListening);
           contents.removeListener("destroyed", stopListening);
         };

@@ -395,11 +395,21 @@ export const make = Effect.gen(function* () {
         clearRegisteredRenderer();
         registeredWebContents = webContents;
         const onUnavailable = () => clearRegisteredRenderer();
+        const onStopLoading = () => broker.setNavigating(false);
+        const onNavigation = (
+          event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+        ) => {
+          if (event.isMainFrame && !event.isSameDocument) broker.setNavigating(true);
+        };
+        webContents.on("did-start-navigation", onNavigation);
         webContents.on("did-navigate", onUnavailable);
+        webContents.on("did-stop-loading", onStopLoading);
         webContents.on("render-process-gone", onUnavailable);
         webContents.once("destroyed", onUnavailable);
         detachRendererListeners = () => {
+          webContents.removeListener("did-start-navigation", onNavigation);
           webContents.removeListener("did-navigate", onUnavailable);
+          webContents.removeListener("did-stop-loading", onStopLoading);
           webContents.removeListener("render-process-gone", onUnavailable);
           webContents.removeListener("destroyed", onUnavailable);
         };

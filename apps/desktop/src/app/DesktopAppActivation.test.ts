@@ -93,17 +93,17 @@ function exchange(address: string, payload: DesktopAppActivationRequest) {
 }
 
 describe("desktop app control server", () => {
-  it.effect("keeps in-flight activations alive until navigation commits", () =>
+  it.effect("keeps in-flight activations alive and queues new requests across reload", () =>
     Effect.gen(function* () {
       const platform = yield* HostProcess.Platform;
       const fs = yield* FileSystem.FileSystem;
       const stateDir = yield* fs.makeTempDirectoryScoped();
       const { address } = makeTarget(stateDir, platform, yield* HostProcess.UserId);
-      const sent = yield* Queue.unbounded<string>();
+      const activated = yield* Queue.unbounded<void>();
+      const sent: string[] = [];
       const webContents = Object.assign(new NodeEvents.EventEmitter(), {
         isDestroyed: () => false,
-        send: (_channel: string, input: DesktopAppActivationRequest) =>
-          Queue.offerUnsafe(sent, input.requestId),
+        send: (_channel: string, input: DesktopAppActivationRequest) => sent.push(input.requestId),
       });
       const window = { webContents } as unknown as Electron.BrowserWindow;
       const activation = yield* make.pipe(
@@ -112,7 +112,7 @@ describe("desktop app control server", () => {
           platform,
         } as DesktopEnvironment["Service"]),
         Effect.provideService(DesktopWindow, {
-          activate: Effect.void,
+          activate: Queue.offer(activated, undefined).pipe(Effect.asVoid),
         } as unknown as DesktopWindow["Service"]),
         Effect.provideService(ElectronWindow, {
           main: Effect.succeedSome(window),
@@ -121,24 +121,50 @@ describe("desktop app control server", () => {
       yield* activation.start;
       yield* activation.setRendererReady(true);
 
-      const open = (id: string) =>
-        Effect.promise(() => exchange(address, request(id, platform))).pipe(Effect.forkChild);
-      const first = yield* open("first");
-      expect(yield* Queue.take(sent)).toBe("first");
-      webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
-      yield* activation.complete({
-        version: 1,
-        requestId: "first",
-        ok: true,
-        projectId: ProjectId.make("project-1"),
-        threadId: ThreadId.make("thread-1"),
+      const open = Effect.fnUntraced(function* (id: string) {
+        const result = yield* Effect.forkChild(
+          Effect.promise(() => exchange(address, request(id, platform))),
+        );
+        yield* Queue.take(activated);
+        return result;
       });
+      const complete = (requestId: string) =>
+        activation.complete({
+          version: 1,
+          requestId,
+          ok: true,
+          projectId: ProjectId.make("project-1"),
+          threadId: ThreadId.make("thread-1"),
+        });
+      const startNavigation = () =>
+        webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+
+      const first = yield* open("first");
+      expect(sent).toEqual(["first"]);
+      startNavigation();
+      yield* complete("first");
       expect(yield* Fiber.join(first)).toMatchObject({ ok: true });
 
       const second = yield* open("second");
-      expect(yield* Queue.take(sent)).toBe("second");
+      expect(sent).toEqual(["first"]);
+      webContents.emit("did-stop-loading");
+      expect(sent).toEqual(["first", "second"]);
+      yield* complete("second");
+      expect(yield* Fiber.join(second)).toMatchObject({ ok: true });
+
+      startNavigation();
+      const third = yield* open("third");
       webContents.emit("did-navigate");
-      expect(yield* Fiber.join(second)).toMatchObject({ code: "renderer-unavailable" });
+      webContents.emit("did-stop-loading");
+      expect(sent).toEqual(["first", "second"]);
+      yield* activation.setRendererReady(true);
+      expect(sent).toEqual(["first", "second", "third"]);
+      yield* complete("third");
+      expect(yield* Fiber.join(third)).toMatchObject({ ok: true });
+
+      const fourth = yield* open("fourth");
+      webContents.emit("did-navigate");
+      expect(yield* Fiber.join(fourth)).toMatchObject({ code: "renderer-unavailable" });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

@@ -143,7 +143,7 @@ it.effect(
           },
         ]);
         assert.strictEqual(notification.closeCount, 1);
-        webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+        webContents.emit("did-navigate");
         const next = {
           ...input,
           id: "22f0be88-ea34-4cf3-b0da-b900710cd00a",
@@ -165,18 +165,24 @@ it.effect(
         assert.strictEqual(native.mainActivations, 2);
         // The renderer may raise a pop-out instead, so the main window stays as it is.
         yield* service.show({ ...input, id: "5b0c9c0e-3f2a-4d0e-9a55-0f2f6f7f3c11" });
+        webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
         notifications[2]!.emit("click", {});
+        assert.strictEqual(sent.length, 2);
+        webContents.emit("did-stop-loading");
         assert.strictEqual(sent.length, 3);
         assert.strictEqual(native.mainActivations, 2);
         yield* service.show(input);
-        webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+        webContents.emit("did-navigate");
         yield* service.setRendererReady(true);
         const { id, tag, environmentId, threadId, visitedAtMs } = input;
         assert.deepStrictEqual(sent.at(-1), {
           type: "restore",
           notifications: [{ id, tag, environmentId, threadId, visitedAtMs }],
         });
+        webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
         notifications[3]!.emit("failed", {});
+        assert.strictEqual(sent.length, 4);
+        webContents.emit("did-stop-loading");
         assert.deepStrictEqual(sent.at(-1), { type: "failed", notification: input });
         notifications[2]!.emit("failed", {});
         assert.strictEqual(sent.length, 5);

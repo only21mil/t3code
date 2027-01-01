@@ -30,8 +30,10 @@ const makeWindow = () => {
       });
     }
   };
-  const commitNavigation = () => {
-    if (Option.isSome(window)) window.value.webContents.emit("did-navigate");
+  const finishNavigation = (committed: boolean) => {
+    if (Option.isNone(window)) return;
+    if (committed) window.value.webContents.emit("did-navigate");
+    window.value.webContents.emit("did-stop-loading");
   };
   const close = () => {
     const closed = window;
@@ -58,7 +60,7 @@ const makeWindow = () => {
       ),
     ),
   );
-  return { sent, revealed, layer, startNavigation, commitNavigation, close, reopen };
+  return { sent, revealed, layer, startNavigation, finishNavigation, close, reopen };
 };
 
 describe("DesktopWebLinks", () => {
@@ -84,22 +86,28 @@ describe("DesktopWebLinks", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("keeps delivering links until navigation commits", () => {
-    const { sent, layer, startNavigation, commitNavigation } = makeWindow();
-    return Effect.gen(function* () {
-      const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
-      yield* webLinks.setRendererReady(true);
-      startNavigation();
-      yield* webLinks.receive("https://example.com/first");
-      assert.deepStrictEqual(sent, ["https://example.com/first"]);
+  it.effect(
+    "resumes queued links after cancellation and waits for a new listener after reload",
+    () => {
+      const { sent, layer, startNavigation, finishNavigation } = makeWindow();
+      return Effect.gen(function* () {
+        const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+        yield* webLinks.setRendererReady(true);
+        startNavigation();
+        yield* webLinks.receive("https://example.com/first");
+        assert.deepStrictEqual(sent, []);
+        finishNavigation(false);
+        assert.deepStrictEqual(sent, ["https://example.com/first"]);
 
-      commitNavigation();
-      yield* webLinks.receive("https://example.com/second");
-      assert.deepStrictEqual(sent, ["https://example.com/first"]);
-      yield* webLinks.setRendererReady(true);
-      assert.deepStrictEqual(sent, ["https://example.com/first", "https://example.com/second"]);
-    }).pipe(Effect.provide(layer));
-  });
+        startNavigation();
+        yield* webLinks.receive("https://example.com/second");
+        finishNavigation(true);
+        assert.deepStrictEqual(sent, ["https://example.com/first"]);
+        yield* webLinks.setRendererReady(true);
+        assert.deepStrictEqual(sent, ["https://example.com/first", "https://example.com/second"]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("asks for a window when a link arrives after the main window closed", () => {
     const { sent, revealed, layer, close, reopen } = makeWindow();
