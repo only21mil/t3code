@@ -7,13 +7,19 @@ import { CLOSE_INHERITED_FDS } from "../electron/appImageRelaunch.ts";
 // Electron's relauncher runs from the disappearing mount and can't remount the image.
 // Wait for main to release the profile lock by closing the pipe, as on Wayland fallback.
 export const relaunchAppImage = (path: string, args: readonly string[]): void => {
-  // The URL handler removes its private TMPDIR as soon as this instance exits.
+  // The runtime consumes --appimage-extract-and-run, leaving only the extracted APPDIR.
+  // Use a sibling of the private mktemp -d directory that the URL handler (or a
+  // previous relaunch) removes on exit. The system /tmp may be mounted noexec.
   const script = `read -r; exec </dev/null
     ${CLOSE_INHERITED_FDS}
-    if [[ -z $APPIMAGE_EXTRACT_AND_RUN ]]; then exec "$@"; fi
-    tmp=$(mktemp -d /tmp/t3code.XXXXXXXXXX) || exit 1
+    if [[ -v APPIMAGE_EXTRACT_AND_RUN ]]; then
+      if [[ $TMPDIR =~ /tmp[.][[:alnum:]]{6,10}$ ]]; then TMPDIR=\${TMPDIR%/*}; fi
+    elif [[ \${APPDIR##*/} != appimage_extracted_* ]]; then
+      exec "$@"
+    fi
+    tmp=$(mktemp -d) || exit 1
     trap 'rm -rf -- "$tmp"' EXIT
-    TMPDIR="$tmp" "$@"`;
+    TMPDIR="$tmp" APPIMAGE_EXTRACT_AND_RUN=1 "$@"`;
   NodeChildProcess.spawn("bash", ["-p", "-c", script, "t3code", path, ...args], {
     detached: true,
     stdio: ["pipe", "inherit", "inherit"],
