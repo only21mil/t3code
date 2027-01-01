@@ -266,12 +266,12 @@ export function resolvePastedPath(previous: string, next: string, hostOs?: strin
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
   const path = afterFolder ? next.slice(previous.length) : next;
-  if (!isPastedFolderPath(path)) {
+  const posixHost = hostOs === "linux" || hostOs === "darwin";
+  const replaceFolder = isPastedFolderPath(path);
+  if (!replaceFolder) {
     // A paste over its parent looks like an append. Even after ~/ a backslash can separate folders.
-    if (hostOs !== "linux" && hostOs !== "darwin") return next;
-    if (!afterFolder || !previous.endsWith("/") || isNetworkPath(previous)) return next;
-    if (!previous.startsWith("/") && !previous.startsWith("~/")) return next;
-    return previous + path.replace(SHELL_ESCAPE, "$1");
+    if (!posixHost || !afterFolder || !previous.endsWith("/")) return next;
+    if (!isPosixAbsolutePath(previous) && !previous.startsWith("~/")) return next;
   }
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;
@@ -279,9 +279,13 @@ export function resolvePastedPath(previous: string, next: string, hostOs?: strin
   // destination platform, so keep its `\,` rather than strip a possible Windows separator.
   // Host names cannot contain a comma, which keeps the POSIX `/\,dir` escape decoding.
   const hasNetworkShare = /^\/[/\\][^/\\,]+[/\\]+[^/\\]+(?:[/\\]|$)/.test(path);
-  return path.replace(SHELL_ESCAPE, (match, char: string) =>
-    char === "," && hasNetworkShare ? match : char,
-  );
+  const firstTrailingWhitespace = path.trimEnd().length;
+  const decoded = path.replace(SHELL_ESCAPE, (match, char: string, offset: number) => {
+    // A final escaped space belongs to the folder. Keep it inside the path through input trimming.
+    if (posixHost && offset + 1 === firstTrailingWhitespace) return `${char}/`;
+    return char === "," && hasNetworkShare ? match : char;
+  });
+  return replaceFolder ? decoded : previous + decoded;
 }
 
 export function resolveWorkspaceFilePath(path: string, workspaceRoot: string): string {

@@ -42,7 +42,6 @@ import {
 } from "@t3tools/client-runtime/contract-labels";
 import { desktopDownloadPage, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
-import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
@@ -74,6 +73,7 @@ import {
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import { resolveScopedPastedPath } from "./settingsScope";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
@@ -2237,7 +2237,9 @@ export function ThreadsSettingsPanel() {
               dir="ltr"
               value={mixedAddProjectBaseDirectory ? "" : settings.addProjectBaseDirectory}
               onCommit={(next) => updateSettings({ addProjectBaseDirectory: next })}
-              normalizeDraft={resolvePastedPath}
+              normalizeDraft={(previous, next) =>
+                resolveScopedPastedPath(previous, next, connectedEnvironments)
+              }
               placeholder={mixedAddProjectBaseDirectory ? gt`Mixed` : gt`Default`}
               spellCheck={false}
               aria-label={gt`Projects folder`}

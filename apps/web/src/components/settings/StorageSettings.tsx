@@ -5,7 +5,6 @@ import type {
   WorktreeCleanupRules,
 } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { resolvePastedPath } from "@t3tools/shared/path";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -54,6 +53,7 @@ import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { SettingsGroup } from "./SettingsGroup";
 import type { ScopedSettingsTarget } from "@t3tools/client-runtime/state/scoped-server-settings";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { resolveScopedPastedPath } from "./settingsScope";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   useClearScopedSettings,
@@ -110,7 +110,11 @@ export function WorktreesDirectoryRow() {
           }}
           onChange={(event) => {
             edited.current = true;
-            draft.current = resolvePastedPath(draft.current, event.target.value);
+            draft.current = resolveScopedPastedPath(
+              draft.current,
+              event.target.value,
+              connectedEnvironments,
+            );
             event.target.value = draft.current;
           }}
           onBlur={(event) => {

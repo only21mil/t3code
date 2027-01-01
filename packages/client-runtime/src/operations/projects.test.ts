@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { resolvePastedPath } from "@t3tools/shared/path";
 import {
   type SourceControlDiscoveryResult,
   SourceControlProviderKind,
@@ -369,6 +370,11 @@ describe("add project shared logic", () => {
     expect(pick("C:\\Projects\\Repo", false)).toBe("C:\\Projects\\Repo\\");
     expect(pick("C:\\Projects", false)).toBe("C:\\Projects\\repo");
     expect(pick("/")).toBe("/repo");
+  });
+
+  it.each(["..", "Repo"])("rejects an escaped final space after %s in a pasted folder", (name) => {
+    const rawPath = resolvePastedPath("/work/team/", `/work/team/${name}\\ `, "linux");
+    expect(resolveAddProjectPath({ rawPath, platform: "Linux" }).ok).toBe(false);
   });
 
   it("ignores a stray space after a typed path but not one inside its last folder name", () => {

@@ -1255,7 +1255,9 @@ function ScheduledTaskEditor(props: {
             placeholder="/path/to/worktree"
             defaultValue={draft.checkoutPath}
             disabled={disabled}
-            resolveEdit={resolvePastedPath}
+            resolveEdit={(previous, proposed) =>
+              resolvePastedPath(previous, proposed, config?.environment.platform.os)
+            }
             onChange={(checkoutPath) => updateDraft((current) => ({ ...current, checkoutPath }))}
           />
         ) : null}

@@ -2206,6 +2206,7 @@ function ScheduledTaskEditorForm({
                     existingWorktreePath: resolvePastedPath(
                       current.existingWorktreePath,
                       event.target.value,
+                      environment?.serverConfig?.environment.platform.os,
                     ),
                   }))
                 }

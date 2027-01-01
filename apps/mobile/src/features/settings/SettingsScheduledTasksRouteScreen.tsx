@@ -1261,7 +1261,11 @@ function TaskForm({
               onChange={(checkoutPath) =>
                 setEnvironmentDraft((current) => ({
                   ...current,
-                  checkoutPath: resolvePastedPath(current.checkoutPath, checkoutPath),
+                  checkoutPath: resolvePastedPath(
+                    current.checkoutPath,
+                    checkoutPath,
+                    config?.environment.platform.os,
+                  ),
                 }))
               }
             />
