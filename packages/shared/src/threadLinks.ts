@@ -48,12 +48,15 @@ const BARE_END = String.raw`(?!(?:\\?${TRAILING_PUNCTUATION}|&[A-Za-z]+;)*(?:[\w
 const CUSTOM_SEGMENT = "[A-Za-z0-9_%-]+(?:[.:]+[A-Za-z0-9_%-]+)*";
 const CUSTOM_LINK = String.raw`${THREAD_LINK_PROTOCOL}://(?:v1/|v2/${CUSTOM_SEGMENT}/)${CUSTOM_SEGMENT}(?:/${CUSTOM_SEGMENT})*`;
 const WHOLE_CUSTOM_LINK = new RegExp(`^${CUSTOM_LINK}$`);
-// Only trim prose directly after an ID. In particular, a quote or emoji after a
-// question mark can be the query itself, which must stay part of the URL.
+
+// Stop at prose adjoining an ID before URL parsing percent-encodes it. Keep Unicode
+// letters in the ID and leave queries (even a lone emoji after a question mark) intact.
 function bareWebHref(text: string): string {
-  return text
-    .replace(/(?<=[\p{L}\p{M}\p{N}_%-])(?:\\?[?!.,:;*~'")]|&[A-Za-z]+;)+$/u, "")
-    .replace(/(?<=[\w%-])(?:’s|[‘’“”»…\p{Extended_Pictographic}])+$/u, "");
+  const end = text.search(/(?<![/?])(?:[[{}]|(?!\p{ASCII})[\p{P}\p{S}])/u);
+  return (end < 0 ? text : text.slice(0, end)).replace(
+    /(?<=[\p{L}\p{M}\p{N}_%-])(?:\\?[?!.,:;*'")]|[‘’“”»…]|&[A-Za-z]+;)+$/u,
+    "",
+  );
 }
 
 const BARE_LINK = new RegExp(
@@ -304,12 +307,15 @@ export function hasThreadLinks(markdown: string, appOrigins: ReadonlyArray<strin
   if (!appOrigins.length || !markdown.includes("://")) return false;
   for (const match of markdown.matchAll(WEB_HOST)) {
     // Reject unrelated sites without constructing URLs on every streamed prefix.
-    const host = `://${match[1]!.toLowerCase()}`;
+    const host = `://${decodeMarkdownString(match[1]!).toLowerCase()}`;
     if (!appOrigins.some((origin) => origin.toLowerCase().includes(host))) continue;
     WEB_PATH.lastIndex = match.index + match[0].length;
     const path = WEB_PATH.exec(markdown)?.[0];
     if (!path) continue;
-    const href = match[0] + decodeMarkdownString(bareWebHref(path));
+    // A trailing tilde may close strikethrough. Only the inline parser can tell.
+    const href = decodeMarkdownString(
+      match[0] + bareWebHref(path.replace(/~{1,2}(?=[?!.,:;]*$)/, "")),
+    );
     if (parseThreadLinkHref(href, appOrigins)) return true;
   }
   return false;
@@ -652,9 +658,17 @@ function appendInlineNodes(nodes: InlineNode[], source: string, events: Event[])
     } else if (type === "data" || type === "characterEscape" || type === "characterReference") {
       // Micromark can split plain text at punctuation, including underscores in an id.
       const previous = nodes.at(-1);
-      if (previous?.type === "text" && !previous.autolink && previous.end === start)
+      // Like the native renderer, reclaim GFM's dropped suffix only from plain text,
+      // never from a closing emphasis or strikethrough delimiter.
+      if (
+        previous?.type === "text" &&
+        previous.end === start &&
+        (!previous.autolink || (type === "data" && /^[_~]+$/.test(source.slice(start, end))))
+      ) {
         previous.end = end;
-      else nodes.push({ type: "text", start, end });
+      } else {
+        nodes.push({ type: "text", start, end });
+      }
     }
   }
 }

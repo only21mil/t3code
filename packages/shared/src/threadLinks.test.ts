@@ -415,11 +415,36 @@ describe("hosted thread links", () => {
     );
   });
 
+  it.each([
+    "https://devbox.ts.net/local/t1",
+    "https://devbox.ts.net/threads/local/t1",
+    "https://app.t3.codes/threads/local/t1",
+  ])("keeps surrounding prose outside %s and preserves ID suffixes", (url) => {
+    const title = titlesIn({ local: { t1: "One", t1_: "Two" } });
+    const relabel = (text: string) =>
+      relabelThreadLinks(text, local, title, mSource, ["https://devbox.ts.net"]);
+    const one = "[One](t3-thread://v2/local/t1)";
+    for (const end of [".”", "!”", "?”", ".’", ".»", "—it", "— it", "–ok", ".—it", "…and"]) {
+      expect(relabel(`“see ${url}${end}`)).toBe(`“see ${one}${end}`);
+    }
+    for (const end of ["{a}", "[1]", "❤️", "👍🏽"]) {
+      expect(relabel(url + end)).toBe(one + end);
+    }
+    expect(relabel(`See ${url}_.`)).toBe("See [Two](t3-thread://v2/local/t1_).");
+    expect(relabel(`_${url}_`)).toBe(`_${one}_`);
+    expect(relabel(`~~${url}~~.`)).toBe(`~~${one}~~.`);
+    expect(relabel(`${url}~`)).toBe(`${url}~`);
+  });
+
   it("reads the whole server URL and decodes Markdown escapes in destinations", () => {
     const origins = ["https://devbox.ts.net/"];
     const short = "https://devbox.ts.net/local/t1";
     expect(hasThreadLinks("https://github.com/a/b", origins)).toBe(false);
     expect(hasThreadLinks(`${short}?prompt=go`, origins)).toBe(false);
+    const escaped = String.raw`[Fix](https://devbox\.ts\.net/local/t1)`;
+    expect(relabelThreadLinks(escaped, local, () => "One", mSource, origins)).toBe(
+      "[One](t3-thread://v2/local/t1)",
+    );
     expect(threadLinkRefs(`${short}é`, local, origins)).toEqual([ref("local", "t1é")]);
     expect(threadLinkRefs(`请看${short}、${short}2。`, local, origins)).toEqual([
       ref("local", "t1"),
