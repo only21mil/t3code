@@ -1042,17 +1042,23 @@ private constructor(
       }
     }
 
-    private fun startsTable(lines: List<String>, index: Int): Boolean =
-      index + 1 < lines.size && '|' in lines[index] && TABLE_SEP_RE.matches(lines[index + 1].trim())
+    private fun tableHeader(lines: List<String>, index: Int): List<String>? {
+      if (index + 1 >= lines.size || '|' !in lines[index]) return null
+      val delimiter = lines[index + 1].trim()
+      if (!TABLE_SEP_RE.matches(delimiter)) return null
+      val header = splitTableRow(lines[index])
+      return header.takeIf { it.isNotEmpty() && it.size == splitTableRow(delimiter).size }
+    }
+
+    private fun startsList(line: String): Boolean = UL_RE.matches(line) || OL_RE.matches(line)
 
     private fun startsBlock(lines: List<String>, index: Int, trimmed: String): Boolean =
       fenceOpening(trimmed) ||
         trimmed.startsWith(">") ||
         HEADING_RE.matches(trimmed) ||
         HR_RE.matches(trimmed) ||
-        UL_RE.matches(lines[index]) ||
-        OL_RE.matches(lines[index]) ||
-        startsTable(lines, index)
+        startsList(lines[index]) ||
+        tableHeader(lines, index) != null
 
     /** Where the HTML block that starts at `start` ends, or `start` when that line starts none. */
     private fun htmlBlockEnd(lines: List<String>, start: Int): Int {
@@ -1274,18 +1280,16 @@ private constructor(
         }
 
         // Markdown table
-        if (startsTable(lines, i)) {
+        val header = tableHeader(lines, i)
+        if (header != null) {
           val tableStart = i
-          val header = splitTableRow(trimmed)
-          val alignments = splitTableRow(lines[i + 1].trim()).map { cell ->
+          val columns = splitTableRow(lines[i + 1].trim()).map { cell ->
             when {
               cell.startsWith(":") && cell.endsWith(":") -> Layout.Alignment.ALIGN_CENTER
               cell.endsWith(":") -> Layout.Alignment.ALIGN_OPPOSITE
               else -> Layout.Alignment.ALIGN_NORMAL
             }
           }
-          val columns = ArrayList<Layout.Alignment>(header.size)
-          for (column in header.indices) columns.add(alignments.getOrNull(column) ?: Layout.Alignment.ALIGN_NORMAL)
           val rows = ArrayList<List<CharSequence>>()
           rows.add(
             header.map { cell ->
@@ -1298,7 +1302,7 @@ private constructor(
             },
           )
           i += 2
-          while (i < lines.size && lines[i].isNotBlank() && lines[i].contains("|")) {
+          while (i < lines.size && '|' in lines[i] && !startsList(lines[i])) {
             rows.add(
               splitTableRow(lines[i].trim()).map { cell ->
                 val text = SpannableStringBuilder()
@@ -1318,7 +1322,7 @@ private constructor(
         }
 
         // Unordered or ordered list block
-        if (UL_RE.matches(line) || OL_RE.matches(line)) {
+        if (startsList(line)) {
           beginText()
           val listStart = sb.length
           var itemStart = -1

@@ -17,6 +17,7 @@ import {
   markdownParts,
   markdownPartsWithTemplates,
   markdownCitationRange,
+  markdownWithoutFileLinks,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
   markdownWithReadOnlyTasks,
@@ -653,6 +654,20 @@ describe("markdownLinksJson", () => {
   });
 });
 
+it("separates tables from the preceding paragraph for iOS replies and forge markdown", () => {
+  const table = "| Company | Fit |\n|---|---|\n| Acme | A |";
+  const reply = `Companies on file\n${table}`;
+  for (const prepare of [preparedMarkdown, markdownWithoutFileLinks]) {
+    expect(prepare(reply, true)).toBe(`Companies on file\n\n${table}`);
+    expect(prepare("- Results\n  a | b\n  ---|---", true)).toBe("- Results\n\n  a | b\n  ---|---");
+    expect(prepare("> Intro\r\n| a |\r\n> |---|", true)).toBe("> Intro\r\n>\r\n> | a |\r\n> |---|");
+    expect(prepare(reply, false)).toBe(reply);
+    for (const text of [`~~~md\n${reply}\n~~~`, "Results\n| Name |\n|---|---|\n| Acme | 10 |"]) {
+      expect(prepare(text, true)).toBe(text);
+    }
+  }
+});
+
 describe("a streaming reply", () => {
   it("keeps Android formula offsets in the full reply as a math fence closes", () => {
     const prefix = "🧮 $x^2$ costs $5 and $10.\n\nCode: `$y$`.\n\n";
@@ -707,6 +722,7 @@ describe("a streaming reply", () => {
         "    10<sup>6</sup>",
         "[<sup>6</sup>]: /plot.png\n[10<sup>6</sup>]: https://example.com",
       ].join("\n\n"),
+    "a table interrupting a paragraph": "Intro\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone.",
     "bare file paths": [
       "Saved /home/user/report.md and *file:///home/user/notes.md*.",
       "- then /tmp/out.json:3\n- and `/tmp/code.ts`",
@@ -722,11 +738,8 @@ describe("a streaming reply", () => {
     ({ reply, nativeAutolinks }) => {
       for (let end = 0; end <= reply.length; end += 1) {
         const text = reply.slice(0, end);
-        const images = markdownWithHtmlImages(markdownWithHtmlScriptNumbers(text));
         const whole = markdownWithProseFileLinks(
-          markdownWithMultilineFileLinks(
-            nativeAutolinks ? markdownWithNativeAutolinks(images) : images,
-          ),
+          markdownWithMultilineFileLinks(markdownWithoutFileLinks(text, nativeAutolinks)),
         );
         expect(preparedMarkdown(text, nativeAutolinks)).toBe(whole);
         expect([...markdownLinkUrls(whole)]).toEqual([

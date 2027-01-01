@@ -885,6 +885,7 @@ export function visitMarkdownLines(
     containerLine?: number,
   ) => void,
   blankHtmlComments = false,
+  onTableUnderText?: (headerStart: number, delimiter: string) => void,
 ): boolean {
   // Open containers, outermost first: blockquotes, indented content, and recovered list code.
   const containers: number[] = [];
@@ -896,7 +897,7 @@ export function visitMarkdownLines(
   let paragraph = false;
   let indentedCode = false;
   // A table has a header candidate until its delimiter row opens the body.
-  let table: { depth: number; header?: string } | undefined;
+  let table: { depth: number; header?: string; breakAt?: number } | undefined;
   // Depth of an item that has only its marker so far; a blank line next ends it.
   let emptyItemDepth = 0;
   let lineStart = 0;
@@ -979,6 +980,8 @@ export function visitMarkdownLines(
           (!PARAGRAPH_INTERRUPTION_PATTERN.test(content) &&
             !FOOTNOTE_DEFINITION_PATTERN.test(content)))
       ) {
+        // A lazy continuation can be a header if the delimiter resumes the container.
+        if (onTableUnderText) table = { depth: containers.length, header: content, breakAt: start };
         visit(line, start, false, undefined, index);
         continue;
       }
@@ -1094,16 +1097,34 @@ export function visitMarkdownLines(
         !closedContainer &&
         (previousTable.header === undefined || isTableDelimiter(previousTable.header, content))
       ) {
+        if (previousTable.breakAt !== undefined) onTableUnderText?.(previousTable.breakAt, line);
         table = { depth: containers.length };
         paragraph = false;
       } else {
         table = { depth: containers.length, header: content };
+        if (paragraph && onTableUnderText) table.breakAt = start;
         paragraph = true;
       }
       break;
     }
   }
   return fence !== null || comment;
+}
+
+/** md4c only recognizes a table header on the first line of a paragraph. */
+export function markdownWithNativeTableBreaks(markdown: string): string {
+  if (!markdown.includes("|") || !markdown.includes("-")) return markdown;
+  let output = "";
+  let cursor = 0;
+  const insertBreak = (start: number, delimiter: string) => {
+    // After a blank line even a lazy header needs the delimiter's quote markers or list indent.
+    const markers = /^[ \t>]*/.exec(delimiter)![0];
+    const ending = markdown.slice(markdown[start - 2] === "\r" ? start - 2 : start - 1, start);
+    output += markdown.slice(cursor, start) + markers.trimEnd() + ending + markers;
+    cursor = start + /^[ \t>]*/.exec(markdown.slice(start))![0].length;
+  };
+  visitMarkdownLines(normalizeLoneCarriageReturns(markdown), () => {}, true, insertBreak);
+  return cursor === 0 ? markdown : output + markdown.slice(cursor);
 }
 
 function markdownRunEndFinder(markdown: string, delimiter: RegExp) {

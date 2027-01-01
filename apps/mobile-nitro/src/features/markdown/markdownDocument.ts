@@ -14,6 +14,7 @@ import {
   inlineCodeFileLinkRegexFor,
   isInlineCodeFileLink,
   markdownLinkDestinationScanner,
+  markdownWithNativeTableBreaks,
   maskMultilineCodeSpans,
   normalizeMarkdownLinkDestination,
   parseMarkdownFileLink,
@@ -1562,7 +1563,9 @@ export const markdownWithWholeMath = cached((text) => markdownWithWholeDisplayMa
 
 export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean) {
   const markdown = markdownWithHtmlImages(markdownWithHtmlScriptNumbers(text));
-  return nativeAutolinks ? markdownWithNativeAutolinks(markdown) : markdown;
+  return nativeAutolinks
+    ? markdownWithNativeTableBreaks(markdownWithNativeAutolinks(markdown))
+    : markdown;
 }
 
 function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: boolean) {
@@ -1570,7 +1573,9 @@ function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: 
   const prepared = (block: string) => {
     const scripted = htmlScriptNumbers(block);
     const linked = multilineFileLinks(
-      nativeAutolinks ? wrapNativeAutolinks(scripted.markdown) : scripted.markdown,
+      nativeAutolinks
+        ? markdownWithNativeTableBreaks(wrapNativeAutolinks(scripted.markdown))
+        : scripted.markdown,
       fileLink,
     );
     return {
