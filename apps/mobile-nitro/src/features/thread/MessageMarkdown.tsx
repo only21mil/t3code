@@ -17,6 +17,7 @@ import {
   findLatestTurnChangingFile,
   type ThreadCheckpointSummary,
 } from "@t3tools/client-runtime/state/thread-checkpoints";
+import { threadLinkOriginsAtom } from "@t3tools/client-runtime/state/thread-links";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   agentDelegateWorktrees,
@@ -131,7 +132,7 @@ import {
   type ThreadInspectorPreviewTarget,
   useThreadInspectorPreviewOpener,
 } from "./threadInspectorContext.ts";
-import { mayHaveThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
+import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
@@ -420,10 +421,9 @@ export function openThreadLink(navigation: Navigation, via: ScopedThreadRef, lin
 
 // The environment's own server serves T3 Code, so its thread routes open in the app.
 function readEnvironmentAppOrigins(environmentId: EnvironmentId): ReadonlyArray<string> {
-  const connection = appAtomRegistry.get(
-    environmentSession.preparedConnectionValueAtom(environmentId),
+  return appAtomRegistry.get(
+    threadLinkOriginsAtom(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
-  return connection._tag === "Some" ? [connection.value.httpBaseUrl] : [];
 }
 
 /**
@@ -943,12 +943,18 @@ function MessageMarkdownWithWorkspaceRoot(
 
 /**
  * A message's markdown, with its links and images opening in the app. Only a message that names
- * a thread or may name a skill or model mounts the component that subscribes to their titles, so
- * every other row costs no subscription.
+ * a thread or may name a skill or model mounts the component that subscribes to their titles.
  */
 export const MessageMarkdown = memo(function MessageMarkdown(props: MessageMarkdownProps) {
-  if (mayHaveThreadLinks(props.text) || hasMentionCandidates(props.text)) {
-    return <LiveLinkMarkdown {...props} />;
+  const origins = useAtomValue(
+    threadLinkOriginsAtom(
+      props.text.includes("://")
+        ? environmentSession.preparedConnectionValueAtom(props.threadRef.environmentId)
+        : null,
+    ),
+  );
+  if (hasThreadLinks(props.text, origins) || hasMentionCandidates(props.text)) {
+    return <LiveLinkMarkdown {...props} origins={origins} />;
   }
   return props.workspaceRoot === undefined ? (
     <MessageMarkdownWithWorkspaceRoot {...props} />
@@ -957,8 +963,15 @@ export const MessageMarkdown = memo(function MessageMarkdown(props: MessageMarkd
   );
 });
 
-function LiveLinkMarkdown(props: MessageMarkdownProps) {
-  const chips = useThreadLinkChips(props.text, props.threadRef.environmentId, props.variant);
+function LiveLinkMarkdown(
+  props: MessageMarkdownProps & { readonly origins: ReadonlyArray<string> },
+) {
+  const chips = useThreadLinkChips(
+    props.text,
+    props.threadRef.environmentId,
+    props.origins,
+    props.variant,
+  );
   const mentions = useMentionLinks(props.threadRef, props.text, props.variant);
   return props.workspaceRoot === undefined ? (
     <MessageMarkdownWithWorkspaceRoot

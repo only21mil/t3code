@@ -195,10 +195,17 @@ vi.mock("../state/server", async () => {
   const noConfig = Atom.make(null);
   return { serverEnvironment: { configValueAtom: () => noConfig } };
 });
-vi.mock("../state/session", () => ({
-  readEnvironmentScope: () => true,
-  usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
-}));
+vi.mock("../state/session", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { Option } = await import("effect");
+  const connection = Option.some({ httpBaseUrl: "https://example.com" });
+  const prepared = Atom.make(connection);
+  return {
+    environmentSession: { preparedConnectionValueAtom: () => prepared },
+    readEnvironmentScope: () => true,
+    usePreparedConnection: () => connection,
+  };
+});
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
 vi.mock("../features/threads/useThreadChipIcons", () => ({ useThreadChipIcons: () => new Map() }));

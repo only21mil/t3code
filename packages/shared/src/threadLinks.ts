@@ -35,9 +35,9 @@ const V1_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
-const WEB_LINK = String.raw`https?://[^\s/?#<>]+/(?:threads/)?${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
-const WEB_CANDIDATE = new RegExp(WEB_LINK, "i");
-const WEB_CANDIDATES = new RegExp(WEB_LINK, "gi");
+const WEB_SCHEME = /https?:\/\//i;
+const WEB_HOST = /https?:\/\/(\[[^\]]+\]|[^\s/:?#<>]+)(?::\d+)?\//gi;
+const WEB_PATH = new RegExp(`(?:(?!${SCRIPT_PUNCTUATION.source})[^\\s<>()\\[\\]\\x60|])+`, "uy");
 // GFM autolinks drop these after a URL, so a `?` followed only by them ends a sentence.
 const TRAILING_PUNCTUATION = String.raw`[?!.,:;*_~'")]`;
 // A redirect target belongs to the surrounding URL. Do not shorten an unrecognized URL
@@ -48,8 +48,18 @@ const BARE_END = String.raw`(?!(?:\\?${TRAILING_PUNCTUATION}|&[A-Za-z]+;)*(?:[\w
 const CUSTOM_SEGMENT = "[A-Za-z0-9_%-]+(?:[.:]+[A-Za-z0-9_%-]+)*";
 const CUSTOM_LINK = String.raw`${THREAD_LINK_PROTOCOL}://(?:v1/|v2/${CUSTOM_SEGMENT}/)${CUSTOM_SEGMENT}(?:/${CUSTOM_SEGMENT})*`;
 const WHOLE_CUSTOM_LINK = new RegExp(`^${CUSTOM_LINK}$`);
-const WEB_AUTOLINK = new RegExp(`^${WEB_LINK}${BARE_END}`, "i");
-const BARE_LINK = new RegExp(`${BARE_START.source}(?:${WEB_LINK}|${CUSTOM_LINK})${BARE_END}`, "g");
+// Only trim prose directly after an ID. In particular, a quote or emoji after a
+// question mark can be the query itself, which must stay part of the URL.
+function bareWebHref(text: string): string {
+  return text
+    .replace(/(?<=[\p{L}\p{M}\p{N}_%-])(?:\\?[?!.,:;*~'")]|&[A-Za-z]+;)+$/u, "")
+    .replace(/(?<=[\w%-])(?:’s|[‘’“”»…\p{Extended_Pictographic}])+$/u, "");
+}
+
+const BARE_LINK = new RegExp(
+  `${BARE_START.source}(?:${WEB_HOST.source}${WEB_PATH.source}|${CUSTOM_LINK}${BARE_END})`,
+  "gu",
+);
 const BARE_CUSTOM_LINK = new RegExp(`${BARE_START.source}${CUSTOM_LINK}${BARE_END}`, "g");
 
 /** Plain text nodes only. Markdown source goes through replaceThreadLinks to skip code and links. */
@@ -203,9 +213,13 @@ export function guessThreadLinkRef(
 // become hosted links, which escape; v1 ids may be escaped because their readers also try decoding.
 const UNSAFE_HREF = /[\s<>\\\p{Cc}]/u;
 
-function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
+function threadLinkHref({ environmentId, threadId, hosted }: ThreadLink): string {
   if (environmentId === null) {
     return V1_PREFIX + (UNSAFE_HREF.test(threadId) ? encodeURIComponent(threadId) : threadId);
+  }
+  // A v2 reader would also try a second, decoded ID, which can name another thread.
+  if (hosted && percentDecodedThreadLinkId(threadId) !== null) {
+    return hostedThreadLink({ environmentId, threadId });
   }
   // A v2 link splits at its first slash, so an environment id holding one cannot be written there.
   return environmentId.includes("/") || UNSAFE_HREF.test(environmentId + threadId)
@@ -279,16 +293,23 @@ export function formatHostedThreadLink(
   return cleaned ? `[${cleaned}](${href})` : href;
 }
 
-/** Before the message's server is known, keep both of its possible thread routes. */
-export function mayHaveThreadLinks(markdown: string): boolean {
-  return hasThreadLinks(markdown) || WEB_CANDIDATE.test(markdown);
+function mayHaveThreadLinks(markdown: string): boolean {
+  return hasThreadLinks(markdown) || WEB_SCHEME.test(markdown);
 }
 
 export function hasThreadLinks(markdown: string, appOrigins: ReadonlyArray<string> = []): boolean {
-  if (markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) || markdown.includes(HOSTED_PREFIX))
+  if (markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) || markdown.includes(HOSTED_PREFIX)) {
     return true;
-  if (!appOrigins.length) return false;
-  for (const [href] of markdown.matchAll(WEB_CANDIDATES)) {
+  }
+  if (!appOrigins.length || !markdown.includes("://")) return false;
+  for (const match of markdown.matchAll(WEB_HOST)) {
+    // Reject unrelated sites without constructing URLs on every streamed prefix.
+    const host = `://${match[1]!.toLowerCase()}`;
+    if (!appOrigins.some((origin) => origin.toLowerCase().includes(host))) continue;
+    WEB_PATH.lastIndex = match.index + match[0].length;
+    const path = WEB_PATH.exec(markdown)?.[0];
+    if (!path) continue;
+    const href = match[0] + decodeMarkdownString(bareWebHref(path));
     if (parseThreadLinkHref(href, appOrigins)) return true;
   }
   return false;
@@ -580,8 +601,9 @@ function labeledLink(source: string, events: Event[], index: number): InlineNode
     } else if (token.type === "resourceTitle") {
       return { type: "link" };
     } else if (token.type === "resourceDestinationString") {
-      if (/^https?:/i.test(source.slice(token.start.offset, token.end.offset))) {
-        href = decodeMarkdownString(source.slice(token.start.offset, token.end.offset));
+      const destination = source.slice(token.start.offset, token.end.offset);
+      if (/^https?:/i.test(destination)) {
+        href = decodeMarkdownString(destination);
       } else {
         cursor = token.start.offset;
         destinationEnd = token.end.offset;
@@ -611,7 +633,7 @@ function appendInlineNodes(nodes: InlineNode[], source: string, events: Event[])
     } else if (type === "autolink") {
       nodes.push({ type: "link", span: { start, end, href: source.slice(start + 1, end - 1) } });
     } else if (type === "literalAutolink") {
-      if (WEB_CANDIDATE.test(source.slice(start, end))) {
+      if (/^https?:/i.test(source.slice(start, start + 6))) {
         nodes.push({ type: "text", start, end, autolink: true });
       }
     } else if ((type === "emphasis" || type === "strong") && source[start] === "_") {
@@ -675,17 +697,18 @@ export function* parseThreadLinks(
     if (node.type !== "text" || insideAnchor(node)) continue;
     const text = source.slice(node.start, node.end);
     if (node.autolink) {
-      // GFM may include a closing quote or CJK punctuation in the URL.
       BARE_START.lastIndex = node.start;
-      // GFM can leave the backslash in the URL while dropping the punctuation it escapes.
+      if (!BARE_START.test(source)) continue;
+      // GFM may leave the backslash in the URL while dropping the punctuation it escapes.
       const candidate = text.endsWith("\\") ? source.slice(node.start, node.end + 1) : text;
-      const href = BARE_START.test(source) && WEB_AUTOLINK.exec(candidate)?.[0];
-      if (href) add({ start: node.start, end: node.start + href.length, href });
+      const href = bareWebHref(candidate);
+      add({ start: node.start, end: node.start + href.length, href });
       continue;
     }
     for (const match of text.matchAll(BARE_LINK)) {
       const start = node.start + match.index;
-      add({ start, end: start + match[0].length, href: match[0] });
+      const href = match[1] ? bareWebHref(match[0]) : match[0];
+      add({ start, end: start + href.length, href });
     }
   }
   return { markdown, spans };

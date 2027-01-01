@@ -11,7 +11,7 @@ import { useMemo } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
-import { environmentSession, serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import { useAppearanceTypography } from "../../ui/fonts.ts";
 import type { MarkdownStyleVariant } from "../markdown/markdownStyle.ts";
@@ -27,7 +27,7 @@ import {
   type ThreadLinkTitle,
 } from "./threadLinkChips.logic.ts";
 
-export { mayHaveThreadLinks } from "@t3tools/shared/threadLinks";
+export { hasThreadLinks } from "@t3tools/shared/threadLinks";
 
 const decodeThreadKey = Schema.decodeUnknownSync(Schema.Tuple([EnvironmentId, ThreadId]));
 const decodeTitlesKey = Schema.decodeUnknownSync(Schema.Array(Schema.String));
@@ -87,20 +87,18 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
 /**
  * A message's markdown with its thread links as apps/mobile's chips: each written with its
  * thread's live title, plus their `linksJson` entries. It subscribes to those titles, so call it
- * only from a component mounted for text that `mayHaveThreadLinks`.
+ * only from a component mounted for text that `hasThreadLinks`.
  */
 export function useThreadLinkChips(
   text: string,
   environmentId: EnvironmentId,
+  origins: ReadonlyArray<string>,
   variant?: MarkdownStyleVariant,
 ): { readonly text: string; readonly linksJson: string } {
   const theme = useTheme();
   const typography = useAppearanceTypography();
   const m = useMessages();
-  const connection = environmentSession.preparedConnectionValueAtom(environmentId);
-  const parsed = useAtomValue(
-    useMemo(() => createThreadLinksAtom(text, connection), [text, connection]),
-  );
+  const parsed = useAtomValue(useMemo(() => createThreadLinksAtom(text, origins), [text, origins]));
   const key = useMemo(
     () =>
       JSON.stringify([

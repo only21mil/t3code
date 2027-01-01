@@ -116,11 +116,8 @@ import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thr
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
-import {
-  mayHaveThreadLinks,
-  hostedThreadLink,
-  parseThreadLinkHref,
-} from "@t3tools/shared/threadLinks";
+import { threadLinkOriginsAtom } from "@t3tools/client-runtime/state/thread-links";
+import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
@@ -2348,6 +2345,7 @@ function renderFeedEntry(
     | "workspaceRoot"
     | "worktreeSetup"
   > & {
+    readonly appOrigins: ReadonlyArray<string>;
     /** The fold row of the turn the worktree setup handed off to. */
     readonly setupFoldRowId: string | null;
     readonly setupDetailsOpen: boolean;
@@ -3077,7 +3075,7 @@ function renderFeedEntry(
                       <CollapsibleUserMessageBody
                         foldKey={
                           // Linked titles can change the line count without updating the message.
-                          mayHaveThreadLinks(renderedText)
+                          hasThreadLinks(renderedText, props.appOrigins)
                             ? null
                             : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }
@@ -3899,15 +3897,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
   };
   // The message's own server serves T3 Code, so its thread routes open here too.
-  const parseMessageThreadLink = (href: string) => {
-    const connection = appAtomRegistry.get(
-      environmentSession.preparedConnectionValueAtom(props.environmentId),
-    );
-    return parseThreadLinkHref(
-      href,
-      Option.isSome(connection) ? [connection.value.httpBaseUrl] : [],
-    );
-  };
+  const appOrigins = useAtomValue(
+    threadLinkOriginsAtom(environmentSession.preparedConnectionValueAtom(props.environmentId)),
+  );
+  const parseMessageThreadLink = (href: string) => parseThreadLinkHref(href, appOrigins);
   const resolveLinkedThread = (href: string) => {
     const link = parseMessageThreadLink(href);
     if (!link) return null;
@@ -5449,6 +5442,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ) : null}
           {renderFeedEntry(info, {
             m,
+            appOrigins,
             onWorkGroupResize: (key, height) => {
               if (gapSeamsByRow.has(key) || info.index === setupAnchorIndex) return;
               listRef.current?.setItemSize(key, { width: 0, height });

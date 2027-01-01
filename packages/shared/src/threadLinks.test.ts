@@ -392,6 +392,8 @@ describe("hosted thread links", () => {
     const untouched = [
       `\`${short}\``,
       `${short}?prompt=go`,
+      `${short}?语言=中文&prompt=go`,
+      `${short}?🎉`,
       `${short}#part`,
       `${short}/extra`,
       "https://devbox.ts.net/api/t1",
@@ -411,6 +413,35 @@ describe("hosted thread links", () => {
     expect(relabelThreadLinks(markdown, local, title, mSource, origins)).toBe(
       `See ${one}, ${two}. ${one} ${two}\n${untouched}`,
     );
+  });
+
+  it("reads the whole server URL and decodes Markdown escapes in destinations", () => {
+    const origins = ["https://devbox.ts.net/"];
+    const short = "https://devbox.ts.net/local/t1";
+    expect(hasThreadLinks("https://github.com/a/b", origins)).toBe(false);
+    expect(hasThreadLinks(`${short}?prompt=go`, origins)).toBe(false);
+    expect(threadLinkRefs(`${short}é`, local, origins)).toEqual([ref("local", "t1é")]);
+    expect(threadLinkRefs(`请看${short}、${short}2。`, local, origins)).toEqual([
+      ref("local", "t1"),
+      ref("local", "t12"),
+    ]);
+    for (const path of [String.raw`threads/env\_1/\_t1`, String.raw`env\_1/\_t1`]) {
+      expect(threadLinkRefs(`[Fix](https://devbox.ts.net/${path})`, local, origins)).toEqual([
+        ref("env_1", "_t1"),
+      ]);
+    }
+  });
+
+  it("keeps a literal percent escape unambiguous when a hosted link gets a live title", () => {
+    const live = relabelThreadLinks(
+      "https://devbox.ts.net/local/task%253A1",
+      local,
+      titlesIn({ local: { "task%3A1": "Archived", "task:1": "Listed" } }),
+      mSource,
+      ["https://devbox.ts.net"],
+    );
+    expect(live).toBe("[Archived](https://app.t3.codes/threads/local/task%253A1)");
+    expect(threadLinkRefs(live, local)).toEqual([ref("local", "task%3A1")]);
   });
 
   it("escapes every id character a sentence or path could claim, and reads it back", () => {
@@ -436,7 +467,7 @@ describe("hosted thread links", () => {
         local,
         titlesIn({ local: { "task%3A1": "Literal", "task:1": "Other" } }),
       ),
-    ).toBe("[Literal](t3-thread://v2/local/task%3A1)");
+    ).toBe(`[Literal](${literalUrl})`);
   });
 
   it("reads only a bare thread path on the hosted app", () => {

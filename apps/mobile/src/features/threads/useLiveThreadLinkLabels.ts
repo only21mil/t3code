@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { createThreadLinksAtom } from "@t3tools/client-runtime/state/thread-links";
+import {
+  createThreadLinksAtom,
+  threadLinkOriginsAtom,
+} from "@t3tools/client-runtime/state/thread-links";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { threadLinkRefs } from "@t3tools/shared/threadLinks";
@@ -62,9 +65,15 @@ const threadLinkTitlesAtom = Atom.family((key: string) => {
 export function useLiveThreadLinkLabels(markdown: string, environmentId: EnvironmentId): string {
   const resolve = useMessages();
   const gt = useGT();
-  const connection = environmentSession.preparedConnectionValueAtom(environmentId);
+  const origins = useAtomValue(
+    threadLinkOriginsAtom(
+      markdown.includes("://")
+        ? environmentSession.preparedConnectionValueAtom(environmentId)
+        : null,
+    ),
+  );
   const parsed = useAtomValue(
-    useMemo(() => createThreadLinksAtom(markdown, connection), [markdown, connection]),
+    useMemo(() => createThreadLinksAtom(markdown, origins), [markdown, origins]),
   );
   const refs = parsed ? threadLinkRefs(parsed, environmentId) : [];
   const linked = useLinkedEnvironments(
