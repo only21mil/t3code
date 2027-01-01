@@ -1030,26 +1030,28 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
   const definitions: string[] = [];
-  let fence: string | null = null;
+  let fence: OpenFence | null = null;
+  let skipUntil = 0;
+  let offset = 0;
   for (const line of markdown.split(/\r?\n/u)) {
-    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!;
-      if (fence === null) fence = marker;
-      else if (
-        marker[0] === fence[0] &&
-        marker.length >= fence.length &&
-        line.slice(fenceMatch[0].length).trim() === ""
-      ) {
-        fence = null;
+    if (offset >= skipUntil) {
+      fence = fenceSurvives(line, fence);
+      const marker = fenceMarker(line, fence);
+      if (fence !== null) {
+        if (marker !== undefined) fence = null;
+      } else if (marker !== undefined) {
+        fence = marker;
+      } else if (!/^(?: {4,}|\t)/.test(line)) {
+        const definition = refLinkDefinitionAt(markdown, offset, line);
+        if (definition !== null) {
+          const prefix = CONTAINER_PREFIX.exec(line)![0].length;
+          definitions.push(markdown.slice(offset + prefix, definition.end).trim());
+          skipUntil = definition.end;
+        }
       }
-      continue;
     }
-    if (fence !== null) continue;
-    const stripped = line.replace(/^(?:[ \t]*>)+/u, "");
-    if (/^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S+/u.test(stripped)) {
-      definitions.push(stripped.trim());
-    }
+    const lineBreak = markdown[offset + line.length] === "\r" ? 2 : 1;
+    offset += line.length + lineBreak;
   }
   return definitions;
 }
@@ -1105,9 +1107,14 @@ function splitTemplates(
 
 const templateParts = cached((markdown): ReadonlyArray<MarkdownPart> => {
   const whole = markdownParts(markdown);
-  const parts = whole.flatMap((part) => (part.kind === "markdown" ? splitTemplates(part) : [part]));
-  if (!parts.some((part) => part.kind === "template")) return whole;
-  // Each piece renders as its own document, so it carries the reply's link definitions.
+  return whole.flatMap((part) => (part.kind === "markdown" ? splitTemplates(part) : [part]));
+});
+
+const markdownPartsWithDefinitions = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
+  const parts = markdown.includes(TEMPLATE_DIRECTIVE)
+    ? templateParts(markdown)
+    : markdownParts(markdown);
+  if (parts.length < 2) return parts;
   const definitions = markdownReferenceDefinitions(markdown);
   if (definitions.length === 0) return parts;
   const prefix = `${definitions.join("\n")}\n\n`;
@@ -1118,9 +1125,9 @@ const templateParts = cached((markdown): ReadonlyArray<MarkdownPart> => {
   );
 });
 
-/** `markdownParts` of an agent's text, also split around the templates Codex saved. */
+/** `markdownParts` of an agent's text, with definitions available to every native text view. */
 export function markdownPartsWithTemplates(markdown: string): ReadonlyArray<MarkdownPart> {
-  return markdown.includes(TEMPLATE_DIRECTIVE) ? templateParts(markdown) : markdownParts(markdown);
+  return markdownPartsWithDefinitions(markdown);
 }
 
 /**

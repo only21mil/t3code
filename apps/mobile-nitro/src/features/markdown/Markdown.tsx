@@ -194,11 +194,7 @@ interface CitationGroup {
 
 export const Markdown = memo(function Markdown(props: MarkdownProps) {
   const [group] = useState<CitationGroup>(() => ({ views: new Map(), parts: [], cite: undefined }));
-  const parts = !props.renderImage
-    ? null
-    : props.renderTemplate
-      ? markdownPartsWithTemplates(props.text)
-      : markdownParts(props.text);
+  const parts = props.renderImage ? markdownPartsWithTemplates(props.text) : null;
   const cite = props.onCite;
   // A render that never commits must not change what the committed text views cite.
   /* oxlint-disable react/immutability -- `group` is one mutable record per mounted Markdown; only event callbacks read it, never render. */

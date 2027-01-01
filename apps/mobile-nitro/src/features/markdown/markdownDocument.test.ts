@@ -16,6 +16,7 @@ import {
   markdownLinkUrls,
   markdownParts,
   markdownPartsWithTemplates,
+  markdownReferenceDefinitions,
   markdownCitationRange,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
@@ -53,6 +54,49 @@ it("splits a reply around a saved template, keeping its links, images and quotes
     start: 5,
     end: 9,
   });
+});
+
+it("keeps reference links working across image parts, including multiline definitions", () => {
+  const markdown = [
+    "See [API docs][docs]",
+    "",
+    "![Shot](https://example.com/a.png)",
+    "",
+    "More text",
+    "",
+    "[docs]:",
+    "  https://example.com/docs",
+  ].join("\n");
+  expect(markdownPartsWithTemplates(markdown)).toEqual([
+    {
+      kind: "markdown",
+      line: 0,
+      text: "[docs]:\n  https://example.com/docs\n\nSee [API docs][docs]\n",
+    },
+    { kind: "image", line: 2, image: { alt: "Shot", url: "https://example.com/a.png" } },
+    {
+      kind: "markdown",
+      line: 3,
+      text: "[docs]:\n  https://example.com/docs\n\n\nMore text\n\n[docs]:\n  https://example.com/docs",
+    },
+  ]);
+});
+
+it("collects multiline definitions and ignores definitions inside list fences", () => {
+  expect(
+    markdownReferenceDefinitions(
+      [
+        "- ```md",
+        "  [hidden]: https://example.com/hidden",
+        "  ```",
+        "",
+        "    [also hidden]: https://example.com/also-hidden",
+        "",
+        "[shown]:",
+        "  https://example.com/shown",
+      ].join("\n"),
+    ),
+  ).toEqual(["[shown]:\n  https://example.com/shown"]);
 });
 
 it("keeps artifact tasks read-only without changing links or code examples", () => {
