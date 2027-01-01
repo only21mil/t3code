@@ -30,8 +30,8 @@ const TRAILING_ELEMENT =
   /<element_context>\n((?:(?!\n<\/element_context>)[\s\S])*)\n<\/element_context>\s*$/;
 const TRAILING_PREVIEW =
   /<preview_annotation>\n((?:(?!\n<\/preview_annotation>)[\s\S])*)\n<\/preview_annotation>\s*$/;
-const REVIEW_OR_CONTEXT_BLOCK =
-  /<review_comment\b([^<>]*)>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>/gm;
+const REVIEW_BOUNDARY =
+  /<review_comment\b([^<>]*)>|<\/review_comment>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>|^(`{3,})([^`\r\n]*)$/gm;
 // The value is optional so a name without one is consumed whole, not retried at each letter.
 const REVIEW_ATTRIBUTE = /([a-zA-Z][a-zA-Z0-9_-]*)(?:="([^"]*)")?/g;
 const REVIEW_FENCE = /^(`{3,})([^\r\n]*)(?:\r?\n|$)/gm;
@@ -315,76 +315,87 @@ function stripTrailing(
   return { text: text.slice(0, match.index), match };
 }
 
-/** Review source can contain literal closing tags inside its dynamically sized code fence. */
+function reviewTags(text: string) {
+  const lastClose = text.lastIndexOf("</review_comment>");
+  const tags: RegExpExecArray[] = [];
+  if (lastClose === -1) return tags;
+  const excerpts = new Map<number, number>();
+  for (const tag of text.matchAll(REVIEW_BOUNDARY)) {
+    if (tag.index > lastClose) break;
+    if (tag[3]) {
+      // The formatter ends each review with a language fence longer than any run in the
+      // excerpt. Discard literal tags in that excerpt before interpreting the surrounding prose.
+      const length = tag[3].length;
+      if (tag[4]?.trim()) {
+        if (tags.at(-1)?.[1] !== undefined) excerpts.set(length, tags.length);
+      } else {
+        const start = excerpts.get(length);
+        if (
+          start !== undefined &&
+          /^\r?\n<\/review_comment>/.test(text.slice(tag.index + tag[0].length))
+        ) {
+          tags.length = start;
+          excerpts.clear();
+        }
+        excerpts.delete(length);
+      }
+      continue;
+    }
+    // Other context blocks own their payload. Invalid opening tags are prose.
+    if (tag[2]) continue;
+    if (tag[1] !== undefined && !isReviewCommentContextRecord(reviewRecord(tag[1], "", 0)))
+      continue;
+    tags.push(tag);
+  }
+  return tags;
+}
+
 function replaceReviewBlocks(
   text: string,
   replace: (whole: string, attributes: string, body: string, start: number) => string,
 ): string {
+  const tags = reviewTags(text);
+  if (!tags.length) return text;
   const parts: string[] = [];
-  const openings = new RegExp(REVIEW_OR_CONTEXT_BLOCK);
-  const lastClose = text.lastIndexOf("</review_comment>");
-  if (lastClose === -1) return text;
   const fenceAt = createMarkdownFenceScanner(text);
   let consumed = 0;
-  for (let opening = openings.exec(text); opening; opening = openings.exec(text)) {
-    // Other context blocks own their payload, including any review-shaped source text.
-    if (opening[2]) continue;
-    // Nothing past the last close can be a block, so unfinished tags are never validated.
-    if (openings.lastIndex > lastClose) break;
-    // A tag that could never upgrade is prose; pairing it with a close would swallow a later block.
-    if (!isReviewCommentContextRecord(reviewRecord(opening[1]!, "", 0))) continue;
-    const bodyStart = openings.lastIndex;
-    const candidateFence = fenceAt(opening.index, bodyStart);
-    const openingFence =
-      candidateFence && candidateFence.start <= opening.index && bodyStart <= candidateFence.end
-        ? candidateFence
-        : undefined;
-    const boundaries = /^(`{3,})([^\n]*)$|<\/review_comment>/gm;
-    boundaries.lastIndex = bodyStart;
-    let fenceLength = 0;
-    let openingFenceBroken = false;
-    let skippedTo = -1;
-    for (let boundary = boundaries.exec(text); boundary; boundary = boundaries.exec(text)) {
-      if (openingFence && !openingFenceBroken && boundaries.lastIndex >= openingFence.end) {
-        if (fenceLength > 0 && text[openingFence.start] === "`") {
-          // An inner backtick fence of this review block supplied the closer that ended openingFence
-          // (for example, an unclosed backtick fence in prose above an appended review comment).
-          openingFenceBroken = true;
-        } else {
-          // The enclosing fence closed cleanly before any </review_comment>, so the opening tag
-          // was fenced prose rather than a real review block.
-          skippedTo = openingFence.end;
-          break;
-        }
+  let opening: RegExpExecArray | undefined;
+  let ignoredFenceEnd = 0;
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i]!;
+    const fence = fenceAt(tag.index, tag.index + tag[0].length);
+    if (fence && fence.end > ignoredFenceEnd) {
+      let after = i + 1;
+      while (after < tags.length && tags[after]!.index < fence.end) after++;
+      // An unfinished prose fence can borrow a delimiter from an appended note or excerpt.
+      // A tag quoted inside an already open review belongs to its note.
+      const endsInReview =
+        (!opening || tag[1] === undefined) &&
+        tags[after - 1]![1] !== undefined &&
+        tags[after]?.[0] === "</review_comment>";
+      if (!endsInReview) {
+        i = after - 1;
+        continue;
       }
-      if (boundary[1]) {
-        if (fenceLength === 0) fenceLength = boundary[2]?.includes("`") ? 0 : boundary[1].length;
-        else if (boundary[1].length >= fenceLength && !boundary[2]?.trim()) fenceLength = 0;
-      } else if (fenceLength === 0) {
-        if (openingFence && !openingFenceBroken) {
-          skippedTo = boundaries.lastIndex;
-          break;
-        }
-        if (fenceAt(boundary.index, boundaries.lastIndex)) continue;
-        parts.push(text.slice(consumed, opening.index));
-        consumed = boundaries.lastIndex;
-        parts.push(
-          replace(
-            text.slice(opening.index, consumed),
-            opening[1]!,
-            text.slice(bodyStart, boundary.index),
-            opening.index,
-          ),
-        );
-        openings.lastIndex = consumed;
-        break;
-      }
+      ignoredFenceEnd = fence.end;
     }
-    if (skippedTo >= 0) {
-      openings.lastIndex = skippedTo;
-      continue;
+
+    if (tag[1] !== undefined) {
+      // A prose mention before a fenced example cannot claim the following review's close.
+      opening = tag;
+    } else if (opening) {
+      parts.push(text.slice(consumed, opening.index));
+      consumed = tag.index + tag[0].length;
+      parts.push(
+        replace(
+          text.slice(opening.index, consumed),
+          opening[1]!,
+          text.slice(opening.index + opening[0].length, tag.index),
+          opening.index,
+        ),
+      );
+      opening = undefined;
     }
-    if (consumed < bodyStart) break;
   }
   parts.push(text.slice(consumed));
   return parts.join("");
