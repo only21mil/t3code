@@ -214,15 +214,29 @@ function mergeComposerDraftStates(
       stored.draftsByThreadKey,
       local.draftsByThreadKey,
       baseline.draftsByThreadKey,
-      // An edit that leaves this tab's images alone keeps the ones another tab added, replaced or
-      // removed. A message typed after a send has no images of its own and must not gain any.
-      (draft, previous, saved, key) =>
-        (draft.attachments.length > 0 || !cleared.has(key)) &&
-        persistedComposerDraftHasUserContent(previous) &&
-        persistedComposerDraftHasUserContent(draft) &&
-        Equal.equals(draft.attachments, previous.attachments)
+      (draft, previous, saved, key) => {
+        if (saved && key.startsWith(QUEUED_RUN_EDIT_DRAFT_PREFIX) && !cleared.has(key)) {
+          // Text and replacement uploads can change independently. Apply removals and restores
+          // per original attachment so a stale tab cannot undo another tab's choices.
+          const merged = mergeTabRecord<unknown>(saved, draft, previous);
+          const removed = new Set(saved.removedQueuedAttachmentIds);
+          const before = previous.removedQueuedAttachmentIds ?? [];
+          const after = draft.removedQueuedAttachmentIds ?? [];
+          for (const id of before) if (!after.includes(id)) removed.delete(id);
+          for (const id of after) if (!before.includes(id)) removed.add(id);
+          if (removed.size) merged.removedQueuedAttachmentIds = [...removed];
+          else delete merged.removedQueuedAttachmentIds;
+          return merged as PersistedComposerThreadDraftState;
+        }
+        // An edit that leaves this tab's images alone keeps the ones another tab added, replaced or
+        // removed. A message typed after a send has no images of its own and must not gain any.
+        return (draft.attachments.length > 0 || !cleared.has(key)) &&
+          persistedComposerDraftHasUserContent(previous) &&
+          persistedComposerDraftHasUserContent(draft) &&
+          Equal.equals(draft.attachments, previous.attachments)
           ? { ...draft, attachments: saved?.attachments ?? [] }
-          : draft,
+          : draft;
+      },
     ),
     draftThreadsByThreadKey: mergeTabRecord(
       stored.draftThreadsByThreadKey,

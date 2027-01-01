@@ -764,6 +764,45 @@ describe("composerDraftStore context persistence", () => {
       expect(savedDraft()).toMatchObject({ prompt: "edited draft", attachments: [image] });
     });
 
+    it.each(["before", "after"])(
+      "keeps a queued image replacement saved %s another tab edits the prompt",
+      async (order) => {
+        const target = queuedRunEditDraftId(threadRef, "run:edit");
+        const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, "draft"));
+        const editText = async () => {
+          editor.setPrompt(target, "edited draft");
+          await vi.advanceTimersByTimeAsync(300);
+        };
+        if (order === "after") await editText();
+        uploader.setQueuedAttachmentRemoved(target, "original", true);
+        uploader.addImages(target, hydrateImagesFromPersisted([image]));
+        await uploader.syncPersistedAttachments(target, [image]);
+        await vi.advanceTimersByTimeAsync(300);
+        if (order === "before") await editText();
+
+        expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
+          prompt: "edited draft",
+          removedQueuedAttachmentIds: ["original"],
+          persistedAttachments: [image],
+        });
+      },
+    );
+
+    it("restores a queued attachment without undoing another tab's removal", async () => {
+      const target = queuedRunEditDraftId(threadRef, "run:edit");
+      const { uploader, editor } = await openTabs((tab) => {
+        tab.setPrompt(target, "draft");
+        tab.setQueuedAttachmentRemoved(target, "first", true);
+      });
+      uploader.setQueuedAttachmentRemoved(target, "second", true);
+      await vi.advanceTimersByTimeAsync(300);
+      editor.setQueuedAttachmentRemoved(target, "first", false);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(
+        (await openStore()).getState().getComposerDraft(target)?.removedQueuedAttachmentIds,
+      ).toEqual(["second"]);
+    });
+
     it.each([
       ["a saved draft", seedText, "follow-up"],
       ["no saved draft", () => {}, "follow-up"],
