@@ -36,7 +36,8 @@ const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
 const WEB_SCHEME = /https?:\/\//i;
-const WEB_HOST = /https?:\/\/(\[[^\]]+\]|[^\s/:?#<>]+)(?::\d+)?\//gi;
+// Capture the whole authority before decoding Markdown escapes and character references.
+const WEB_HOST = /https?:\/\/((?:\[[^\]]+\]|[^\s/:?<>]+)(?::\d+)?)\//gi;
 const WEB_PATH = new RegExp(`(?:(?!${SCRIPT_PUNCTUATION.source})[^\\s<>()\\[\\]\\x60|])+`, "uy");
 // GFM autolinks drop these after a URL, so a `?` followed only by them ends a sentence.
 const TRAILING_PUNCTUATION = String.raw`[?!.,:;*_~'")]`;
@@ -49,14 +50,16 @@ const CUSTOM_SEGMENT = "[A-Za-z0-9_%-]+(?:[.:]+[A-Za-z0-9_%-]+)*";
 const CUSTOM_LINK = String.raw`${THREAD_LINK_PROTOCOL}://(?:v1/|v2/${CUSTOM_SEGMENT}/)${CUSTOM_SEGMENT}(?:/${CUSTOM_SEGMENT})*`;
 const WHOLE_CUSTOM_LINK = new RegExp(`^${CUSTOM_LINK}$`);
 
-// Stop at prose adjoining an ID before URL parsing percent-encodes it. Keep Unicode
-// letters in the ID and leave queries (even a lone emoji after a question mark) intact.
+// Bare thread IDs are ASCII with percent escapes. Split off adjoining prose before
+// URL parsing can encode it as part of the ID, but keep query values such as `?🎉`.
 function bareWebHref(text: string): string {
-  const end = text.search(/(?<![/?])(?:[[{}]|(?!\p{ASCII})[\p{P}\p{S}])/u);
-  return (end < 0 ? text : text.slice(0, end)).replace(
-    /(?<=[\p{L}\p{M}\p{N}_%-])(?:\\?[?!.,:;*'")]|[‘’“”»…]|&[A-Za-z]+;)+$/u,
+  const end = text.search(/(?<!\?)(?:[[{}]|\P{ASCII})/u);
+  const href = (end < 0 ? text : text.slice(0, end)).replace(
+    /(?<=[\w%~-])(?:\\?[?!.,:;*'")]|[‘’“”»…]|&[A-Za-z]+;)+$/u,
     "",
   );
+  // GFM can include closing strikethrough markers when more prose follows.
+  return end < 0 ? href : href.replace(/~{1,2}$/, "");
 }
 
 const BARE_LINK = new RegExp(
@@ -133,9 +136,11 @@ const NON_THREAD_SEGMENTS = new Set([
 ]);
 
 function parseAppThreadLink(href: string, appOrigins: ReadonlyArray<string>): ThreadLink | null {
+  // URL.search and URL.hash hide empty delimiters.
+  if (/[?#]/.test(href)) return null;
   const url = parseUrl(href);
   // Opaque origins all serialize as "null", so they never name an app.
-  if (!url || url.origin === "null" || url.search || url.hash) return null;
+  if (!url || url.origin === "null") return null;
   if (!appOrigins.some((origin) => parseUrl(origin)?.origin === url.origin)) return null;
   if (url.pathname.startsWith("/threads/")) {
     return parseHostedThreadLinkPath(url.pathname.slice("/threads/".length));
@@ -307,15 +312,13 @@ export function hasThreadLinks(markdown: string, appOrigins: ReadonlyArray<strin
   if (!appOrigins.length || !markdown.includes("://")) return false;
   for (const match of markdown.matchAll(WEB_HOST)) {
     // Reject unrelated sites without constructing URLs on every streamed prefix.
-    const host = `://${decodeMarkdownString(match[1]!).toLowerCase()}`;
+    const host = `://${decodeMarkdownString(match[1]!).replace(/:\d+$/, "").toLowerCase()}`;
     if (!appOrigins.some((origin) => origin.toLowerCase().includes(host))) continue;
     WEB_PATH.lastIndex = match.index + match[0].length;
     const path = WEB_PATH.exec(markdown)?.[0];
     if (!path) continue;
-    // A trailing tilde may close strikethrough. Only the inline parser can tell.
-    const href = decodeMarkdownString(
-      match[0] + bareWebHref(path.replace(/~{1,2}(?=[?!.,:;]*$)/, "")),
-    );
+    // The inline parser decides whether trailing tildes close strikethrough.
+    const href = decodeMarkdownString(match[0] + bareWebHref(path).replace(/~{1,2}$/, ""));
     if (parseThreadLinkHref(href, appOrigins)) return true;
   }
   return false;

@@ -427,12 +427,23 @@ describe("hosted thread links", () => {
     for (const end of [".”", "!”", "?”", ".’", ".»", "—it", "— it", "–ok", ".—it", "…and"]) {
       expect(relabel(`“see ${url}${end}`)).toBe(`“see ${one}${end}`);
     }
-    for (const end of ["{a}", "[1]", "❤️", "👍🏽"]) {
+    for (const end of ["{a}", "[1]", "❤️", "👍🏽", "é", "и", "\u200B", "\u200E", "\u200F"]) {
       expect(relabel(url + end)).toBe(one + end);
+    }
+    expect(relabel(`${url}을 확인하세요`)).toBe(`${one}을 확인하세요`);
+    expect(relabel(`请看${url}的内容`)).toBe(`请看${one}的内容`);
+    expect(relabel(`${url}を見て`)).toBe(`${one}を見て`);
+    expect(relabel(`**${url}**を`)).toBe(`**${one}**を`);
+    for (const suffix of ["#§2", "#", "?🎉", "?语言=中文", "/详情"]) {
+      expect(relabel(url + suffix)).toBe(url + suffix);
     }
     expect(relabel(`See ${url}_.`)).toBe("See [Two](t3-thread://v2/local/t1_).");
     expect(relabel(`_${url}_`)).toBe(`_${one}_`);
     expect(relabel(`~~${url}~~.`)).toBe(`~~${one}~~.`);
+    expect(relabel(`~~See ${url}~~.`)).toBe(`~~See ${one}~~.`);
+    expect(relabel(`~~See ${url}~~—obsolete`)).toBe(`~~See ${one}~~—obsolete`);
+    expect(relabel(`See ~~${url}~~—obsolete`)).toBe(`See ~~${one}~~—obsolete`);
+    expect(relabel(`“See ~~${url}~~.”`)).toBe(`“See ~~${one}~~.”`);
     expect(relabel(`${url}~`)).toBe(`${url}~`);
   });
 
@@ -441,11 +452,20 @@ describe("hosted thread links", () => {
     const short = "https://devbox.ts.net/local/t1";
     expect(hasThreadLinks("https://github.com/a/b", origins)).toBe(false);
     expect(hasThreadLinks(`${short}?prompt=go`, origins)).toBe(false);
-    const escaped = String.raw`[Fix](https://devbox\.ts\.net/local/t1)`;
-    expect(relabelThreadLinks(escaped, local, () => "One", mSource, origins)).toBe(
-      "[One](t3-thread://v2/local/t1)",
-    );
-    expect(threadLinkRefs(`${short}é`, local, origins)).toEqual([ref("local", "t1é")]);
+    for (const [host, origin] of [
+      [String.raw`devbox\.ts\.net`, "https://devbox.ts.net"],
+      ["devbox&#46;ts&#46;net", "https://devbox.ts.net"],
+      [String.raw`devbox.ts.net\:8443`, "https://devbox.ts.net:8443"],
+    ] as const) {
+      const escaped = `[Fix](https://${host}/local/t1)`;
+      expect(relabelThreadLinks(escaped, local, () => "One", mSource, [origin])).toBe(
+        "[One](t3-thread://v2/local/t1)",
+      );
+    }
+    expect(threadLinkRefs(`${short}%C3%A9`, local, origins)).toEqual([ref("local", "t1é")]);
+    expect(threadLinkRefs(`https://other.site、${short}`, local, origins)).toEqual([
+      ref("local", "t1"),
+    ]);
     expect(threadLinkRefs(`请看${short}、${short}2。`, local, origins)).toEqual([
       ref("local", "t1"),
       ref("local", "t12"),
