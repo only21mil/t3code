@@ -121,7 +121,7 @@ export function parseDelimitedPreview(
 }
 
 // Push text until a delimiter is returned, or finish at the end of the sample. Records are
-// compared with the header. If both counts stay consistent, a quoted field can break the tie.
+// compared with the header, but a quoted comma field can rule out matching semicolon counts.
 export function createCsvPreviewDetector({ stripBom = true } = {}) {
   let headerCommas = 0;
   let headerSemicolons = 0;
@@ -163,7 +163,7 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
     // one column. Commas outside numbers mean a comma table under a title line with semicolons.
     if (recordSemicolons !== headerSemicolons)
       return headerCommas === 0 && recordSemicolons > 0 && onlyDecimalCommas ? ";" : ",";
-    if (headerCommas === 0 || recordCommas !== headerCommas) return ";";
+    if (headerCommas === 0 || recordCommas !== headerCommas) return quotedDelimiter ?? ";";
   }
 
   return {
