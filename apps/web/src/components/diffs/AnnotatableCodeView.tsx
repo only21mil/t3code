@@ -31,7 +31,7 @@ import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiff
 
 interface DiffCommentAnnotationEntry {
   id: string;
-  kind: "draft" | "comment";
+  draftTextStore?: DraftTextStore;
   range: SelectedLineRange;
   rangeLabel: string;
   text: string;
@@ -47,29 +47,27 @@ export type AnnotatableCodeViewHandle = CodeViewHandle<DiffCommentAnnotationGrou
 const EMPTY_REVIEW_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
 const EMPTY_ANNOTATIONS: DiffCommentLineAnnotation[] = [];
 
-interface DraftTextStore {
-  readonly get: (entryId: string) => string;
-  readonly set: (entryId: string, text: string) => void;
-  readonly clear: (entryId?: string) => void;
+interface DiffCommentDraft {
+  fileKey: string;
+  filePath: string;
+  previousFilePath: string;
+  fileVersion: number;
+  comment: ReviewCommentContext;
+  textStore: DraftTextStore;
 }
 
-function createDraftTextStore(): DraftTextStore {
-  let activeId: string | null = null;
-  let activeText = "";
+// The editor can unmount while its file is filtered or scrolled out of view.
+function createDraftTextStore() {
+  let text = "";
   return {
-    get: (entryId) => (activeId === entryId ? activeText : ""),
-    set: (entryId, text) => {
-      activeId = entryId;
-      activeText = text;
-    },
-    clear: (entryId) => {
-      if (entryId === undefined || activeId === entryId) {
-        activeId = null;
-        activeText = "";
-      }
+    get: () => text,
+    set: (value: string) => {
+      text = value;
     },
   };
 }
+
+type DraftTextStore = ReturnType<typeof createDraftTextStore>;
 
 interface DiffCommentDraftComposerProps {
   readonly entryId: string;
@@ -93,9 +91,9 @@ function DiffCommentDraftComposer({
   onSubmit,
 }: DiffCommentDraftComposerProps) {
   const gt = useGT();
-  const [text, setText] = useState(() => draftTextStore.get(entryId));
+  const [text, setText] = useState(draftTextStore.get);
   const handleTextChange = (nextText: string) => {
-    draftTextStore.set(entryId, nextText);
+    draftTextStore.set(nextText);
     setText(nextText);
   };
   return (
@@ -126,14 +124,25 @@ function annotationSide(range: SelectedLineRange): AnnotationSide {
   return (range.endSide ?? range.side) === "deletions" ? "deletions" : "additions";
 }
 
-function draftAnnotation(comment: ReviewCommentContext): DiffCommentLineAnnotation | null {
+function draftAnnotation({
+  comment,
+  textStore,
+}: DiffCommentDraft): DiffCommentLineAnnotation | null {
   const range = comment.selection;
   if (!range) return null;
   return {
     side: annotationSide(range),
     lineNumber: range.end,
     metadata: {
-      entries: [{ id: comment.id, kind: "draft", range, rangeLabel: comment.rangeLabel, text: "" }],
+      entries: [
+        {
+          id: comment.id,
+          draftTextStore: textStore,
+          range,
+          rangeLabel: comment.rangeLabel,
+          text: "",
+        },
+      ],
     },
   };
 }
@@ -169,7 +178,8 @@ interface AnnotatableCodeViewProps {
     fileVersion: number;
     collapsed: boolean;
   }>;
-  pendingFiles: ReadonlyArray<FileDiffMetadata>;
+  allFiles: ReadonlyArray<{ fileKey: string; fileDiff: FileDiffMetadata }>;
+  emptyState?: ReactNode;
   sectionId: string;
   sectionTitle: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -201,7 +211,8 @@ export function AnnotatableCodeView({
   projectId,
   codeViewKey,
   files,
-  pendingFiles,
+  allFiles,
+  emptyState,
   sectionId,
   sectionTitle,
   composerDraftTarget,
@@ -228,18 +239,12 @@ export function AnnotatableCodeView({
     id: string;
     range: SelectedLineRange;
   } | null>(null);
-  const [draft, setDraft] = useState<{
-    fileKey: string;
-    filePath: string;
-    previousFilePath: string;
-    fileVersion: number;
-    comment: ReviewCommentContext;
-  } | null>(null);
-  const [draftTextStore] = useState(createDraftTextStore);
-
+  const [drafts, setDrafts] = useState<DiffCommentDraft[]>([]);
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
+  // A filtered draft must not block a new comment on a visible file.
+  const visibleDraft = drafts.findLast((draft) => filesByKey.has(draft.fileKey));
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
-  if (selectedLines && selectedFileDiff && !draft && options.diffStyle === "unified") {
+  if (selectedLines && selectedFileDiff && !visibleDraft && options.diffStyle === "unified") {
     // Pierre pins the + to the lower endpoint. Stacked context rows have no left-side gutter.
     const bottom = diffSelectionBottom(selectedFileDiff, selectedLines.range);
     if (
@@ -250,26 +255,30 @@ export function AnnotatableCodeView({
       setSelectedLines(null);
     }
   }
-  if (
-    draft !== null &&
-    !filesByKey.has(draft.fileKey) &&
-    // Lazy placeholders have provisional change types, so match both paths instead.
-    !pendingFiles.some(
-      (file) =>
-        resolveFileDiffPath(file) === draft.filePath &&
-        resolveFileDiffPreviousPath(file) === draft.previousFilePath,
-    )
-  ) {
-    setDraft(null);
-    setSelectedLines(null);
-  }
-  const draftFile = draft ? filesByKey.get(draft.fileKey) : undefined;
-  if (draft && draftFile && draftFile.fileVersion !== draft.fileVersion) {
-    // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
-    const moved = relocateDiffReviewComment(draftFile.fileDiff, draft.comment);
-    setDraft({ ...draft, fileVersion: draftFile.fileVersion, comment: moved ?? draft.comment });
-    if (moved?.selection && selectedLines?.id === draft.fileKey) {
-      setSelectedLines({ id: draft.fileKey, range: moved.selection });
+  for (const draft of drafts) {
+    const draftFile = filesByKey.get(draft.fileKey);
+    if (!draftFile) {
+      // Lazy placeholders can have provisional keys, so also match their path pair.
+      const retained = allFiles.some(
+        ({ fileKey, fileDiff }) =>
+          fileKey === draft.fileKey ||
+          (fileDiff.cacheKey?.endsWith(":pending") &&
+            resolveFileDiffPath(fileDiff) === draft.filePath &&
+            resolveFileDiffPreviousPath(fileDiff) === draft.previousFilePath),
+      );
+      if (retained) continue;
+      setDrafts((current) => current.filter((entry) => entry !== draft));
+      if (selectedLines?.id === draft.fileKey) setSelectedLines(null);
+    } else if (draftFile.fileVersion !== draft.fileVersion) {
+      // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
+      const moved = relocateDiffReviewComment(draftFile.fileDiff, draft.comment);
+      setDrafts((current) =>
+        current.map((entry) =>
+          entry === draft
+            ? { ...draft, fileVersion: draftFile.fileVersion, comment: moved ?? draft.comment }
+            : entry,
+        ),
+      );
     }
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued comments live in the composer draft store; a refreshed diff moves the lines they quote, so their label and excerpt follow
@@ -302,7 +311,9 @@ export function AnnotatableCodeView({
     if (moved) setReviewComments(composerDraftTarget, next);
   }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
 
-  const draftEntry = draft ? draftAnnotation(draft.comment) : null;
+  const draftsByKey = drafts.length
+    ? new Map(drafts.map((draft) => [draft.fileKey, draftAnnotation(draft)]))
+    : null;
   const commentsByFilePath =
     reviewComments.length === 0 ? null : new Map<string, Array<(typeof reviewComments)[number]>>();
   if (commentsByFilePath !== null) {
@@ -322,10 +333,10 @@ export function AnnotatableCodeView({
   const items: CodeViewDiffItem<DiffCommentAnnotationGroup>[] = files.map(
     ({ fileDiff, filePath, fileKey, fileVersion, collapsed }) => {
       const fileComments = commentsByFilePath?.get(filePath);
-      const hasDraftForFile = draftEntry !== null && draft?.fileKey === fileKey;
+      const draftEntry = draftsByKey?.get(fileKey);
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
       let annotations: DiffCommentLineAnnotation[];
-      if (fileComments === undefined && !hasDraftForFile && imagePath === null) {
+      if (fileComments === undefined && !draftEntry && imagePath === null) {
         annotations = EMPTY_ANNOTATIONS;
       } else {
         annotations = [];
@@ -335,14 +346,13 @@ export function AnnotatableCodeView({
             if (!range) continue;
             pushAnnotationEntry(annotations, range, {
               id: comment.id,
-              kind: "comment",
               range,
               rangeLabel: comment.rangeLabel,
               text: comment.text,
             });
           }
         }
-        if (hasDraftForFile && draftEntry !== null) {
+        if (draftEntry) {
           annotations.push(draftEntry);
         }
         if (imagePath !== null) {
@@ -375,10 +385,10 @@ export function AnnotatableCodeView({
   );
 
   const removeEntry = (entryId: string) => {
-    setSelectedLines(null);
-    if (draft?.comment.id === entryId) {
-      draftTextStore.clear(entryId);
-      setDraft(null);
+    const draft = drafts.find((entry) => entry.comment.id === entryId);
+    if (draft) {
+      if (selectedLines?.id === draft.fileKey) setSelectedLines(null);
+      setDrafts((current) => current.filter((entry) => entry !== draft));
     } else {
       removeReviewComment(composerDraftTarget, entryId);
     }
@@ -386,16 +396,15 @@ export function AnnotatableCodeView({
   const removeEntryStable = useStableCallback(removeEntry);
 
   const submitEntry = (entryId: string, text: string) => {
-    if (draft?.comment.id !== entryId) return;
-    draftTextStore.clear(entryId);
+    const draft = drafts.find((entry) => entry.comment.id === entryId);
+    if (!draft) return;
     addReviewComment(composerDraftTarget, { ...draft.comment, text: text.trim() });
-    setSelectedLines(null);
-    setDraft(null);
+    removeEntry(entryId);
   };
   const submitEntryStable = useStableCallback(submitEntry);
 
   const beginComment = (range: SelectedLineRange | null, context: DiffSelectionContext) => {
-    if (!range) return;
+    if (!range || visibleDraft) return;
     const item = context.item;
     const file = filesByKey.get(item.id);
     if (item.type !== "diff" || !file) return;
@@ -411,15 +420,20 @@ export function AnnotatableCodeView({
       text: "",
     });
     if (!comment) return;
-    draftTextStore.clear();
-    setDraft({
-      fileKey: item.id,
-      filePath,
-      previousFilePath: resolveFileDiffPreviousPath(item.fileDiff),
-      fileVersion: file.fileVersion,
-      comment,
-    });
+    setDrafts([
+      ...drafts,
+      {
+        textStore: createDraftTextStore(),
+        fileKey: item.id,
+        filePath,
+        previousFilePath: resolveFileDiffPreviousPath(item.fileDiff),
+        fileVersion: file.fileVersion,
+        comment,
+      },
+    ]);
   };
+
+  if (emptyState) return emptyState;
 
   return (
     <StyledDiffCodeView<DiffCommentAnnotationGroup>
@@ -436,12 +450,18 @@ export function AnnotatableCodeView({
         : {})}
       {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
       items={items}
-      selectedLines={selectedLines}
+      selectedLines={
+        visibleDraft?.comment.selection
+          ? { id: visibleDraft.fileKey, range: visibleDraft.comment.selection }
+          : selectedFileDiff
+            ? selectedLines
+            : null
+      }
       onSelectedLinesChange={setSelectedLines}
       options={{
         ...options,
-        enableGutterUtility: draft === null,
-        enableLineSelection: draft === null,
+        enableGutterUtility: !visibleDraft,
+        enableLineSelection: !visibleDraft,
         onGutterUtilityClick: beginComment,
         onItemCollapsedChange: (_item, nextItem) =>
           onFileCollapsedChange(nextItem.id, nextItem.collapsed === true),
@@ -458,7 +478,7 @@ export function AnnotatableCodeView({
         if (annotation.metadata.imagePath !== undefined) {
           return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
         }
-        const hasDraft = annotation.metadata.entries.some((entry) => entry.kind === "draft");
+        const hasDraft = annotation.metadata.entries.some((entry) => entry.draftTextStore);
         return (
           <div
             className={hasDraft ? "py-1" : "divide-y divide-border/30 border-y border-border/30"}
@@ -470,12 +490,12 @@ export function AnnotatableCodeView({
                 codeViewKey,
                 entry.id,
               ]);
-              if (entry.kind === "draft") {
+              if (entry.draftTextStore) {
                 return (
                   <DiffCommentDraftComposer
                     key={entry.id}
                     entryId={entry.id}
-                    draftTextStore={draftTextStore}
+                    draftTextStore={entry.draftTextStore}
                     environmentId={environmentId}
                     projectId={projectId}
                     ownerKey={ownerKey}

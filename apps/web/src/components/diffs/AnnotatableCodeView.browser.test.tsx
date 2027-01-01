@@ -80,17 +80,13 @@ function file(
   };
 }
 
-function view(
-  files: ReturnType<typeof file>[],
-  codeViewKey = "initial",
-  pendingFiles: FileDiffMetadata[] = [],
-) {
+function view(files: ReturnType<typeof file>[], codeViewKey = "initial", allFiles = files) {
   return (
     <StrictMode>
       <AnnotatableCodeView
         codeViewKey={codeViewKey}
         files={files}
-        pendingFiles={pendingFiles}
+        allFiles={allFiles}
         sectionId="unstaged"
         sectionTitle="Uncommitted"
         composerDraftTarget={target}
@@ -139,6 +135,31 @@ function setup(nextRange: SelectedLineRange = defaultRange): Disposable {
 }
 
 describe("diff comment drafts", () => {
+  it("keeps a filtered draft independent of comments on visible files until its file leaves the diff", async () => {
+    using _drafts = setup();
+    const source = file("example.ts");
+    const files = [file("example.test.ts"), source];
+    await using screen = await render(view(files), { container });
+    await click("Comment on example.test.ts");
+    await typeComment("Cover zero");
+
+    await screen.rerender(view([source], "initial", files));
+    expect(container.querySelector("textarea")).toBeNull();
+    await click("Comment on example.ts");
+    await typeComment("Check the input");
+    await click("Comment");
+    await screen.rerender(view(files));
+    expect(editor().value).toBe("Cover zero");
+    expect(container.querySelector("mark")?.textContent).toBe("Line 1");
+    expect(useComposerDraftStore.getState().getComposerDraft(target)?.reviewComments).toEqual([
+      expect.objectContaining({ filePath: "example.ts", text: "Check the input" }),
+    ]);
+
+    await screen.rerender(view([source]));
+    await screen.rerender(view(files));
+    expect(container.querySelector("textarea")).toBeNull();
+  });
+
   it("keeps the text and quoted line through refresh and a provisional lazy patch", async () => {
     using _drafts = setup();
     const original = file("shared.ts", 1, "rename-pure", "old.ts");
@@ -158,7 +179,16 @@ describe("diff comment drafts", () => {
 
     await screen.rerender(
       view([], "loading", [
-        { ...refreshed.fileDiff, type: "rename-changed", hunks: [], cacheKey: "shared:pending" },
+        {
+          ...refreshed,
+          fileKey: "provisional",
+          fileDiff: {
+            ...refreshed.fileDiff,
+            type: "rename-changed",
+            hunks: [],
+            cacheKey: "shared:pending",
+          },
+        },
       ]),
     );
     expect(container.querySelector("textarea")).toBeNull();

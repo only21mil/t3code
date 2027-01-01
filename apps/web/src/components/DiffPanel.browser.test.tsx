@@ -981,7 +981,7 @@ it("defers listRefs queries until the base-ref picker is opened", async () => {
 
 it("preserves unsaved annotation drafts across hide and reopen without reading while hidden", async () => {
   using context = setup("origin/orphan");
-  const path = "annotated.ts";
+  const path = "annotated.test.ts";
   const metadata = preview();
   const source = {
     ...metadata.sources[0]!,
@@ -1033,6 +1033,11 @@ it("preserves unsaved annotation drafts across hide and reopen without reading w
   const draftBox = screen.getByRole("textbox", { name: "Draft review comment", exact: true });
   await expect.element(draftBox).toBeVisible();
   await userEvent.fill(draftBox, "Keep this unsaved comment");
+  await expect.element(draftBox).toHaveValue("Keep this unsaved comment");
+
+  await userEvent.click(screen.getByRole("button", { name: "Hide test files" }));
+  await expect.element(draftBox).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show test files" }));
   await expect.element(draftBox).toHaveValue("Keep this unsaved comment");
 
   const previewReadsBeforeHide = previewReads;

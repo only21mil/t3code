@@ -1073,9 +1073,7 @@ export default function DiffPanel({
     collapsed:
       collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
   }));
-  const pendingFiles = renderableFiles.filter(
-    (file) => file.cacheKey?.endsWith(":pending") && isFileShown(file),
-  );
+  const allFilesHidden = shownFileEntries.length === 0 && testFileCount > 0;
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(shownFileKeys, collapsedDiffFileKeys);
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
   const fileTreeEntries = fileTreeOpen
@@ -2105,21 +2103,6 @@ export default function DiffPanel({
                   </p>
                 </div>
               )
-            ) : shownFileEntries.length === 0 && testFileCount > 0 ? (
-              <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
-                <p>
-                  {gt`${plural(
-                    { count: testFileCount },
-                    {
-                      one: part`${{ count: testFileCount }} test file hidden`,
-                      other: part`${{ count: testFileCount }} test files hidden`,
-                    },
-                  )}`}
-                </p>
-                <InlineButton onClick={() => setHideTestFiles(false)}>
-                  {gt`Show test files`}
-                </InlineButton>
-              </div>
             ) : (lazySource || renderablePatch?.kind === "files") && !workerPoolReady ? (
               <DiffPanelLoadingState label={selectedPatchLoadingLabel} />
             ) : lazySource || renderablePatch?.kind === "files" ? (
@@ -2167,7 +2150,25 @@ export default function DiffPanel({
                     codeViewKey={codeViewMountKey}
                     className="h-full min-h-0 overflow-auto"
                     files={codeViewFiles}
-                    pendingFiles={pendingFiles}
+                    allFiles={renderableFileEntries}
+                    emptyState={
+                      allFilesHidden ? (
+                        <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
+                          <p>
+                            {gt`${plural(
+                              { count: testFileCount },
+                              {
+                                one: part`${{ count: testFileCount }} test file hidden`,
+                                other: part`${{ count: testFileCount }} test files hidden`,
+                              },
+                            )}`}
+                          </p>
+                          <InlineButton onClick={() => setHideTestFiles(false)}>
+                            {gt`Show test files`}
+                          </InlineButton>
+                        </div>
+                      ) : null
+                    }
                     renderCodeViewFooter={renderLoadingBoundary}
                     sectionId={reviewSection.id}
                     sectionTitle={reviewSection.title}
@@ -2235,7 +2236,7 @@ export default function DiffPanel({
                     }}
                   />
                 </div>
-                {fileTreeOpen ? (
+                {fileTreeOpen && !allFilesHidden ? (
                   <FileExplorerPane
                     resizable
                     storageKey="t3code:diff-file-tree-width"
