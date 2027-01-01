@@ -173,6 +173,25 @@ const reachabilityLayer = (
   );
 
 describe("ConnectReachability stale connector recovery", () => {
+  it.effect("reports Cloudflare 1016 when the connector has no ready connections", () =>
+    Effect.gen(function* () {
+      for (const edgeReachable of [true, false] as const) {
+        const layer = reachabilityLayer(
+          Effect.succeed({ status: 530, body: { cloudflareError: 1016 } }),
+          () => Effect.succeed(false),
+          {
+            connector: { ...connected, readyConnections: 0 },
+            probe: () => (edgeReachable ? true : ["ECONNREFUSED"]),
+          },
+        );
+        const result = yield* ConnectReachability.ConnectReachability.use(
+          (reachability) => reachability.check,
+        ).pipe(Effect.provide(layer));
+        expect(result).toMatchObject({ status: "unreachable", cause: "dns_failed" });
+      }
+    }),
+  );
+
   it.effect("reports recovery from a brief 530 without a new readiness event", () => {
     let status = 530;
     const layer = reachabilityLayer(

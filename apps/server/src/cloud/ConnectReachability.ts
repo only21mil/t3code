@@ -505,10 +505,9 @@ const make = Effect.gen(function* () {
       yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG).pipe(Effect.orElseSucceed(Option.none)),
     );
     const connector = managedTunnelConfigured ? yield* runtime.inspectConnector : null;
-    const endpoint =
-      connector?.hostname && connector.readyConnections !== 0
-        ? yield* probeEndpoint(connector.hostname, connector.pid)
-        : null;
+    const endpoint = connector?.hostname
+      ? yield* probeEndpoint(connector.hostname, connector.pid)
+      : null;
     const facts: ReachabilityFacts = {
       managedTunnelConfigured,
       connector,
