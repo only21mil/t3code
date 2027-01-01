@@ -327,6 +327,12 @@ export function hasRelayRoute(
   );
 }
 
+function credentialRouteId(route: ConnectionRoute): string {
+  return isRelayLearnedRoute(route)
+    ? RELAY_ROUTE_ID
+    : credentialConnectionId(connectionRouteId(route.target));
+}
+
 export function mergeLearnedRoutes(input: {
   readonly entry: ConnectionCatalogEntry;
   readonly activeRoute: ConnectionRoute;
@@ -340,6 +346,9 @@ export function mergeLearnedRoutes(input: {
   if (active._tag !== "RelayConnectionTarget" && active._tag !== "BearerConnectionTarget") {
     return null;
   }
+  // A discovery report can arrive after its pairing or T3 Connect was removed.
+  const savedIds = new Set(saved.map((route) => connectionRouteId(route.target)));
+  if (!savedIds.has(credentialRouteId(input.activeRoute))) return null;
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
   const authorization =
     active._tag === "RelayConnectionTarget" ||
@@ -384,6 +393,8 @@ export function mergeLearnedRoutes(input: {
       ];
     }
     if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
+    // Older catalogs can still have a learned address whose pairing was replaced.
+    if (!savedIds.has(credentialRouteId(route))) return [];
     if (sendsTokenInClear(saved, route, tailscaleOrigins.has(normalized(url)))) return [];
     known.add(normalized(url));
     return [withNetwork(route, tailscaleOrigins.has(normalized(url)))];
@@ -598,10 +609,7 @@ export function routesAfterRemoving(
   return routes.filter((route) => {
     if (route === removed) return false;
     if (!isLearned(route)) return true;
-    if (isRelayLearnedRoute(route)) {
-      return removed.target._tag !== "RelayConnectionTarget";
-    }
-    return credentialConnectionId(connectionRouteId(route.target)) !== removedId;
+    return credentialRouteId(route) !== removedId;
   });
 }
 

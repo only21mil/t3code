@@ -225,6 +225,21 @@ describe("learned routes", () => {
     expect(credentialConnectionId(connectionRouteId(learned.target))).toBe("lan");
   });
 
+  it("relearns a saved endpoint whose original pairing is gone and ignores its late reports", () => {
+    const origin = "https://desk.tail1234.ts.net";
+    const stale = learned(`learned:${ENVIRONMENT_ID}:${origin}@old`, `${origin}/`);
+    const input = {
+      entry: entryWithRoutes(relayOnly, [stale, PUBLIC]),
+      reported: [{ httpBaseUrl: origin }],
+      allowInsecure: true,
+    };
+    expect(mergeLearnedRoutes({ ...input, activeRoute: stale, reported: [] })).toBeNull();
+    expect(ids(mergeLearnedRoutes({ ...input, activeRoute: PUBLIC }))).toEqual([
+      `learned:${ENVIRONMENT_ID}:${origin}@public`,
+      "public",
+    ]);
+  });
+
   it("keeps a token paired over HTTPS off plain HTTP addresses outside the tailnet", () => {
     const entry = entryWithRoutes(relayOnly, [PUBLIC, RELAY]);
     const routes = mergeLearnedRoutes({

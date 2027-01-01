@@ -785,11 +785,11 @@ export const make = Effect.gen(function* () {
         const pinned = (yield* Ref.get(pinnedEnvironmentIds)).has(environmentId);
         let entry: ConnectionCatalogEntry = pinned ? { ...registered, pinned: true } : registered;
         if (previous !== undefined) {
-          const routes = existing.filter(
-            (existing) =>
-              existing !== sameAddress ||
-              connectionRouteId(existing.target) === connectionRouteId(incoming.target),
-          );
+          const replacedId = sameAddress && connectionRouteId(sameAddress.target);
+          const routes =
+            replacedId !== undefined && replacedId !== connectionRouteId(incoming.target)
+              ? routesAfterRemoving(existing, replacedId)
+              : existing;
           const next = withRoutes(previous, upsertRoute(routes, incoming));
           if (next.addressesChanged) {
             yield* forgetRoutingTrust(environmentId, "register-connection");
@@ -1167,18 +1167,9 @@ export const make = Effect.gen(function* () {
         }
         const entry = (yield* SubscriptionRef.get(entries)).get(input.environmentId);
         if (entry === undefined) return Option.none<ConnectionCatalogEntry>();
-        // A report can arrive after T3 Connect was dropped, and nothing learned over it may return.
-        const { activeRoute } = input;
-        if (
-          (activeRoute.target._tag === "RelayConnectionTarget" ||
-            isRelayLearnedRoute(activeRoute)) &&
-          !hasRelayRoute(entry)
-        ) {
-          return Option.none<ConnectionCatalogEntry>();
-        }
         const routes = mergeLearnedRoutes({
           entry,
-          activeRoute,
+          activeRoute: input.activeRoute,
           reported: input.reported,
           allowInsecure: allowInsecureRoutes,
         });

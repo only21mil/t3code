@@ -6,6 +6,40 @@ import * as Story from "../testkit/story/Story.ts";
 const { Auth, Connection, Onboarding } = Story;
 
 describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
+  it.effect("relearns a Tailscale route after pairing again at an edited address", () => {
+    const moved = "https://moved.example.test";
+    const tailnet = "https://studio.tail.ts.net";
+    const host = Story.Host.define("env-moved", {
+      label: "Studio",
+      httpBaseUrl: "https://studio.example.test",
+      aliasOrigins: [moved, tailnet],
+    });
+    const discover = Connection.pushDiscovery(host, {
+      directEndpoints: [{ httpBaseUrl: tailnet, kind: "tailnet" }],
+    });
+
+    return Story.make({ name: "pair-again-at-edited-address", hosts: [host] })(
+      Story.Client.pair(host),
+      Story.do("edit the saved address", (state) =>
+        state.onboarding().updateBearer({ environmentId: host.environmentId, httpBaseUrl: moved }),
+      ),
+      Story.Client.awaitConnected(host),
+      discover,
+      Story.Client.awaitConnected(host, { minGeneration: 2 }),
+      Connection.expectEntry(host, { hasLearnedBearerRoute: true }),
+      Story.Client.pair(host, { host: moved, pairingCode: "new-code" }),
+      Onboarding.expectStorage(host, { routeCount: 1 }),
+      Story.Client.restart(),
+      Story.Client.awaitConnected(host),
+      discover,
+      Story.Client.awaitConnected(host, { minGeneration: 2 }),
+      Connection.expectState(host, {
+        phase: "connected",
+        prepared: { httpBaseUrlContains: tailnet },
+      }),
+    );
+  });
+
   it.effect(
     "negotiates DPoP pairing with restricted scopes, adds multi-route LAN pairing, and normalizes bearer URL updates",
     () => {
