@@ -12,7 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -196,6 +196,40 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
   left.name.localeCompare(right.name);
+
+it.live("never links a discovered repository displaced by the folder limit", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository, isLink } = yield* fixture;
+      const added = yield* repository("added");
+      yield* repository("shop/services/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(
+        added,
+        ...Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX - 1 }, (_, i) =>
+          path.join(tmp, `missing-${i}`),
+        ),
+      );
+      yield* fileSystem.writeFileString(path.join(state.workspaceRoot, "services", "notes"), "");
+
+      const { taskFolder } = yield* create("feature", [{ path: added }]);
+      const services = path.join(taskFolder.projectPath, "services");
+      assert.isFalse(yield* fileSystem.exists(path.join(services, "api")));
+      assert.isTrue(yield* isLink(path.join(services, "notes")));
+
+      yield* fileSystem.remove(taskFolder.projectPath, { recursive: true });
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      yield* taskFolders.restore({
+        taskFolder,
+        branch: "feature",
+        projectCommands: "permitted",
+        recreate: () => Effect.die("the added repository's worktree is still present"),
+      });
+      assert.isFalse(yield* fileSystem.exists(path.join(services, "api")));
+      assert.isTrue(yield* isLink(path.join(services, "notes")));
+    }),
+  ),
+);
 
 it.live("treats a plain wrapper with a partial .git directory as a plain wrapper", () =>
   withState((state) =>
