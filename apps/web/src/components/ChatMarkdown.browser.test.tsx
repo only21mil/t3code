@@ -1784,6 +1784,20 @@ describe("ChatMarkdown copy", () => {
     expect(chatMarkdownClipboardPayload(selection)?.text).toBe(text);
   });
 
+  it("keeps the parent checkbox when copying its label and nested list", async () => {
+    setup();
+    // Unwrapping <mark> leaves the space after the editable checkbox separate from the label.
+    const text = "- [x] <mark>Parent</mark>\n  - Child\n- Next";
+    await using screen = await render(
+      <ChatMarkdown cwd="/tmp/project" text={text} onTaskListChange={vi.fn()} />,
+    );
+    const checkbox = screen.container.querySelector('input[type="checkbox"]')!;
+    const next = screen.container.querySelector("li + li")!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(checkbox.nextSibling!, 0, next, next.childNodes.length);
+    expect(chatMarkdownClipboardPayload(selection)?.text).toBe("- [x] Parent\n  - Child\n- Next");
+  });
+
   it("keeps a checkbox cell the selection ends at", async () => {
     setup();
     await using screen = await renderText(
