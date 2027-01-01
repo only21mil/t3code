@@ -6,6 +6,7 @@ import { openEpub } from "./epubPreview";
 import { unlockOpenDocument } from "./openDocumentEncryption";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { DraftId } from "~/composerDraftStore";
 import { buildFileReviewComment } from "~/reviewCommentContext";
 import {
   type FileCommentLineAnnotation,
@@ -21,6 +22,7 @@ import {
 } from "./filePreviewMode";
 
 describe("file comment annotations", () => {
+  const target = DraftId.make("file-comments");
   it("restores this file's comments under their last line, without quotes", () => {
     const comment = (id: string, filePath: string, startLine: number, text: string) =>
       buildFileReviewComment({ id, filePath, startLine, endLine: 3, text, contents: "a\nb\nc\n" });
@@ -37,6 +39,7 @@ describe("file comment annotations", () => {
         ],
         "a.ts",
         "a\nb\nc\n",
+        target,
       ),
     ).toEqual([
       {
@@ -46,6 +49,7 @@ describe("file comment annotations", () => {
             {
               id: "range",
               kind: "comment",
+              target,
               startLine: 1,
               endLine: 3,
               text: "First",
@@ -53,6 +57,7 @@ describe("file comment annotations", () => {
             {
               id: "single",
               kind: "comment",
+              target,
               startLine: 3,
               endLine: 3,
               text: "Second",
@@ -73,7 +78,9 @@ describe("file comment annotations", () => {
     const remapped: FileCommentLineAnnotation = {
       lineNumber: 3,
       metadata: {
-        entries: [{ id: "sent", kind: "comment", startLine: 3, endLine: 3, text: "Sent note" }],
+        entries: [
+          { id: "sent", kind: "comment", target, startLine: 3, endLine: 3, text: "Sent note" },
+        ],
       },
     };
     const current = [draft, remapped];
@@ -85,9 +92,9 @@ describe("file comment annotations", () => {
       text: "Sent note",
       contents: "one\ntwo\nthree",
     });
-    expect(syncFileCommentAnnotations(current, [staleRollback], "a.ts", "one\ntwo\nthree")).toBe(
-      current,
-    );
+    expect(
+      syncFileCommentAnnotations(current, [staleRollback], "a.ts", "one\ntwo\nthree", target),
+    ).toBe(current);
 
     const external = buildFileReviewComment({
       id: "external",
@@ -111,6 +118,7 @@ describe("file comment annotations", () => {
         [staleRollback, external, sameLine],
         "a.ts",
         "one\ntwo\nthree",
+        target,
       ),
     ).toEqual([
       {
@@ -118,7 +126,14 @@ describe("file comment annotations", () => {
         metadata: {
           entries: [
             draft.metadata.entries[0]!,
-            { id: "same-line", kind: "comment", startLine: 2, endLine: 2, text: "Check line 2" },
+            {
+              id: "same-line",
+              kind: "comment",
+              target,
+              startLine: 2,
+              endLine: 2,
+              text: "Check line 2",
+            },
           ],
         },
       },
@@ -127,7 +142,14 @@ describe("file comment annotations", () => {
         lineNumber: 1,
         metadata: {
           entries: [
-            { id: "external", kind: "comment", startLine: 1, endLine: 1, text: "Check line 1" },
+            {
+              id: "external",
+              kind: "comment",
+              target,
+              startLine: 1,
+              endLine: 1,
+              text: "Check line 1",
+            },
           ],
         },
       },
@@ -138,7 +160,9 @@ describe("file comment annotations", () => {
     {
       lineNumber,
       metadata: {
-        entries: [{ id: "comment", kind: "comment" as const, startLine, endLine, text: "Check" }],
+        entries: [
+          { id: "comment", kind: "comment" as const, target, startLine, endLine, text: "Check" },
+        ],
       },
     },
   ];

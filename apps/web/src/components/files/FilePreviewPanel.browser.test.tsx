@@ -1639,6 +1639,46 @@ describe("source file highlight quoting", () => {
       .element(screen.getByRole("textbox", { name: "Comment on lines L2" }))
       .toHaveValue("Main draft");
 
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    const store = useComposerDraftStore.getState();
+    const mainComment = store.getComposerDraft(switchThread)!.reviewComments[0]!;
+    // A pasted copy can have the same id in both drafts.
+    store.addReviewComment(queuedDraftId, { ...mainComment, text: "Queued copy" });
+    await screen.rerender(view(queuedDraftId, "/workspace-a", repoAContents));
+    const editor = await vi.waitFor(() => {
+      const content = screen.container
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>('[data-content][contenteditable="true"]');
+      expect(content?.textContent).toContain("const second = 2;");
+      return content!;
+    });
+    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="1"]')!);
+    await userEvent.keyboard("{Home}{Enter}");
+    await vi.waitFor(() => {
+      expect(state.optimistic?.contents).toBe(`\n${repoAContents}`);
+      expect(screen.container.textContent).toContain("Queued follow-up note");
+      expect(screen.container.textContent).toContain("Queued copy");
+      expect(screen.container.textContent).not.toContain("Main draft");
+      expect(
+        store
+          .getComposerDraft(queuedDraftId)
+          ?.reviewComments.find((comment) => comment.id === mainComment.id),
+      ).toMatchObject({ rangeLabel: "L3", text: "Queued copy" });
+    });
+
+    await screen.rerender(view(switchThread, "/workspace-a", repoAContents));
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector("[data-diff-comment-annotation]")?.textContent ?? "",
+      ).toContain("Main draft");
+      expect(screen.container.textContent).not.toContain("Queued copy");
+      expect(screen.container.textContent).not.toContain("Queued follow-up note");
+      expect(store.getComposerDraft(switchThread)?.reviewComments).toMatchObject([
+        { rangeLabel: "L3", diff: "const second = 2;", text: "Main draft" },
+      ]);
+    });
+
+    state.optimistic = null;
     useComposerDraftStore.getState().addReviewComment(
       switchThread,
       buildFileReviewComment({

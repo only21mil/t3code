@@ -1,15 +1,22 @@
 import type { LineAnnotation, SelectedLineRange } from "@pierre/diffs";
 import type { EditorChange } from "@pierre/diffs/edit";
 import { mSource, msg } from "gt-react";
+import { composerTargetKey, type ComposerThreadTarget } from "~/composerDraftStore";
 import type { MessageResolver } from "~/i18n/messages";
 import { fileReviewCommentMatches, type ReviewCommentContext } from "~/reviewCommentContext";
 
-export interface FileCommentAnnotationEntry {
+export type FileCommentAnnotationEntry = {
   id: string;
-  kind: "draft" | "comment";
   startLine: number;
   endLine: number;
   text: string;
+} & ({ kind: "draft" } | { kind: "comment"; target: ComposerThreadTarget });
+
+// Pasting a comment into another draft can preserve its id.
+function entryKey(entry: FileCommentAnnotationEntry): string {
+  return entry.kind === "draft"
+    ? entry.id
+    : JSON.stringify([composerTargetKey(entry.target), entry.id]);
 }
 
 export interface FileCommentAnnotationGroup {
@@ -73,7 +80,7 @@ export function remapFileCommentAnnotations(
 ): FileCommentLineAnnotation[] {
   const saved = new Map(
     editorAnnotations.flatMap(({ metadata }) =>
-      metadata.entries.map((entry) => [entry.id, entry] as const),
+      metadata.entries.map((entry) => [entryKey(entry), entry] as const),
     ),
   );
   const edits = lineEdits(changes, editedText);
@@ -85,8 +92,10 @@ export function remapFileCommentAnnotations(
   const mapped = current.flatMap((annotation) => {
     let { lineNumber } = annotation;
     const entries = annotation.metadata.entries.flatMap((entry) => {
-      const savedEntry = saved.get(entry.id) ?? entry;
-      saved.delete(entry.id);
+      const key = entryKey(entry);
+      // An edit made before submission still holds the unscoped draft.
+      const savedEntry = saved.get(key) ?? saved.get(entry.id) ?? entry;
+      saved.delete(entryKey(savedEntry));
       if (savedEntry !== entry) {
         const { startLine, endLine } = savedEntry;
         const unchanged = savedEntry.kind === entry.kind && savedEntry.text === entry.text;
@@ -111,7 +120,7 @@ export function remapFileCommentAnnotations(
     return first || hasDraft ? [{ lineNumber, metadata: { entries } }] : [];
   });
   const restored = editorAnnotations.flatMap(({ lineNumber, metadata }) => {
-    const entries = metadata.entries.filter((entry) => saved.has(entry.id));
+    const entries = metadata.entries.filter((entry) => saved.has(entryKey(entry)));
     return entries.length > 0 ? [{ lineNumber, metadata: { entries } }] : [];
   });
   return [...mapped, ...restored];
@@ -189,6 +198,7 @@ export function restoreFileCommentAnnotations(
   reviewComments: ReadonlyArray<ReviewCommentContext>,
   relativePath: string,
   contents: string,
+  target: ComposerThreadTarget,
 ): FileCommentLineAnnotation[] {
   const entriesByLine = new Map<number, FileCommentAnnotationEntry[]>();
   for (const comment of reviewComments) {
@@ -197,6 +207,7 @@ export function restoreFileCommentAnnotations(
     const endLine = comment.endIndex + 1;
     const entry: FileCommentAnnotationEntry = {
       id: comment.id,
+      target,
       kind: "comment",
       startLine: comment.startIndex + 1,
       endLine,
@@ -222,14 +233,23 @@ export function syncFileCommentAnnotations(
   reviewComments: ReadonlyArray<ReviewCommentContext>,
   relativePath: string,
   contents: string,
+  target: ComposerThreadTarget,
 ): FileCommentLineAnnotation[] {
+  const targetKey = composerTargetKey(target);
   const existingIds = new Set(
-    current.flatMap(({ metadata }) => metadata.entries.map((entry) => entry.id)),
+    current.flatMap(({ metadata }) =>
+      metadata.entries
+        .filter(
+          (entry) => entry.kind === "comment" && composerTargetKey(entry.target) === targetKey,
+        )
+        .map((entry) => entry.id),
+    ),
   );
   const added = restoreFileCommentAnnotations(
     reviewComments.filter((comment) => !existingIds.has(comment.id)),
     relativePath,
     contents,
+    target,
   );
   if (added.length === 0) return current;
   const next = current.map((annotation) => ({
@@ -248,6 +268,11 @@ export function syncFileCommentAnnotations(
 export function promptFileCommentEntries(
   entries: ReadonlyArray<FileCommentAnnotationEntry>,
   promptCommentIds: ReadonlySet<string>,
+  targetKey: string,
 ): FileCommentAnnotationEntry[] {
-  return entries.filter((entry) => entry.kind === "draft" || promptCommentIds.has(entry.id));
+  return entries.filter(
+    (entry) =>
+      entry.kind === "draft" ||
+      (composerTargetKey(entry.target) === targetKey && promptCommentIds.has(entry.id)),
+  );
 }
