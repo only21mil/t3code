@@ -1297,8 +1297,10 @@ const make = Effect.gen(function* () {
           .endpoint({ threadId: snapshot.threadId, tabId: snapshot.tabId })
           .pipe(Scope.provide(scope)),
       );
+      const profileId = desktopChannel.profileId(snapshot);
       const connected = await contexts.connectDesktopPage(endpoint);
       return {
+        profileId,
         page: connected.page,
         close: async () => {
           await connected.browser.close().catch(Function.constVoid);
@@ -1358,6 +1360,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore),
       );
     }
+    const profileId = desktop?.profileId ?? snapshot.profileId;
     const isolatedContext =
       adopted === undefined &&
       desktop === null &&
@@ -1367,7 +1370,7 @@ const make = Effect.gen(function* () {
       adopted?.page.context() ??
       desktop?.page.context() ??
       (await contexts.contextFor(
-        snapshot.profileId ?? "default",
+        profileId ?? DEFAULT_BROWSER_PROFILE_ID,
         isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
       ));
     if (isolatedContext) opened.push(() => context.close());
@@ -1413,11 +1416,11 @@ const make = Effect.gen(function* () {
       isolatedContext,
       desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
-      profileId: snapshot.profileId,
+      profileId,
       // A popup shares its opener's context even though it doesn't own its cleanup.
       contextProfileId: adopted
         ? adopted.contextProfileId
-        : (snapshot.profileId ?? (isolatedContext ? undefined : DEFAULT_BROWSER_PROFILE_ID)),
+        : (profileId ?? (isolatedContext || desktop ? undefined : DEFAULT_BROWSER_PROFILE_ID)),
       openerTabId: adopted?.openerTabId,
       downloads: [],
       fileChooser: null,

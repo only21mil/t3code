@@ -44,6 +44,7 @@ export class DesktopBrowserChannel extends Context.Service<
     readonly awaitAttached: (key: DesktopTabKey, timeout: Duration.Input) => Effect.Effect<boolean>;
     readonly detached: Stream.Stream<DesktopTabKey>;
     readonly attached: Stream.Stream<DesktopTabKey>;
+    readonly profileId: (key: DesktopTabKey) => string | undefined;
     readonly isAttached: (key: DesktopTabKey) => Effect.Effect<boolean>;
     /** Whether a desktop window draws the tab on screen, which no streamed viewer counts. */
     readonly isShown: (key: DesktopTabKey, ifUnknown?: boolean) => boolean;
@@ -72,7 +73,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
   writeLine: (line: string) => Effect.Effect<void, E>,
 ) {
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
-  const attachedTabs = new Set<string>();
+  const attachedTabs = new Map<string, string | undefined>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
   const shownTabs = new Map<string, boolean>();
   const recordingTabs = new Set<string>();
@@ -105,7 +106,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
           return queue ? Queue.offer(queue, event.message).pipe(Effect.asVoid) : Effect.void;
         }
         case "attached":
-          attachedTabs.add(id);
+          attachedTabs.set(id, event.profileId);
           return PubSub.publish(changes, { key, attached: true });
         case "loadFailed":
           loadFailures.set(id, {
@@ -233,6 +234,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
       Stream.filter((change) => change.attached),
       Stream.map((change) => change.key),
     ),
+    profileId: (key) => attachedTabs.get(keyOf(key)),
     isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function (key) {
       return Effect.sync(() => attachedTabs.has(keyOf(key)));
     }),
@@ -295,6 +297,7 @@ const make = Effect.gen(function* () {
       viewerSize: Effect.fn("DesktopBrowserChannel.viewerSize")(function () {
         return Effect.void;
       }),
+      profileId: () => undefined,
       isShown: () => false,
       isRecording: () => false,
       awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function () {

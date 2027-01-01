@@ -376,7 +376,12 @@ const getPreviewConfig = DesktopIpc.makeIpcMethod({
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const { scope, persistent, namespace } = resolvePartitionScope(environmentId, profileId);
     // Session creation installs UA and permission handlers before a guest can attach.
-    const session = yield* manager.getBrowserSession(scope, persistent, namespace);
+    const session = yield* manager.getBrowserSession(
+      scope,
+      persistent,
+      namespace,
+      profileId ?? DEFAULT_BROWSER_PROFILE_ID,
+    );
     // Routed before the renderer learns the partition, so no guest loads loopback directly.
     yield* tunnel.route({ environmentId, session, tunnelled: tunnelLoopback === true });
     return {

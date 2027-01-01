@@ -1624,14 +1624,20 @@ describe("PreviewManager", () => {
       }));
       fromId.mockReturnValue(
         Object.assign(makeTestPreviewWebContents(capturePage, 42), {
+          session: previewSession,
           isDevToolsOpened: () => false,
           getUserAgent: () => "Electron",
         }),
       );
       const manager = yield* PreviewManager.PreviewManager;
+      yield* manager.getBrowserSession('["env","work"]', true, "profile", "work");
       yield* manager.createTab("tab_1", { serverTab });
       yield* manager.registerWebview("tab_1", 42);
-      expect(yield* nextType).toBe("attached");
+      expect(JSON.parse(yield* Queue.take(lines))).toEqual({
+        type: "attached",
+        ...serverTab,
+        profileId: "work",
+      });
       yield* manager.startRecording("tab_1");
       expect(yield* Queue.take(lines)).toContain('"recording":true');
       yield* manager.stopRecording("tab_1");

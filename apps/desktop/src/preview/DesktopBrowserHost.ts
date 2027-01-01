@@ -74,6 +74,7 @@ export interface DesktopBrowserTabKey {
 }
 
 export interface DesktopBrowserTabDebugger {
+  readonly profileId?: string | undefined;
   readonly webContents: Electron.WebContents;
   readonly debugger: Electron.Debugger;
   /** Runs after the server clears the tab's cookies, so state kept beside them goes too. */
@@ -312,10 +313,10 @@ export const make = Effect.gen(function* () {
   const drawnTabs = new Set<string>();
   const drawWaiters = new Map<string, Set<() => void>>();
   const emit = (event: DesktopBrowserEventType) => runFork(PubSub.publish(outbox, event));
-  const announcement = (key: DesktopBrowserTabKey): ReadonlyArray<DesktopBrowserEventType> => {
+  const announcement = ({ key, debuggee }: AttachedTab): ReadonlyArray<DesktopBrowserEventType> => {
     const shown = shownTabs.get(keyOf(key));
     return [
-      { type: "attached", ...key },
+      { type: "attached", ...key, profileId: debuggee.profileId },
       ...(shown === undefined ? [] : [{ type: "shown" as const, ...key, shown }]),
       ...(recordingTabs.has(keyOf(key))
         ? [{ type: "recording" as const, ...key, recording: true }]
@@ -1071,7 +1072,7 @@ export const make = Effect.gen(function* () {
     debuggee.webContents.on("will-prevent-unload", tab.onPreventUnload);
     debuggee.webContents.on("did-start-navigation", tab.onNavigationStarted);
     const announce = () => {
-      for (const event of announcement(key)) emit(event);
+      for (const event of announcement(tab)) emit(event);
     };
     if (!debuggee.webContents.isLoadingMainFrame()) {
       announce();
@@ -1208,7 +1209,7 @@ export const make = Effect.gen(function* () {
         dropRelay(tab);
         // Announced once its first page is up.
         if (tab.stopWaiting !== null) return Effect.void;
-        return PubSub.publishAll(outbox, announcement(tab.key));
+        return PubSub.publishAll(outbox, announcement(tab));
       },
       { discard: true },
     );

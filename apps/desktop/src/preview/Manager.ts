@@ -564,6 +564,7 @@ const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
 const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function* (
   artifactDirectory: string,
   pictureInPicturePreloadPath: string,
+  sessionProfiles: WeakMap<Session, string>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
@@ -2789,6 +2790,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (afterAttach.serverTab) {
         browserHost.attach(afterAttach.serverTab, {
           webContents: wc,
+          profileId: sessionProfiles.get(wc.session),
           debugger: control.debugger,
           cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
           annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
@@ -4237,6 +4239,7 @@ export class PreviewManager extends Context.Service<
       scope?: string,
       persistent?: boolean,
       namespace?: BrowserSession.BrowserSessionPartitionNamespace,
+      profileId?: string,
     ) => Effect.Effect<Session, PreviewManagerError>;
     readonly isBrowserPartition: (partition: string) => boolean;
     readonly createTab: (
@@ -4402,16 +4405,18 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     });
   };
 
+  const sessionProfiles = new WeakMap<Session, string>();
   const operations = yield* makeNativeOperations(
     environment.browserArtifactsDir,
     environment.path.join(environment.dirname, "preview-pip-preload.cjs"),
+    sessionProfiles,
   );
 
   return PreviewManager.of({
     setMainWindow: operations.setMainWindow,
     setForwardedShortcuts: operations.setForwardedShortcuts,
     getBrowserSession: Effect.fn("PreviewManager.getBrowserSession")(
-      function* (scope, persistent, namespace) {
+      function* (scope, persistent, namespace, profileId) {
         const session = yield* browserSession
           .getSession(scope, persistent, namespace)
           .pipe(
@@ -4419,6 +4424,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
               (cause) => new PreviewOperationError({ operation: "getBrowserSession", cause }),
             ),
           );
+        if (profileId !== undefined) sessionProfiles.set(session, profileId);
         placeServerDownloads(session);
         passkeys.installSessionHandlers(session);
         return session;

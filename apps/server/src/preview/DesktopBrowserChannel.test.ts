@@ -16,8 +16,9 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
         Queue.offer(input, new TextEncoder().encode(`${JSON.stringify(event)}\n`));
 
       expect(channel.isShown(key)).toBe(true);
-      yield* send({ type: "attached", ...key });
+      yield* send({ type: "attached", ...key, profileId: "work" });
       yield* channel.awaitAttached(key, "5 seconds");
+      expect(channel.profileId(key)).toBe("work");
       expect(channel.isShown(key)).toBe(true);
 
       yield* send({ type: "shown", ...key, shown: false });
@@ -38,6 +39,7 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       yield* channel.awaitAttached({ threadId: key.threadId, tabId: "sentinel-3" }, "5 seconds");
       expect(channel.isShown(key)).toBe(true);
       expect(channel.isRecording(key)).toBe(false);
+      expect(channel.profileId(key)).toBeUndefined();
     }).pipe(
       Effect.provideServiceEffect(
         DesktopBrowserChannel.DesktopBrowserChannel,

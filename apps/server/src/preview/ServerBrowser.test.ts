@@ -387,6 +387,7 @@ let contextFailure: Error | null = null;
 let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let desktopRendersNext = false;
+let desktopProfileId: string | undefined;
 let desktopPageUrl = "about:blank";
 /** Runs before a connected desktop page answers its setup commands. */
 let desktopSetup: (() => Promise<void>) | null = null;
@@ -481,6 +482,7 @@ const dependencies = Layer.mergeAll(
             return Effect.sync(() => desktopDetaches.off("shown", onShown));
           }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(false) })),
     loadFailure: () => undefined,
+    profileId: () => desktopProfileId,
     endpoint: (key) =>
       Effect.acquireRelease(Effect.succeed(`ws://desktop/${key.tabId}`), () =>
         Effect.sync(() => {
@@ -561,6 +563,7 @@ beforeEach(() => {
   pageCopy = "";
   keyCopy = "";
   desktopTabs.clear();
+  desktopProfileId = undefined;
   shownDesktopTabs.clear();
   desktopRendersNext = false;
   desktopPageUrl = "about:blank";
@@ -4468,6 +4471,32 @@ it.effect(
         });
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("preview_open reuses the profile Electron chose before the first profile report", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      desktopRendersNext = true;
+      desktopProfileId = "profile-work";
+      const { browser, broker, tabId } = yield* ready;
+      const reportProfiles = yield* browser.profileReporter;
+      yield* reportProfiles({
+        profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+        defaultProfileId: "default",
+      });
+      const reopen = (profileId: string) =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "open",
+          input: { show: false, profileId },
+        });
+      expect((yield* reopen("Work")).tabId).toBe(tabId);
+      expect((yield* reopen("default").pipe(Effect.flip))._tag).toBe(
+        "PreviewAutomationExecutionError",
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect.each(["default", "incognito"])(
