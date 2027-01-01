@@ -39,6 +39,7 @@ import {
   useComposerDraftStore,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
+  type ComposerThreadDraftState,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -235,6 +236,10 @@ function useEditQueuedRunCommand() {
   return useAtomCommand(threadEnvironment.editQueuedRun, { reportFailure: false });
 }
 
+function hasSavedEdit(draft: ComposerThreadDraftState | null | undefined) {
+  return composerDraftHasUserContent(draft) || (draft?.removedQueuedAttachmentIds?.length ?? 0) > 0;
+}
+
 /** Edits preserve the thread draft; attachment removals stay local until save. */
 export function useQueuedRunEdit(input: {
   readonly environmentId: EnvironmentId;
@@ -346,11 +351,7 @@ export function useQueuedRunEdit(input: {
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
     const savedDraft = useComposerDraftStore.getState().getComposerDraft(target);
     // Another mount of the thread, or a StrictMode replay, may have reopened or settled it already.
-    if (
-      resume &&
-      (queuedRunEdits.get(editKey) !== null || !composerDraftHasUserContent(savedDraft))
-    )
-      return;
+    if (resume && (queuedRunEdits.get(editKey) !== null || !hasSavedEdit(savedDraft))) return;
     // Only Save or Cancel ends an edit; opening another would drop what was typed.
     if (editing !== null && editing.runId !== request.runId) return;
     const sentText = stripAttachmentOnlyBootstrapPrompt(request.text);
@@ -386,12 +387,13 @@ export function useQueuedRunEdit(input: {
     const hydratedDraft = resume ? null : useComposerDraftStore.getState().getComposerDraft(target);
     const originalText = hydratedDraft?.prompt ?? hydrated.text;
     const originalContextRecords = draftContextRecords(hydratedDraft ?? hydrated);
-    // Only the prompt was saved. As in the composer, a file goes with its last chip; an image stays.
+    // Removing an attachment drops it. Deleting only its last chip drops a file but keeps an image.
     const savedChipIds = resume ? new Set(collectInlineContextIds(savedDraft?.prompt ?? "")) : null;
     const existingAttachments =
       savedChipIds === null
         ? request.attachments
         : request.attachments.filter((attachment) => {
+            if (savedDraft?.removedQueuedAttachmentIds?.includes(attachment.id)) return false;
             if (!isQueuedFileAttachment(attachment)) return true;
             const chips = attachmentContextIdsForRecord(context, attachment).filter((contextId) =>
               referenced.has(contextId),
@@ -483,9 +485,8 @@ export function useQueuedRunEdit(input: {
     storedEdit === null
       ? serverProjection?.runs.find(
           (run) =>
-            composerDraftHasUserContent(
-              store.draftsByThreadKey[queuedRunEditDraftId(routeThreadRef, run.id)],
-            ) && findMessage(run) !== undefined,
+            hasSavedEdit(store.draftsByThreadKey[queuedRunEditDraftId(routeThreadRef, run.id)]) &&
+            findMessage(run) !== undefined,
         )
       : undefined,
   );
@@ -564,9 +565,10 @@ export function useQueuedRunEdit(input: {
         (attachment) => attachment.id !== attachmentId,
       ),
     }));
-    if (editing !== null && contextIds.length > 0) {
+    if (editing !== null && removed) {
       const target = queuedRunEditDraftId(routeThreadRef, editing.runId);
       const store = useComposerDraftStore.getState();
+      store.setQueuedAttachmentRemoved(target, attachmentId, true);
       const currentPrompt = store.getComposerDraft(target)?.prompt ?? "";
       const nextPrompt = contextIds.reduce(
         (prompt, contextId) => removeInlineContextReference(prompt, contextId).prompt,
@@ -576,6 +578,14 @@ export function useQueuedRunEdit(input: {
     }
   });
   const restoreEditingAttachment = useStableCallback((attachment: ChatAttachment) => {
+    if (editing === null) return;
+    useComposerDraftStore
+      .getState()
+      .setQueuedAttachmentRemoved(
+        queuedRunEditDraftId(routeThreadRef, editing.runId),
+        attachment.id,
+        false,
+      );
     queuedRunEdits.update(editKey, (current) => {
       const keptIds = new Set([
         ...current.existingAttachments.map((entry) => entry.id),

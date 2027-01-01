@@ -41,6 +41,7 @@ import {
 import { deriveComposerSendState } from "../ChatView.logic";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { queuedRunEdits } from "./queuedMessageEdit";
 import { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
@@ -487,7 +488,7 @@ describe("useQueuedRunEdit", () => {
     },
   );
 
-  it("saves only the thread mentions and attachments still in the edited message", async () => {
+  it("saves only the thread mentions and attachments kept across an edit reload", async () => {
     const { hook } = setup();
     mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
     const kept = threadContextRecord(THREAD_B, "Kept");
@@ -510,6 +511,7 @@ describe("useQueuedRunEdit", () => {
       mimeType: "application/pdf",
       sizeBytes: 40,
     };
+    const attachments = [removedImage, keptFile];
     const removedImageRecord = {
       version: 1 as const,
       kind: "image" as const,
@@ -544,6 +546,7 @@ describe("useQueuedRunEdit", () => {
       {
         id: messageId,
         text,
+        attachments,
         context: { version: 1, records: [kept, removed, removedImageRecord, keptFileRecord] },
       },
     ];
@@ -553,13 +556,18 @@ describe("useQueuedRunEdit", () => {
         runId: RUN,
         messageId,
         text,
-        attachments: [removedImage, keptFile],
+        attachments,
       }),
     );
     const target = requireHook(hook).draftTarget;
     await act(() => {
       useComposerDraftStore.getState().setThreadContexts(target, [kept]);
       requireHook(hook).removeEditingAttachment(removedImageId);
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("beforeunload"));
+      await useComposerDraftStore.persist.rehydrate();
+      queuedRunEdits.end(scopedThreadKey(THREAD_A));
     });
 
     const draft = useComposerDraftStore.getState().getComposerDraft(target);

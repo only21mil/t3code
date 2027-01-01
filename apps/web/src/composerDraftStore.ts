@@ -445,6 +445,7 @@ type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
+  removedQueuedAttachmentIds: Schema.optionalKey(Schema.Array(Schema.String)),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
   terminalContexts: Schema.optionalKey(Schema.Array(PersistedTerminalContextDraft)),
   previewAnnotations: Schema.optionalKey(Schema.Array(PreviewAnnotationPayloadSchema)),
@@ -572,6 +573,7 @@ export interface ComposerThreadDraftState {
   files: ComposerFileAttachment[];
   nonPersistedImageIds: string[];
   persistedAttachments: PersistedComposerImageAttachment[];
+  removedQueuedAttachmentIds?: readonly string[] | undefined;
   movedFromDraftKey?: string;
   terminalContexts: TerminalContextDraft[];
   previewAnnotations: PreviewAnnotationPayload[];
@@ -772,6 +774,7 @@ interface ComposerDraftStoreState {
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
   setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  setQueuedAttachmentRemoved: (target: DraftId, id: string, removed: boolean) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -1090,7 +1093,8 @@ function composerDraftContent({
   interactionMode: _interactionMode,
   ...content
 }: ComposerThreadDraftState) {
-  return content;
+  // Removals belong to the queued edit and must not follow its text into the thread draft.
+  return { ...content, removedQueuedAttachmentIds: undefined };
 }
 
 export function composerFileDedupKey(
@@ -1179,6 +1183,7 @@ function normalizeTerminalContextsForThread(
 function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
   return (
     draft.prompt.length === 0 &&
+    !draft.removedQueuedAttachmentIds?.length &&
     draft.images.length === 0 &&
     draft.files.length === 0 &&
     draft.persistedAttachments.length === 0 &&
@@ -2329,6 +2334,9 @@ function normalizePersistedDraftsByThreadId(
       continue;
     }
     const draftCandidate = draftValue as PersistedComposerThreadDraftState;
+    const removedQueuedAttachmentIds = Array.isArray(draftCandidate.removedQueuedAttachmentIds)
+      ? draftCandidate.removedQueuedAttachmentIds.filter((id) => typeof id === "string")
+      : [];
     const promptCandidate = typeof draftCandidate.prompt === "string" ? draftCandidate.prompt : "";
     const attachments = Array.isArray(draftCandidate.attachments)
       ? draftCandidate.attachments.flatMap((entry) => {
@@ -2465,6 +2473,7 @@ function normalizePersistedDraftsByThreadId(
       Object.keys(modelSelectionByProvider).length > 0 || activeProvider !== null;
     if (
       promptCandidate.length === 0 &&
+      removedQueuedAttachmentIds.length === 0 &&
       attachments.length === 0 &&
       files.length === 0 &&
       terminalContexts.length === 0 &&
@@ -2494,6 +2503,7 @@ function normalizePersistedDraftsByThreadId(
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
       attachments,
+      ...(removedQueuedAttachmentIds.length > 0 ? { removedQueuedAttachmentIds } : {}),
       ...(files.length > 0 ? { files } : {}),
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
       ...(previewAnnotations.length > 0 ? { previewAnnotations } : {}),
@@ -2519,6 +2529,7 @@ function normalizePersistedDraftsByThreadId(
 function persistedComposerDraftHasUserContent(draft: PersistedComposerThreadDraftState): boolean {
   return (
     draft.prompt.trim().length > 0 ||
+    (draft.removedQueuedAttachmentIds?.length ?? 0) > 0 ||
     draft.attachments.length > 0 ||
     (draft.files?.length ?? 0) > 0 ||
     (draft.terminalContexts?.length ?? 0) > 0 ||
@@ -2633,6 +2644,7 @@ export function partializeComposerDraftStoreState(
       Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
     if (
       draft.prompt.length === 0 &&
+      !draft.removedQueuedAttachmentIds?.length &&
       attachments.length === 0 &&
       draft.files.length === 0 &&
       draft.terminalContexts.length === 0 &&
@@ -2650,6 +2662,9 @@ export function partializeComposerDraftStoreState(
     const persistedDraft: Types.DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
       attachments,
+      ...(draft.removedQueuedAttachmentIds?.length
+        ? { removedQueuedAttachmentIds: [...draft.removedQueuedAttachmentIds] }
+        : {}),
       ...(draft.files.length > 0
         ? {
             files: draft.files.map((file) => ({
@@ -3003,6 +3018,7 @@ function toHydratedThreadDraft(
     persistedAttachments: persistedDraft.attachments.filter((attachment) =>
       hydratedImageIds.has(attachment.id),
     ),
+    removedQueuedAttachmentIds: persistedDraft.removedQueuedAttachmentIds,
     terminalContexts:
       persistedDraft.terminalContexts?.map((context) => ({
         ...context,
@@ -3604,6 +3620,20 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setQueuedAttachmentRemoved: (target, id, removed) => {
+          set((state) => {
+            const draft = state.draftsByThreadKey[target] ?? createEmptyThreadDraft();
+            const ids = new Set(draft.removedQueuedAttachmentIds);
+            if (ids.has(id) === removed) return state;
+            if (removed) ids.add(id);
+            else ids.delete(id);
+            const next = { ...draft, removedQueuedAttachmentIds: [...ids] };
+            const draftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(next)) delete draftsByThreadKey[target];
+            else draftsByThreadKey[target] = next;
+            return { draftsByThreadKey };
           });
         },
         setTerminalContexts: (threadRef, contexts) => {
