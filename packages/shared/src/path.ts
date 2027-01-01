@@ -266,7 +266,14 @@ export function resolvePastedPath(previous: string, next: string): string {
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
   const path = afterFolder ? next.slice(previous.length) : next;
-  if (!isPastedFolderPath(path)) return next;
+  if (!isPastedFolderPath(path)) {
+    // A paste over its own parent looks like an append. The parent can contain literal backslashes.
+    if (!afterFolder || !previous.endsWith("/") || isNetworkPath(previous)) return next;
+    if (!previous.startsWith("/") && !previous.startsWith("~/")) return next;
+    // A remaining backslash may be a Windows separator, so keep the whole suffix in that case.
+    const decoded = path.replace(SHELL_ESCAPE, "$1");
+    return decoded.includes("\\") ? next : previous + decoded;
+  }
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths.
   if (isWindowsAbsolutePath(path)) return path;
   // A //host/share (or /\host/share, as Windows reads either separator) is ambiguous without the
