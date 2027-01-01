@@ -1052,13 +1052,15 @@ private constructor(
 
     private fun startsList(line: String): Boolean = UL_RE.matches(line) || OL_RE.matches(line)
 
-    private fun startsBlock(lines: List<String>, index: Int, trimmed: String): Boolean =
+    private fun startsNonTableBlock(line: String, trimmed: String = line.trim()): Boolean =
       fenceOpening(trimmed) ||
         trimmed.startsWith(">") ||
         HEADING_RE.matches(trimmed) ||
         HR_RE.matches(trimmed) ||
-        startsList(lines[index]) ||
-        tableHeader(lines, index) != null
+        startsList(line)
+
+    private fun startsBlock(lines: List<String>, index: Int, trimmed: String): Boolean =
+      startsNonTableBlock(lines[index], trimmed) || tableHeader(lines, index) != null
 
     /** Where the HTML block that starts at `start` ends, or `start` when that line starts none. */
     private fun htmlBlockEnd(lines: List<String>, start: Int): Int {
@@ -1302,9 +1304,9 @@ private constructor(
             },
           )
           i += 2
-          while (i < lines.size && '|' in lines[i] && !startsList(lines[i])) {
+          while (i < lines.size && '|' in lines[i] && !startsNonTableBlock(lines[i])) {
             rows.add(
-              splitTableRow(lines[i].trim()).map { cell ->
+              splitTableRow(lines[i]).map { cell ->
                 val text = SpannableStringBuilder()
                 appendInline(text, cell, context, false)
                 context.math?.expand(text)
