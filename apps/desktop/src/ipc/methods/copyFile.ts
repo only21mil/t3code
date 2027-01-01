@@ -20,7 +20,7 @@ import { getHostEnvironmentId } from "./localEnvironment.ts";
 
 // No URL field: asset URLs carry signed tokens.
 class CopyFileError extends Schema.TaggedError<CopyFileError>()("CopyFileError", {
-  reason: Schema.Literals(["fetch-failed", "web-page", "clipboard-failed"]),
+  reason: Schema.Literals(["fetch-failed", "web-page", "clipboard-failed", "write-failed"]),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
@@ -116,6 +116,38 @@ const markDownloaded = Effect.fn("desktop.copyFile.markDownloaded")(function* (f
   }
 });
 
+const copyLocal = Effect.fn("desktop.copyFile.copyLocal")(function* (
+  source: string,
+  target: string,
+) {
+  const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+  const fs = yield* FileSystem.FileSystem;
+  if (platform === "win32") return yield* fs.copyFile(source, target);
+
+  // Node's Unix copy loop can spin at EOF if the source shrinks during the copy.
+  const { size, mode } = yield* fs.stat(source);
+  if (platform === "darwin") {
+    // macOS cp also carries over the source's quarantine attribute.
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const code = yield* spawner.exitCode(
+      ChildProcess.make("/bin/cp", [source, target], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
+    );
+    if (code !== 0) return yield* new CopyFileError({ reason: "write-failed" });
+  } else {
+    yield* fs
+      .stream(source, { bytesToRead: size })
+      .pipe(Stream.run(fs.sink(target, { flag: "wx", mode: mode & 0o777 })));
+  }
+  // Both can stop at an early EOF without reporting an error.
+  if ((yield* fs.stat(target)).size < size) {
+    return yield* new CopyFileError({ reason: "write-failed" });
+  }
+});
+
 // The clipboard is shared, so only the most recent copy may write to it.
 let latestCopy: Deferred.Deferred<"superseded"> | null = null;
 
@@ -156,7 +188,7 @@ export const copyFile = makeIpcMethod({
               ),
             ),
           ),
-          (remoteCopy) => (original === null ? remoteCopy : fs.copyFile(original, target)),
+          (remoteCopy) => (original === null ? remoteCopy : copyLocal(original, target)),
           Effect.andThen(writeFileToClipboard(target)),
           Effect.onError(() =>
             fs.remove(created, { recursive: true, force: true }).pipe(Effect.ignore),
