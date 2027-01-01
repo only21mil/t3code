@@ -6,6 +6,10 @@ import {
   pickCaptainRequest,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import {
+  respondingRequestsAtom,
+  userInputDraftKey,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg } from "gt-i18n";
@@ -14,7 +18,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { dismissUserInput, respondingRequestsAtom } from "../../state/threadRequests.ts";
+import { dismissUserInput } from "../../state/threadRequests.ts";
 import { captainRequestsAtom, shownCaptainRequestAtom } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -109,11 +113,19 @@ export function CaptainRequests(props: {
   const requests = useAtomValue(captainRequestsAtom(props.threadRef));
   const inFlight = useAtomValue(respondingRequestsAtom);
   const { index, request, folded } = useAtomValue(shownCaptainRequestAtom(props.threadRef));
+  const canOperate = useEnvironmentScope(
+    request?.thread.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   if (request === undefined) return null;
   const { environmentId, id: threadId } = request.thread;
   const own = isCaptainsOwn(request, props.threadRef);
   const title = own ? m(msg("Captain")) : request.thread.title;
-  const responding = request.kind === "question" && inFlight[request.question.requestId] === true;
+  const dismissDisabled =
+    request.kind === "question" &&
+    (!canOperate ||
+      request.question.responseCapability === "not_resumable" ||
+      inFlight[userInputDraftKey(environmentId, threadId, request.question.requestId)] === true);
   const pick = (next: number, fold = false) =>
     pickCaptainRequest(appAtomRegistry, props.threadRef, requests[next]!.key, fold);
   return (
@@ -167,7 +179,7 @@ export function CaptainRequests(props: {
           <HeaderButton
             icon="xmark"
             label={m(msg("Dismiss without answering"))}
-            disabled={responding}
+            disabled={dismissDisabled}
             onPress={() => void dismissUserInput({ environmentId, threadId }, request.question)}
           />
         ) : null}

@@ -6,10 +6,14 @@ import {
   pickCaptainRequest,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import {
+  respondingRequestsAtom,
+  userInputDraftKey,
+  whileResponding,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
 import { Pressable, ScrollView, View, type ColorValue } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -20,7 +24,7 @@ import Animated, {
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useEnvironmentScope } from "../../state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   captainRequestsAtom,
   shownCaptainRequestAtom,
@@ -158,21 +162,31 @@ function DismissQuestion({
   readonly request: Extract<CaptainRequest, { readonly kind: "question" }>;
 }) {
   const gt = useGT();
-  const { environmentId, id: threadId } = request.thread;
+  const { thread, question } = request;
+  const { environmentId, id: threadId } = thread;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canRespond = canOperate && question.responseCapability !== "not_resumable";
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, "thread user input dismissal");
-  const [dismissing, setDismissing] = useState(false);
+  const requestKey = userInputDraftKey(environmentId, threadId, question.requestId);
+  const responding = useAtomValue(respondingRequestsAtom)[requestKey] === true;
   return (
     <HeaderButton
       icon="xmark"
       label={gt`Dismiss without answering`}
-      disabled={dismissing || !canOperate}
+      disabled={responding || !canRespond}
       onPress={() => {
-        setDismissing(true);
-        void dismiss({
-          environmentId,
-          input: { threadId, requestId: request.question.requestId },
-        }).then(() => setDismissing(false));
+        if (
+          question.responseCapability === "not_resumable" ||
+          !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+        ) {
+          return;
+        }
+        void whileResponding(appAtomRegistry, requestKey, () =>
+          dismiss({
+            environmentId,
+            input: { threadId, requestId: question.requestId },
+          }),
+        );
       }}
     />
   );

@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -19,16 +19,18 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   questionAnswerModel,
+  respondingRequestsAtom,
   seedUserInputDraftAnswers,
   userInputDraftKey,
   displacedCustomAnswer,
+  whileResponding,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
-import { use, useState, type FormEvent, type ReactNode } from "react";
+import { use, useContext, useState, type FormEvent, type ReactNode } from "react";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import {
@@ -45,7 +47,7 @@ import {
 } from "~/questionAttachments";
 import { derivePendingUserInputs } from "~/session-logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useEnvironmentScope } from "~/state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { captainRequestsAtom, shownCaptainRequestAtom, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
@@ -87,15 +89,16 @@ function QuestionBody({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const registry = useContext(RegistryContext);
   const { thread, question: pending } = request;
   const { environmentId, id: threadId } = thread;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const stale = pending.responseCapability === "not_resumable";
   const canRespond = canOperate && !stale;
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
-  const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const draftKey = userInputDraftKey(environmentId, threadId, pending.requestId);
+  const responding = useAtomValue(respondingRequestsAtom)[draftKey] === true;
   const stored = usePendingUserInputAnswers((state) => state[draftKey] ?? NO_ANSWERS);
   const index = usePendingUserInputQuestionIndex((state) => state[draftKey] ?? 0);
   const answers = seedUserInputDraftAnswers(pending.questions, stored);
@@ -103,19 +106,20 @@ function QuestionBody({
   const active = progress.activeQuestion;
 
   const send = async (input: Parameters<typeof respond>[0]) => {
-    if (responding || !canRespond) return;
-    setResponding(true);
-    setError(null);
-    const result = await respond(input);
-    setResponding(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setError(
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          m(msg("Failed to submit user input.")),
-      );
-    }
+    if (stale || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    await whileResponding(registry, draftKey, async () => {
+      setError(null);
+      const result = await respond(input);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        setError(
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+            m(msg("Failed to submit user input.")),
+        );
+      }
+    });
   };
   const advance = () => {
+    if (responding || !canRespond) return;
     const current = {
       ...seedUserInputDraftAnswers(
         pending.questions,
@@ -271,12 +275,14 @@ function QuestionBody({
 /** Which question of the request this is, and the way out without an answer. */
 function QuestionActions({ request }: { readonly request: QuestionRequest }) {
   const gt = useGT();
+  const registry = useContext(RegistryContext);
   const { thread, question: pending } = request;
   const { environmentId, id: threadId } = thread;
-  const canRespond = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canRespond = canOperate && pending.responseCapability !== "not_resumable";
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, "question dismissal");
-  const [dismissing, setDismissing] = useState(false);
   const draftKey = userInputDraftKey(environmentId, threadId, pending.requestId);
+  const responding = useAtomValue(respondingRequestsAtom)[draftKey] === true;
   const index = usePendingUserInputQuestionIndex((state) => state[draftKey] ?? 0);
   return (
     <>
@@ -291,11 +297,17 @@ function QuestionActions({ request }: { readonly request: QuestionRequest }) {
           size="icon-xs"
           aria-label={gt`Dismiss question without answering`}
           title={gt`Dismiss question without answering`}
-          disabled={dismissing || !canRespond}
-          onClick={async () => {
-            setDismissing(true);
-            await dismiss({ environmentId, input: { threadId, requestId: pending.requestId } });
-            setDismissing(false);
+          disabled={responding || !canRespond}
+          onClick={() => {
+            if (
+              pending.responseCapability === "not_resumable" ||
+              !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+            ) {
+              return;
+            }
+            void whileResponding(registry, draftKey, () =>
+              dismiss({ environmentId, input: { threadId, requestId: pending.requestId } }),
+            );
           }}
         >
           <XIcon />
