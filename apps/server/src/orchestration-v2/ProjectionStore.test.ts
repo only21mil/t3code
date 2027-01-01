@@ -10302,6 +10302,82 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("keeps imported history in a fork window", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 31, 12));
+      const projectId = ProjectId.make("project:imported-fork-window-repro");
+      const parentId = ThreadId.make("thread:imported-fork-window-repro:parent");
+      const childId = ThreadId.make("thread:imported-fork-window-repro:child");
+      const parentRunId = RunId.make("run:imported-fork-window-repro:parent");
+      const parentNodeId = NodeId.make("node:imported-fork-window-repro:parent");
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:imported-fork-window-repro:parent",
+          makeThread(parentId, at, {
+            projectId,
+            title: "Imported parent",
+            historyOrigin: "v1_import",
+          }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:imported-fork-window-repro:run",
+          "run.created",
+          makeRun(parentId, parentRunId, at, {
+            ordinal: 1,
+            rootNodeId: parentNodeId,
+            status: "completed",
+            completedAt: at,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:imported-fork-window-repro:child",
+          makeThread(childId, at, {
+            projectId,
+            title: "Imported child",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+            },
+            forkedFrom: { type: "run", threadId: parentId, runId: parentRunId },
+          }),
+        ),
+      );
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "event:imported-fork-window-repro:item",
+          makeTurnItem(parentId, TurnItemId.make("turn-item:imported-fork-window-repro:item"), at, {
+            type: "assistant_message",
+            runId: null,
+            ordinal: 1,
+            messageId: MessageId.make("message:imported-fork-window-repro:item"),
+            text: "Imported history",
+            streaming: false,
+          }),
+          at,
+        ),
+      );
+
+      const window = yield* store.getThreadSnapshotWindow(childId, {
+        rowLimit: 10,
+        userTurnLimit: 10,
+      });
+      assert.isTrue(
+        window.projection.visibleTurnItems.some(
+          (row) =>
+            row.sourceItemId === "turn-item:imported-fork-window-repro:item" &&
+            row.visibility === "inherited",
+        ),
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("counts history inherited by fork shells, but not by side chats", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
