@@ -108,6 +108,7 @@ import {
   type ComposerContextReference,
   ensureInlineContextReferences,
   formatInlineContextReference,
+  insertInlineContextReference,
   removeInlineContextReference,
 } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
@@ -214,27 +215,59 @@ function mergeQueuedAttachments<T extends string | { readonly id: string }>(
   return [...merged.values()];
 }
 
-// Dropping an attachment also edits the prompt. On a conflict, keep the edited text and
-// apply only the other tab's chip additions and removals, including before uploads finish.
+// Measure positions in the text without attachments so another tab's chips don't shift them.
+function queuedPromptParts(prompt: string, baseline?: string) {
+  let text = "";
+  let start = 0;
+  const chips = collectComposerContextReferences(prompt)
+    .filter(({ kind }) => kind === "image" || kind === "file")
+    .map((chip) => {
+      const part = prompt.slice(start, chip.start);
+      // Pasting inside a word or before punctuation adds a separator on both sides.
+      // Keep an existing separator, but don't count an inserted one as a text edit.
+      const addedBoundary =
+        baseline !== undefined &&
+        /[ \n]$/.test(part) &&
+        !baseline.startsWith(part, text.length) &&
+        baseline.startsWith(part.slice(0, -1), text.length);
+      text += addedBoundary ? part.slice(0, -1) : part;
+      start = chip.end + (prompt[chip.end] === " " ? 1 : 0);
+      return { ...chip, offset: text.length, resume: start };
+    });
+  return {
+    text: text + prompt.slice(start),
+    chips,
+    ids: new Set(chips.map((chip) => chip.contextId)),
+  };
+}
+
 function mergeQueuedPrompt(saved: string, local: string, previous: string) {
   if (local === previous) return saved;
   if (saved === previous || saved === local) return local;
-  const split = (prompt: string) => {
-    const chips = collectComposerContextReferences(prompt).filter(
-      ({ kind }) => kind === "image" || kind === "file",
-    );
-    const ids = new Set(chips.map((chip) => chip.contextId));
-    return { chips, ids, text: removeInlineContextReference(prompt, ids).prompt.trimEnd() };
-  };
-  const before = split(previous);
-  const here = split(local);
-  const chipsOnly = here.text === before.text;
-  const changes = chipsOnly ? here : split(saved);
+  const before = queuedPromptParts(previous);
+  const here = queuedPromptParts(local, before.text);
+  const chipsOnly = here.text.trimEnd() === before.text.trimEnd();
+  const changes = chipsOnly ? here : queuedPromptParts(saved, before.text);
   const removed = new Set([...before.ids].filter((id) => !changes.ids.has(id)));
-  return ensureInlineContextReferences(
-    removeInlineContextReference(chipsOnly ? saved : local, removed).prompt,
-    changes.chips.filter((chip) => !before.ids.has(chip.contextId)),
-  );
+  let prompt = removeInlineContextReference(chipsOnly ? saved : local, removed).prompt;
+  const target = queuedPromptParts(prompt, before.text);
+  // Work backwards so each insertion leaves the earlier offsets intact. Follow an
+  // unchanged suffix (including punctuation) when text was typed before the chip.
+  let cursor = prompt.length;
+  for (const chip of changes.chips.reverse()) {
+    if (before.ids.has(chip.contextId) || target.ids.has(chip.contextId)) continue;
+    const suffix = changes.text.slice(chip.offset);
+    const offset = target.text.endsWith(suffix)
+      ? target.text.length - suffix.length
+      : target.text.startsWith(changes.text.slice(0, chip.offset))
+        ? chip.offset
+        : target.text.length;
+    const earlier = target.chips.findLast((other) => other.offset <= offset);
+    cursor = Math.min(cursor, earlier ? earlier.resume + offset - earlier.offset : offset);
+    prompt = insertInlineContextReference(prompt, cursor, chip).prompt;
+    target.ids.add(chip.contextId);
+  }
+  return prompt;
 }
 
 /** Writes only what this tab changed since its last write over what other tabs saved since. */

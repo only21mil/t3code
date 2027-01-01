@@ -94,10 +94,7 @@ import {
   addPreparingComposerImages,
   getPreparingComposerImages,
 } from "./components/chat/preparingComposerImages";
-import {
-  appendInlineContextReference,
-  insertInlineContextReference,
-} from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { insertInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   buildMessageContext,
   imageContextReference,
@@ -776,61 +773,89 @@ describe("composerDraftStore context persistence", () => {
       tab: DraftActions,
       original: string,
       replacement: typeof image,
+      cursor?: number,
     ) => {
       const upload = hydrateImagesFromPersisted([replacement])[0]!;
       tab.setQueuedAttachmentRemoved(target, original, true);
       tab.addImages(target, [upload]);
       const prompt = tab.getComposerDraft(target)!.prompt;
-      tab.setPrompt(target, appendInlineContextReference(prompt, imageContextReference(upload)));
+      const inserted = insertInlineContextReference(
+        prompt,
+        cursor ?? prompt.length,
+        imageContextReference(upload),
+      );
+      tab.setPrompt(target, inserted.prompt);
       await tab.syncPersistedAttachments(target, [replacement]);
       await vi.advanceTimersByTimeAsync(300);
     };
 
-    it.each(["before", "after"])(
-      "keeps a queued image replacement saved %s another tab edits the prompt",
-      async (order) => {
-        const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, "draft"));
-        const editText = async () => {
-          editor.setPrompt(target, "edited draft");
-          await vi.advanceTimersByTimeAsync(300);
+    const firstChip = "![image.png](t3-context://v1/image/image_first)";
+    const secondChip = "![other.png](t3-context://v1/image/image_second)";
+    for (const order of ["before", "after"]) {
+      it.each([
+        ["draft", "edited draft", "draft".length, `edited draft ${firstChip} `],
+        [
+          "Review this.",
+          "Review this urgently.",
+          "Review this".length,
+          `Review this urgently ${firstChip} .`,
+        ],
+      ] as const)(
+        `keeps a replacement saved ${order} another tab edits "%s"`,
+        async (initial, edited, cursor, expected) => {
+          const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, initial));
+          const editText = async () => {
+            editor.setPrompt(target, edited);
+            await vi.advanceTimersByTimeAsync(300);
+          };
+          if (order === "after") await editText();
+          await replaceQueuedImage(uploader, "original", image, cursor);
+          if (order === "before") await editText();
+
+          expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
+            prompt: expected,
+            removedQueuedAttachmentIds: ["original"],
+            persistedAttachments: [image],
+          });
+        },
+      );
+    }
+
+    it.each([
+      ["draft", "draft".length, `draft ${firstChip} ${secondChip} `, `draft ${firstChip}`],
+      [
+        "Source: Target:",
+        "Source: ".length,
+        `Source: ${secondChip} Target: ${firstChip} `,
+        `Source: Target: ${firstChip} `,
+      ],
+    ] as const)(
+      'keeps both replacement positions in "%s" across tabs',
+      async (initial, cursor, both, remaining) => {
+        const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, initial));
+        const second = {
+          ...image,
+          id: "second",
+          name: "other.png",
+          dataUrl: "data:image/png;base64,AQ==",
         };
-        if (order === "after") await editText();
-        await replaceQueuedImage(uploader, "original", image);
-        if (order === "before") await editText();
+        await replaceQueuedImage(uploader, "x", image);
+        await replaceQueuedImage(editor, "y", second, cursor);
 
         expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
-          prompt: "edited draft ![image.png](t3-context://v1/image/image_first) ",
-          removedQueuedAttachmentIds: ["original"],
+          persistedAttachments: [image, second],
+          removedQueuedAttachmentIds: ["x", "y"],
+          prompt: both,
+        });
+
+        editor.removeImage(target, second.id);
+        await vi.advanceTimersByTimeAsync(300);
+        expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
           persistedAttachments: [image],
+          prompt: remaining,
         });
       },
     );
-
-    it("keeps both replacements when tabs replace different queued images", async () => {
-      const { uploader, editor } = await openTabs((tab) => tab.setPrompt(target, "draft"));
-      const second = {
-        ...image,
-        id: "second",
-        name: "other.png",
-        dataUrl: "data:image/png;base64,AQ==",
-      };
-      await replaceQueuedImage(uploader, "x", image);
-      await replaceQueuedImage(editor, "y", second);
-
-      expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
-        persistedAttachments: [image, second],
-        removedQueuedAttachmentIds: ["x", "y"],
-        prompt:
-          "draft ![image.png](t3-context://v1/image/image_first) ![other.png](t3-context://v1/image/image_second) ",
-      });
-
-      editor.removeImage(target, second.id);
-      await vi.advanceTimersByTimeAsync(300);
-      expect((await openStore()).getState().getComposerDraft(target)).toMatchObject({
-        persistedAttachments: [image],
-        prompt: "draft ![image.png](t3-context://v1/image/image_first)",
-      });
-    });
 
     it("restores a queued attachment without undoing another tab's removal", async () => {
       const { uploader, editor } = await openTabs((tab) => {
