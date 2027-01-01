@@ -126,12 +126,14 @@ export function composerTokenStart(word: string): number {
   for (const match of word.matchAll(MENTION_BOUNDARY)) {
     if (match[0] === "#") {
       // A bracket can introduce a PR in prose, but can also belong to `@src/(#123`.
-      if (!segment.startsWith("/") && !PATH_OR_SKILL_PREFIX.test(segment)) start = match.index;
+      if (!segment.startsWith("/") && !PATH_OR_SKILL_PREFIX.test(word.slice(start))) {
+        start = match.index;
+      }
       continue;
     }
     const next = match.index + match[0].length;
     segment = word.slice(next);
-    if (segment.startsWith("#") || PATH_OR_SKILL_PREFIX.test(segment)) start = next;
+    if (/^\p{Ps}?#/u.test(segment) || PATH_OR_SKILL_PREFIX.test(segment)) start = next;
   }
   return start;
 }
