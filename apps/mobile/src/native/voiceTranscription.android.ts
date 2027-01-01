@@ -1,5 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 import type { RecorderState, RecordingStatus } from "expo-audio";
+import { File } from "expo-file-system";
+import { encodeSpeechWav } from "@t3tools/shared/speech";
 import { msg, type Msg } from "gt-react-native";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { Platform } from "react-native";
@@ -67,10 +69,23 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
                 ),
             }
           : {}),
-        transcribe: (uri, { signal }) =>
-          runOperation(module, signal, "transcription-failed", (id) =>
-            module.transcribe(id, uri, prepared.locale, prepared.mode),
-          ),
+        transcribe: async (uri, { signal }) => {
+          const transcribe = (path: string) =>
+            runOperation(module, signal, "transcription-failed", (id) =>
+              module.transcribe(id, path, prepared.locale, prepared.mode),
+            );
+          if (!uri.endsWith(".pcm")) return transcribe(uri);
+          // LiveVoiceRecorder writes raw PCM16. Android's file decoder needs a container.
+          const wav = new File(`${uri}.wav`);
+          try {
+            const s16le = await new File(uri).bytes();
+            throwIfVoiceTranscriptionAborted(signal);
+            await wav.write(encodeSpeechWav({ s16le }));
+            return await transcribe(wav.uri);
+          } finally {
+            if (wav.exists) wav.delete();
+          }
+        },
       };
     },
   };

@@ -9,6 +9,8 @@ export type VoiceTranscriptionOptions = {
 
 export type VoiceStreamingSession = {
   readonly finish: (options: VoiceTranscriptionOptions) => Promise<string>;
+  /** Materialize the captured audio only if the stream failed. */
+  readonly retainRecording?: () => string | null;
 };
 
 export type PreparedVoiceTranscription = {

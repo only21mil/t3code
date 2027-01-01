@@ -1,12 +1,24 @@
 import { expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  write: vi.fn(),
+  remove: vi.fn(),
   checkAvailability: vi.fn<() => Promise<boolean>>(),
   prepare: vi.fn<(id: number) => Promise<{ locale: string; mode: number }>>(),
   transcribe: vi.fn<(id: number, uri: string, locale: string, mode: number) => Promise<string>>(),
   cancel: vi.fn<(id: number) => Promise<void>>(),
   LiveVoiceRecorder: class {
     readonly uri = "file:///live.pcm";
+  },
+}));
+
+vi.mock("expo-file-system", () => ({
+  File: class {
+    constructor(readonly uri: string) {}
+    bytes = async () => new Uint8Array([1, 2, 3, 4]);
+    write = mocks.write;
+    delete = mocks.remove;
+    exists = true;
   },
 }));
 
@@ -28,6 +40,19 @@ import {
 } from "../../../../packages/client-runtime/src/voice-input/controller";
 
 import { getLocalVoiceTranscriber } from "./voiceTranscription.android";
+
+it("wraps raw live samples for Android's file decoder and removes the temporary WAV on failure", async () => {
+  vi.resetAllMocks();
+  mocks.checkAvailability.mockResolvedValue(true);
+  mocks.prepare.mockResolvedValue({ locale: "en-US", mode: 0 });
+  mocks.transcribe.mockRejectedValue(new Error("busy"));
+  const options = { signal: new AbortController().signal };
+  const prepared = await (await getLocalVoiceTranscriber())!.prepare(options);
+  await expect(prepared.transcribe("file:///live.pcm", options)).rejects.toThrow();
+  expect(mocks.transcribe.mock.calls[0]?.[1]).toMatch(/\.wav$/);
+  expect(mocks.write.mock.calls[0]?.[0].slice(44)).toEqual(new Uint8Array([1, 2, 3, 4]));
+  expect(mocks.remove).toHaveBeenCalledOnce();
+});
 
 it.each([false, true])(
   "waits for device support before offering a transcriber (%s)",

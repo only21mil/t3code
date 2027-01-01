@@ -159,7 +159,11 @@ export function createBrowserVoiceInputPlatform(input: {
         partialText: input.getPartialText?.() ?? true,
         signal: options.signal,
         onText: input.onText,
-        onError: (error) => input.onError(messageFromError(error)),
+        onError: (error) =>
+          input.onError({
+            ...messageFromError(error),
+            ...(input.hasAudioConsent() ? { code: "transcription-failed" } : {}),
+          }),
       }),
     };
   });

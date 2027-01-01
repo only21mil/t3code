@@ -476,6 +476,36 @@ describe("global voice input", () => {
     }
   });
 
+  it("retries a failed live preparation on the stopped recording", async () => {
+    const deleteRecording = vi.fn();
+    const { session, recorder, prepare } = createSession({ deleteRecording });
+    const model = Promise.withResolvers<null>();
+    const transcribe = vi.fn(async () => "recovered");
+    prepare
+      .mockResolvedValueOnce({
+        locale: "auto",
+        start: () => model.promise,
+        transcribe: async () => {
+          await model.promise;
+          return "";
+        },
+      })
+      .mockResolvedValue({ locale: "en", transcribe });
+    const commit = vi.fn();
+    const failed = Promise.withResolvers<void>();
+    session.subscribe(() => {
+      if (session.getSnapshot().state.phase === "error") failed.resolve();
+    });
+    await session.start(createVoiceInputTarget("draft", () => "", commit, { start: 0, end: 0 }));
+    model.reject(new Error("Model download failed"));
+    await failed.promise;
+    await session.retry();
+    expect(recorder.record).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledWith(recorder.uri, { signal: expect.any(AbortSignal) });
+    expect(commit).toHaveBeenCalledOnce();
+    expect(deleteRecording).toHaveBeenCalledExactlyOnceWith(recorder.uri);
+  });
+
   it("keeps a dictation whose transcription failed and retries the same audio", async () => {
     const deleteRecording = vi.fn();
     let dictationAvailable = true;

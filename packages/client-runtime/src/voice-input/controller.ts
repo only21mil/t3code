@@ -411,6 +411,25 @@ function transcriptionFailure(error: unknown): VoiceInputFailure {
 
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 
+// Live preparation and file transcription can share the same rejected model promise.
+// Prepare the original destination again, without starting another live session.
+function retryLiveTranscription(
+  transcriber: VoiceTranscriber,
+  locale: string,
+): PreparedVoiceTranscription {
+  return {
+    get locale() {
+      return locale;
+    },
+    async transcribe(uri, options) {
+      const prepared = await transcriber.prepare(options);
+      const text = await prepared.transcribe(uri, options);
+      locale = prepared.locale;
+      return text;
+    },
+  };
+}
+
 export class VoiceInputController {
   private readonly dependencies: VoiceInputControllerDependencies;
   private state: VoiceInputState = IDLE_STATE;
@@ -418,7 +437,9 @@ export class VoiceInputController {
   private sessionToken: VoiceInputSession | null = null;
   private transcription: PreparedVoiceTranscription | null = null;
   private recordingHandler: VoiceRecordingHandler | null = null;
-  private liveTranscription: Promise<{ text: string | null } | { error: unknown }> | null = null;
+  private liveTranscription: Promise<
+    { text: string | null } | { error: unknown; transcriber: VoiceTranscriber }
+  > | null = null;
   private transcriptionAbortController: AbortController | null = null;
   private postProcessingAbortController: AbortController | null = null;
   private skipPostProcessingRequested = false;
@@ -537,7 +558,7 @@ export class VoiceInputController {
         return;
       }
       this.capturedDraft = capturedDraft;
-      if (this.transcription?.start && this.recordingUri) {
+      if (transcriber && this.transcription?.start && this.recordingUri) {
         const start = this.transcription.start;
         const uri = this.recordingUri;
         this.liveTranscription = runTranscriptionOperation(() =>
@@ -546,9 +567,9 @@ export class VoiceInputController {
           (text) => ({ text }),
           (error: unknown) => {
             if (this.isCurrent(operationToken) && this.state.phase === "recording") {
-              void this.discardRecording(transcriptionFailure(error));
+              void this.stop();
             }
-            return { error };
+            return { error, transcriber };
           },
         );
       }
@@ -624,6 +645,7 @@ export class VoiceInputController {
       return;
     }
     if (this.state.phase !== "recording") return;
+    if (failure.code === "transcription-failed") return this.stop();
     this.rememberRecordingUri(completedUri);
     this.recordingUri = completedUri ?? this.recordingUri;
     return this.discardRecording(failure);
@@ -730,12 +752,10 @@ export class VoiceInputController {
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
       let transcript: string;
-      // A live start that resolved without text leaves the recorded file as the only source.
-      let fromFile = false;
+      const live = this.liveTranscription ? await this.liveTranscription : null;
+      if (!this.isCurrent(operationToken)) return;
       try {
-        const live = this.liveTranscription ? await this.liveTranscription : null;
         if (live && "error" in live) throw live.error;
-        fromFile = live?.text == null && !transcription.streaming;
         transcript =
           knownTranscript ??
           live?.text ??
@@ -746,17 +766,21 @@ export class VoiceInputController {
           ));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
-          if (
-            this.dependencies.retryFailedRecording &&
-            errorCode(error) !== "preparation-failed" &&
-            fromFile &&
-            recordingUri
-          ) {
-            this.retryRecording = {
-              uri: recordingUri,
-              ownerKey: capturedDraft.ownerKey,
-              transcription,
-            };
+          if (this.dependencies.retryFailedRecording && errorCode(error) !== "cancelled") {
+            const uri = recordingUri ?? transcription.streaming?.retainRecording?.();
+            if (uri) {
+              this.rememberRecordingUri(uri);
+              this.retryRecording = {
+                uri,
+                ownerKey: capturedDraft.ownerKey,
+                transcription:
+                  live && "error" in live
+                    ? retryLiveTranscription(live.transcriber, transcription.locale)
+                    : transcription.streaming
+                      ? { locale: transcription.locale, transcribe: transcription.transcribe }
+                      : transcription,
+              };
+            }
           }
           this.setFailure(transcriptionFailure(error), "retry");
         }

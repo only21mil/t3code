@@ -174,8 +174,8 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
-          else chunks.push(data);
+          chunks.push(data);
+          feed?.(data);
         };
         node.onprocessorerror = () => {
           const error = translatableError(msg("Microphone processing failed."));
@@ -260,10 +260,21 @@ export function createBrowserPcmCapture(
             options.signal.throwIfAborted();
             destination = prepared;
             if (canStream() && prepared.streaming) {
-              streaming = prepared.streaming;
+              // Keep the worklet buffers through the final response, including the stop flush.
+              const audio = chunks;
+              streaming = {
+                finish: prepared.streaming.finish,
+                retainRecording: () => {
+                  if (!audio.length) return null;
+                  const uri = URL.createObjectURL(
+                    new Blob(audio, { type: "application/octet-stream" }),
+                  );
+                  audio.length = 0;
+                  return uri;
+                },
+              };
               feed = prepared.streaming.feed;
               for (const chunk of chunks) feed(chunk);
-              chunks = [];
             }
             return prepared;
           })
@@ -275,7 +286,8 @@ export function createBrowserPcmCapture(
                 : translatableMessage(msg("Could not prepare voice transcription."))),
               cause,
             });
-            if (canStream()) input.onError(messageFromError(error));
+            if (canStream())
+              input.onError({ ...messageFromError(error), code: "transcription-failed" });
             throw error;
           });
         void pending.catch(() => {});
@@ -287,7 +299,11 @@ export function createBrowserPcmCapture(
             return streaming;
           },
           async transcribe(uri, transcriptionOptions) {
-            const prepared = await pending;
+            // A retry after failed setup has a fresh signal and no microphone to wait for.
+            if (!destination && transcriptionOptions.signal !== options.signal) {
+              destination = await prepare(transcriptionOptions, () => false, Promise.resolve());
+            }
+            const prepared = destination ?? (await pending);
             return prepared.transcribe(uri, transcriptionOptions);
           },
         };

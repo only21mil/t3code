@@ -1,6 +1,7 @@
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type EnvironmentSpeechStatus,
@@ -11,6 +12,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { stubGlobal } from "../../test/render";
 import { createBrowserPcmCapture } from "./browserPcmCapture";
 import { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
+import { VoiceInputSession, type VoiceInputTarget } from "./voiceInputSession";
+
+vi.mock("./browserMicrophones", () => ({ chooseRecordingMicrophone: () => "" }));
+vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
 
 vi.mock("../connection/runtime", async () => {
   const [{ Atom }, { layerRemoteHttpClient }] = await Promise.all([
@@ -198,6 +203,83 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   await vi.waitFor(() => expect(microphone.stopTrack).toHaveBeenCalledTimes(2));
   expect(requests).toHaveLength(2);
   expect(platform.recorder.uri).toBeNull();
+});
+
+it("retries the whole take after the live connection closes without reopening the mic", async () => {
+  using microphone = capture();
+  const connected = Promise.withResolvers<EventTarget>();
+  using _socket = stubGlobal(
+    "WebSocket",
+    class extends EventTarget {
+      constructor() {
+        super();
+        connected.resolve(this);
+      }
+      close() {}
+      send() {}
+    },
+  );
+  const uploads: Uint8Array[] = [];
+  const fetch = globalThis.fetch;
+  using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/voice/status")) return Response.json(status);
+    if (request.url.includes("/api/auth/websocket-ticket/"))
+      return Response.json({ ticket: "stream-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+    if (request.url.endsWith("/api/voice/transcribe")) {
+      uploads.push(decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer())).pcm);
+      return Response.json({ text: "recovered" });
+    }
+    return fetch(input, init);
+  });
+  const grant = {
+    id: "voice",
+    destination: { kind: "environment", environmentId: target.environmentId },
+  };
+  const key = "t3code:voice-audio-grant:v1";
+  localStorage.setItem(key, JSON.stringify(grant));
+  const session = new VoiceInputSession({
+    prepared,
+    grantId: grant.id,
+    cloudProvider: undefined,
+    cloudModel: undefined,
+  });
+  using _cleanup = {
+    [Symbol.dispose]() {
+      session.dispose();
+      localStorage.removeItem(key);
+    },
+  };
+  const draft: VoiceInputTarget = {
+    ownerKey: "draft",
+    label: null,
+    open: null,
+    persistent: false,
+    readDraft: () => ({ text: "", selection: { start: 0, end: 0 } }),
+    commitDraft: vi.fn(),
+    readContext: () => ({
+      environmentId: target.environmentId,
+      projectName: null,
+      projectWords: [],
+      clientSettings: { ...DEFAULT_CLIENT_SETTINGS, speechStreaming: true },
+      cleanup: false,
+      cleanupPrepared: null,
+      partialText: true,
+    }),
+  };
+  await session.start(draft);
+  microphone.feed(new Float32Array([0.25]));
+  const socket = await connected.promise;
+  socket.dispatchEvent(new Event("open"));
+  socket.dispatchEvent(new MessageEvent("message", { data: '{"type":"ready"}' }));
+  microphone.feed(new Float32Array([0.5]));
+  socket.dispatchEvent(new Event("close"));
+  await vi.waitFor(() => expect(session.state.phase).toBe("error"));
+  expect(uploads).toEqual([]);
+  await session.start(draft);
+  expect(microphone.getUserMedia).toHaveBeenCalledOnce();
+  expect(uploads).toEqual([new Uint8Array(new Float32Array([0.25, 0.5]).buffer)]);
+  expect(draft.commitDraft).toHaveBeenCalledOnce();
 });
 
 it("streams the opening audio in order when the destination becomes ready during capture", async () => {
