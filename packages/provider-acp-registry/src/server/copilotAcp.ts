@@ -67,7 +67,7 @@ const childSessionId = (taskToolCallId: string) => `copilot-task:${taskToolCallI
 // Copilot's tool_call reports MCP calls and glob/grep as kind "read" under a flattened title.
 type CopilotToolIdentity =
   | { readonly kind: "mcp"; readonly server: string; readonly tool: string }
-  | { readonly kind: "search" };
+  | { readonly kind: "search"; readonly tool: string };
 
 const COPILOT_SEARCH_TOOLS = new Set(["glob", "grep", "rg"]);
 
@@ -82,7 +82,7 @@ function copilotToolIdentity(data: Record<string, unknown>): CopilotToolIdentity
   const tool = typeof data.mcpToolName === "string" ? data.mcpToolName.trim() : "";
   if (server.length > 0 && tool.length > 0) return { kind: "mcp", server, tool };
   return typeof data.toolName === "string" && COPILOT_SEARCH_TOOLS.has(data.toolName)
-    ? { kind: "search" }
+    ? { kind: "search", tool: data.toolName }
     : undefined;
 }
 
@@ -225,7 +225,7 @@ export function makeCopilotSubagentRouting() {
           ...notification,
           update:
             identity.kind === "search"
-              ? { ...update, kind: "search" }
+              ? { ...update, kind: "search", name: identity.tool }
               : {
                   ...update,
                   _meta: { ...update._meta, serverId: identity.server, toolName: identity.tool },

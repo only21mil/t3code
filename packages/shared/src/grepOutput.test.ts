@@ -125,7 +125,13 @@ describe("parseGrepOutput", () => {
     const l2 = { fileName: "L2", line: 3, preview: "needle" };
     expect(parseGrepOutput(`ordinary.txt:1:needle\n${rows}`, ".")).toEqual([ordinary, notes, l2]);
     expect(parseGrepOutput(`${rows}\nordinary.txt:1:needle`, ".")).toEqual([notes, l2, ordinary]);
+    expect(parseGrepOutput(`Found 3 matches\n${rows}\nordinary.txt:1:needle`, ".")).toEqual([
+      notes,
+      l2,
+      ordinary,
+    ]);
     expect(parseGrepOutput(rows, ".")).toBeUndefined();
+    expect(parseGrepOutput(`Found 2 matches\n${rows}`, ".")).toBeUndefined();
     expect(parseGrepOutput(`${prefixed}:4:needle`, prefixed, searchedFile)).toEqual([
       { fileName: prefixed, line: 4, preview: "needle" },
     ]);

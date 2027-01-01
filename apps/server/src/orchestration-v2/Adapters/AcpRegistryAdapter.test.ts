@@ -1920,6 +1920,7 @@ describe("AcpRegistryAdapter", () => {
 
   it.effect("keeps Copilot's MCP and glob identity", () =>
     Effect.gen(function* () {
+      const listing = "File: build-2026-12-13T10:30:00.log\n2026-12-13T10:30:00.log";
       const reg = yield* openRegistryHarness({
         settings: "github-copilot-cli",
         continuationEnabled: false,
@@ -1945,16 +1946,17 @@ describe("AcpRegistryAdapter", () => {
               toolCallId: "native-search",
               toolName: "glob",
               toolTitle: "Finding files",
-              arguments: { pattern: "*.ts", paths: ["/workspace"] },
+              arguments: { pattern: "*.log", paths: ["."] },
             });
             yield* emit(
               ctrl,
               u.toolCall("native-search", {
-                title: "Finding files matching *.ts",
+                title: "Finding files matching *.log",
                 kind: "read",
                 status: "completed",
-                rawInput: { pattern: "*.ts", paths: ["/workspace"] },
-                locations: [{ path: "/workspace" }],
+                rawInput: { pattern: "*.log", paths: ["."] },
+                rawOutput: listing,
+                locations: [{ path: "." }],
               }),
             );
             return END_TURN;
@@ -1970,6 +1972,8 @@ describe("AcpRegistryAdapter", () => {
         { mcp: nameOf("mcp-call"), search: nameOf("native-search") },
         { mcp: "demo-library.search_books", search: "file_search" },
       );
+      const search = reg.harness.turnItems().find((i) => i.type === "file_search");
+      assert.deepEqual(search?.results, [{ fileName: ".", preview: listing }]);
     }).pipe(Effect.provide(layerTest)),
   );
 

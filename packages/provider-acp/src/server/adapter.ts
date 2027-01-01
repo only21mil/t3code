@@ -2546,7 +2546,7 @@ function buildAcpStandardToolTurnItem(input: {
       const pathIsQuery = resolvedPathInfo(toolCall)?.fromQuery === true;
       const searchOutput = textFromUnknown(rawOutput);
       const grepResults =
-        path === undefined || searchOutput === undefined
+        path === undefined || searchOutput === undefined || toolCall.data.name === "glob"
           ? undefined
           : parseGrepOutput(searchOutput, path, { searchedFile });
       const pattern = searchToolLabelParts({ input: rawInputRecord }).query ?? path;

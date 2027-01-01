@@ -29,6 +29,9 @@ const COLON_HEADING = /^(\S.*):$/;
 const OPENCODE_NUMBERED_LINE = /^\s+Line \d+:/;
 const RIPGREP_NUMBERED_LINE = /^\d+:/;
 
+const isSummaryOrSeparator = (line: string) =>
+  line === "--" || line === "---" || SUMMARY_LINE.test(line);
+
 function inlineMatch(line: string, searchedFile: string | undefined) {
   // `-H` repeats the searched file's name, which may itself hold `:N:`.
   if (searchedFile !== undefined && line.startsWith(`${searchedFile}:`)) {
@@ -56,7 +59,7 @@ export function parseGrepOutput(
   const notes: string[] = [];
   let file: string | undefined;
   let ripgrepFormat: "heading" | "inline" | undefined;
-  let allInline: boolean | undefined;
+  let hasFileHeadings = false;
   const lines = output.split(/\r?\n/);
   // `searchedFile`: `root` is one file, which ripgrep prints no name for unless `-H` repeats `root`.
   // Recognize leading context so it reaches the raw fallback below instead of becoming a heading.
@@ -79,27 +82,30 @@ export function parseGrepOutput(
       if (ripgrepFormat === "heading") file = undefined;
       continue;
     }
-    if (trimmed === "--" || trimmed === "---" || SUMMARY_LINE.test(trimmed)) continue;
+    if (isSummaryOrSeparator(trimmed)) continue;
     const heading = FILE_HEADING.exec(trimmed);
     // A searched file named `File: …` is ripgrep's `-H` name, not a Gemini heading.
     const namesSearchedFile =
       options?.searchedFile === true &&
       (line === root ||
         (line.startsWith(`${root}:`) && RIPGREP_NUMBERED_LINE.test(line.slice(root.length + 1))));
-    if (heading && !namesSearchedFile && ripgrepFormat !== "inline") {
-      // Both `File: notes.md:4:needle` and `L2:3:needle` fit Gemini and ripgrep.
-      // Only another inline match can disambiguate them, in either order.
-      allInline ??= lines.every((row) => !row.trim() || inlineMatch(row, undefined) !== undefined);
-      if (!allInline) {
-        file = heading[1];
-        ripgrepFormat = undefined;
-        continue;
+    if (heading && !namesSearchedFile && !hasFileHeadings && ripgrepFormat !== "inline") {
+      // `File: notes.md:4:needle` and `L2:3:needle` fit both formats. Only a plain match decides.
+      const rows = lines.filter((row) => {
+        const text = row.trim();
+        return text && !isSummaryOrSeparator(text) && !NOTE_LINE.test(text);
+      });
+      hasFileHeadings = rows.some((row) => !inlineMatch(row, undefined));
+      if (!hasFileHeadings) {
+        const ambiguous = (row: string) => FILE_HEADING.test(row.trim()) || NUMBERED_LINE.test(row);
+        if (rows.every(ambiguous)) return undefined;
+        ripgrepFormat = "inline";
       }
-      const hasPlainMatch = lines.some(
-        (row) => row.trim() && !FILE_HEADING.test(row.trim()) && !NUMBERED_LINE.test(row),
-      );
-      if (!hasPlainMatch) return undefined;
-      ripgrepFormat = "inline";
+    }
+    if (heading && !namesSearchedFile && hasFileHeadings) {
+      file = heading[1];
+      ripgrepFormat = undefined;
+      continue;
     }
     const nextLine = lines[index + 1] ?? "";
     const inline = inlineMatch(line, options?.searchedFile === true ? root : undefined);
