@@ -881,7 +881,6 @@ export function visitMarkdownLines(
     code: boolean,
     boundary?: "start" | "around",
     containerLine?: number,
-    indented?: boolean,
   ) => void,
   blankHtmlComments = false,
 ): boolean {
@@ -978,7 +977,7 @@ export function visitMarkdownLines(
           (!PARAGRAPH_INTERRUPTION_PATTERN.test(content) &&
             !FOOTNOTE_DEFINITION_PATTERN.test(content)))
       ) {
-        visit(line, start, false, undefined, index, indent >= 4);
+        visit(line, start, false, undefined, index);
         continue;
       }
       containers.length = matched;
@@ -1004,8 +1003,7 @@ export function visitMarkdownLines(
           fence = { marker: opener, indented: true };
           visit(line, start, true);
         } else {
-          // A definition can end a paragraph before this indented line.
-          visit(line, start, !paragraph, undefined, undefined, true);
+          visit(line, start, !paragraph);
         }
         break;
       }

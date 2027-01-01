@@ -1030,29 +1030,40 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
   const definitions: string[] = [];
-  let skipUntil = 0;
-  let afterRefDef = false;
-  visitMarkdownLines(
-    markdown,
-    (line, start, code, boundary, _containerLine, indented) => {
-      if (start < skipUntil) return;
-      const definition =
-        !code && !indented && (boundary === "start" || afterRefDef)
-          ? refLinkDefinitionAt(markdown, start, line)
-          : null;
-      afterRefDef = definition !== null;
-      if (!definition) return;
+  let paragraphStart: number | undefined;
+  let paragraphEnd = 0;
+  // A wrapped destination or title cannot come from the next block, even a nested quote.
+  const collect = () => {
+    if (paragraphStart === undefined) return;
+    const paragraph = markdown.slice(paragraphStart, paragraphEnd);
+    let start = 0;
+    while (start < paragraph.length) {
+      const newline = paragraph.indexOf("\n", start);
+      const line = paragraph.slice(start, newline < 0 ? undefined : newline);
+      const definition = refLinkDefinitionAt(paragraph, start, line);
+      if (!definition) break;
       const open = start + CONTAINER_PREFIX.exec(line)![0].length;
       definitions.push(
-        markdown
+        paragraph
           .slice(open, definition.end)
           .trimEnd()
           .replace(/\r?\n(?: {0,3}>[ \t]?)*[ \t]*/g, " "),
       );
-      skipUntil = definition.end;
+      start = definition.end + (paragraph[definition.end] === "\r" ? 2 : 1);
+    }
+  };
+  visitMarkdownLines(
+    markdown,
+    (line, start, code, boundary) => {
+      if (code || boundary) {
+        collect();
+        paragraphStart = !code && boundary === "start" && line.includes("[") ? start : undefined;
+      }
+      paragraphEnd = start + line.length;
     },
     true,
   );
+  collect();
   return definitions;
 }
 

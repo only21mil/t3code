@@ -69,12 +69,16 @@ it("keeps reference links across images with or without template rendering", () 
   expect(markdownPartsWithTemplates(text)[0]).toMatchObject({ text: first });
 });
 
-it("keeps adjacent definitions after indented destinations and titles", () => {
+it("keeps adjacent definitions even when the definition, destination or title is indented", () => {
   expect(
-    markdownReferenceDefinitions(
-      '[a]: https://a.example\n    "Title"\n[b]:\n\thttps://b.example\n[c]: https://c.example',
-    ),
-  ).toEqual(['[a]: https://a.example "Title"', "[b]: https://b.example", "[c]: https://c.example"]);
+    markdownReferenceDefinitions('[a]: /a\n    "Title"\n    [b]:\n\t/b\n\t[c]: /c\n[d]: /d'),
+  ).toEqual(['[a]: /a "Title"', "[b]: /b", "[c]: /c", "[d]: /d"]);
+});
+
+it("does not take a reference destination from a new blockquote", () => {
+  expect(markdownReferenceDefinitions("[b]:\n> https://wrong.e\n\n[b]: https://right.e")).toEqual([
+    "[b]: https://right.e",
+  ]);
 });
 
 it("flattens quoted definitions without promoting code, comments or paragraph text", () => {
@@ -84,6 +88,9 @@ it("flattens quoted definitions without promoting code, comments or paragraph te
         "> [docs]:",
         ">   https://example.com/docs",
         '>   "API docs"',
+        ">     [next]: /next",
+        "> [last]: /last",
+        ">",
         ">     [bad]: https://example.com/code",
         "",
         "Example:",
@@ -94,7 +101,7 @@ it("flattens quoted definitions without promoting code, comments or paragraph te
         "-->",
       ].join("\n"),
     ),
-  ).toEqual(['[docs]: https://example.com/docs "API docs"']);
+  ).toEqual(['[docs]: https://example.com/docs "API docs"', "[next]: /next", "[last]: /last"]);
 });
 
 it("measures definition indentation inside the list item, including after a fence", () => {
