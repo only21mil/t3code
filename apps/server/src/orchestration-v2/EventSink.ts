@@ -56,6 +56,12 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { makeStreamingTextLinker } from "./streamingText.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
+class NativeThreadDeletingError extends Schema.TaggedError<NativeThreadDeletingError>()(
+  "NativeThreadDeletingError",
+  { threadId: ThreadId },
+) {}
+export const isNativeThreadDeletingError = Schema.is(NativeThreadDeletingError);
+
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
   "EventSinkWriteError",
   {
@@ -1201,8 +1207,9 @@ const layerBase: Layer.Layer<
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
-            const owners = yield* sql`
-              SELECT 1
+            const [owner] = yield* sql<{ thread_id: ThreadId; deleting: number }>`
+              SELECT owner.thread_id,
+                thread.deleted_at IS NOT NULL AND project.deleted_at IS NOT NULL AS deleting
               FROM orchestration_v2_projection_provider_threads AS owner
               LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = owner.thread_id
               LEFT JOIN projection_projects AS project ON project.project_id = thread.project_id
@@ -1216,7 +1223,7 @@ const layerBase: Layer.Layer<
                 ) = ${imported.nativeThreadRef.nativeId}
                 -- A removed project retains provider rows. A thread deleted on its own still owns its session.
                 AND (
-                  thread.deleted_at IS NULL OR project.deleted_at IS NULL
+                  NOT deleting
                   OR EXISTS (
                     SELECT 1 FROM orchestration_v2_effect_outbox AS effect
                     WHERE effect.thread_id = owner.thread_id
@@ -1224,9 +1231,14 @@ const layerBase: Layer.Layer<
                       AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
                   )
                 )
+              -- A permanent owner takes precedence over one still being cleaned up.
+              ORDER BY deleting
               LIMIT 1
             `;
-            if (owners.length > 0) return { committed: [], outcomes: [] };
+            if (owner?.deleting) {
+              return yield* new NativeThreadDeletingError({ threadId: owner.thread_id });
+            }
+            if (owner) return { committed: [], outcomes: [] };
           }
           // Checkpoint capture can finish after a cohort writer reads its parent run.
           // Merge in this transaction so the event log and projection keep that completion.

@@ -764,7 +764,7 @@ it.effect("a removed project releases its native sessions after thread cleanup",
     const nextProjectId = ProjectId.make("re-added-project");
     yield* importer.seedProject(nextProjectId);
     const run = importer.importRecentAgentThreads({ projectId: nextProjectId });
-    expect(yield* run).toEqual({ importedCount: 0, skippedCount: 0 });
+    expect(yield* run).toEqual({ importedCount: 0, skippedCount: 1 });
 
     yield* importer.worker.drain();
     expect(yield* run).toEqual({ importedCount: 1, skippedCount: 0 });

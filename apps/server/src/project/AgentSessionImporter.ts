@@ -554,13 +554,19 @@ const make = Effect.gen(function* () {
           yield* runtimes.recordImportedTranscript({ threadId, source });
           return "imported" as const;
         }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not import an agent session", {
+          Effect.catch((cause) => {
+            if (
+              cause._tag === "EventSinkWriteError" &&
+              EventSink.isNativeThreadDeletingError(cause.cause)
+            ) {
+              return Effect.succeed("thread-deleting" as const);
+            }
+            return Effect.logWarning("Could not import an agent session", {
               provider: outcome.thread.source,
               sessionId: outcome.thread.providerSessionId,
               cause,
-            }).pipe(Effect.as("failed" as const)),
-          ),
+            }).pipe(Effect.as("failed" as const));
+          }),
         );
         if (imported === "imported") {
           importedThreadIds.add(threadId);
