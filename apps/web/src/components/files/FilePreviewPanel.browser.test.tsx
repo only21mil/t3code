@@ -217,7 +217,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 }));
 
 import { __resetClientSettingsPersistenceForTests } from "~/hooks/useSettings";
-import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { DraftId, queuedRunEditDraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { buildFileReviewComment } from "~/reviewCommentContext";
 import { shouldTypeToFocusComposer } from "~/components/chat/composerFocusRedirect";
 import FilePreviewPanel from "./FilePreviewPanel";
@@ -1532,11 +1532,12 @@ describe("source file highlight quoting", () => {
       truncated: false,
     };
 
-    await using screen = await render(
+    const view = (target: typeof commentThread | DraftId) => (
       <div style={{ height: 500, width: 800, display: "flex", flexDirection: "column" }}>
-        {filePreview("src/live.ts", null, null, commentThread)}
-      </div>,
+        {filePreview("src/live.ts", null, null, commentThread, target)}
+      </div>
     );
+    await using screen = await render(view(commentThread));
     await clickGutterLine(screen.container, 2);
     await screen.getByRole("textbox", { name: "Comment on lines L2" }).fill("Still typing");
 
@@ -1570,16 +1571,44 @@ describe("source file highlight quoting", () => {
       expect(content?.textContent).toContain("const one = 1;");
       return content!;
     });
+    const expectCommentLine = (rangeLabel: string) =>
+      vi.waitFor(() =>
+        expect(
+          useComposerDraftStore
+            .getState()
+            .getComposerDraft(commentThread)
+            ?.reviewComments.find((entry) => entry.id === "external-live-comment"),
+        ).toMatchObject({ rangeLabel, diff: "const one = 1;" }),
+      );
     await userEvent.click(editor.querySelector<HTMLElement>('[data-line="1"]')!);
     await userEvent.keyboard("{Home}{Enter}");
-    await vi.waitFor(() =>
-      expect(
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(commentThread)
-          ?.reviewComments.find((entry) => entry.id === "external-live-comment"),
-      ).toMatchObject({ rangeLabel: "L2", diff: "const one = 1;" }),
+    await expectCommentLine("L2");
+
+    const queued = queuedRunEditDraftId(commentThread, "run-1");
+    // A queued message can carry the same comment id as the thread draft.
+    useComposerDraftStore.getState().addReviewComment(
+      queued,
+      buildFileReviewComment({
+        id: "external-live-comment",
+        filePath: "src/live.ts",
+        startLine: 3,
+        endLine: 3,
+        text: "Queued note",
+        contents: state.optimistic!.contents,
+      }),
     );
+    await screen.rerender(view(queued));
+    await vi.waitFor(() => expect(screen.container.textContent).toContain("Queued note"));
+    expect(screen.container.textContent).not.toContain("Review this line");
+    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="2"]')!);
+    await userEvent.keyboard("{Home}{Enter}");
+    await expectCommentLine("L3");
+    expect(useComposerDraftStore.getState().getComposerDraft(queued)?.reviewComments).toMatchObject(
+      [{ rangeLabel: "L4", diff: "const two = 2;", text: "Queued note" }],
+    );
+    await screen.rerender(view(commentThread));
+    await vi.waitFor(() => expect(screen.container.textContent).toContain("Review this line"));
+    expect(screen.container.textContent).not.toContain("Queued note");
   });
 
   it("switches file comments while keeping the open draft until the workspace changes", async () => {

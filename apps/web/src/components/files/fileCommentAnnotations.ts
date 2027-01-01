@@ -1,11 +1,15 @@
 import type { LineAnnotation, SelectedLineRange } from "@pierre/diffs";
 import type { EditorChange } from "@pierre/diffs/edit";
 import { mSource, msg } from "gt-react";
+import { composerTargetKey, type ComposerThreadTarget } from "~/composerDraftStore";
 import type { MessageResolver } from "~/i18n/messages";
 import { fileReviewCommentMatches, type ReviewCommentContext } from "~/reviewCommentContext";
 
 export interface FileCommentAnnotationEntry {
+  /** Stable across edits and submission, even if another draft has the same comment id. */
+  key: string;
   id: string;
+  target: ComposerThreadTarget;
   kind: "draft" | "comment";
   startLine: number;
   endLine: number;
@@ -73,7 +77,7 @@ export function remapFileCommentAnnotations(
 ): FileCommentLineAnnotation[] {
   const saved = new Map(
     editorAnnotations.flatMap(({ metadata }) =>
-      metadata.entries.map((entry) => [entry.id, entry] as const),
+      metadata.entries.map((entry) => [entry.key, entry] as const),
     ),
   );
   const edits = lineEdits(changes, editedText);
@@ -85,8 +89,8 @@ export function remapFileCommentAnnotations(
   const mapped = current.flatMap((annotation) => {
     let { lineNumber } = annotation;
     const entries = annotation.metadata.entries.flatMap((entry) => {
-      const savedEntry = saved.get(entry.id) ?? entry;
-      saved.delete(entry.id);
+      const savedEntry = saved.get(entry.key) ?? entry;
+      saved.delete(entry.key);
       if (savedEntry !== entry) {
         const { startLine, endLine } = savedEntry;
         const unchanged = savedEntry.kind === entry.kind && savedEntry.text === entry.text;
@@ -111,7 +115,7 @@ export function remapFileCommentAnnotations(
     return first || hasDraft ? [{ lineNumber, metadata: { entries } }] : [];
   });
   const restored = editorAnnotations.flatMap(({ lineNumber, metadata }) => {
-    const entries = metadata.entries.filter((entry) => saved.has(entry.id));
+    const entries = metadata.entries.filter((entry) => saved.has(entry.key));
     return entries.length > 0 ? [{ lineNumber, metadata: { entries } }] : [];
   });
   return [...mapped, ...restored];
@@ -186,6 +190,7 @@ function mapRangeThroughEdits(
  * the code it quotes with whatever is on its lines now.
  */
 export function restoreFileCommentAnnotations(
+  target: ComposerThreadTarget,
   reviewComments: ReadonlyArray<ReviewCommentContext>,
   relativePath: string,
   contents: string,
@@ -196,7 +201,9 @@ export function restoreFileCommentAnnotations(
     if (!fileReviewCommentMatches(comment, contents)) continue;
     const endLine = comment.endIndex + 1;
     const entry: FileCommentAnnotationEntry = {
+      key: JSON.stringify([composerTargetKey(target), comment.id]),
       id: comment.id,
+      target,
       kind: "comment",
       startLine: comment.startIndex + 1,
       endLine,
@@ -219,14 +226,21 @@ export function restoreFileCommentAnnotations(
  */
 export function syncFileCommentAnnotations(
   current: FileCommentLineAnnotation[],
+  target: ComposerThreadTarget,
   reviewComments: ReadonlyArray<ReviewCommentContext>,
   relativePath: string,
   contents: string,
 ): FileCommentLineAnnotation[] {
+  const targetKey = composerTargetKey(target);
   const existingIds = new Set(
-    current.flatMap(({ metadata }) => metadata.entries.map((entry) => entry.id)),
+    current.flatMap(({ metadata }) =>
+      metadata.entries
+        .filter((entry) => composerTargetKey(entry.target) === targetKey)
+        .map((entry) => entry.id),
+    ),
   );
   const added = restoreFileCommentAnnotations(
+    target,
     reviewComments.filter((comment) => !existingIds.has(comment.id)),
     relativePath,
     contents,
@@ -247,7 +261,12 @@ export function syncFileCommentAnnotations(
 /** Drafts and the comments still in the prompt; sent or removed ones are not shown or re-added. */
 export function promptFileCommentEntries(
   entries: ReadonlyArray<FileCommentAnnotationEntry>,
+  targetKey: string,
   promptCommentIds: ReadonlySet<string>,
 ): FileCommentAnnotationEntry[] {
-  return entries.filter((entry) => entry.kind === "draft" || promptCommentIds.has(entry.id));
+  return entries.filter(
+    (entry) =>
+      entry.kind === "draft" ||
+      (composerTargetKey(entry.target) === targetKey && promptCommentIds.has(entry.id)),
+  );
 }
