@@ -540,6 +540,7 @@ const BLANK_LINE = /\n[ \t\r]*\n/;
 const BLANK_LINE_AFTER_NL = /[ \t\r]*\n/y;
 const BLOCKQUOTE_PREFIX = /(?: {0,3}>[ \t]?)+/y;
 const CONTAINER_PREFIX = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/;
+const REF_CONTAINER_PREFIX = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)]) {1,4}))*/;
 const REF_DEFINITION_CONTINUATION =
   /(?:\r\n|\r|\n)(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/g;
 const LINK_LABEL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/y;
@@ -1034,16 +1035,48 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
   const definitions: string[] = [];
   let skipUntil = 0;
   let afterRefDef = false;
-  const visit = (line: string, start: number, code: boolean, boundary?: "start" | "around") => {
-    if (code) {
-      afterRefDef = false;
-      return;
-    }
-    if (/^(?: {4,}|\t)/.test(line)) {
-      afterRefDef = false;
-      return;
-    }
+  let listFence: string | null = null;
+  let closedListFence = false;
+  const visit = (
+    line: string,
+    start: number,
+    code: boolean,
+    boundary?: "start" | "around",
+    containerLine?: number,
+  ) => {
     if (start < skipUntil) return;
+    if (code) {
+      const fence = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/.exec(line)?.[1];
+      const listFenceOpen = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(`{3,}|~{3,})/.exec(line)?.[1];
+      if (listFence === null && listFenceOpen !== undefined) {
+        listFence = listFenceOpen;
+      } else if (
+        listFence !== null &&
+        fence !== undefined &&
+        fence[0] === listFence[0] &&
+        fence.length >= listFence.length
+      ) {
+        listFence = null;
+        closedListFence = true;
+      }
+      afterRefDef = false;
+      return;
+    }
+    if (closedListFence) {
+      closedListFence = false;
+      if (boundary === "start" && containerLine !== undefined) {
+        const containerPrefix = REF_CONTAINER_PREFIX.exec(line)![0];
+        const indent = /^[ \t]*/.exec(line.slice(containerPrefix.length))![0];
+        if (columnWidth(indent) >= 4) return;
+      }
+    }
+    listFence = null;
+    const containerPrefix = REF_CONTAINER_PREFIX.exec(line)![0];
+    const indent = /^[ \t]*/.exec(line.slice(containerPrefix.length))![0];
+    if (afterRefDef && boundary !== "start" && columnWidth(indent) >= 4) {
+      afterRefDef = false;
+      return;
+    }
     if (boundary !== "start" && !afterRefDef) return;
     const definition = refLinkDefinitionAt(markdown, start, line);
     if (definition === null) {
@@ -1118,10 +1151,10 @@ const templateParts = cached((markdown): ReadonlyArray<MarkdownPart> => {
   return whole.flatMap((part) => (part.kind === "markdown" ? splitTemplates(part) : [part]));
 });
 
-const markdownPartsWithDefinitions = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
-  const parts = markdown.includes(TEMPLATE_DIRECTIVE)
-    ? templateParts(markdown)
-    : markdownParts(markdown);
+function attachMarkdownDefinitions(
+  markdown: string,
+  parts: ReadonlyArray<MarkdownPart>,
+): ReadonlyArray<MarkdownPart> {
   if (parts.length < 2) return parts;
   const definitions = markdownReferenceDefinitions(markdown);
   if (definitions.length === 0) return parts;
@@ -1131,11 +1164,16 @@ const markdownPartsWithDefinitions = cached((markdown: string): ReadonlyArray<Ma
       ? { ...part, text: prefix + part.text }
       : part,
   );
-});
+}
+
+export const markdownPartsWithDefinitions = cached(
+  (markdown: string): ReadonlyArray<MarkdownPart> =>
+    attachMarkdownDefinitions(markdown, markdownParts(markdown)),
+);
 
 /** `markdownParts` of an agent's text, with definitions available to every native text view. */
 export function markdownPartsWithTemplates(markdown: string): ReadonlyArray<MarkdownPart> {
-  return markdownPartsWithDefinitions(markdown);
+  return attachMarkdownDefinitions(markdown, templateParts(markdown));
 }
 
 /**

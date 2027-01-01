@@ -16,6 +16,7 @@ import {
   markdownLinksJson,
   markdownCitationRange,
   markdownParts,
+  markdownPartsWithDefinitions,
   markdownPartsWithTemplates,
   markdownWithoutFileLinks,
   markdownWithWholeMath,
@@ -198,7 +199,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
     ? null
     : props.renderTemplate
       ? markdownPartsWithTemplates(props.text)
-      : markdownParts(props.text);
+      : markdownPartsWithDefinitions(props.text);
   const cite = props.onCite;
   // A render that never commits must not change what the committed text views cite.
   /* oxlint-disable react/immutability -- `group` is one mutable record per mounted Markdown; only event callbacks read it, never render. */

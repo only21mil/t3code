@@ -15,6 +15,7 @@ import {
   markdownLinksJson,
   markdownLinkUrls,
   markdownParts,
+  markdownPartsWithDefinitions,
   markdownPartsWithTemplates,
   markdownReferenceDefinitions,
   markdownCitationRange,
@@ -110,6 +111,54 @@ it("flattens blockquoted continuation titles", () => {
       ["> [docs]: https://example.com/docs", '>   "API docs"'].join("\n"),
     ),
   ).toEqual(['[docs]: https://example.com/docs "API docs"']);
+});
+
+it("keeps definitions after indented and wrapped continuations", () => {
+  expect(
+    markdownReferenceDefinitions(
+      [
+        "[a]: https://example.com/a",
+        '    "A title"',
+        "[b]: https://example.com/b",
+        "",
+        "[c]:",
+        "    https://example.com/c",
+        "[d]: https://example.com/d",
+      ].join("\n"),
+    ),
+  ).toEqual([
+    '[a]: https://example.com/a "A title"',
+    "[b]: https://example.com/b",
+    "[c]: https://example.com/c",
+    "[d]: https://example.com/d",
+  ]);
+});
+
+it("does not collect indented blockquote code as a reference definition", () => {
+  expect(
+    markdownReferenceDefinitions(
+      ["> [a]: https://example.com/a", ">     [b]: https://bad.example"].join("\n"),
+    ),
+  ).toEqual(["[a]: https://example.com/a"]);
+});
+
+it("attaches definitions to image splits without splitting templates", () => {
+  const parts = markdownPartsWithDefinitions(
+    "See [API docs][docs]\n\n![Shot](https://example.com/shot.png)\n\n[docs]: https://example.com/docs",
+  );
+  expect(parts).toEqual([
+    {
+      kind: "markdown",
+      line: 0,
+      text: "[docs]: https://example.com/docs\n\nSee [API docs][docs]\n",
+    },
+    { kind: "image", line: 2, image: { alt: "Shot", url: "https://example.com/shot.png" } },
+    {
+      kind: "markdown",
+      line: 3,
+      text: "[docs]: https://example.com/docs\n\n\n[docs]: https://example.com/docs",
+    },
+  ]);
 });
 
 it("collects multiline definitions and ignores definitions inside list fences", () => {
