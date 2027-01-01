@@ -1042,11 +1042,17 @@ private constructor(
       }
     }
 
-    private fun startsBlock(trimmed: String): Boolean =
+    private fun startsTable(lines: List<String>, index: Int): Boolean =
+      index + 1 < lines.size && '|' in lines[index] && TABLE_SEP_RE.matches(lines[index + 1].trim())
+
+    private fun startsBlock(lines: List<String>, index: Int, trimmed: String): Boolean =
       fenceOpening(trimmed) ||
         trimmed.startsWith(">") ||
         HEADING_RE.matches(trimmed) ||
-        HR_RE.matches(trimmed)
+        HR_RE.matches(trimmed) ||
+        UL_RE.matches(lines[index]) ||
+        OL_RE.matches(lines[index]) ||
+        startsTable(lines, index)
 
     /** Where the HTML block that starts at `start` ends, or `start` when that line starts none. */
     private fun htmlBlockEnd(lines: List<String>, start: Int): Int {
@@ -1080,7 +1086,7 @@ private constructor(
         if ((trimmed[0] == '=' || trimmed[0] == '-') && SETEXT_RE.matches(line)) {
           return if (trimmed[0] == '=') 1 else 2
         }
-        if (startsBlock(trimmed) || UL_RE.matches(line) || OL_RE.matches(line)) return 0
+        if (startsBlock(lines, index, trimmed)) return 0
         index++
       }
       return 0
@@ -1268,11 +1274,7 @@ private constructor(
         }
 
         // Markdown table
-        if (
-          trimmed.contains("|") &&
-            i + 1 < lines.size &&
-            TABLE_SEP_RE.matches(lines[i + 1].trim())
-        ) {
+        if (startsTable(lines, i)) {
           val tableStart = i
           val header = splitTableRow(trimmed)
           val alignments = splitTableRow(lines[i + 1].trim()).map { cell ->
@@ -1333,9 +1335,7 @@ private constructor(
             val next = lines.getOrNull(at) ?: return false
             return next.isNotBlank() &&
               next.startsWith("  ") &&
-              !UL_RE.matches(next) &&
-              !OL_RE.matches(next) &&
-              !startsBlock(next.trim())
+              !startsBlock(lines, at, next.trim())
           }
           while (i < lines.size) {
             val cur = lines[i]
@@ -1439,17 +1439,13 @@ private constructor(
             break
           }
           if (context.math?.block(curTrim) != null) break
-          if (curTrim.isEmpty() || startsBlock(curTrim) || UL_RE.matches(cur) || OL_RE.matches(cur)) {
-            break
-          }
+          if (curTrim.isEmpty() || startsBlock(lines, i, curTrim)) break
           if (sb.length > paraStart) sb.append(if (hardBreak || context.softBreaks) '\n' else ' ')
           val next = lines.getOrNull(i + 1)
           val continues = next != null &&
             next.isNotBlank() &&
-            !startsBlock(next.trim()) &&
-            context.math?.block(next.trim()) == null &&
-            !UL_RE.matches(next) &&
-            !OL_RE.matches(next)
+            !startsBlock(lines, i + 1, next.trim()) &&
+            context.math?.block(next.trim()) == null
           val drawn = markdownLine(cur, continues)
           hardBreak = drawn.hardBreak
           // An image that is all there is to its paragraph fills the line; beside text it is an icon.
