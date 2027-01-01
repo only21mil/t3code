@@ -65,7 +65,7 @@ export const SKILL_MENTION_PATTERN = new RegExp(
   "gu",
 );
 
-/** `items` must be in text order. */
+/** `items` may be in any order. */
 function excludeMarkdownCode<T extends { readonly start: number; readonly end: number }>(
   text: string,
   items: ReadonlyArray<T>,
@@ -74,7 +74,23 @@ function excludeMarkdownCode<T extends { readonly start: number; readonly end: n
   const lastEnd = items.reduce((end, item) => Math.max(end, item.end), 0);
   const lineEnd = text.indexOf("\n", lastEnd);
   const source = lineEnd === -1 ? text : text.slice(0, lineEnd);
-  return excludeOverlappingRanges(items, markdownCodeRanges(source));
+  let sourceForCode = source;
+  for (const item of items) {
+    const span = text.slice(item.start, item.end);
+    if (span.includes("\n")) {
+      sourceForCode =
+        sourceForCode.slice(0, item.start) +
+        span.replace(/[^\n]/g, "x") +
+        sourceForCode.slice(item.end);
+    }
+  }
+  const codeRanges = markdownCodeRanges(sourceForCode);
+  return items.filter((item) => {
+    if (!text.slice(item.start, item.end).includes("\n")) {
+      return excludeOverlappingRanges([item], codeRanges).length > 0;
+    }
+    return !codeRanges.some(({ start, end }) => start <= item.start && item.start < end);
+  });
 }
 
 /** Skills named in Markdown source. In code, `$name` is a variable. */

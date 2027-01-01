@@ -34,6 +34,16 @@ describe("collectComposerInlineTokens", () => {
     ]);
   });
 
+  it("preserves Markdown fence lines inside multiline file mentions", () => {
+    const text = ['Use @"dir', "```", 'file.txt" and @outside.md '].join("\n");
+
+    expect(collectComposerInlineTokens(text).map(({ value }) => value)).toEqual([
+      "dir\n```\nfile.txt",
+      "outside.md",
+    ]);
+    expect(collectComposerInlineTokens(["```", text, "```"].join("\n"))).toEqual([]);
+  });
+
   it("collects file links, mentions, and skills with source ranges", () => {
     const text = "Use $ui and inspect [Chat.tsx](src/Chat.tsx) with @AGENTS.md please";
 
