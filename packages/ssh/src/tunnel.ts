@@ -1257,7 +1257,38 @@ while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/de
   sleep 1
   OWNER_WAITED=$((OWNER_WAITED + 1))
 done
-if [ -z "$REMOTE_PORT" ]; then
+# HTTP alone can be a different service that bound the port after pick_port.
+wait_for_server_record() {
+  # Keep the lock until another alias's launch can find this server, or it
+  # would start a second one that loses the home's owner lock.
+  RECORD_DEADLINE=$(($(date +%s) + @@T3_RUNTIME_RECORD_WAIT_SECONDS@@))
+  while [ "$(date +%s)" -lt "$RECORD_DEADLINE" ]; do
+    DEFAULT_RUNTIME_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
+    # A host wrapper can spawn the server instead of replacing itself.
+    RUNTIME_PID="\${DEFAULT_RUNTIME_INFO%% *}"
+    RUNTIME_PORT="\${DEFAULT_RUNTIME_INFO#* }"
+    RUNTIME_PORT="\${RUNTIME_PORT%% *}"
+    if [ "$RUNTIME_PORT" = "$REMOTE_PORT" ] && [ "$RUNTIME_PID" = "$REMOTE_PID" ]; then
+      return 0
+    fi
+    if [ "$RUNTIME_PORT" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID"; then
+      RUNTIME_ANCESTOR="$RUNTIME_PID"
+      while [ -n "$RUNTIME_ANCESTOR" ] && [ "$RUNTIME_ANCESTOR" != "1" ] && [ "$RUNTIME_ANCESTOR" != "$REMOTE_PID" ]; do
+        RUNTIME_ANCESTOR="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
+      done
+      if [ "$RUNTIME_ANCESTOR" = "$REMOTE_PID" ]; then
+        REMOTE_PID="$RUNTIME_PID"
+        printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
+        return 0
+      fi
+    fi
+    server_running "$REMOTE_PID" || return 1
+    sleep 0.1
+  done
+  return 1
+}
+BIND_RETRIES=2
+while [ -z "$REMOTE_PORT" ]; do
   REMOTE_HOST="127.0.0.1"
   REMOTE_PORT="$(pick_port)" || true
   if [ -z "$REMOTE_PORT" ]; then
@@ -1283,7 +1314,13 @@ if [ -z "$REMOTE_PORT" ]; then
   else
     rm -f "$STATE_DIR/launcher"
   fi
-  if ! wait_for_new_server; then
+  if ! wait_for_new_server || ! wait_for_server_record; then
+    if [ "$BIND_RETRIES" -gt 0 ] && ! server_running "$REMOTE_PID" && grep -Fq EADDRINUSE "$LOG_FILE"; then
+      BIND_RETRIES=$((BIND_RETRIES - 1))
+      rm -f "$PID_FILE" "$MANAGED_FILE"
+      REMOTE_PORT=""
+      continue
+    fi
     if server_migrating; then
       printf 'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.\\n' >&2
       exit 1
@@ -1299,29 +1336,8 @@ if [ -z "$REMOTE_PORT" ]; then
     rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE"
     exit 1
   fi
-  # Keep the lock until another alias's launch can find this server, or it
-  # would start a second one that loses the home's owner lock.
-  RECORD_DEADLINE=$(($(date +%s) + @@T3_RUNTIME_RECORD_WAIT_SECONDS@@))
-  while [ "$(date +%s)" -lt "$RECORD_DEADLINE" ]; do
-    DEFAULT_RUNTIME_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
-    [ "\${DEFAULT_RUNTIME_INFO%% *}" = "$REMOTE_PID" ] && break
-    # A host wrapper can spawn the server instead of replacing itself.
-    RUNTIME_PID="\${DEFAULT_RUNTIME_INFO%% *}"
-    RUNTIME_PORT="\${DEFAULT_RUNTIME_INFO#* }"
-    if [ "\${RUNTIME_PORT%% *}" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID"; then
-      RUNTIME_ANCESTOR="$RUNTIME_PID"
-      while [ -n "$RUNTIME_ANCESTOR" ] && [ "$RUNTIME_ANCESTOR" != "1" ] && [ "$RUNTIME_ANCESTOR" != "$REMOTE_PID" ]; do
-        RUNTIME_ANCESTOR="$(ps -o ppid= -p "$RUNTIME_ANCESTOR" 2>/dev/null | tr -d '[:space:]')"
-      done
-      if [ "$RUNTIME_ANCESTOR" = "$REMOTE_PID" ]; then
-        REMOTE_PID="$RUNTIME_PID"
-        printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
-        break
-      fi
-    fi
-    sleep 0.1
-  done
-fi
+  break
+done
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1864,7 +1880,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     forward,
     "--",
     hostSpec,
-    `sh -c 'echo ${FORWARD_HELD}; exec cat >/dev/null'`,
+    `sh -c 'echo; echo ${FORWARD_HELD}; exec cat >/dev/null'`,
   ];
   const sshCommand = yield* resolveSshCommand;
   const tunnelCommand = [sshCommand, ...args];
@@ -2318,7 +2334,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               error._tag !== "SshCommandError" ||
               error.exitCode === null ||
               SshAuth.isSshAuthFailure(error) ||
-              !(yield* NetService.isPortInUse(net, localPort, "127.0.0.1"))
+              // A short-lived listener can be gone by the time ssh's diagnostics are collected.
+              (!error.stderr.includes(`bind [127.0.0.1]:${localPort}: Address already in use`) &&
+                !(yield* NetService.isPortInUse(net, localPort, "127.0.0.1")))
             ) {
               return yield* error;
             }

@@ -23,6 +23,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
+  SERVER_EXIT_CODE_PORT_IN_USE,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
@@ -104,6 +105,8 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly bootstrapDelivery: DesktopBackendBootstrapDelivery;
   readonly httpBaseUrl: URL;
   readonly captureOutput: boolean;
+  /** Only an automatic primary endpoint can move between attempts. */
+  readonly onPortInUse?: (port: number) => Effect.Effect<void>;
   readonly preflightFailure: Option.Option<PreflightFailure>;
   /** Set for a backend without a control channel; each evaluation yields a fresh probe. */
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
@@ -1138,6 +1141,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                       "incompatible-database",
                     );
                     return false;
+                  }
+                  const { bootstrap, onPortInUse } = config.value;
+                  if (!stopRequested && exitCode === SERVER_EXIT_CODE_PORT_IN_USE && onPortInUse) {
+                    yield* net
+                      .findAvailablePort(0, bootstrap.host)
+                      .pipe(Effect.flatMap(onPortInUse), Effect.ignore);
                   }
                   yield* scheduleRestart(reason, exitCode);
                 }

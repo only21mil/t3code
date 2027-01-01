@@ -699,10 +699,11 @@ describe("ssh tunnel scripts", () => {
       }),
   );
 
-  it.effect.each([false, true])(
+  it.effect.each(["none", "occupied", "released"])(
     "rebuilds an idle tunnel when its preferred port races: %s",
-    (collision) =>
+    (scenario) =>
       Effect.gen(function* () {
+        const collision = scenario !== "none";
         let reservations = 0;
         let forwards = 0;
         const requests: string[] = [];
@@ -720,10 +721,20 @@ describe("ssh tunnel scripts", () => {
                 exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
                 stderr: Stream.make(
                   new TextEncoder().encode(
-                    "bind [127.0.0.1]:41773: Address already in use\nCould not request local forwarding.\n",
+                    scenario === "released"
+                      ? "bind [127.0.0.1]:41773: Address already in use\n"
+                      : "Could not request local forwarding.\n",
                   ),
                 ),
               });
+            }
+            if (!collision && HostProcess.Platform.defaultValue() !== "win32") {
+              const output = NodeChildProcess.execFileSync(
+                "sh",
+                ["-c", `printf 'Welcome '; ${args.at(-1)}`],
+                { input: "" },
+              );
+              return Effect.succeed(makeRunningProcess(() => undefined, Stream.make(output)));
             }
             return Effect.succeed(makeRunningProcess(() => undefined));
           }
@@ -746,7 +757,7 @@ describe("ssh tunnel scripts", () => {
             NetService.NetService,
             NetService.NetService.of({
               ...testNetService,
-              probeListenOnHost: () => Effect.succeed(!collision),
+              probeListenOnHost: () => Effect.succeed(scenario !== "occupied"),
               reserveLoopbackPort: () => Effect.sync(() => 41_773 + reservations++),
             }),
           ),
@@ -1393,6 +1404,12 @@ const canBind = (port) =>
   }
   const [helper, a, b, c] = args.slice(1);
   if (helper === "pick-port") {
+    const stolen = path.join(process.env.HOME, "stolen-port");
+    if (fs.existsSync(stolen)) {
+      const port = fs.readFileSync(stolen, "utf8");
+      fs.unlinkSync(stolen);
+      return process.stdout.write(port);
+    }
     const start = Number(fs.existsSync(a) ? fs.readFileSync(a, "utf8") : b);
     for (let port = start; port < start + Number(c); port += 1) {
       if (await canBind(port)) return process.stdout.write(String(port));
@@ -1469,7 +1486,7 @@ const canBind = (port) =>
   // Installs a fake runtime per version so the runner never downloads. The
   // seeded remembered port keeps the test off the default 3773, which a live
   // T3 on this machine may own.
-  const prepareLaunch = (versions: ReadonlyArray<string>) =>
+  const prepareLaunch = (versions: ReadonlyArray<string>, stolenPort?: number) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-archive-launch-" });
@@ -1478,6 +1495,7 @@ const canBind = (port) =>
       const fakeT3 = `${root}/fake-t3.cjs`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       yield* fs.writeFileString(`${stateDir}/port`, `${yield* freeLoopbackPort}\n`);
+      if (stolenPort) yield* fs.writeFileString(`${home}/stolen-port`, String(stolenPort));
       yield* fs.writeFileString(fakeT3, FAKE_T3);
       for (const version of versions) {
         const runtimeDir = `${home}/.t3/runtime/versions/${version}`;
@@ -1530,6 +1548,24 @@ const canBind = (port) =>
         fs.writeFileString(`${home}/migration-timeouts`, String(waits));
       return { tryConnect, connect, readManagedPid, readServerVersion, timeoutDuringMigration };
     });
+
+  it.live.skipIf(windowsHost)(
+    "reselects the remote port when another HTTP server wins the bind",
+    () =>
+      Effect.gen(function* () {
+        const rival = NodeHttp.createServer((_request, response) => response.end("ok"));
+        yield* Effect.addFinalizer(() => Effect.sync(() => rival.close()));
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => rival.listen(0, "127.0.0.1", resolve)),
+        );
+        const { port } = rival.address() as NodeNet.AddressInfo;
+        const launch = yield* prepareLaunch(["0.1.6"], port);
+        const result = yield* launch.tryConnect("0.1.6");
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.notEqual(JSON.parse(result.stdout).remotePort, port);
+        assert.equal(yield* launch.readServerVersion, "0.1.6");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.live.skipIf(windowsHost)(
     "a reconnect from an older client keeps a newer managed server running",

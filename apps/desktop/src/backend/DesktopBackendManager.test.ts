@@ -1,6 +1,7 @@
 import {
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
+  SERVER_EXIT_CODE_PORT_IN_USE,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
@@ -190,7 +191,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     }),
     input.spawnerLayer,
     input.httpClientLayer ?? layerHealthyHttpClient,
-    Layer.mock(NetService.NetService, {}),
+    Layer.mock(NetService.NetService, { findAvailablePort: () => Effect.succeed(4988) }),
     Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {
       forInstance: () => Effect.succeed(stubLog),
     } satisfies DesktopObservability.DesktopBackendOutputLogFactory["Service"]),
@@ -807,6 +808,46 @@ describe("DesktopBackendManager", () => {
       assert.equal(restarted.desiredRunning, true);
       assert.deepEqual(restarted.activePid, Option.some(123));
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("reconfigures an automatic port before restarting after a bind conflict", () =>
+    Effect.gen(function* () {
+      const started = yield* Queue.unbounded<void>();
+      const port = yield* Ref.make(baseConfig.bootstrap.port);
+      const instance = yield* makeTestInstance({
+        configResolve: Ref.get(port).pipe(
+          Effect.map((current) => ({
+            ...baseConfig,
+            bootstrap: { ...baseConfig.bootstrap, port: current },
+            httpBaseUrl: new URL(`http://127.0.0.1:${current}`),
+            onPortInUse: (next: number) => Ref.set(port, next),
+          })),
+        ),
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Queue.offer(started, undefined).pipe(
+              Effect.as(
+                makeProcess({
+                  getOutputFd: () => Stream.empty,
+                  exitCode: Effect.succeed(
+                    ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_PORT_IN_USE),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        ),
+      });
+      yield* instance.start;
+      yield* Queue.take(started);
+      yield* TestClock.adjust(Duration.seconds(1));
+      yield* Queue.take(started);
+      const retried = Option.getOrThrow(yield* instance.currentConfig);
+      assert.equal(retried.bootstrap.port, 4988);
+      assert.equal(retried.httpBaseUrl.port, "4988");
+      yield* instance.stop();
+    }),
   );
 
   it.effect("reports state-directory ownership once without scheduling another backend", () =>

@@ -947,7 +947,18 @@ export const make = Effect.gen(function* () {
         );
       }
       return yield* buildWindowsPrimaryConfig;
-    }).pipe(Effect.withSpan("desktop.backendConfiguration.resolvePrimary")),
+    }).pipe(
+      Effect.map((config) =>
+        Option.isSome(environment.configuredBackendPort)
+          ? config
+          : {
+              ...config,
+              onPortInUse: (port: number) =>
+                serverExposure.configureFromSettings({ port }).pipe(Effect.asVoid),
+            },
+      ),
+      Effect.withSpan("desktop.backendConfiguration.resolvePrimary"),
+    ),
     resolvePrimaryLabel: Effect.gen(function* () {
       const { useWsl, distro } = yield* describePrimary;
       if (!useWsl) {
