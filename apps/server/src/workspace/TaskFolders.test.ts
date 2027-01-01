@@ -12,7 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -190,6 +190,37 @@ it.live("lays a plain wrapper out as links around its repositories' worktrees", 
         yield* fileSystem.readLink(path.join(root, "AGENTS.md")),
         path.join(shop, "AGENTS.md"),
       );
+    }),
+  ),
+);
+
+it.live("never links a repository displaced by added folders into a task folder", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const outside = yield* repository("outside");
+      yield* repository("shop/services/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(
+        outside,
+        ...Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX - 1 }, (_, i) =>
+          path.join(tmp, `r${i}`),
+        ),
+      );
+
+      const { taskFolder, branch } = yield* create("feature", [{ path: outside }]);
+      const api = path.join(taskFolder.projectPath, "services", "api");
+      assert.isFalse(yield* fileSystem.exists(api));
+
+      yield* fileSystem.remove(taskFolder.projectPath, { recursive: true });
+      yield* (yield* TaskFolders.TaskFolders).restore({
+        taskFolder,
+        branch,
+        projectCommands: "permitted",
+        recreate: () => Effect.die("the external worktree is still present"),
+      });
+      assert.isTrue(yield* fileSystem.exists(taskFolder.projectPath));
+      assert.isFalse(yield* fileSystem.exists(api));
     }),
   ),
 );

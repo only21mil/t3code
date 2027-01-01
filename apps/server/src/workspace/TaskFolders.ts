@@ -12,7 +12,7 @@ import {
   linkOriginIsFenced,
   type OrchestrationV2LinkOrigin,
 } from "@t3tools/contracts/orchestrationV2";
-import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
   isRuntimeModeAbove,
   type ProviderInteractionMode,
@@ -69,7 +69,7 @@ import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
-import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
+import { discoverFolders, mergeProjectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
@@ -92,6 +92,8 @@ export interface TaskFolderPlan {
   readonly optionalRepositories?: ReadonlyArray<string>;
   /** Every tracked Git folder. None is linked into a plain project folder: a link is the original. */
   readonly trackedRepositories: ReadonlyArray<string>;
+  /** Discovered repositories beyond the tracking limit must also stay out of links. */
+  readonly omittedRepositories: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
 }
@@ -500,9 +502,19 @@ const make = Effect.gen(function* () {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
-    projectFolders(project).pipe(
+    discoverFolders(project.workspaceRoot).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.map((discovered) => {
+        const folders = mergeProjectFolders(discovered, project.trackedFolders);
+        if (folders.length < PROJECT_TRACKED_FOLDERS_MAX)
+          return { folders, omittedRepositories: [] };
+        const tracked = new Set(folders.map((folder) => folder.path));
+        const omittedRepositories = discovered
+          .filter((folder) => !tracked.has(folder.path))
+          .map((folder) => folder.path);
+        return { folders, omittedRepositories };
+      }),
     );
   // The repository that pins a submodule owns its checkout: Git, a hook or a setup script puts it
   // in that repository's worktree, so it never gets one of its own here.
@@ -739,8 +751,9 @@ const make = Effect.gen(function* () {
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
     const projectRoot = path.resolve(project.workspaceRoot);
+    const { folders, omittedRepositories } = yield* trackedFolders(project);
     const classified = yield* Effect.forEach(
-      yield* trackedFolders(project),
+      folders,
       (folder) => {
         const folderPath = path.resolve(folder.path);
         return Effect.all([isRepository(folderPath), isSubmodule(folderPath)]).pipe(
@@ -836,6 +849,7 @@ const make = Effect.gen(function* () {
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       optionalRepositories,
       trackedRepositories: reachable.map((folder) => folder.path),
+      omittedRepositories,
       laysOutFolder: layout?.create !== undefined,
     };
   });
@@ -947,6 +961,7 @@ const make = Effect.gen(function* () {
     source: string,
     target: string,
     relative: string,
+    omittedRepositories: ReadonlyArray<string>,
   ) {
     const destination = path.join(source, relative);
     const segments = relative.split(path.sep);
@@ -958,7 +973,7 @@ const make = Effect.gen(function* () {
       if (Option.isSome(link)) {
         if (path.resolve(path.dirname(target), link.value) !== source) return false;
         yield* fileSystem.remove(target);
-        if (!last) yield* linkFolder(source, target, [destination]);
+        if (!last) yield* linkFolder(source, target, [destination, ...omittedRepositories]);
       } else if (!last) {
         yield* fileSystem.makeDirectory(target, { recursive: true });
       }
@@ -1566,7 +1581,10 @@ const make = Effect.gen(function* () {
             )
             .pipe(Effect.onExit(recordBranch(taskPlan.projectRoot)));
         } else {
-          yield* linkFolder(taskPlan.projectRoot, empty.projectPath, taskPlan.trackedRepositories);
+          yield* linkFolder(taskPlan.projectRoot, empty.projectPath, [
+            ...taskPlan.trackedRepositories,
+            ...taskPlan.omittedRepositories,
+          ]);
         }
         let finished = 0;
         // Whatever the project put at a skipped path also stands for the repositories inside it.
@@ -1817,7 +1835,8 @@ const make = Effect.gen(function* () {
           currentThread.branch;
         const project = yield* readProject("add-repository", taskFolder.projectId);
         const requestedPath = path.resolve(input.repositoryPath);
-        const folder = (yield* trackedFolders(project)).find((candidate) =>
+        const { folders, omittedRepositories } = yield* trackedFolders(project);
+        const folder = folders.find((candidate) =>
           sameFolder(path.resolve(candidate.path), requestedPath),
         );
         if (folder === undefined)
@@ -1853,6 +1872,7 @@ const make = Effect.gen(function* () {
               taskFolder.projectRoot,
               taskFolder.projectPath,
               path.relative(taskFolder.projectRoot, repositoryPath),
+              omittedRepositories,
             ).pipe(Effect.mapError(fail("add-repository", "Could not prepare the folder")))
           : true;
         if (!opened || (yield* occupied(worktreePath)))
@@ -2223,13 +2243,15 @@ const make = Effect.gen(function* () {
       });
     } else if (!(yield* exists(taskFolder.projectPath))) {
       const project = yield* readProject("create", taskFolder.projectId);
+      const { folders, omittedRepositories } = yield* trackedFolders(project);
       const tracked = yield* Effect.filter(
-        (yield* trackedFolders(project)).map((folder) => path.resolve(folder.path)),
+        folders.map((folder) => path.resolve(folder.path)),
         isRepository,
       );
       // A recorded repository the project no longer tracks still gets its worktree, never a link.
       yield* linkFolder(taskFolder.projectRoot, taskFolder.projectPath, [
         ...tracked,
+        ...omittedRepositories,
         ...repositories.map((repository) => repository.repositoryPath),
       ]).pipe(Effect.mapError(restoreFailed));
     }
