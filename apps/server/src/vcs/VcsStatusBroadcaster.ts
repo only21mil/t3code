@@ -40,7 +40,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { watchDirectoryEntry } from "../watchDirectoryReplacements.ts";
+import { watchDirectoryEntry, watchDirectoryReplacements } from "../watchDirectoryReplacements.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
@@ -1440,14 +1440,13 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  // `git init` in the terminal calls no RPC, so watch for `.git` even when a parent supplies HEAD.
+  // `git init` in the terminal calls no RPC, so a plain folder waits for its `.git` to appear.
   // Git recognizes the repository only once its HEAD and refs (or reftable/) are written, and a
   // gitfile's target can lag the gitfile, so each `.git` event retries until Git sees it.
   // Untraced like `watchHead`: a folder that never gets a repository waits for its whole subscription.
   const awaitInitializedHead = Effect.fnUntraced(function* (
     cwd: string,
     ready: Deferred.Deferred<void>,
-    parentWatched = false,
   ) {
     return yield* fs.watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
       // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
@@ -1470,12 +1469,8 @@ export const make = Effect.gen(function* () {
           ),
           events,
         ),
-      // No need to probe the parent again if the project still has no .git of its own.
-      Stream.filter((times) => !parentWatched || times > 0),
       Stream.mapEffect((times) =>
         workflow.headPath(cwd).pipe(
-          // During init Git can still report the parent until the new repository is complete.
-          Effect.map((head) => (parentWatched && head?.inherited ? null : head)),
           Effect.repeat({
             schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
             times,
@@ -1494,34 +1489,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const awaitProjectHead = Effect.fnUntraced(function* (cwd: string) {
-    while (true) {
-      const head = yield* awaitInitializedHead(cwd, yield* Deferred.make<void>(), true);
-      if (head) return head;
-
-      // A checkout can remove several levels. Watch the first missing entry from above,
-      // checking once after registration in case it already returned.
-      let entry = cwd;
-      while (!(yield* fs.exists(path.dirname(entry)))) {
-        if (entry === path.dirname(entry)) return yield* Effect.never;
-        entry = path.dirname(entry);
-      }
-      const ready = yield* Deferred.make<void>();
-      const restored = yield* watchDirectoryEntry(entry, ready).pipe(
-        Stream.merge(Stream.fromEffect(Deferred.await(ready)), { haltStrategy: "left" }),
-        Stream.filterEffect(() => fs.exists(entry)),
-        Stream.runHead,
-      );
-      if (Option.isNone(restored)) return yield* Effect.never;
-    }
-  });
-
   const watchHeadDirectory = Effect.fnUntraced(function* (
     cwd: string,
     headPath: string,
-    ready: Deferred.Deferred<void>,
     watching: Deferred.Deferred<void>,
     refreshOnReady: boolean,
+    ready?: Deferred.Deferred<void>,
   ) {
     const headDirectory = path.dirname(headPath);
     const isDir = (dir: string) =>
@@ -1539,13 +1512,12 @@ export const make = Effect.gen(function* () {
       );
       if (common && common !== headReftable && (yield* isDir(common))) reftableDirs.push(common);
     }
-    const remoteReads: CheckedOutRemoteReads = { requested: 0, finished: 0 };
     const readyDirs = new Set<string>();
     const markReady = (dir: string) => {
       readyDirs.add(dir);
       if (readyDirs.size < 1 + reftableDirs.length) return;
       Deferred.doneUnsafe(watching, Exit.void);
-      Deferred.doneUnsafe(ready, Exit.void);
+      if (ready) Deferred.doneUnsafe(ready, Exit.void);
     };
     const watchReftable = (dir: string) =>
       fs.watch(dir, { onReady: () => markReady(dir) }).pipe(
@@ -1574,7 +1546,7 @@ export const make = Effect.gen(function* () {
         Stream.ensuring(Effect.sync(() => markReady(dir))),
       );
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
-    yield* fs
+    return fs
       .watch(headDirectory, {
         onReady: () => markReady(headDirectory),
       })
@@ -1604,31 +1576,49 @@ export const make = Effect.gen(function* () {
           refreshOnReady
             ? Stream.merge(headEvents, Stream.fromEffect(Deferred.await(watching)))
             : headEvents,
-        // On arrival: the cache keeps the old branch until reads below land, and they can retry.
-        Stream.tap(() =>
-          Effect.sync(() => {
-            branchConfirmedUnder.delete(cwd);
-            headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
-          }),
-        ),
-        // A rebase moves HEAD many times; refresh once for whatever arrived during a refresh.
-        // The watch runs in its own fiber so it closes when its directory goes, not after a refresh.
-        (arrivals) =>
-          Stream.unwrap(
-            Effect.map(
-              Stream.toQueue(arrivals, { capacity: 1, strategy: "sliding" }),
-              Stream.fromQueue,
-            ),
-          ),
-        Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
-        // Each stage waits behind its own reads only: the branch, then local status, then the
-        // remote, whose pull request lookup can take a second.
-        Stream.buffer({ capacity: 1, strategy: "sliding" }),
-        Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutStatus(cwd, remoteReads))),
-        Stream.buffer({ capacity: 1, strategy: "sliding" }),
-        Stream.runForEach(() => retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd, remoteReads))),
       );
   });
+
+  // A checkout can replace any directory between the checkout root and .git. Arm each
+  // parent first so it can restart the watches below it, even when HEAD lives elsewhere.
+  const projectHeadEvents = (cwd: string, depth: number) => {
+    const marker = path.join(cwd, ".git");
+    let changes: Stream.Stream<void> = Stream.make(undefined);
+    let entry = marker;
+    for (let level = 0; level <= depth; level++) {
+      const target = entry;
+      changes = watchDirectoryReplacements(
+        (ready) => watchDirectoryEntry(target, ready).pipe(Stream.ignore),
+        changes,
+      );
+      entry = path.dirname(entry);
+    }
+    return changes.pipe(
+      Stream.mapEffect(() => fs.exists(marker)),
+      // The parent already supplies the initial branch and every checkout without a .git.
+      Stream.changesWith((previous, next) => !previous && !next),
+      Stream.zipWithIndex,
+      Stream.switchMap(([present, index]) => {
+        if (!present) return index === 0 ? Stream.empty : Stream.make(undefined);
+        return Stream.unwrap(
+          Effect.gen(function* () {
+            // While git init is writing refs Git can still report the parent.
+            const head = yield* workflow.headPath(cwd).pipe(
+              Effect.repeat({
+                schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
+                times: GIT_INIT_PROBE_RETRY,
+                until: (head) => head?.depth === 0,
+              }),
+            );
+            if (!head || head.depth > 0) return Stream.make(undefined);
+            const registered = yield* Deferred.make<void>();
+            return yield* watchHeadDirectory(cwd, head.path, registered, true);
+          }),
+        ).pipe(Stream.ignoreCause({ log: true }));
+      }),
+      Stream.ignore,
+    );
+  };
 
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.
   // `ready` releases subscribers; `watching` means HEAD itself is watched, so branches can be trusted.
@@ -1638,32 +1628,41 @@ export const make = Effect.gen(function* () {
     watching: Deferred.Deferred<void>,
   ) {
     const existing = yield* workflow.headPath(cwd);
-    let head = existing ?? (yield* awaitInitializedHead(cwd, ready));
-    let parent: typeof head = null;
-    while (head) {
-      const registered = parent ? yield* Deferred.make<void>() : watching;
-      const refreshOnReady = existing === null || parent !== null;
-      const watch = watchHeadDirectory(cwd, head.path, ready, registered, refreshOnReady);
-      if (head.inherited) {
-        parent = head;
-        // Reserve the parent watch first. A failed optional watch must not stop it.
-        head = yield* Effect.raceFirst(
-          watch.pipe(Effect.as(null)),
-          Deferred.await(registered).pipe(
-            Effect.andThen(() => awaitProjectHead(cwd)),
-            Effect.catchCauseIf(
-              (cause) => !Cause.hasInterruptsOnly(cause),
-              () => Effect.never,
-            ),
+    const head = existing ?? (yield* awaitInitializedHead(cwd, ready));
+    if (!head) return;
+    const remoteReads: CheckedOutRemoteReads = { requested: 0, finished: 0 };
+    const events = yield* watchHeadDirectory(cwd, head.path, watching, existing === null, ready);
+    // Reserve the parent watch first and keep it across project replacements.
+    const project = Stream.fromEffect(Deferred.await(watching)).pipe(
+      Stream.flatMap(() => projectHeadEvents(cwd, head.depth)),
+    );
+    yield* (
+      head.depth === 0 ? events : Stream.merge(events, project, { haltStrategy: "left" })
+    ).pipe(
+      // On arrival: the cache keeps the old branch until reads below land, and they can retry.
+      Stream.tap(() =>
+        Effect.sync(() => {
+          branchConfirmedUnder.delete(cwd);
+          headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
+        }),
+      ),
+      // A rebase moves HEAD many times; refresh once for whatever arrived during a refresh.
+      // The watch runs in its own fiber so it closes when its directory goes, not after a refresh.
+      (arrivals) =>
+        Stream.unwrap(
+          Effect.map(
+            Stream.toQueue(arrivals, { capacity: 1, strategy: "sliding" }),
+            Stream.fromQueue,
           ),
-        );
-      } else {
-        yield* watch;
-        if (!parent) return;
-        // Undoing git init exposes the parent again, even if the project also went away.
-        head = (yield* workflow.headPath(cwd)) ?? parent;
-      }
-    }
+        ),
+      Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
+      // Each stage waits behind its own reads only: the branch, then local status, then the
+      // remote, whose pull request lookup can take a second.
+      Stream.buffer({ capacity: 1, strategy: "sliding" }),
+      Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutStatus(cwd, remoteReads))),
+      Stream.buffer({ capacity: 1, strategy: "sliding" }),
+      Stream.runForEach(() => retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd, remoteReads))),
+    );
   });
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (

@@ -321,7 +321,7 @@ function layerTestFor(state: {
               Effect.andThen(
                 Effect.sync(() => {
                   state.headPathCalls = (state.headPathCalls ?? 0) + 1;
-                  return state.headPath ? { path: state.headPath, inherited: false } : null;
+                  return state.headPath ? { path: state.headPath, depth: 0 } : null;
                 }),
               ),
             ),
@@ -1579,10 +1579,12 @@ describe("VcsStatusBroadcaster", () => {
       const branches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd }));
       assert.deepEqual(yield* branches, [{ refName: "outer", isRepo: true }]);
 
-      yield* fs.remove(packages, { recursive: true });
+      yield* fs.remove(cwd);
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/docs");
       assert.deepEqual(yield* branches, [{ refName: null, isRepo: false }]);
 
+      // The old parent can outlive its child, then be replaced in a later checkout step.
+      yield* fs.rename(packages, path.join(parent, "old-packages"));
       yield* fs.makeDirectory(cwd, { recursive: true });
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/parent-topic");
       assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
@@ -1593,6 +1595,12 @@ describe("VcsStatusBroadcaster", () => {
       assert.deepEqual(yield* branches, [{ refName: "topic", isRepo: true }]);
 
       yield* fs.rename(path.join(cwd, ".git"), path.join(parent, "removed"));
+      assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
+
+      // A gitfile can disappear without a single event in the directory containing HEAD.
+      yield* git(cwd, "init", "-b", "separate", "--separate-git-dir", path.join(parent, "admin"));
+      assert.deepEqual(yield* branches, [{ refName: "separate", isRepo: true }]);
+      yield* fs.remove(path.join(cwd, ".git"));
       assert.deepEqual(yield* branches, [{ refName: "parent-topic", isRepo: true }]);
       yield* git(parent, "symbolic-ref", "HEAD", "refs/heads/next");
       assert.deepEqual(yield* branches, [{ refName: "next", isRepo: true }]);

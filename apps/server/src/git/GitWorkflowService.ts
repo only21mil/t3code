@@ -82,7 +82,7 @@ export class GitWorkflowService extends Context.Service<
     /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
     readonly headPath: (
       cwd: string,
-    ) => Effect.Effect<{ readonly path: string; readonly inherited: boolean } | null>;
+    ) => Effect.Effect<{ readonly path: string; readonly depth: number } | null>;
     readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
     readonly autoPullDefaultBranch: (
       cwd: string,
@@ -475,9 +475,10 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
             // --show-cdup prints ../ per level below the checkout, even in linked worktrees
             // where the location of HEAD alone cannot tell us whether cwd is the root.
             const output = result.stdout.trim();
-            const inherited = output.startsWith("../");
-            const path = inherited ? output.slice(output.indexOf("\n") + 1) : output;
-            return path ? { path, inherited } : null;
+            const cdup = output.match(/^(?:\.\.\/)+\r?\n/)?.[0] ?? "";
+            const path = output.slice(cdup.length);
+            const depth = cdup.split("/").length - 1;
+            return path ? { path, depth } : null;
           }),
           Effect.orElseSucceed(() => null),
         );
