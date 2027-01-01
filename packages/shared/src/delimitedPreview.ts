@@ -121,7 +121,7 @@ export function parseDelimitedPreview(
 }
 
 // Push text until a delimiter is returned, or finish at the end of the sample. Records are
-// compared with the header, but a quoted comma field can rule out matching semicolon counts.
+// compared with the header. If both counts stay consistent, a quoted field can break the tie.
 export function createCsvPreviewDetector({ stripBom = true } = {}) {
   let headerCommas = 0;
   let headerSemicolons = 0;
@@ -131,6 +131,7 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
   let number: "none" | "integer" | "comma" | "fraction" = "none";
   let inHeader = true;
   let dataRecords = 0;
+  let sawSectionHeading = false;
   let hasContent = false;
   let quote: "plain" | "quoted" | "closed" = "plain";
   let fieldSeparator: "," | ";" | undefined;
@@ -157,13 +158,17 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
       return headerSemicolons === 0 ? "," : undefined;
     }
     dataRecords++;
-    // A section heading counts as a row but gives no evidence for either delimiter.
-    if (recordCommas === 0 && recordSemicolons === 0) return;
+    if (recordCommas === 0 && recordSemicolons === 0) {
+      sawSectionHeading = true;
+      return;
+    }
     // A comma-free header and a record that both hold semicolons are a ragged semicolon file, not
     // one column. Commas outside numbers mean a comma table under a title line with semicolons.
     if (recordSemicolons !== headerSemicolons)
       return headerCommas === 0 && recordSemicolons > 0 && onlyDecimalCommas ? ";" : ",";
-    if (headerCommas === 0 || recordCommas !== headerCommas) return quotedDelimiter ?? ";";
+    // After a heading, a title and a comma-separated row can share a semicolon count by chance.
+    if (sawSectionHeading && !onlyDecimalCommas) return quotedDelimiter;
+    if (headerCommas === 0 || recordCommas !== headerCommas) return ";";
   }
 
   return {

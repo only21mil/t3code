@@ -111,15 +111,16 @@ describe("delimited file previews", () => {
       ["Alice", "red;blue", "12 Main St"],
       ["Bob", "green", "45 Park Rd\nLeeds"],
     ]);
-    expect(
-      parseDelimitedPreview(
-        'Contacts; Europe\nCustomers\nAlice,red;blue,"12 Main St\nLeeds"\nBob,green,"45 Park Rd\nYork"',
-        ",",
-      ).rows,
-    ).toEqual([
+  });
+  it.each([
+    ['"12 Main St\nLeeds"', "12 Main St\nLeeds"],
+    ["12 Main St", "12 Main St"],
+  ])("keeps comma columns after a section heading with address %s", (address, expected) => {
+    const text = `Contacts; Europe\nCustomers\nAlice,red;blue,${address}\nBob,green,"45 Park Rd\nYork"`;
+    expect(parseDelimitedPreview(text, ",").rows).toEqual([
       ["Contacts; Europe"],
       ["Customers"],
-      ["Alice", "red;blue", "12 Main St\nLeeds"],
+      ["Alice", "red;blue", expected],
       ["Bob", "green", "45 Park Rd\nYork"],
     ]);
   });
