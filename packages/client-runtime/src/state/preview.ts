@@ -23,17 +23,34 @@ export interface BrowserTabSelection {
 export function resolveBrowserTab(
   tabs: ReadonlyArray<PreviewSessionSnapshot>,
   selection: BrowserTabSelection,
+  mode: "complete" | "partial" | "float",
 ) {
   const selected = tabs.find((tab) => tab.tabId === selection.tabId);
   if (selected) return selected;
-  if (selection.openerTabId) {
-    const opener = tabs.find((tab) => tab.tabId === selection.openerTabId);
-    if (opener) return opener;
-  }
+  const opener = browserTabOpener(tabs, selection);
+  // A partial list cannot establish that the opener is gone. Floats never switch to unrelated tabs.
+  if (opener || mode === "float" || (mode === "partial" && selection.tabId !== null)) return opener;
   return tabs.reduce<PreviewSessionSnapshot | null>(
     (latest, tab) => (latest === null || tab.updatedAt > latest.updatedAt ? tab : latest),
     null,
   );
+}
+
+function browserTabOpener(
+  tabs: ReadonlyArray<PreviewSessionSnapshot>,
+  selection: BrowserTabSelection,
+) {
+  if (!selection.openerTabId) return null;
+  return tabs.find((tab) => tab.tabId === selection.openerTabId) ?? null;
+}
+
+// The stream can close before the list updates, or after dismissal or a newer reveal.
+export function floatingBrowserTabAfterGone(
+  tabs: ReadonlyArray<PreviewSessionSnapshot>,
+  current: PreviewSessionSnapshot | null,
+  gone: PreviewSessionSnapshot,
+) {
+  return current === gone ? browserTabOpener(tabs, gone) : current;
 }
 
 const idleHtmlPreviewTheme = Atom.make(null);

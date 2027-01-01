@@ -42,7 +42,11 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
-import { createPreviewEnvironmentAtoms, resolveBrowserTab } from "./preview.ts";
+import {
+  createPreviewEnvironmentAtoms,
+  floatingBrowserTabAfterGone,
+  resolveBrowserTab,
+} from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import {
@@ -1726,7 +1730,7 @@ it.effect(
     }),
 );
 
-it("returns to a closed popup's opener even when another tab updated more recently", () => {
+describe("browser popup selection", () => {
   const opener = {
     threadId: "thread",
     tabId: "dashboard",
@@ -1737,12 +1741,28 @@ it("returns to a closed popup's opener even when another tab updated more recent
   };
   const popup = { ...opener, tabId: "report", openerTabId: opener.tabId };
   const other = { ...opener, tabId: "other", updatedAt: "2026-10-02T00:01:00.000Z" };
-  const selection = { tabId: popup.tabId, openerTabId: popup.openerTabId };
 
-  expect(resolveBrowserTab([opener, popup, other], selection)).toBe(popup);
-  expect(resolveBrowserTab([opener, other], selection)).toBe(opener);
-  expect(resolveBrowserTab([other], selection)).toBe(other);
-  expect(resolveBrowserTab([], selection)).toBeNull();
+  it("keeps the requested popup and its opener through partial lists", () => {
+    expect(resolveBrowserTab([opener, popup, other], popup, "complete")).toBe(popup);
+    expect(resolveBrowserTab([other], { tabId: null }, "partial")).toBe(other);
+    expect(resolveBrowserTab([other], { tabId: popup.tabId }, "partial")).toBeNull();
+    expect(resolveBrowserTab([popup, other], popup, "partial")).toBe(popup);
+    expect(resolveBrowserTab([other], popup, "partial")).toBeNull();
+    expect(resolveBrowserTab([opener, other], popup, "complete")).toBe(opener);
+    expect(resolveBrowserTab([other], popup, "complete")).toBe(other);
+    expect(resolveBrowserTab([], popup, "complete")).toBeNull();
+  });
+
+  it("returns a float only to a live opener, whether the list or stream closes first", () => {
+    const tabs = [opener, popup, other];
+    expect(resolveBrowserTab([opener, other], popup, "float")).toBe(opener);
+    expect(resolveBrowserTab([other], opener, "float")).toBeNull();
+    expect(floatingBrowserTabAfterGone(tabs, popup, popup)).toBe(opener);
+    expect(floatingBrowserTabAfterGone(tabs, opener, popup)).toBe(opener);
+    expect(floatingBrowserTabAfterGone(tabs, null, popup)).toBeNull();
+    expect(floatingBrowserTabAfterGone(tabs, other, popup)).toBe(other);
+    expect(floatingBrowserTabAfterGone([popup, other], popup, popup)).toBeNull();
+  });
 });
 
 describe("preview event subscriptions", () => {

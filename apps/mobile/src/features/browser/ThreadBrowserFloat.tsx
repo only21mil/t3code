@@ -1,4 +1,8 @@
 import { useIsFocused } from "@react-navigation/native";
+import {
+  floatingBrowserTabAfterGone,
+  resolveBrowserTab,
+} from "@t3tools/client-runtime/state/preview";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { previewPdfAssetUrl } from "@t3tools/shared/preview";
@@ -30,7 +34,7 @@ export function ThreadBrowserFloat(props: {
 }) {
   // Read here rather than by the thread screen, so a list read re-renders only the float.
   const { tabs, loaded } = useThreadServerBrowserTabs(props);
-  const [tabId, setTabId] = useState<string | null>(null);
+  const [tab, setTab] = useState<PreviewSessionSnapshot | null>(null);
   // The reveal requests already seen, so only a tab revealed after the first
   // list pops the player.
   const [seen, setSeen] = useState<{
@@ -53,19 +57,11 @@ export function ThreadBrowserFloat(props: {
                 ? previous.get(tab.tabId) !== tab.revealRequest.id
                 : !previous.has(tab.tabId)),
           );
-    if (opened !== undefined) setTabId(opened.tabId);
+    setTab(opened ?? (tab && resolveBrowserTab(tabs, tab, "float")));
   }
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  const tab = tabs.find((entry) => entry.tabId === tabId) ?? null;
-  const onOpen = props.onOpen;
-  const open = () => {
-    if (tabId === null) return;
-    setTabId(null);
-    onOpen(tabId);
-  };
-  const close = () => setTabId(null);
-  if (!tab || !focused) return null;
+  if (!loaded || !tab || !focused) return null;
   return (
     <FloatingBrowserPlayer
       environmentId={props.environmentId}
@@ -73,8 +69,12 @@ export function ThreadBrowserFloat(props: {
       tab={tab}
       live={foreground}
       top={props.top}
-      onOpen={open}
-      onClose={close}
+      onOpen={() => {
+        setTab(null);
+        props.onOpen(tab.tabId);
+      }}
+      onClose={() => setTab(null)}
+      onGone={() => setTab((current) => floatingBrowserTabAfterGone(tabs, current, tab))}
     />
   );
 }
@@ -87,6 +87,7 @@ function FloatingBrowserPlayer(props: {
   readonly top: number;
   readonly onOpen: () => void;
   readonly onClose: () => void;
+  readonly onGone: () => void;
 }) {
   const { themeVariables } = useAppearancePreferences();
   const gt = useGT();
@@ -127,7 +128,7 @@ function FloatingBrowserPlayer(props: {
             compact
             paused={!props.live}
             onViewport={setViewport}
-            onGone={props.onClose}
+            onGone={props.onGone}
           />
         </View>
       </Pressable>

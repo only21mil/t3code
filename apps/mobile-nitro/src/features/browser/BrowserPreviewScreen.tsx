@@ -59,7 +59,7 @@ export function BrowserPreviewScreen(props?: {
   const [canControl, setCanControl] = useState(false);
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
-  const tab = resolveBrowserTab(tabs, selection);
+  const tab = resolveBrowserTab(tabs, selection, loaded ? "complete" : "partial");
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
