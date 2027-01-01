@@ -30,6 +30,7 @@ describe("mobile themes", () => {
     ["light", "#ffffff", "#000000cc", "rgba(0, 0, 0, 0.8)"],
     ["dark", "#101010", "#ffffff1a", null],
     ["dark", "#101010", "#ffffffcc", "rgba(255, 255, 255, 0.8)"],
+    ["dark", "#101010f2", "#ffffffcc", "rgba(255, 255, 255, 0.8)"],
   ] as const)(
     "keeps %s group counts readable on %s with %s and a white sidebar",
     (appearance, canvas, mutedForeground, preserved) => {
@@ -37,14 +38,23 @@ describe("mobile themes", () => {
         version: 1,
         name: "Split",
         appearance,
-        colors: { canvas, sidebar: "#ffffff", mutedForeground },
+        colors: {
+          canvas,
+          surface: "#808080",
+          surfaceRaised: "#101010",
+          sidebar: "#ffffff",
+          mutedForeground,
+        },
       });
       const { theme } = readMobileThemeImport(source, []);
-      const muted = getCustomMobileThemeVariables(theme.colors, appearance)[
-        "--color-foreground-muted"
-      ];
-      const painted = flattenThemeColor(muted, canvas);
-      expect(themeColorContrastRatio(painted, canvas)).toBeGreaterThanOrEqual(4.5);
+      const variables = getCustomMobileThemeVariables(theme.colors, appearance);
+      const muted = variables["--color-foreground-muted"];
+      const screen = flattenThemeColor(
+        variables["--color-screen"],
+        appearance === "dark" ? "#000000" : "#ffffff",
+      );
+      const painted = flattenThemeColor(muted, screen);
+      expect(themeColorContrastRatio(painted, screen)).toBeGreaterThanOrEqual(4.5);
       if (preserved) expect(muted).toBe(preserved);
     },
   );

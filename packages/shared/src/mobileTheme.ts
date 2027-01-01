@@ -368,11 +368,10 @@ export function themeColorWithContrast(
   minimum = 4.5,
 ): string {
   const surfaces = typeof surface === "string" ? [surface] : surface;
-  let accentChannels = rgbChannels(accent);
+  let accentChannels = accent.length === 9 ? null : rgbChannels(accent);
   let primarySurface: string | undefined;
-  if (!accentChannels || accent.length === 9) {
+  if (!accentChannels) {
     // Keep the original transparency unless the painted color fails on a surface.
-    accentChannels = null;
     for (const background of surfaces) {
       if (!rgbChannels(background)) continue;
       primarySurface ??= background;
@@ -414,7 +413,7 @@ export function themeColorWithContrast(
       lowerAmount = amount;
     }
   }
-  // Conflicting backgrounds can rule out every shared color. Prioritize the first (the canvas for text).
+  // When surfaces conflict, prioritize the first (the canvas for text).
   if (primarySurface && surfaceChannels.length > 1 && minimumContrast(readable) < minimum) {
     return themeColorWithContrast(accent, primarySurface, minimum);
   }
@@ -676,7 +675,7 @@ export function createMobileThemeVariables(
   const c = nativeColors(colors);
   const groupedCard = themeColorToNativeColor(groupedCardColor);
   const textSurfaces = [
-    c.canvas,
+    flattenThemeColor(c.canvas, appearance === "dark" ? "#000000" : "#ffffff"),
     c.surface,
     c.surfaceRaised,
     c.chrome,
