@@ -28,10 +28,10 @@ export function rememberBrowserOpener(
   openers: ReadonlyMap<string, string>,
   tab: PreviewSessionSnapshot,
 ): ReadonlyMap<string, string> {
-  if (tab.runtime !== "server" || !tab.openerTabId || openers.get(tab.tabId) === tab.openerTabId) {
-    return openers;
-  }
+  if (tab.runtime !== "server" || !tab.openerTabId) return openers;
   const next = new Map(openers);
+  // A relist may have recorded this popup long before it closed. Map.set alone keeps its old order.
+  next.delete(tab.tabId);
   next.set(tab.tabId, tab.openerTabId);
   if (next.size > MAX_RECENT_OPENERS) next.delete(next.keys().next().value!);
   return next;

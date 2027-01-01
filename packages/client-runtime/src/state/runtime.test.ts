@@ -46,6 +46,7 @@ import {
   createPreviewEnvironmentAtoms,
   floatingBrowserTab,
   floatingBrowserTabAfterGone,
+  rememberBrowserOpener,
   resolveBrowserTab,
 } from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
@@ -1752,6 +1753,18 @@ describe("browser popup selection", () => {
     expect(resolveBrowserTab(closed, popup.tabId)).toBeNull();
     expect(resolveBrowserTab({ ...closed, loaded: true }, popup.tabId)).toBe(other);
     expect(resolveBrowserTab({ ...closed, loaded: true, tabs: [] }, popup.tabId)).toBeNull();
+  });
+
+  it("keeps a just-closed popup's opener when the next close evicts the oldest entry", () => {
+    const report = { ...popup, runtime: "server" as const };
+    // A relist recorded the still-open report before other popups came and went.
+    const history = new Map([[report.tabId, opener.tabId]]);
+    for (let i = 0; i < 199; i++) history.set(String(i), opener.tabId);
+    const closed = rememberBrowserOpener(history, report);
+    const openers = rememberBrowserOpener(closed, { ...report, tabId: "next" });
+    expect(openers.size).toBe(history.size);
+    const state = { tabs: [opener, other], loaded: true, openers };
+    expect(resolveBrowserTab(state, report.tabId)).toBe(opener);
   });
 
   it("returns a float only to a live opener, whether the list or stream closes first", () => {
