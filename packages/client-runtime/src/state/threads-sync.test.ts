@@ -39,6 +39,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
@@ -64,6 +66,8 @@ import { MAX_AUTO_CONTINUE_HISTORY_PAGES } from "./threadHistoryMerge.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
 import { makeEnvironmentThreadState, saveLatestThreadPage } from "./environmentThreads.ts";
+import { startIdleThreadPageSaver } from "./idleThreadPages.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadCatchingUp, resolveThreadSyncPhase } from "./threadState.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -138,6 +142,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly httpSnapshot?: ThreadSnapshotLoadResult;
   /** Answers per load call; the last one repeats. Overrides `httpSnapshot`. */
   readonly httpSnapshots?: readonly ThreadSnapshotLoadResult[];
+  readonly waitForSnapshot?: (count: number) => Effect.Effect<void>;
   /** The test sends the completion marker itself instead of the fake server sending it first. */
   readonly completionMarker?: boolean;
   readonly connected?: boolean;
@@ -223,12 +228,16 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const snapshotLoader = ThreadSnapshotLoader.ThreadSnapshotLoader.of({
     load: (_prepared, threadId) =>
       Ref.updateAndGet(loaderCalls, (count) => count + 1).pipe(
-        Effect.map((count) =>
-          threadId === THREAD_ID
-            ? (options?.httpSnapshots?.[Math.min(count, options.httpSnapshots.length) - 1] ??
-              options?.httpSnapshot ??
-              ({ _tag: "unavailable" } satisfies ThreadSnapshotLoadResult))
-            : ({ _tag: "unavailable" } satisfies ThreadSnapshotLoadResult),
+        Effect.flatMap((count) =>
+          (options?.waitForSnapshot?.(count) ?? Effect.void).pipe(
+            Effect.map(() =>
+              threadId === THREAD_ID
+                ? (options?.httpSnapshots?.[Math.min(count, options.httpSnapshots.length) - 1] ??
+                  options?.httpSnapshot ??
+                  ({ _tag: "unavailable" } satisfies ThreadSnapshotLoadResult))
+                : ({ _tag: "unavailable" } satisfies ThreadSnapshotLoadResult),
+            ),
+          ),
         ),
       ),
   });
@@ -2323,6 +2332,119 @@ describe("EnvironmentThreads", () => {
       const unpagedLoads = yield* Ref.get(unpaged.loaderCalls);
       yield* unpaged.saveLatestThreadPage(() => true);
       expect(yield* Ref.get(unpaged.loaderCalls)).toBe(unpagedLoads);
+    }),
+  );
+
+  it.effect("keeps both idle saves active when a thread finishes twice", () =>
+    Effect.gen(function* () {
+      const page = (title: string, snapshotSequence: number): ThreadSnapshotLoadResult => ({
+        _tag: "present",
+        snapshot: {
+          snapshotSequence,
+          projection: { ...BASE_PROJECTION, thread: { ...BASE_PROJECTION.thread, title } },
+        },
+        history: { historyCursor: `cursor-${snapshotSequence}`, hasMoreHistory: true },
+      });
+      const [firstGate, secondGate] = yield* Effect.all([
+        Deferred.make<void>(),
+        Deferred.make<void>(),
+      ] as const);
+      const [firstLoad, secondLoad] = yield* Effect.all([
+        Deferred.make<void>(),
+        Deferred.make<void>(),
+      ] as const);
+      const harness = yield* makeHarness({
+        cached: BASE_PROJECTION,
+        socketSnapshots: true,
+        streamFor: () => Stream.make(snapshot(BASE_PROJECTION), synchronized()),
+        httpSnapshots: [page("first", 11), page("second", 12)],
+        waitForSnapshot: (count) =>
+          count <= 2
+            ? count === 1
+              ? Deferred.succeed(firstLoad, undefined).pipe(
+                  Effect.andThen(Deferred.await(firstGate)),
+                )
+              : Deferred.succeed(secondLoad, undefined).pipe(
+                  Effect.andThen(Deferred.await(secondGate)),
+                )
+            : Effect.void,
+      });
+      const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
+      const threads = yield* harness.threads;
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const live = yield* Deferred.make<void>();
+          yield* threads.changes(ref).pipe(
+            Stream.filter((value) => value.status === "live"),
+            Stream.runForEach(() => Deferred.succeed(live, undefined)),
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(live);
+        }),
+      );
+
+      const row = (runId: string, working: boolean) =>
+        ({
+          id: THREAD_ID,
+          environmentId: TARGET.environmentId,
+          hasActionableProposedPlan: false,
+          hasPendingApprovals: false,
+          hasPendingUserInput: false,
+          interactionMode: "default",
+          settledOverride: null,
+          snoozedUntil: null,
+          latestRun: {
+            runId: RunId.make(runId),
+            status: working ? "running" : "completed",
+            requestedAt: null,
+            startedAt: null,
+            completedAt: working ? null : "2026-06-20T00:00:00.000Z",
+            assistantMessageId: null,
+          },
+          runtime: {
+            status: working ? "running" : "completed",
+            activeRunId: working ? RunId.make(runId) : null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "Codex",
+            lastError: null,
+            updatedAt: "2026-06-20T00:00:00.000Z",
+          },
+        }) as unknown as EnvironmentThreadShell;
+      const registry = AtomRegistry.make();
+      const threadsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([row("run-1", true)]);
+      const saved: Array<{
+        readonly environmentId: typeof TARGET.environmentId;
+        readonly threadId: typeof THREAD_ID;
+      }> = [];
+      const stop = startIdleThreadPageSaver({
+        registry,
+        threadsAtom,
+        save: (idleRef) => saved.push(idleRef),
+      });
+      registry.set(threadsAtom, [row("run-1", false)]);
+      yield* Effect.yieldNow;
+      const firstRef = saved[0];
+      if (firstRef === undefined) throw new Error("First idle save was not requested");
+      const firstFiber = yield* threads
+        .saveLatestPage(firstRef)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(firstLoad);
+      registry.set(threadsAtom, [row("run-2", false)]);
+      yield* Effect.yieldNow;
+      const secondRef = saved[1];
+      if (secondRef === undefined) throw new Error("Second idle save was not requested");
+      const secondFiber = yield* threads
+        .saveLatestPage(secondRef)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(secondLoad);
+      yield* Deferred.succeed(firstGate, undefined);
+      yield* Fiber.join(firstFiber).pipe(Effect.orDie);
+      yield* Deferred.succeed(secondGate, undefined);
+      yield* Fiber.join(secondFiber).pipe(Effect.orDie);
+      stop();
+      registry.dispose();
+      expect(yield* Ref.get(harness.backgroundSaves)).toHaveLength(2);
     }),
   );
 

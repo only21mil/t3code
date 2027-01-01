@@ -2067,7 +2067,7 @@ const make = Effect.gen(function* () {
   // Each sync's end, saving on the way out included. A thread can reopen before the last one ends.
   const activeSyncs = new Map<string, Set<Deferred.Deferred<void>>>();
   // Threads whose latest page is loading. A deletion takes its thread out, which drops the page.
-  const loadingPages = new Set<string>();
+  const loadingPages = new Map<string, Set<symbol>>();
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
   const resumes = yield* RcMap.make({
     lookup: (key: string) =>
@@ -2224,8 +2224,20 @@ const make = Effect.gen(function* () {
       // Without the history controller a client cannot page past a saved bounded window.
       if (Option.isNone(historyController) || (yield* RcMap.has(states, key))) return;
       yield* Effect.acquireRelease(
-        Effect.sync(() => loadingPages.add(key)),
-        () => Effect.sync(() => loadingPages.delete(key)),
+        Effect.sync(() => {
+          const token = Symbol();
+          const tokens = loadingPages.get(key) ?? new Set<symbol>();
+          tokens.add(token);
+          loadingPages.set(key, tokens);
+          return token;
+        }),
+        (token) =>
+          Effect.sync(() => {
+            const tokens = loadingPages.get(key);
+            if (tokens === undefined) return;
+            tokens.delete(token);
+            if (tokens.size === 0) loadingPages.delete(key);
+          }),
       );
       // A reader that just left may still be saving the unfinished turn.
       yield* Effect.forEach([...(activeSyncs.get(key) ?? [])], Deferred.await);
