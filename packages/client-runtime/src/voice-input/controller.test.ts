@@ -599,6 +599,30 @@ describe("VoiceInputController", () => {
     expect(controller.currentState.hasRetainedRetry).toBeFalsy();
   });
 
+  it("keeps the live error when the recorder fails to stop before the first sample", async () => {
+    const deleted = deferred<string>();
+    const failure = new VoiceTranscriptionError({
+      code: "transcription-failed",
+      message: "Missing key",
+    });
+    const { controller, recorder } = createHarness({
+      retryFailedRecording: true,
+      getTranscriber: () => ({
+        prepare: async () => ({ ...preparedTranscription(), start: () => Promise.reject(failure) }),
+      }),
+      deleteRecording: deleted.resolve,
+    });
+    recorder.stop.mockRejectedValueOnce(new Error("MediaRecorder.stop failed"));
+    await controller.start();
+    expect(await deleted.promise).toBe(recorder.uri);
+    expect(controller.currentState).toMatchObject({
+      error: failure.message,
+      errorCode: failure.code,
+      errorAction: "retry",
+    });
+    expect(controller.currentState.hasRetainedRetry).toBeFalsy();
+  });
+
   it("stops recording after a live inference failure and preserves the draft for retry", async () => {
     const transcript = deferred<string>();
     const released = deferred<void>();

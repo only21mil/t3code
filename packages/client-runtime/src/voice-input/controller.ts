@@ -572,7 +572,7 @@ export class VoiceInputController {
           (text) => ({ text }),
           (error: unknown) => {
             if (this.isCurrent(operationToken) && this.state.phase === "recording") {
-              void this.stop();
+              void this.finishRecording(false, null, undefined, transcriptionFailure(error));
             }
             return { error, transcriber };
           },
@@ -878,6 +878,7 @@ export class VoiceInputController {
       this.setState(IDLE_STATE);
     } catch (error) {
       if (this.isCurrent(operationToken)) {
+        if (failure) return this.setFailure(failure, "retry");
         if (this.recordingHandler && isVoiceTranscriptionError(error)) {
           this.setFailure(transcriptionFailure(error), "retry");
           return;
