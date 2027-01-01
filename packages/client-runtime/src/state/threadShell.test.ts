@@ -841,6 +841,22 @@ describe("v2 thread shell lists", () => {
     expect(asking.map((thread) => thread.id)).toEqual([grandchild.id]);
     expect(childThreadInputsTitle(asking)).toBe("Subagent needs approval");
 
+    for (const [kind, status] of [
+      ["command", "approval"],
+      ["user_input", "input"],
+    ] as const) {
+      const sideChat = {
+        ...grandchild,
+        lineage: { ...grandchild.lineage, relationshipToParent: "fork" as const, sideChat: true },
+        pendingRuntimeRequest: { ...approval, kind },
+      };
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, child, sideChat],
+      });
+      expect(resolveThreadListStatus(registry.get(parent)!)).toBe(status);
+    }
+
     // Its own background agent can ask after the helper's run ended.
     const ended = {
       ...grandchild,
@@ -973,6 +989,19 @@ describe("v2 thread shell lists", () => {
       ...v2ShellSnapshot,
       threads: [{ ...parent, status: "running" as const, activityRunStatus: "running" as const }],
     });
+    const sideChat = {
+      ...helper,
+      lineage: { ...helper.lineage, relationshipToParent: "fork" as const, sideChat: true },
+      pendingRuntimeRequest: { ...approval, kind: "user_input" as const },
+    };
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [task, sideChat],
+    });
+    expect(resolveThreadListStatus(registry.get(threads.threadShellAtom(parentRef))!)).toBe(
+      "input",
+    );
+
     registry.set(snapshotAtom(remoteEnvironmentId), {
       ...v2ShellSnapshot,
       threads: [

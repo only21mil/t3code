@@ -225,9 +225,10 @@ const rolledUpRequest = (
     : request;
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
-function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+function sideChatRequest(thread: OrchestrationV2ThreadShell): RolledUpRequest | null {
   if (thread.lineage.sideChat !== true) return null;
-  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
+  const request = requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
+  return request === "user_input" ? "user_only_input" : request;
 }
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
@@ -269,7 +270,7 @@ export function pendingSubagentRequestsByThread(
     if (child.lineage.sideChat === true) {
       const request = sideChatRequest(child);
       if (parentId !== null && request !== null) {
-        requests.set(parentId, stronger(requests.get(parentId), request));
+        flag(parentId, request, new Set([child.id]));
       }
       continue;
     }
