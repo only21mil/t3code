@@ -203,7 +203,7 @@ const clientLaunchHarness = (input: {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
-        checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
+        checkWorktreeBase: input.checkWorktreeBase ?? real.checkWorktreeBase,
         launch: (launch) => {
           input.launched.push(launch);
           if (input.refusedByCeiling) {
@@ -1122,12 +1122,14 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("a defaulted worktree launch stays shared only when Git says HEAD has no commit", () =>
+it.effect("a defaulted worktree launch checks the project folder and its repositories", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const commitArgs = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty"];
     for (const [checkout, expected] of [
       ["not a repository", "root"],
+      ["nested repository", "task folder"],
+      ["custom layout", "task folder"],
       ["no commit yet", "root"],
       ["branch tip object missing", "worktree"],
       ["git refuses the repository", "refused"],
@@ -1141,7 +1143,20 @@ it.effect("a defaulted worktree launch stays shared only when Git says HEAD has 
         defaultThreadEnvMode: "worktree",
       });
       const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
-      if (checkout !== "not a repository")
+      if (checkout === "nested repository") {
+        const cwd = `${repo}/app`;
+        yield* fileSystem.makeDirectory(cwd);
+        for (const args of [
+          ["init", "-b", "main"],
+          [...commitArgs, "-m", "init"],
+        ])
+          yield* git.execute({ operation: "test.setupRepo", cwd, args });
+      } else if (checkout === "custom layout") {
+        yield* fileSystem.writeFileString(
+          `${repo}/t3.json`,
+          JSON.stringify({ worktreeLayout: { create: "setup" } }),
+        );
+      } else if (checkout !== "not a repository")
         yield* git.execute({
           operation: "test.setupRepo",
           cwd: repo,
@@ -1167,11 +1182,26 @@ it.effect("a defaulted worktree launch stays shared only when Git says HEAD has 
       if (expected === "refused") {
         expect(result, checkout).toMatchObject({ code: "orchestration_error" });
         expect(launched, checkout).toHaveLength(0);
+      } else if (expected === "task folder") {
+        expect(launched[0]?.workspaceStrategy, checkout).toEqual({
+          type: "worktree",
+          baseRef: "HEAD",
+          startFromOrigin: true,
+        });
       } else {
         expect(
           launched.map((launch) => launch.workspaceStrategy.type),
           checkout,
         ).toEqual([expected]);
+      }
+      if (checkout === "not a repository") {
+        const explicit = yield* call("t3_thread_launch", {
+          title: "Fix",
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+        });
+        expect(explicit.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+        expect(launched).toHaveLength(1);
       }
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

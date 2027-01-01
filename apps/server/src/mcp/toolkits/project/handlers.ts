@@ -23,6 +23,7 @@ import type * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
@@ -189,9 +190,10 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
       timeoutMs: 5_000,
     })
     .pipe(Effect.orElseSucceed(() => null));
-  // Only Git saying "no commit yet" (exit 1) or "not a repository" keeps the launch shared.
-  if (commit?.exitCode === 1 || (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr)))
-    return undefined;
+  if (commit?.exitCode === 1) return undefined;
+  // A plain folder can still have a task folder. Each repository chooses its own base.
+  if (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr))
+    return { type: "worktree", baseRef: GitRefName.make("HEAD") };
   if (commit?.exitCode !== 0) return yield* unreadable;
   // symbolic-ref skips the index, so a held index lock cannot drop the launch into the shared checkout.
   const head = yield* git
@@ -540,7 +542,7 @@ const launchesThread = McpToolAccess.startsThreads(
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
-      const strategy =
+      let strategy =
         projectSettings !== undefined &&
         requestedStrategy?.type === "worktree" &&
         requestedStrategy.startFromOrigin === undefined
@@ -550,19 +552,28 @@ const launchesThread = McpToolAccess.startsThreads(
             }
           : requestedStrategy;
       // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-      if (!replaying && strategy?.type === "worktree")
-        yield* ThreadLaunch.ThreadLaunchService.pipe(
-          Effect.flatMap((launches) =>
-            launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
-          ),
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-              }),
-          ),
+      if (!replaying && strategy?.type === "worktree") {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const checked = yield* Effect.result(
+          launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
         );
+        if (Result.isFailure(checked)) {
+          const error = checked.failure;
+          // Only a default may fall back when the folder has neither a repository nor a layout.
+          if (
+            workspaceStrategy === undefined &&
+            strategy.baseRef === "HEAD" &&
+            error._tag === "ThreadLaunchNotRepositoryError"
+          ) {
+            strategy = { type: "root" };
+          } else {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+            });
+          }
+        }
+      }
       // A caller outside a thread has nothing to inherit, so it starts with the
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
