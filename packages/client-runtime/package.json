@@ -292,6 +292,7 @@
     "./thread-reference": "./src/threadReference.ts",
     "./pull-request-project-filter": "./src/pullRequestProjectFilter.ts",
     "./thread-pull-request-compatibility": "./src/threadPullRequestCompatibility.ts",
+    "./file-comment-annotations": "./src/fileCommentAnnotations.ts",
     "./file-preview": "./src/filePreview.ts",
     "./signed-number": "./src/signedNumber.ts",
     "./device/frame": "./src/device/frame.ts",

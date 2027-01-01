@@ -105,11 +105,7 @@ import {
   resolveComposerDraftKey,
   useComposerDraftStore,
 } from "~/composerDraftStore";
-import {
-  buildFileReviewComment,
-  fileLineRange,
-  type ReviewCommentContext,
-} from "~/reviewCommentContext";
+import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
@@ -143,14 +139,18 @@ import {
   compactFileCommentAnnotations,
   createRestoredFileCommentResolver,
   filterFileCommentAnnotations,
-  formatFileCommentRange,
-  nextFileCommentId,
-  normalizeFileCommentRange,
+  collectThreadReviewComments,
+  reloadFileCommentAnnotations,
   promptFileCommentEntries,
   reconcileThreadFileCommentAnnotations,
   remapFileCommentAnnotations,
   restoreThreadFileCommentAnnotations,
   syncQueuedEditSessions,
+} from "@t3tools/client-runtime/file-comment-annotations";
+import {
+  formatFileCommentRange,
+  nextFileCommentId,
+  normalizeFileCommentRange,
 } from "./fileCommentAnnotations";
 import { clearFileEditorNativeSelection, installFileEditorDismissal } from "./fileEditorDismissal";
 import {
@@ -1225,59 +1225,8 @@ function WorkspaceSourcePreview({
   return <SourceFilePreview {...props} name={name} text={text} cacheKey={cacheKey} />;
 }
 
-function isDraftKeyForThread(
-  draftThreadsByThreadKey: Record<
-    string,
-    { readonly environmentId: EnvironmentId; readonly threadId: ScopedThreadRef["threadId"] }
-  >,
-  draftKey: string,
-  threadRef: ScopedThreadRef,
-): boolean {
-  const queuedRef = queuedRunEditThreadRef(draftKey);
-  if (
-    queuedRef !== null &&
-    queuedRef.environmentId === threadRef.environmentId &&
-    queuedRef.threadId === threadRef.threadId
-  ) {
-    return true;
-  }
-  const draftSession = draftThreadsByThreadKey[draftKey];
-  return (
-    draftSession !== undefined &&
-    draftSession.environmentId === threadRef.environmentId &&
-    draftSession.threadId === threadRef.threadId
-  );
-}
-
 function isQueuedEditTargetKey(targetKey: string): boolean {
   return queuedRunEditThreadRef(targetKey) !== null;
-}
-
-function collectThreadReviewComments(
-  draftsByThreadKey: Record<
-    string,
-    { readonly reviewComments: ReadonlyArray<ReviewCommentContext> }
-  >,
-  draftThreadsByThreadKey: Record<
-    string,
-    { readonly environmentId: EnvironmentId; readonly threadId: ScopedThreadRef["threadId"] }
-  >,
-  threadRef: ScopedThreadRef,
-  activeDraftKey: string,
-  threadKey: string,
-): Record<string, ReadonlyArray<ReviewCommentContext>> {
-  const result: Record<string, ReadonlyArray<ReviewCommentContext>> = {};
-  for (const [draftKey, draft] of Object.entries(draftsByThreadKey)) {
-    if (draft.reviewComments.length === 0) continue;
-    if (
-      draftKey === activeDraftKey ||
-      draftKey === threadKey ||
-      isDraftKeyForThread(draftThreadsByThreadKey, draftKey, threadRef)
-    ) {
-      result[draftKey] = draft.reviewComments;
-    }
-  }
-  return result;
 }
 
 interface EditableFileSurfaceProps {
@@ -1335,6 +1284,7 @@ function EditableFileSurface({
         threadRef,
         activeDraftKey,
         threadKey,
+        queuedRunEditThreadRef,
       ),
     ),
   );
@@ -1346,6 +1296,7 @@ function EditableFileSurface({
         threadRef,
         activeDraftKey,
         threadKey,
+        queuedRunEditThreadRef,
       ),
     ),
   );
@@ -1425,33 +1376,14 @@ function EditableFileSurface({
     if (contentsChanged) {
       setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
       setEditedContents(null);
-      // A reload from disk can remove the line a comment draft sits on; the draft would stay
-      // hidden yet keep line selection and the comment button off for the whole file.
-      const lastLine = Math.max(0, ...nextAnnotations.map((annotation) => annotation.lineNumber));
-      const linesBefore = fileLineRange(editedContents ?? externalFile.contents, 1, lastLine);
-      const linesAfter = fileLineRange(contents, 1, lastLine);
-      // The next edit requotes a comment from its lines, so one whose lines the reload changed is
-      // dropped. The composer is no guide here: it lacks the comment while a send is in flight.
-      const isStale = (entry: FileCommentAnnotationEntry) => {
-        if (entry.endLine > linesAfter.length) return true;
-        if (entry.kind === "draft") return false;
-        const start = entry.startLine - 1;
-        return linesBefore
-          .slice(start, entry.endLine)
-          .some((line, index) => line !== linesAfter[start + index]);
-      };
-      nextAnnotations = filterFileCommentAnnotations(nextAnnotations, (entry) => !isStale(entry));
-      if (nextSentCommentIds.size > 0) {
-        const survivingIds = new Set(
-          nextAnnotations.flatMap(({ metadata }) =>
-            metadata.entries.filter((entry) => entry.kind === "comment").map((entry) => entry.id),
-          ),
-        );
-        const pruned = new Set([...nextSentCommentIds].filter((id) => survivingIds.has(id)));
-        if (pruned.size !== nextSentCommentIds.size) {
-          nextSentCommentIds = pruned;
-        }
-      }
+      const reloaded = reloadFileCommentAnnotations(
+        lineAnnotations,
+        sentCommentIds,
+        editedContents ?? externalFile.contents,
+        contents,
+      );
+      nextAnnotations = reloaded.annotations;
+      nextSentCommentIds = reloaded.sentCommentIds;
     }
     if (liveCommentsChanged) {
       setSyncedLiveReviewCommentsByTarget(liveReviewCommentsByTarget);

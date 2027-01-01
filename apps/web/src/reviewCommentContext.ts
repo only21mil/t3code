@@ -1,3 +1,4 @@
+import { fileLineRange } from "@t3tools/client-runtime/file-comment-annotations";
 import type { FileDiffMetadata, SelectedLineRange, SelectionSide } from "@pierre/diffs";
 import type { TextDocument } from "@pierre/diffs/edit";
 import { PullRequestContextMetadata } from "@t3tools/contracts/composerContext";
@@ -67,19 +68,6 @@ export function formatReviewCommentFence(language: string, contents: string): st
 }
 
 export { inferReviewCommentFenceLanguage };
-
-/** Lines break where the editor breaks them: at `\n`, `\r\n` and a lone `\r`. */
-export function fileLineRange(contents: string, startLine: number, endLine: number): string[] {
-  return contents.split(/\r\n|\r|\n/, Math.min(endLine, 0xffffffff)).slice(startLine - 1);
-}
-
-/** Whether the lines a file comment points at still hold the code it quotes. */
-export function fileReviewCommentMatches(comment: ReviewCommentContext, contents: string): boolean {
-  const lines = fileLineRange(contents, comment.startIndex + 1, comment.endIndex + 1);
-  return (
-    lines.length === comment.endIndex - comment.startIndex + 1 && lines.join("\n") === comment.diff
-  );
-}
 
 type FileCommentDocument = Pick<
   TextDocument,

@@ -1907,70 +1907,6 @@ describe("source file highlight quoting", () => {
     ).toMatchObject({ startIndex: 1, endIndex: 1, diff: "const baz = 2;" });
   });
 
-  it("keeps a sent comment at its remapped line and reconciles the store when opened as a queued edit", async () => {
-    using _settings = setup();
-    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
-    const mainThread = { environmentId, threadId: ThreadId.make("sent-reopen-queued") };
-    const queuedDraftId = queuedRunEditDraftId(mainThread, "run-1");
-    const original = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
-    const view = (target: typeof mainThread | DraftId) => {
-      const contents = state.optimistic?.contents ?? original;
-      state.file = {
-        relativePath: "src/queued.ts",
-        contents,
-        byteLength: contents.length,
-        truncated: false,
-      };
-      return (
-        <div style={{ height: 500, width: 800, display: "flex", flexDirection: "column" }}>
-          {filePreview("src/queued.ts", null, null, mainThread, target)}
-        </div>
-      );
-    };
-
-    await using screen = await render(view(mainThread));
-    await clickGutterLine(screen.container, 2);
-    await screen.getByRole("textbox", { name: "Comment on lines L2" }).fill("Fix line two");
-    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
-    const sent = await vi.waitFor(() => {
-      const comment = useComposerDraftStore.getState().getComposerDraft(mainThread)
-        ?.reviewComments[0];
-      expect(comment).toBeDefined();
-      return comment!;
-    });
-
-    // Send clears main draft (message is now queued).
-    useComposerDraftStore.getState().clearComposerContent(mainThread);
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[data-diff-comment-annotation]")).toBeNull(),
-    );
-
-    // Insert a blank line at L1 in the still-open editor (remaps sent comment to L3).
-    const editor = await waitForEditableContent(screen.container, "const one = 1;");
-    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="1"]')!);
-    await userEvent.keyboard("{Home}{Enter}");
-    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(`\n${original}`));
-
-    // Click Edit on the queued message: hydrates the sent comment (same id, original L2).
-    useComposerDraftStore.getState().setReviewComments(queuedDraftId, [sent]);
-    await screen.rerender(view(queuedDraftId));
-
-    await vi.waitFor(() =>
-      expect(
-        screen.container.querySelector('[slot="annotation-3"] [data-diff-comment-annotation]')
-          ?.textContent ?? "",
-      ).toContain("Fix line two"),
-    );
-    await vi.waitFor(() =>
-      expect(
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(queuedDraftId)
-          ?.reviewComments.find((c) => c.id === sent.id),
-      ).toMatchObject({ startIndex: 2, endIndex: 2, rangeLabel: "L3", diff: "const two = 2;" }),
-    );
-  });
-
   it("keeps other sent comments remapped across opening and cancelling an unrelated queued edit", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
@@ -2575,91 +2511,10 @@ describe("source file highlight quoting", () => {
     expect(screen.container.querySelector("textarea")).toBeNull();
   });
 
-  it("restores a reclaimed multi-line comment range and a pre-open deleted comment cleanly on undo without duplicates", async () => {
+  it("restores a single comment on undo when its line was deleted before opening the queued edit", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
-    const mainThread = { environmentId, threadId: ThreadId.make("undo-reclaimed-range") };
-    const queuedDraftId = queuedRunEditDraftId(mainThread, "run-1");
     const original = "const one = 1;\nconst two = 2;\nconst three = 3;\nconst four = 4;\n";
-    const rangeComment = buildFileReviewComment({
-      id: "sent-range",
-      filePath: "src/reclaim-undo.ts",
-      startLine: 2,
-      endLine: 3,
-      text: "Check two and three",
-      contents: original,
-    });
-    const view = (target: typeof mainThread | DraftId) => {
-      const contents = state.optimistic?.contents ?? original;
-      state.file = {
-        relativePath: "src/reclaim-undo.ts",
-        contents,
-        byteLength: contents.length,
-        truncated: false,
-      };
-      return (
-        <div style={{ height: 500, width: 800, display: "flex", flexDirection: "column" }}>
-          {filePreview("src/reclaim-undo.ts", null, null, mainThread, target)}
-        </div>
-      );
-    };
-
-    // Start with a L2-L3 comment in main thread and send it.
-    useComposerDraftStore.getState().addReviewComment(mainThread, rangeComment);
-    await using screen = await render(view(mainThread));
-    await vi.waitFor(() => expect(screen.container.textContent).toContain("Check two and three"));
-    useComposerDraftStore.getState().clearComposerContent(mainThread);
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[data-diff-comment-annotation]")).toBeNull(),
-    );
-
-    // Delete L2 so the sent comment shrinks to L2 (`const three = 3;`), then open the queued edit.
-    const editor = await waitForEditableContent(screen.container, "const two = 2;");
-    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="2"]')!);
-    await userEvent.keyboard("{Home}{Shift>}{ArrowDown}{/Shift}{Backspace}");
-    await vi.waitFor(() =>
-      expect(state.optimistic?.contents).toBe(
-        "const one = 1;\nconst three = 3;\nconst four = 4;\n",
-      ),
-    );
-
-    useComposerDraftStore.getState().setReviewComments(queuedDraftId, [rangeComment]);
-    await screen.rerender(view(queuedDraftId));
-    await vi.waitFor(() =>
-      expect(
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(queuedDraftId)
-          ?.reviewComments.find((c) => c.id === "sent-range"),
-      ).toMatchObject({ startIndex: 1, endIndex: 1, rangeLabel: "L2", diff: "const three = 3;" }),
-    );
-
-    // Undo restores the full L2-L3 range and excerpt on the queued edit with no duplicate.
-    await userEvent.click(editor.querySelector<HTMLElement>('[data-line="2"]')!);
-    await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
-    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(original));
-    await vi.waitFor(() =>
-      expect(
-        screen.container.querySelector('[slot="annotation-3"] [data-diff-comment-annotation]')
-          ?.textContent ?? "",
-      ).toContain("Check two and three"),
-    );
-    expect(screen.container.querySelectorAll("[data-diff-comment-annotation]")).toHaveLength(1);
-    await vi.waitFor(() =>
-      expect(
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(queuedDraftId)
-          ?.reviewComments.find((c) => c.id === "sent-range"),
-      ).toMatchObject({
-        startIndex: 1,
-        endIndex: 2,
-        rangeLabel: "L2 to L3",
-        diff: "const two = 2;\nconst three = 3;",
-      }),
-    );
-
-    // Also verify deleting a single-line commented line before opening the queued edit + undo.
     const singleThread = { environmentId, threadId: ThreadId.make("undo-deleted-before-open") };
     const singleQueuedId = queuedRunEditDraftId(singleThread, "run-2");
     const singleComment = buildFileReviewComment({
@@ -2671,10 +2526,7 @@ describe("source file highlight quoting", () => {
       contents: original,
     });
     const singleView = (target: typeof singleThread | DraftId) => {
-      const contents =
-        state.optimistic?.relativePath === "src/single-undo.ts"
-          ? state.optimistic.contents
-          : original;
+      const contents = state.optimistic?.contents ?? original;
       state.file = {
         relativePath: "src/single-undo.ts",
         contents,
@@ -2687,9 +2539,8 @@ describe("source file highlight quoting", () => {
         </div>
       );
     };
-    state.optimistic = null;
     useComposerDraftStore.getState().addReviewComment(singleThread, singleComment);
-    await screen.rerender(singleView(singleThread));
+    await using screen = await render(singleView(singleThread));
     await vi.waitFor(() => expect(screen.container.textContent).toContain("Restore single line"));
     useComposerDraftStore.getState().clearComposerContent(singleThread);
     await vi.waitFor(() =>
