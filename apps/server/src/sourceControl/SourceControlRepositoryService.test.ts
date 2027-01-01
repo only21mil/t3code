@@ -609,7 +609,7 @@ it.effect("publishes to the remote name returned by ensureRemote", () => {
 // regression: an auto-selected SSH remote kept failing every later fetch after a refused push
 it.effect("switches an auto-selected remote to HTTPS when the SSH push is refused", () => {
   const gitArgs: Array<ReadonlyArray<string>> = [];
-  let pushAttempts = 0;
+  const expectedBranches: Array<string | null | undefined> = [];
   return Effect.gen(function* () {
     const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
     const result = yield* service.publishRepository({
@@ -621,10 +621,17 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
 
     assert.strictEqual(result.status, "pushed");
     assert.strictEqual(result.remoteUrl, CLONE_URLS.url);
-    assert.strictEqual(pushAttempts, 2);
+    assert.deepStrictEqual(expectedBranches, ["topic/release", "topic/release"]);
     assert.deepStrictEqual(gitArgs, [
-      ["rev-parse", "--verify", "HEAD"],
-      ["remote", "set-url", "origin", CLONE_URLS.url],
+      ["rev-parse", "--verify", "--symbolic-full-name", "HEAD"],
+      [
+        "remote",
+        "set-url",
+        "--",
+        "origin",
+        CLONE_URLS.url,
+        "^git@github\\.com:octocat/t3code\\.git$",
+      ],
     ]);
   }).pipe(
     Effect.provide(
@@ -633,11 +640,11 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
           execute: (input) =>
             Effect.sync(() => {
               gitArgs.push(input.args);
-              return processOutput();
+              return { ...processOutput(), stdout: "refs/heads/topic/release\n" };
             }),
-          pushCurrentBranch: (cwd) => {
-            pushAttempts += 1;
-            return pushAttempts === 1
+          pushCurrentBranch: (cwd, _fallbackBranch, options) => {
+            expectedBranches.push(options?.expectedBranch);
+            return expectedBranches.length === 1
               ? Effect.fail(
                   new GitCommandError({
                     operation: "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
@@ -649,8 +656,8 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
                 )
               : Effect.succeed({
                   status: "pushed" as const,
-                  branch: "main",
-                  upstreamBranch: "origin/main",
+                  branch: "topic/release",
+                  upstreamBranch: "origin/topic/release",
                   setUpstream: true,
                 });
           },

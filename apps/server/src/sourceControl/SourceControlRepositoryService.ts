@@ -34,6 +34,7 @@ import {
   type GitCloneProgressLine,
 } from "../project/gitCloneProgress.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { branchNameFromHeadRef } from "../vcs/gitRefs.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
@@ -613,17 +614,17 @@ export const make = Effect.gen(function* () {
       });
 
       // Empty repos cannot push HEAD; report partial success because the remote already exists.
-      const hasCommits = yield* git
+      const expectedBranch = yield* git
         .execute({
           operation: "SourceControlRepositoryService.publishRepository.headCheck",
           cwd: input.cwd,
-          args: ["rev-parse", "--verify", "HEAD"],
+          args: ["rev-parse", "--verify", "--symbolic-full-name", "HEAD"],
         })
         .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
+          Effect.map(({ stdout }) => branchNameFromHeadRef(stdout)),
+          Effect.orElseSucceed(() => undefined),
         );
-      if (!hasCommits) {
+      if (expectedBranch === undefined) {
         const details = yield* git.statusDetails(input.cwd).pipe(Effect.orElseSucceed(() => null));
         return {
           repository: toRepositoryInfo(providerKind, urls),
@@ -635,7 +636,7 @@ export const make = Effect.gen(function* () {
       }
 
       const push = (pushUrl: string) =>
-        git.pushCurrentBranch(input.cwd, null, { remoteName }).pipe(
+        git.pushCurrentBranch(input.cwd, null, { remoteName, expectedBranch }).pipe(
           Effect.map((result) => ({ branch: result.branch, remoteUrl: pushUrl })),
           Effect.mapError(
             (cause) =>
@@ -656,6 +657,8 @@ export const make = Effect.gen(function* () {
       // Like clone, an auto-selected SSH remote switches to HTTPS when SSH is refused;
       // otherwise the remote keeps failing every later fetch and push.
       const canSwitchToHttps = input.protocol !== "ssh" && remoteUrl === urls.sshUrl;
+      // Git treats the old URL as a regex. Refuse to replace a remote edited during the push.
+      const sshUrlPattern = `^${remoteUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
       const pushed = yield* push(remoteUrl).pipe(
         Effect.catchIf(
           (error) => canSwitchToHttps && isSshRejection(error),
@@ -664,7 +667,8 @@ export const make = Effect.gen(function* () {
               .execute({
                 operation: "SourceControlRepositoryService.publishRepository.switchToHttps",
                 cwd: input.cwd,
-                args: ["remote", "set-url", remoteName, urls.url],
+                args: ["remote", "set-url", "--", remoteName, urls.url, sshUrlPattern],
+                writesSharedConfig: true,
               })
               .pipe(
                 Effect.mapError(() => sshError),
