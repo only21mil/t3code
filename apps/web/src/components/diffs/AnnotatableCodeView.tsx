@@ -49,7 +49,6 @@ const EMPTY_ANNOTATIONS: DiffCommentLineAnnotation[] = [];
 
 interface DiffCommentDraft {
   fileKey: string;
-  filePath: string;
   previousFilePath: string;
   fileVersion: number;
   comment: ReviewCommentContext;
@@ -122,29 +121,6 @@ function DiffCommentDraftComposer({
 
 function annotationSide(range: SelectedLineRange): AnnotationSide {
   return (range.endSide ?? range.side) === "deletions" ? "deletions" : "additions";
-}
-
-function draftAnnotation({
-  comment,
-  textStore,
-}: DiffCommentDraft): DiffCommentLineAnnotation | null {
-  const range = comment.selection;
-  if (!range) return null;
-  return {
-    side: annotationSide(range),
-    lineNumber: range.end,
-    metadata: {
-      entries: [
-        {
-          id: comment.id,
-          draftTextStore: textStore,
-          range,
-          rangeLabel: comment.rangeLabel,
-          text: "",
-        },
-      ],
-    },
-  };
 }
 
 function pushAnnotationEntry(
@@ -241,8 +217,11 @@ export function AnnotatableCodeView({
   } | null>(null);
   const [drafts, setDrafts] = useState<DiffCommentDraft[]>([]);
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
-  // A filtered draft must not block a new comment on a visible file.
-  const visibleDraft = drafts.findLast((draft) => filesByKey.has(draft.fileKey));
+  // Only drafts anchored in the current patch can render, own the selection or be submitted.
+  const visibleDrafts = drafts.filter(
+    (draft) => filesByKey.get(draft.fileKey)?.fileVersion === draft.fileVersion,
+  );
+  const visibleDraft = visibleDrafts.at(-1);
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
   if (selectedLines && selectedFileDiff && !visibleDraft && options.diffStyle === "unified") {
     // Pierre pins the + to the lower endpoint. Stacked context rows have no left-side gutter.
@@ -263,7 +242,7 @@ export function AnnotatableCodeView({
         ({ fileKey, fileDiff }) =>
           fileKey === draft.fileKey ||
           (fileDiff.cacheKey?.endsWith(":pending") &&
-            resolveFileDiffPath(fileDiff) === draft.filePath &&
+            resolveFileDiffPath(fileDiff) === draft.comment.filePath &&
             resolveFileDiffPreviousPath(fileDiff) === draft.previousFilePath),
       );
       if (retained) continue;
@@ -272,10 +251,11 @@ export function AnnotatableCodeView({
     } else if (draftFile.fileVersion !== draft.fileVersion) {
       // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
       const moved = relocateDiffReviewComment(draftFile.fileDiff, draft.comment);
+      if (!moved) continue;
       setDrafts((current) =>
         current.map((entry) =>
           entry === draft
-            ? { ...draft, fileVersion: draftFile.fileVersion, comment: moved ?? draft.comment }
+            ? { ...draft, fileVersion: draftFile.fileVersion, comment: moved }
             : entry,
         ),
       );
@@ -311,8 +291,8 @@ export function AnnotatableCodeView({
     if (moved) setReviewComments(composerDraftTarget, next);
   }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
 
-  const draftsByKey = drafts.length
-    ? new Map(drafts.map((draft) => [draft.fileKey, draftAnnotation(draft)]))
+  const draftsByKey = visibleDrafts.length
+    ? new Map(visibleDrafts.map((draft) => [draft.fileKey, draft]))
     : null;
   const commentsByFilePath =
     reviewComments.length === 0 ? null : new Map<string, Array<(typeof reviewComments)[number]>>();
@@ -333,10 +313,10 @@ export function AnnotatableCodeView({
   const items: CodeViewDiffItem<DiffCommentAnnotationGroup>[] = files.map(
     ({ fileDiff, filePath, fileKey, fileVersion, collapsed }) => {
       const fileComments = commentsByFilePath?.get(filePath);
-      const draftEntry = draftsByKey?.get(fileKey);
+      const draft = draftsByKey?.get(fileKey);
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
       let annotations: DiffCommentLineAnnotation[];
-      if (fileComments === undefined && !draftEntry && imagePath === null) {
+      if (fileComments === undefined && !draft && imagePath === null) {
         annotations = EMPTY_ANNOTATIONS;
       } else {
         annotations = [];
@@ -352,8 +332,14 @@ export function AnnotatableCodeView({
             });
           }
         }
-        if (draftEntry) {
-          annotations.push(draftEntry);
+        if (draft?.comment.selection) {
+          pushAnnotationEntry(annotations, draft.comment.selection, {
+            id: draft.comment.id,
+            draftTextStore: draft.textStore,
+            range: draft.comment.selection,
+            rangeLabel: draft.comment.rangeLabel,
+            text: "",
+          });
         }
         if (imagePath !== null) {
           annotations.push({
@@ -396,7 +382,7 @@ export function AnnotatableCodeView({
   const removeEntryStable = useStableCallback(removeEntry);
 
   const submitEntry = (entryId: string, text: string) => {
-    const draft = drafts.find((entry) => entry.comment.id === entryId);
+    const draft = visibleDrafts.find((entry) => entry.comment.id === entryId);
     if (!draft) return;
     addReviewComment(composerDraftTarget, { ...draft.comment, text: text.trim() });
     removeEntry(entryId);
@@ -408,25 +394,25 @@ export function AnnotatableCodeView({
     const item = context.item;
     const file = filesByKey.get(item.id);
     if (item.type !== "diff" || !file) return;
-    const id = nextFileCommentId();
-    const filePath = resolveFileDiffPath(item.fileDiff);
     const comment = buildDiffReviewComment({
-      id,
+      id: nextFileCommentId(),
       sectionId,
       sectionTitle,
-      filePath,
-      fileDiff: item.fileDiff,
+      filePath: file.filePath,
+      fileDiff: file.fileDiff,
       range,
       text: "",
     });
     if (!comment) return;
+    // If the quoted lines disappeared, let the next selection in this file recover the text.
+    const previous = drafts.find((draft) => draft.fileKey === item.id);
+    setSelectedLines(null);
     setDrafts([
-      ...drafts,
+      ...drafts.filter((draft) => draft !== previous),
       {
-        textStore: createDraftTextStore(),
+        textStore: previous?.textStore ?? createDraftTextStore(),
         fileKey: item.id,
-        filePath,
-        previousFilePath: resolveFileDiffPreviousPath(item.fileDiff),
+        previousFilePath: resolveFileDiffPreviousPath(file.fileDiff),
         fileVersion: file.fileVersion,
         comment,
       },

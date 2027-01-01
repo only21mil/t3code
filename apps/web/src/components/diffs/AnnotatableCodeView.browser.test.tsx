@@ -160,6 +160,46 @@ describe("diff comment drafts", () => {
     expect(container.querySelector("textarea")).toBeNull();
   });
 
+  it.each([
+    { change: "deleted", patch: "@@ -0,0 +1 @@\n+setup()\n", line: 1, quote: "+setup()" },
+    {
+      change: "edited",
+      patch: "@@ -0,0 +1,2 @@\n+setup()\n+expect(n).toBe(10)\n",
+      line: 2,
+      quote: "+expect(n).toBe(10)",
+    },
+  ])(
+    "recovers the draft on reselection when its hidden line was $change",
+    async ({ patch, line, quote }) => {
+      using _drafts = setup({ start: 2, end: 2, side: "additions" });
+      const name = "example.test.ts";
+      const original = file(
+        name,
+        1,
+        "new",
+        undefined,
+        "@@ -0,0 +1,2 @@\n+setup()\n+expect(n).toBe(9)\n",
+      );
+      const refreshed = file(name, 2, "new", undefined, patch);
+      await using screen = await render(view([original]), { container });
+      await click(`Comment on ${name}`);
+      await typeComment("Check this");
+      await screen.rerender(view([], "hidden", [original]));
+      await screen.rerender(view([], "refreshed", [refreshed]));
+      await screen.rerender(view([refreshed], "refreshed"));
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(container.querySelector("mark")).toBeNull();
+
+      range = { start: line, end: line, side: "additions" };
+      await click(`Comment on ${name}`);
+      expect(editor().value).toBe("Check this");
+      await click("Comment");
+      expect(useComposerDraftStore.getState().getComposerDraft(target)?.reviewComments).toEqual([
+        expect.objectContaining({ text: "Check this", diff: expect.stringContaining(quote) }),
+      ]);
+    },
+  );
+
   it("keeps the text and quoted line through refresh and a provisional lazy patch", async () => {
     using _drafts = setup();
     const original = file("shared.ts", 1, "rename-pure", "old.ts");
