@@ -8052,20 +8052,33 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 isRecord(payload.requestedSchema.properties)
                   ? payload.requestedSchema.properties
                   : undefined;
+              const hasSchemaText = (id: string, key: "title" | "description") => {
+                const property =
+                  schemaProperties !== undefined && Object.hasOwn(schemaProperties, id)
+                    ? schemaProperties[id]
+                    : undefined;
+                return (
+                  isRecord(property) &&
+                  typeof property[key] === "string" &&
+                  trimText(property[key]) !== undefined
+                );
+              };
               // parseElicitationForm appends the form message to the first field without a description.
               const firstWithoutDescriptionIndex =
                 schemaProperties === undefined
                   ? -1
-                  : form.questions.findIndex((question) => {
-                      const property = Object.hasOwn(schemaProperties, question.id)
-                        ? schemaProperties[question.id]
-                        : undefined;
-                      return !(
-                        isRecord(property) &&
-                        typeof property.description === "string" &&
-                        trimText(property.description) !== undefined
-                      );
-                    });
+                  : form.questions.findIndex(
+                      (question) => !hasSchemaText(question.id, "description"),
+                    );
+              const fallbackQuestion =
+                firstWithoutDescriptionIndex > 0
+                  ? form.questions[firstWithoutDescriptionIndex]
+                  : undefined;
+              const untitledFallbackShowsMessage =
+                fallbackQuestion !== undefined &&
+                message !== undefined &&
+                !hasSchemaText(fallbackQuestion.id, "title") &&
+                fallbackQuestion.question.trim() === message;
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
@@ -8074,7 +8087,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   questions: form.questions.map((question, index) => ({
                     ...question,
                     question: nonEmptyText(
-                      index === 0 && !messageShownOnFirst
+                      index === 0 && !messageShownOnFirst && !untitledFallbackShowsMessage
                         ? `${message}\n\n${question.question}`
                         : index > 0 &&
                             index === firstWithoutDescriptionIndex &&

@@ -1469,6 +1469,19 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             ],
           },
           {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                notes: { type: "string" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["First description", "Audit summary"],
+          },
+          {
             message: "  Audit summary  ",
             requestedSchema: {
               type: "object",
