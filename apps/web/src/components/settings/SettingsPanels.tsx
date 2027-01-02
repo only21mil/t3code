@@ -73,7 +73,8 @@ import {
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
-import { resolveScopedPastedPath } from "./settingsScope";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
@@ -2208,6 +2209,7 @@ export function ThreadsSettingsPanel() {
   );
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
+  const addProjectDraftTargets = useRef<Set<EnvironmentId> | null>(null);
 
   return (
     <SettingsPageContainer>
@@ -2236,10 +2238,32 @@ export function ThreadsSettingsPanel() {
               className="w-full sm:w-72"
               dir="ltr"
               value={mixedAddProjectBaseDirectory ? "" : settings.addProjectBaseDirectory}
-              onCommit={(next) => updateSettings({ addProjectBaseDirectory: next })}
-              normalizeDraft={(previous, next) =>
-                resolveScopedPastedPath(previous, next, connectedEnvironments)
-              }
+              onFocus={() => {
+                addProjectDraftTargets.current = null;
+              }}
+              onBlur={() => {
+                addProjectDraftTargets.current = null;
+              }}
+              onCommit={(next) => {
+                const environmentIds = addProjectDraftTargets.current
+                  ? [...addProjectDraftTargets.current]
+                  : undefined;
+                updateSettings(
+                  { addProjectBaseDirectory: next },
+                  environmentIds === undefined ? undefined : { environmentIds },
+                );
+              }}
+              normalizeDraft={(previous, next) => {
+                const connectedIds = connectedEnvironments.map(
+                  (environment) => environment.environmentId,
+                );
+                const draftIds = addProjectDraftTargets.current;
+                addProjectDraftTargets.current =
+                  draftIds === null
+                    ? new Set(connectedIds)
+                    : new Set(connectedIds.filter((id) => draftIds.has(id)));
+                return resolveScopedPastedPath(previous, next, connectedEnvironments);
+              }}
               placeholder={mixedAddProjectBaseDirectory ? gt`Mixed` : gt`Default`}
               spellCheck={false}
               aria-label={gt`Projects folder`}

@@ -53,7 +53,7 @@ import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { SettingsGroup } from "./SettingsGroup";
 import type { ScopedSettingsTarget } from "@t3tools/client-runtime/state/scoped-server-settings";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { resolveScopedPastedPath } from "./settingsScope";
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   useClearScopedSettings,
@@ -73,6 +73,7 @@ export function WorktreesDirectoryRow() {
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
   const edited = useRef(false);
   const draft = useRef("");
+  const draftEnvironmentIds = useRef<Set<EnvironmentId> | null>(null);
   if (
     connectedEnvironments.some(
       (environment) =>
@@ -107,9 +108,18 @@ export function WorktreesDirectoryRow() {
           defaultValue={mixed ? "" : settings.worktreesDirectory}
           onFocus={(event) => {
             draft.current = event.target.value;
+            draftEnvironmentIds.current = null;
           }}
           onChange={(event) => {
             edited.current = true;
+            const connectedIds = connectedEnvironments.map(
+              (environment) => environment.environmentId,
+            );
+            const draftIds = draftEnvironmentIds.current;
+            draftEnvironmentIds.current =
+              draftIds === null
+                ? new Set(connectedIds)
+                : new Set(connectedIds.filter((id) => draftIds.has(id)));
             draft.current = resolveScopedPastedPath(
               draft.current,
               event.target.value,
@@ -119,8 +129,15 @@ export function WorktreesDirectoryRow() {
           }}
           onBlur={(event) => {
             const value = event.target.value.trim();
+            const environmentIds = draftEnvironmentIds.current
+              ? [...draftEnvironmentIds.current]
+              : undefined;
+            draftEnvironmentIds.current = null;
             if (edited.current && (mixed || value !== settings.worktreesDirectory))
-              updateSettings({ worktreesDirectory: value });
+              updateSettings(
+                { worktreesDirectory: value },
+                environmentIds === undefined ? undefined : { environmentIds },
+              );
             edited.current = false;
           }}
         />

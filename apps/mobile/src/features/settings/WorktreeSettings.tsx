@@ -7,6 +7,7 @@ import {
   worktreeCleanupAgeLabel,
   worktreeCleanupAges,
 } from "@t3tools/client-runtime/worktree-cleanup-settings";
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import { settingSwitchTargets } from "@t3tools/client-runtime/setting-switch";
 import type { BranchNamingMode, WorktreeCleanupRules } from "@t3tools/contracts/settings";
@@ -29,14 +30,17 @@ export function WorktreeLocationRow(props: {
   readonly page: ScopedSettings;
 }) {
   const gt = useGT();
-  const { disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const { targets, disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const environments = targets.map(({ environment }) => environment);
   return (
     <ListInputRow
       label={gt({ context: "folder new worktrees go in" })`Location`}
       accessibilityLabel={gt`Worktree location`}
       keyboard="verbatim"
       value={props.field.text}
-      onChangeText={props.field.setText}
+      onChangeText={(next) =>
+        props.field.setText(resolveScopedPastedPath(props.field.text, next, environments))
+      }
       placeholder={
         props.field.mixed
           ? gt({ context: "values differ across targets" })`Mixed`

@@ -6,7 +6,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
-import { scopedSettingsAreMixed } from "../scopedSettings.ts";
+import { resolveScopedPastedPath, scopedSettingsAreMixed } from "../scopedSettings.ts";
 import { settingAvailability } from "../settingSwitch.ts";
 import {
   listProjectOverrides,
@@ -654,5 +654,27 @@ describe("environment filter", () => {
     const selected = toggleSettingsEnvironment(null, connected, laptop.environmentId, all);
     expect(selected).toEqual(new Set([server.environmentId, "third"]));
     expect(toggleSettingsEnvironment(selected, connected, laptop.environmentId, all)).toBeNull();
+  });
+});
+
+describe("resolveScopedPastedPath", () => {
+  const host = (os: string | null) => ({
+    serverConfig: os === null ? null : { environment: { platform: { os } } },
+  });
+
+  it("decodes a matching-prefix paste only when every target host is POSIX", () => {
+    expect(resolveScopedPastedPath("/tmp/", "/tmp/My\\ Repo", [host("linux")])).toBe(
+      "/tmp/My Repo",
+    );
+    expect(
+      resolveScopedPastedPath("/tmp/", "/tmp/My\\ Repo", [host("linux"), host("darwin")]),
+    ).toBe("/tmp/My Repo");
+    expect(
+      resolveScopedPastedPath("~/", "~/work\\[archive]", [host("linux"), host("windows")]),
+    ).toBe("~/work\\[archive]");
+    expect(resolveScopedPastedPath("~/", "~/work\\[archive]", [host("linux"), host(null)])).toBe(
+      "~/work\\[archive]",
+    );
+    expect(resolveScopedPastedPath("~/", "~/work\\[archive]", [])).toBe("~/work\\[archive]");
   });
 });

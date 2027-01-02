@@ -8,7 +8,27 @@ export type DraftInputProps = Omit<InputProps, "value" | "onChange" | "defaultVa
 };
 
 /** Commit drafts without settings-wide rerenders or server round trips per keystroke. */
-export function DraftInput({ value, onCommit, normalizeDraft, ...rest }: DraftInputProps) {
+export function DraftInput({
+  value,
+  onCommit,
+  normalizeDraft,
+  onFocus,
+  onBlur,
+  ...rest
+}: DraftInputProps) {
   const bag = useCommitOnBlur(value, onCommit, normalizeDraft);
-  return <Input {...rest} {...bag} />;
+  return (
+    <Input
+      {...rest}
+      {...bag}
+      onFocus={(event) => {
+        bag.onFocus();
+        onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        bag.onBlur();
+        onBlur?.(event);
+      }}
+    />
+  );
 }

@@ -7,6 +7,7 @@ import {
   worktreeCleanupAgeLabel,
   worktreeCleanupAges,
 } from "@t3tools/client-runtime/worktree-cleanup-settings";
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import { settingSwitchTargets } from "@t3tools/client-runtime/setting-switch";
 import type { BranchNamingMode, WorktreeCleanupRules } from "@t3tools/contracts/settings";
@@ -28,7 +29,8 @@ export function WorktreeLocationRow(props: {
 }) {
   const m = useMessages();
   const { field } = props;
-  const { disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const { targets, disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const environments = targets.map(({ environment }) => environment);
   return (
     <FieldRow
       key={field.fieldKey}
@@ -41,6 +43,7 @@ export function WorktreeLocationRow(props: {
       }
       verbatim
       disabled={disabled}
+      resolveEdit={(previous, next) => resolveScopedPastedPath(previous, next, environments)}
       {...(note === undefined ? {} : { line: note })}
       onChange={field.setText}
     />

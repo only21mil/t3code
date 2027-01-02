@@ -1,3 +1,5 @@
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
+import { useRef } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -19,5 +21,58 @@ describe("settings draft commits", () => {
     await userEvent.tab();
 
     expect(saved).toBe("/projects");
+  });
+
+  it("keeps a decoded paste bound to the hosts connected when it was edited", async () => {
+    const linux = {
+      environmentId: "linux",
+      serverConfig: { environment: { platform: { os: "linux" } } },
+    };
+    const windows = {
+      environmentId: "windows",
+      serverConfig: { environment: { platform: { os: "windows" } } },
+    };
+    const commits: Array<{ value: string; environmentIds: readonly string[] | undefined }> = [];
+
+    function Field(props: { readonly connected: readonly (typeof linux)[] }) {
+      const draftTargets = useRef<Set<string> | null>(null);
+      return (
+        <DraftInput
+          value="~/"
+          onFocus={() => {
+            draftTargets.current = null;
+          }}
+          onBlur={() => {
+            draftTargets.current = null;
+          }}
+          onCommit={(value) => {
+            commits.push({
+              value,
+              environmentIds: draftTargets.current ? [...draftTargets.current] : undefined,
+            });
+          }}
+          normalizeDraft={(previous, next) => {
+            const connectedIds = props.connected.map((environment) => environment.environmentId);
+            const draftIds = draftTargets.current;
+            draftTargets.current =
+              draftIds === null
+                ? new Set(connectedIds)
+                : new Set(connectedIds.filter((id) => draftIds.has(id)));
+            return resolveScopedPastedPath(previous, next, props.connected);
+          }}
+        />
+      );
+    }
+
+    await using screen = await render(<Field connected={[linux]} />);
+    const input = screen.getByRole("textbox");
+    await input.click();
+    await userEvent.fill(input, "~/work\\[archive]");
+    await expect.element(input).toHaveValue("~/work[archive]");
+
+    await screen.rerender(<Field connected={[linux, windows]} />);
+    await userEvent.tab();
+
+    expect(commits).toEqual([{ value: "~/work[archive]", environmentIds: ["linux"] }]);
   });
 });

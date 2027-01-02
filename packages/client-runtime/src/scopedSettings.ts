@@ -6,10 +6,29 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
+import { resolvePastedPath } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Equal from "effect/Equal";
 
 import { projectWorktreeCleanupOverride } from "./worktreeCleanupSettings.ts";
+
+/** Decodes a pasted path using a POSIX OS only when every target environment is Linux or macOS. */
+export function resolveScopedPastedPath(
+  previous: string,
+  next: string,
+  environments: readonly {
+    readonly serverConfig: {
+      readonly environment: { readonly platform: { readonly os: string } };
+    } | null;
+  }[],
+): string {
+  const allPosix = environments.every(({ serverConfig }) => {
+    const os = serverConfig?.environment.platform.os;
+    return os === "linux" || os === "darwin";
+  });
+  const os = allPosix ? environments[0]?.serverConfig?.environment.platform.os : undefined;
+  return resolvePastedPath(previous, next, os);
+}
 
 const MODEL_SELECTION_KEYS: ReadonlySet<string> = new Set<ProjectScopedServerSettingKey>([
   "defaultModelSelection",

@@ -1,5 +1,4 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { resolvePastedPath } from "@t3tools/shared/path";
 import { mSource, msg } from "gt-react";
 
 import type {
@@ -8,19 +7,6 @@ import type {
 } from "../../sidebarProjectGrouping";
 import type { MessageResolver } from "../../i18n/messages";
 import type { EnvironmentPresentation } from "../../state/environments";
-
-export function resolveScopedPastedPath(
-  previous: string,
-  next: string,
-  environments: readonly EnvironmentPresentation[],
-) {
-  const allPosix = environments.every(({ serverConfig }) => {
-    const os = serverConfig?.environment.platform.os;
-    return os === "linux" || os === "darwin";
-  });
-  const os = allPosix ? environments[0]?.serverConfig?.environment.platform.os : undefined;
-  return resolvePastedPath(previous, next, os);
-}
 
 export interface SettingsScopeSearch {
   project?: string | undefined;

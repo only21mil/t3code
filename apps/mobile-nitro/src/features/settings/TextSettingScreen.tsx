@@ -1,3 +1,4 @@
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import { savedTextSetting, TEXT_SETTINGS } from "@t3tools/client-runtime/settings-text";
 import {
   planScopedSettingsPatch,
@@ -43,6 +44,12 @@ export function TextSettingScreen() {
   const [tried, setTried] = useState(draft?.tried ?? false);
   const changed = edited && (tried || text.trim() !== opened.saved);
   const leavingRef = useRef(false);
+  const connected = new Set(targetKeys(targets));
+  const allShownConnected =
+    opened.keys.length > 0 && opened.keys.every((key) => connected.has(key));
+  // One that connected since is left alone: its text was never shown here.
+  const shown = targets.filter((target) => opened.keys.includes(targetKeys([target])[0]!));
+  const pasteEnvironments = allShownConnected ? shown.map(({ environment }) => environment) : [];
 
   useLayoutEffect(() => {
     if (!changed) return;
@@ -70,13 +77,11 @@ export function TextSettingScreen() {
     if (saving) return;
     dismissKeyboard();
     if (changed) {
-      const connected = new Set(targetKeys(targets));
-      if (opened.keys.length === 0 || !opened.keys.every((key) => connected.has(key))) {
+      if (!allShownConnected) {
         setProblem(m(msg("The environment is not connected. Reconnect it and try again.")));
         return;
       }
       // One that connected since is left alone: its text was never shown here.
-      const shown = targets.filter((target) => opened.keys.includes(targetKeys([target])[0]!));
       if (!shown.some(({ environmentId }) => canWriteSettingsNow(environmentId))) {
         setProblem(m(msg("This connection can no longer change settings.")));
         return;
@@ -126,6 +131,12 @@ export function TextSettingScreen() {
             multiline={multiline}
             verbatim={!multiline}
             disabled={saving}
+            {...(multiline
+              ? {}
+              : {
+                  resolveEdit: (previous, next) =>
+                    resolveScopedPastedPath(previous, next, pasteEnvironments),
+                })}
             onChange={(next) => {
               setText(next);
               setEdited(true);

@@ -440,6 +440,8 @@ export function FieldRow(props: {
   readonly onRemove?: () => void;
   /** Asked before an edit applies. True leaves the input as it was: the owner handles the edit. */
   readonly takesEdit?: (previous: string, next: string) => boolean;
+  /** Transforms an accepted edit before it displays and reports to `onChange`. */
+  readonly resolveEdit?: (previous: string, next: string) => string;
   readonly onChange: (text: string) => void;
 }) {
   const theme = useTheme();
@@ -478,12 +480,20 @@ export function FieldRow(props: {
         verbatim={props.verbatim}
         {...(props.grouped === true ? { fontSize: body } : {})}
         onTextChanged={(change) => props.onChange(change.text)}
-        {...(disabled || (props.verbatim === true && props.keepPunctuation !== true)
+        {...(disabled ||
+        (props.verbatim === true && props.keepPunctuation !== true) ||
+        props.resolveEdit !== undefined
           ? {
-              onBeforeTextChange: (edit) =>
-                disabled || props.takesEdit?.(edit.text, edit.proposedText) === true
-                  ? edit.text
-                  : plainTypedText(edit.text, edit.proposedText),
+              onBeforeTextChange: (edit) => {
+                if (disabled || props.takesEdit?.(edit.text, edit.proposedText) === true) {
+                  return edit.text;
+                }
+                const next =
+                  props.verbatim === true && props.keepPunctuation !== true
+                    ? plainTypedText(edit.text, edit.proposedText)
+                    : edit.proposedText;
+                return props.resolveEdit ? props.resolveEdit(edit.text, next) : next;
+              },
             }
           : {})}
         layout={multiline ? { minHeight: 96 } : { height: label === undefined ? 44 : 48 }}

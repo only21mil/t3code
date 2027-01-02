@@ -1,3 +1,4 @@
+import { resolveScopedPastedPath } from "@t3tools/client-runtime/scoped-settings";
 import {
   savedTextSetting,
   TEXT_SETTINGS,
@@ -71,6 +72,12 @@ export function TextSettingSheet(props: {
   // A save that failed may have reached some environments, so even the first text needs saving then.
   const [tried, setTried] = useState(false);
   const changed = edited && (tried || text.trim() !== opened.saved);
+  const connected = new Set(targetKeys(targets));
+  const allShownConnected =
+    opened.keys.length > 0 && opened.keys.every((key) => connected.has(key));
+  // One that connected since is left alone: its text was never shown here.
+  const shown = targets.filter((target) => opened.keys.includes(targetKeys([target])[0]!));
+  const pasteEnvironments = allShownConnected ? shown.map(({ environment }) => environment) : [];
 
   const submit = async () => {
     if (saving) return;
@@ -79,13 +86,10 @@ export function TextSettingSheet(props: {
       setOpen(false);
       return;
     }
-    const connected = new Set(targetKeys(targets));
-    if (opened.keys.length === 0 || !opened.keys.every((key) => connected.has(key))) {
+    if (!allShownConnected) {
       setProblem(gt`The environment is not connected. Reconnect it and try again.`);
       return;
     }
-    // One that connected since is left alone: its text was never shown here.
-    const shown = targets.filter((target) => opened.keys.includes(targetKeys([target])[0]!));
     setSaving(true);
     setTried(true);
     setProblem(null);
@@ -130,7 +134,7 @@ export function TextSettingSheet(props: {
             accessibilityLabel={m(title)}
             value={text}
             onChangeText={(next) => {
-              setText(next);
+              setText(multiline ? next : resolveScopedPastedPath(text, next, pasteEnvironments));
               setEdited(true);
               setProblem(null);
             }}

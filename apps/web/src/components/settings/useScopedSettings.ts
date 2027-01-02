@@ -1,5 +1,6 @@
 import { scopedSettingsAreMixed } from "@t3tools/client-runtime/scoped-settings";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ProjectScopedServerSettingKey,
@@ -73,10 +74,25 @@ export function useUpdateScopedSettings() {
    */
   return (
     patch: ScopedSettingsPatch,
-    options?: { readonly onFailed?: () => void; readonly source?: ScopedSettingsTarget },
+    options?: {
+      readonly onFailed?: () => void;
+      readonly source?: ScopedSettingsTarget;
+      readonly environmentIds?: readonly EnvironmentId[];
+    },
   ) => {
+    const environmentIds = options?.environmentIds;
+    const receivingTargets =
+      environmentIds === undefined
+        ? targets
+        : targets.filter((candidate) => environmentIds.includes(candidate.environmentId));
+    if (environmentIds !== undefined && targets.length > 0 && receivingTargets.length === 0) {
+      return;
+    }
     const source = options?.source ?? target;
-    const lacking = source && targets.length > 1 ? targetsLackingModel(targets, source, patch) : [];
+    const lacking =
+      source && receivingTargets.length > 1
+        ? targetsLackingModel(receivingTargets, source, patch)
+        : [];
     const lacks =
       lacking.length === 0
         ? null
@@ -85,7 +101,7 @@ export function useUpdateScopedSettings() {
           );
     if (lacks !== null) {
       toastManager.add({ type: "warning", title: lacks });
-      if (lacking.length === targets.length) {
+      if (lacking.length === receivingTargets.length) {
         options?.onFailed?.();
         return;
       }
@@ -99,9 +115,20 @@ export function useUpdateScopedSettings() {
       )
         ? lacks
         : null;
+    const receivingScope =
+      environmentIds === undefined
+        ? scope
+        : {
+            ...scope,
+            environmentIds: scope.environmentIds.filter((id) => environmentIds.includes(id)),
+            members: scope.members.filter((member) =>
+              environmentIds.includes(member.environmentId),
+            ),
+          };
     run(
       environments,
-      (current) => planScopedSettingsPatch(scope, current, patch, { deviceOnly, refuses }, m),
+      (current) =>
+        planScopedSettingsPatch(receivingScope, current, patch, { deviceOnly, refuses }, m),
       options?.onFailed,
     );
   };
