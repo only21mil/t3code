@@ -2512,3 +2512,193 @@ it.live("moves a thread whose title is longer than the import accepts", () =>
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
+
+it.live.each([
+  {
+    name: "drops a removed suggested project when two matching checkouts remain",
+    kind: "removed-two-matches" as const,
+  },
+  {
+    name: "falls back to the single remaining match when a suggested project is removed",
+    kind: "removed-one-match" as const,
+  },
+  {
+    name: "drops a removed suggested project when zero matching checkouts remain",
+    kind: "removed-zero-matches" as const,
+  },
+  {
+    name: "keeps an existing non-matching fork suggestion when two matching checkouts exist",
+    kind: "existing-fork-override" as const,
+  },
+  {
+    name: "drops a removed suggested project when source repository identity is unavailable",
+    kind: "removed-no-identity" as const,
+  },
+])("$name", (scenario) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+      const otherMatchRepo = path.join(root, "other-match");
+      yield* git(root, ["clone", "--quiet", origin, otherMatchRepo]);
+      yield* git(otherMatchRepo, ["remote", "set-url", "origin", forgeUrl]);
+      const forkRepo = path.join(root, "fork-match");
+      yield* git(root, ["clone", "--quiet", origin, forkRepo]);
+      yield* git(forkRepo, [
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/other-owner/handoff-app.git",
+      ]);
+      const matchY = { ...projectAt("project:y", boxRepo), title: "Checkout Y" };
+      const matchZ = { ...projectAt("project:z", otherMatchRepo), title: "Checkout Z" };
+      const forkX = { ...projectAt("project:fork", forkRepo), title: "Fork X" };
+      const removedX = ProjectId.make("project:removed");
+      const laptopDir =
+        scenario.kind === "removed-no-identity" ? path.join(root, "laptop-no-origin") : laptopRepo;
+      if (scenario.kind === "removed-no-identity") {
+        yield* git(root, ["clone", "--quiet", origin, laptopDir]);
+        yield* git(laptopDir, ["remote", "remove", "origin"]);
+      }
+
+      const config = (() => {
+        switch (scenario.kind) {
+          case "removed-two-matches":
+            return {
+              boxProjects: [matchY, matchZ],
+              suggestedProjectId: removedX,
+              expectedOption: {
+                environmentId: box.environmentId,
+                projectId: null,
+                projectSelectionRequired: true,
+                suggestedProjectMissing: true,
+                projectChoices: [
+                  { id: matchY.id, title: matchY.title, workspaceRoot: matchY.workspaceRoot },
+                  { id: matchZ.id, title: matchZ.title, workspaceRoot: matchZ.workspaceRoot },
+                ],
+              },
+              expectedStart: { kind: "error" as const, reason: "project_required" },
+            };
+          case "removed-one-match":
+            return {
+              boxProjects: [matchY],
+              suggestedProjectId: removedX,
+              expectedOption: {
+                environmentId: box.environmentId,
+                projectId: matchY.id,
+                reason: null,
+                suggestedProjectMissing: true,
+              },
+              expectedStart: { kind: "project" as const, projectId: matchY.id },
+            };
+          case "removed-zero-matches":
+            return {
+              boxProjects: [forkX],
+              suggestedProjectId: removedX,
+              expectedOption: {
+                environmentId: box.environmentId,
+                projectId: null,
+                projectSelectionRequired: true,
+                suggestedProjectMissing: true,
+              },
+              expectedStart: { kind: "error" as const, reason: "project_required" },
+            };
+          case "existing-fork-override":
+            return {
+              boxProjects: [matchY, matchZ, forkX],
+              suggestedProjectId: forkX.id,
+              expectedOption: {
+                environmentId: box.environmentId,
+                projectId: null,
+                projectSelectionRequired: true,
+              },
+              expectedStart: { kind: "project" as const, projectId: forkX.id },
+            };
+          case "removed-no-identity":
+            return {
+              boxProjects: [matchY],
+              suggestedProjectId: removedX,
+              expectedOption: {
+                environmentId: box.environmentId,
+                projectId: null,
+                projectSelectionRequired: true,
+                suggestedProjectMissing: true,
+              },
+              expectedStart: { kind: "error" as const, reason: "project_required" },
+            };
+        }
+      })();
+
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const releases = yield* Queue.unbounded<void>();
+      const hold = Queue.take(releases);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, config.boxProjects);
+      const a = yield* makeLaptop(laptopDir, turns, hold);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopDir);
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`command:send:${scenario.kind}`),
+        threadId,
+        messageId: MessageId.make(`message:${scenario.kind}`),
+        text: "ask to move",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* until(a.orchestrator, threadId, (p) => p.runs.some((run) => run.status === "running"));
+      yield* a.handoff.propose(
+        {
+          environmentId: laptop.environmentId,
+          requestNamespace: "test",
+          thread: {
+            threadId,
+            providerSessionId: "session",
+            providerInstanceId: modelSelection.instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        },
+        { environmentId: box.environmentId, projectId: config.suggestedProjectId },
+      );
+      const { turnItems } = yield* a.orchestrator.getThreadProjection(threadId);
+      const card = turnItems.find(
+        (item) => item.type === "handoff_request" && item.handoffStatus === "pending",
+      );
+      if (card === undefined) return yield* Effect.die("Missing pending handoff request");
+
+      const { options } = yield* a.handoff.options(threadId);
+      expect(options[0]).toMatchObject(config.expectedOption);
+      if (!("suggestedProjectMissing" in config.expectedOption)) {
+        expect(options[0]?.suggestedProjectMissing).toBeUndefined();
+      }
+
+      const result = yield* Effect.result(
+        a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          turnItemId: card.id,
+        }),
+      );
+      if (config.expectedStart.kind === "error") {
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure.reason).toBe(config.expectedStart.reason);
+        }
+        const after = yield* a.orchestrator.getThreadProjection(threadId);
+        const afterCard = after.turnItems.find((item) => item.id === card.id);
+        expect(afterCard?.type === "handoff_request" && afterCard.handoffStatus).toBe("pending");
+      } else {
+        expect(result._tag).toBe("Success");
+        if (result._tag === "Success") {
+          expect(result.success.state === "pending" ? result.success.projectId : undefined).toBe(
+            config.expectedStart.projectId,
+          );
+        }
+      }
+      yield* Queue.offer(releases, undefined);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);

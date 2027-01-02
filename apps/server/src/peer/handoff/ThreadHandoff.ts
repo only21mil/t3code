@@ -424,10 +424,30 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const listRemoteProjects = Effect.fn("ThreadHandoff.listRemoteProjects")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+  ) {
+    const rowsById = new Map<ProjectId, ProjectListRow>();
+    let cursor: number | null = 0;
+    while (cursor !== null) {
+      const page: {
+        readonly projects: ReadonlyArray<ProjectListRow>;
+        readonly nextCursor: number | null;
+      } = yield* forwarding
+        .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
+        .pipe(Effect.mapError(fromRemote));
+      for (const row of page.projects) rowsById.set(row.id, row);
+      cursor = page.nextCursor;
+    }
+    return rowsById;
+  });
+
   const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
     projectId: ProjectId,
+    suggestedProjectId?: ProjectId,
   ) {
     const here = yield* projects.getById(projectId).pipe(
       Effect.map(Option.getOrUndefined),
@@ -441,28 +461,30 @@ const make = Effect.gen(function* () {
             .resolve(here.workspaceRoot)
             .pipe(Effect.orElseSucceed(() => null));
     if (identity === null) {
+      const suggestedProjectMissing =
+        suggestedProjectId === undefined
+          ? false
+          : !(yield* listRemoteProjects(scope, environmentId)).has(suggestedProjectId);
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
+        ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
       } as const;
     }
-    const rowsById = new Map<ProjectId, ProjectListRow>();
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: {
-        readonly projects: ReadonlyArray<ProjectListRow>;
-        readonly nextCursor: number | null;
-      } = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
-        .pipe(Effect.mapError(fromRemote));
-      for (const row of page.projects) rowsById.set(row.id, row);
-      cursor = page.nextCursor;
-    }
+    const rowsById = yield* listRemoteProjects(scope, environmentId);
+    const suggestedProjectMissing =
+      suggestedProjectId !== undefined && !rowsById.has(suggestedProjectId);
     const matches = projectsWithRepository([...rowsById.values()], identity).map(
       ({ id, title, workspaceRoot }): ThreadHandoffProjectChoice => ({ id, title, workspaceRoot }),
     );
-    if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
+    if (matches.length === 1) {
+      return {
+        projectId: matches[0]!.id,
+        reason: null,
+        ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
+      } as const;
+    }
     return {
       projectId: null,
       projectSelectionRequired: true,
@@ -471,6 +493,7 @@ const make = Effect.gen(function* () {
           ? `No project there has this repository (${repositoryGroupingKeyOf(identity)}). Add it there first.`
           : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
+      ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
     } as const;
   });
 
@@ -480,6 +503,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     thread: OrchestrationV2AppThread,
     requested: ProjectId | undefined,
+    fallback?: ProjectId,
   ) {
     if (
       thread.worktreePath !== null &&
@@ -488,6 +512,12 @@ const make = Effect.gen(function* () {
     )
       return undefined;
     if (requested !== undefined) return requested;
+    if (fallback !== undefined) {
+      const match = yield* inspectRemoteProject(scope, environmentId, thread.projectId, fallback);
+      if (!("suggestedProjectMissing" in match && match.suggestedProjectMissing)) return fallback;
+      if (match.projectId !== null) return match.projectId;
+      return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
+    }
     const match = yield* inspectRemoteProject(scope, environmentId, thread.projectId);
     if (match.projectId !== null) return match.projectId;
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
@@ -1397,15 +1427,24 @@ const make = Effect.gen(function* () {
 
   const options: ThreadHandoff["Service"]["options"] = Effect.fn("ThreadHandoff.options")(
     function* (threadId) {
-      const records = yield* threads.getThreadRecords(threadId, []).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ThreadHandoffError({
-              reason: "not_found",
-              message: "The thread was not found.",
-              cause,
-            }),
-        ),
+      const records = yield* threads
+        .getThreadRecords(threadId, ["turnItems"], {
+          turnItemTypes: ["handoff_request"],
+          messageRoles: [],
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ThreadHandoffError({
+                reason: "not_found",
+                message: "The thread was not found.",
+                cause,
+              }),
+          ),
+        );
+      const pendingRequest = records.turnItems.findLast(
+        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "handoff_request" }> =>
+          item.type === "handoff_request" && item.handoffStatus === "pending",
       );
       const listed = yield* links.list.pipe(
         Effect.mapError(
@@ -1454,6 +1493,9 @@ const make = Effect.gen(function* () {
               scopeFor(records.thread),
               link.environmentId,
               records.thread.projectId,
+              pendingRequest?.environmentId === link.environmentId
+                ? pendingRequest.projectId
+                : undefined,
             ).pipe(
               Effect.map((match) => ({ ...destination, ...match })),
               Effect.catch((error) =>
@@ -1668,15 +1710,15 @@ const make = Effect.gen(function* () {
         });
       }
       // The project the agent named holds only for the machine it suggested.
-      const projectHint =
-        input.projectId ??
-        (request?.environmentId === input.environmentId ? request.projectId : undefined);
+      const suggestedProjectId =
+        request?.environmentId === input.environmentId ? request.projectId : undefined;
       // Resolved once and kept, so a restart mid-move lands in the same project.
       const projectId = yield* remoteProject(
         scopeFor(thread),
         input.environmentId,
         thread,
-        projectHint,
+        input.projectId,
+        suggestedProjectId,
       );
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
       const busy = records.runs.length > 0;

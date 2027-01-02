@@ -81,8 +81,8 @@ export const handoffRequestTarget = <
 
 /**
  * The suggested project from a move request and whether the user must pick one instead.
- * When the destination reports matching `projectChoices`, a suggestion outside that list is
- * dropped so a removed project does not suppress the picker.
+ * Only when the server confirms the suggested project is missing from the destination is it
+ * replaced by the destination's single repository match (if any) or cleared to prompt selection.
  */
 export const handoffRequestProjectSelection = (params: {
   readonly item: Pick<HandoffRequestItem, "environmentId" | "projectId">;
@@ -90,21 +90,21 @@ export const handoffRequestProjectSelection = (params: {
   readonly chosen:
     | {
         readonly environmentId: EnvironmentId;
+        readonly projectId?: ProjectId | null;
         readonly projectSelectionRequired?: boolean;
-        readonly projectChoices?: ReadonlyArray<{ readonly id: ProjectId }>;
+        readonly suggestedProjectMissing?: boolean;
       }
     | undefined;
   readonly scratch: boolean | undefined;
 }): { readonly suggestedProject: ProjectId | undefined; readonly needsProject: boolean } => {
   const { item, toLink, chosen, scratch } = params;
   const target = toLink ?? chosen;
+  const suggestedMissing = toLink === undefined && chosen?.suggestedProjectMissing === true;
   const suggestedProject =
-    target?.environmentId === item.environmentId &&
-    item.projectId !== undefined &&
-    (toLink !== undefined ||
-      chosen?.projectChoices === undefined ||
-      chosen.projectChoices.some((choice) => choice.id === item.projectId))
-      ? item.projectId
+    target?.environmentId === item.environmentId && item.projectId !== undefined
+      ? suggestedMissing
+        ? (chosen?.projectId ?? undefined)
+        : item.projectId
       : undefined;
   const needsProject =
     suggestedProject === undefined &&

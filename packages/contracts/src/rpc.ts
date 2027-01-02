@@ -1087,6 +1087,7 @@ const ThreadHandoffOption = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   projectSelectionRequired: Schema.optionalKey(Schema.Boolean),
   projectChoices: Schema.optionalKey(Schema.Array(ThreadHandoffProjectChoice)),
+  suggestedProjectMissing: Schema.optionalKey(Schema.Boolean),
 });
 export type ThreadHandoffOption = typeof ThreadHandoffOption.Type;
 

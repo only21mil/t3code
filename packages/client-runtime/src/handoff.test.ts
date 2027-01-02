@@ -156,46 +156,71 @@ describe("handoffRequestProjectSelection", () => {
   const envC = EnvironmentId.make("env-c");
   const projectX = ProjectId.make("project-x");
   const projectY = ProjectId.make("project-y");
-  const projectZ = ProjectId.make("project-z");
 
-  it("drops a suggested project that is missing from destination choices", () => {
+  it("drops a removed suggestion when multiple or zero matching projects remain", () => {
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectX },
         toLink: undefined,
         chosen: {
           environmentId: envB,
+          projectId: null,
           projectSelectionRequired: true,
-          projectChoices: [{ id: projectY }, { id: projectZ }],
+          suggestedProjectMissing: true,
         },
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: undefined, needsProject: true });
-  });
-
-  it("keeps a suggested project that is still present in destination choices", () => {
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectX },
         toLink: undefined,
         chosen: {
           environmentId: envB,
+          projectId: null,
           projectSelectionRequired: true,
-          projectChoices: [{ id: projectX }, { id: projectY }, { id: projectZ }],
+          suggestedProjectMissing: false,
         },
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: projectX, needsProject: false });
   });
 
-  it("keeps a suggested project when choices are absent or the machine is not linked yet", () => {
+  it("switches to the single remaining match when the suggested project is missing", () => {
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectX },
         toLink: undefined,
         chosen: {
           environmentId: envB,
+          projectId: projectY,
+          suggestedProjectMissing: true,
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: projectY, needsProject: false });
+  });
+
+  it("keeps an existing suggestion even when it is not the repository match", () => {
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectId: null,
           projectSelectionRequired: true,
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: projectX, needsProject: false });
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectId: projectY,
         },
         scratch: undefined,
       }),
@@ -217,8 +242,8 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envC,
+          projectId: null,
           projectSelectionRequired: true,
-          projectChoices: [{ id: projectY }, { id: projectZ }],
         },
         scratch: undefined,
       }),

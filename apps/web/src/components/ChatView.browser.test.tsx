@@ -2407,6 +2407,7 @@ it("the move card shows valid projects when its suggested project is missing fro
           projectId: null,
           reason: "Several projects there have this repository; pick one: Checkout Y, Checkout Z.",
           projectSelectionRequired: true,
+          suggestedProjectMissing: true,
           projectChoices: [
             { id: projectY, title: "Checkout Y", workspaceRoot: "/work/y" },
             { id: projectZ, title: "Checkout Z", workspaceRoot: "/work/z" },
