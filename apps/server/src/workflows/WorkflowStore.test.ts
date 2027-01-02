@@ -1008,6 +1008,44 @@ it.effect("a run waiting on you is listed however many runs started after it", (
         (yield* store.activeForThreads(["lead-1"])).map((run) => run.run_id),
         ["thread-running"],
       );
+      // Active descendants are included so child questions/pauses propagate, while finished children stay out.
+      yield* store.runStarted({
+        runId: "child-active",
+        workflow: "child",
+        version: 1,
+        engineTag: "child@1",
+        idempotencyKey: "child-active",
+        input: {},
+        parent: { runId: "thread-running", wait: "step-active" },
+      });
+      yield* store.runStatus("child-active", "waiting", "asking");
+      yield* store.runStarted({
+        runId: "grandchild-paused",
+        workflow: "grandchild",
+        version: 1,
+        engineTag: "grandchild@1",
+        idempotencyKey: "grandchild-paused",
+        input: {},
+        parent: { runId: "child-active", wait: "step-grand" },
+      });
+      yield* store.runPaused("grandchild-paused", "boom");
+      yield* store.runStarted({
+        runId: "child-done",
+        workflow: "child",
+        version: 1,
+        engineTag: "child@1",
+        idempotencyKey: "child-done",
+        input: {},
+        parent: { runId: "thread-running", wait: "step-done" },
+      });
+      yield* store.runEnded("child-done", "completed", null, null);
+      const activeTreeIds = new Set(
+        (yield* store.activeForThreads(["lead-1"])).map((run) => run.run_id),
+      );
+      assert.deepStrictEqual(
+        activeTreeIds,
+        new Set(["thread-running", "child-active", "grandchild-paused"]),
+      );
     }),
   ),
 );

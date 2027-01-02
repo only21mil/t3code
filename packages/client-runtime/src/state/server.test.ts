@@ -1,7 +1,13 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig, ServerConfigStreamEvent } from "@t3tools/contracts/server";
 import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
+import {
+  type WorkflowRun,
+  type WorkflowRunsAbout,
+  type WorkflowRunsUpdate,
+} from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -46,6 +52,7 @@ import {
   withFetchedWorkspaceSnapshots,
 } from "./environmentServers.ts";
 import * as EnvironmentServers from "./environmentServers.ts";
+import { threadKey } from "./entities.ts";
 import { EnvironmentQueryStore } from "./queryPersistence.ts";
 import type { ServerConfigProjection } from "./serverConfigProjection.ts";
 
@@ -751,3 +758,192 @@ describe("usage summary revision deduplication", () => {
     );
   });
 });
+
+it.effect(
+  "keeps cached background workflows while a new thread key loads and only falls back to the full list on failure",
+  () =>
+    Effect.gen(function* () {
+      const makeRun = (runId: string, threadId: string): WorkflowRun => ({
+        runId,
+        workflow: "review",
+        version: 1,
+        title: "Review",
+        status: "waiting",
+        detail: "Waiting for review",
+        result: null,
+        pauses: 0,
+        retired: false,
+        resumesAt: null,
+        parentRunId: null,
+        parentStep: null,
+        tags: [],
+        subject: { kind: "thread", key: threadId, address: { threadId }, title: "", url: null },
+        threadIds: [threadId],
+        startedAt: "2027-01-01T00:00:00.000Z",
+        updatedAt: "2027-01-01T00:00:00.000Z",
+        endedAt: null,
+      });
+      const leadRun = makeRun("run-lead", "lead-1");
+      const fallbackRun = makeRun("run-fallback", "older-thread");
+      const liveSubscriptions: Array<string> = [];
+      const activeStreams = new Map<
+        string,
+        Queue.Queue<Exit.Exit<WorkflowRunsAbout, RpcClientError.RpcClientError>>
+      >();
+      const queueFor = (threadIds: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const key = threadIds.join(",");
+          const existing = activeStreams.get(key);
+          if (existing !== undefined) return existing;
+          const created =
+            yield* Queue.unbounded<Exit.Exit<WorkflowRunsAbout, RpcClientError.RpcClientError>>();
+          activeStreams.set(key, created);
+          return created;
+        });
+      const session = {
+        client: {
+          [WS_METHODS.workflowsActiveForThreads]: ({
+            threadIds,
+          }: {
+            threadIds: ReadonlyArray<string>;
+          }) =>
+            Stream.unwrap(
+              Effect.map(queueFor(threadIds), (queue) =>
+                Stream.fromQueue(queue).pipe(
+                  Stream.mapEffect((item) =>
+                    Exit.isSuccess(item)
+                      ? Effect.succeed(item.value)
+                      : Effect.failCause(item.cause),
+                  ),
+                ),
+              ),
+            ),
+          [WS_METHODS.workflowsSubscribe]: () =>
+            Stream.suspend(() => {
+              liveSubscriptions.push("subscribe");
+              return Stream.make({
+                workflows: [],
+                runs: [fallbackRun],
+                questions: [],
+              } satisfies WorkflowRunsUpdate);
+            }),
+        },
+      };
+      const sessionRef = yield* SubscriptionRef.make(Option.some(session));
+      const supervisor = {
+        target: { environmentId: ENVIRONMENT_ID },
+        session: sessionRef,
+        openingSession: yield* SubscriptionRef.make(Option.none()),
+      } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+      const runtime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentServers.EnvironmentServers, {
+            projection: () => Stream.empty,
+            workspaceSnapshots: () => Stream.empty,
+          } as unknown as EnvironmentServers.EnvironmentServers["Service"]),
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+            entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, unknown>>(new Map()),
+            followStream: (
+              _environmentId: EnvironmentId,
+              stream: Stream.Stream<unknown, unknown, EnvironmentSupervisor.EnvironmentSupervisor>,
+            ) =>
+              stream.pipe(
+                Stream.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+              ),
+          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+          cacheOf({}),
+        ),
+      );
+      const atoms = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => Atom.make(null),
+      });
+      const registry = AtomRegistry.make();
+      const envKey = JSON.stringify([ENVIRONMENT_ID]);
+
+      const readActive = (threadIds: ReadonlyArray<string>) =>
+        registry.get(atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)));
+      const mountActive = (threadIds: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const seen =
+            yield* Queue.unbounded<
+              ReadonlyMap<
+                string,
+                ReadonlyArray<{ readonly node: { readonly run: { readonly runId: string } } }>
+              >
+            >();
+          const unsubscribe = registry.subscribe(
+            atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)),
+            (value) => Queue.offerUnsafe(seen, value),
+            { immediate: true },
+          );
+          const nextMatching = (
+            predicate: (
+              value: ReadonlyMap<
+                string,
+                ReadonlyArray<{ readonly node: { readonly run: { readonly runId: string } } }>
+              >,
+            ) => boolean,
+          ) =>
+            Effect.gen(function* () {
+              while (true) {
+                const value = yield* Queue.take(seen);
+                if (predicate(value)) return value;
+              }
+            });
+          return { seen, nextMatching, unsubscribe };
+        });
+
+      // Loading a fresh thread key must not subscribe to the full workflows list.
+      const leadSub = yield* mountActive(["lead-1"]);
+      expect((yield* Queue.take(leadSub.seen)).size).toBe(0);
+      expect(liveSubscriptions).toHaveLength(0);
+
+      // Once the server answers, the run is shown for lead-1.
+      const leadQueue = yield* queueFor(["lead-1"]);
+      yield* Queue.offer(leadQueue, Exit.succeed({ runs: [leadRun], questions: [] }));
+      const loadedLead = yield* leadSub.nextMatching((value) => value.size > 0);
+      const leadKey = threadKey({
+        environmentId: ENVIRONMENT_ID,
+        threadId: ThreadId.make("lead-1"),
+      });
+      const olderKey = threadKey({
+        environmentId: ENVIRONMENT_ID,
+        threadId: ThreadId.make("older-thread"),
+      });
+      expect(loadedLead.get(leadKey)?.map((entry) => entry.node.run.runId)).toEqual(["run-lead"]);
+      expect(liveSubscriptions).toHaveLength(0);
+
+      // Key change to ["lead-1", "sub-1"] while loading keeps lead-1's row and never subscribes to workflowsSubscribe.
+      const expandedSub = yield* mountActive(["lead-1", "sub-1"]);
+      leadSub.unsubscribe();
+      const initialExpanded = yield* Queue.take(expandedSub.seen);
+      expect(initialExpanded.get(leadKey)?.map((entry) => entry.node.run.runId)).toEqual([
+        "run-lead",
+      ]);
+      expect(liveSubscriptions).toHaveLength(0);
+
+      // When the expanded key answers with no runs, the cached entry clears.
+      const expandedQueue = yield* queueFor(["lead-1", "sub-1"]);
+      yield* Queue.offer(expandedQueue, Exit.succeed({ runs: [], questions: [] }));
+      yield* expandedSub.nextMatching((value) => value.size === 0);
+      expect(readActive(["lead-1", "sub-1"]).size).toBe(0);
+      expandedSub.unsubscribe();
+
+      // Only a Failure (older server) falls back to the full workflowsSubscribe stream.
+      const olderSub = yield* mountActive(["older-thread"]);
+      expect((yield* Queue.take(olderSub.seen)).size).toBe(0);
+      expect(liveSubscriptions).toHaveLength(0);
+      const olderQueue = yield* queueFor(["older-thread"]);
+      yield* Queue.offer(
+        olderQueue,
+        Exit.die(new Error(`Unknown request tag: ${WS_METHODS.workflowsActiveForThreads}`)),
+      );
+      const fallbackMap = yield* olderSub.nextMatching((value) => value.size > 0);
+      expect(liveSubscriptions.length).toBeGreaterThan(0);
+      expect(fallbackMap.get(olderKey)?.map((entry) => entry.node.run.runId)).toEqual([
+        "run-fallback",
+      ]);
+      olderSub.unsubscribe();
+      registry.dispose();
+    }),
+);

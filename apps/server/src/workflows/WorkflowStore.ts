@@ -1999,25 +1999,36 @@ export const make = Effect.gen(function* () {
       ];
       if (uniqueIds.length === 0) return [];
       const idsJson = jsonText(uniqueIds);
-      // Union both indexed lookups so active runs for displayed threads stay visible past 500.
+      // Union both indexed lookups so active runs for displayed threads stay visible past 500,
+      // and walk active descendants so invoked runs' open questions and pauses propagate up.
       const rows = yield* sql<RunSummaryRow>`
-        WITH matched AS (
-          SELECT run_id FROM workflow_runs
-          WHERE subject_kind = ${WorkflowReferenceKind.thread}
-            AND subject_key IN (SELECT value FROM json_each(${idsJson}))
-            AND parent_run_id IS NULL
-            AND ended_at IS NULL
-            AND status IN ('running', 'waiting', 'paused')
-          UNION
-          SELECT ref.run_id FROM workflow_run_references ref
-          WHERE ref.kind = ${WorkflowReferenceKind.thread}
-            AND ref.key IN (SELECT value FROM json_each(${idsJson}))
-        )
+        WITH RECURSIVE
+          matched AS (
+            SELECT run_id FROM workflow_runs
+            WHERE subject_kind = ${WorkflowReferenceKind.thread}
+              AND subject_key IN (SELECT value FROM json_each(${idsJson}))
+              AND parent_run_id IS NULL
+              AND ended_at IS NULL
+              AND status IN ('running', 'waiting', 'paused')
+            UNION
+            SELECT ref.run_id FROM workflow_run_references ref
+            WHERE ref.kind = ${WorkflowReferenceKind.thread}
+              AND ref.key IN (SELECT value FROM json_each(${idsJson}))
+          ),
+          tree AS (
+            SELECT run_id FROM workflow_runs
+            WHERE run_id IN (SELECT run_id FROM matched)
+              AND parent_run_id IS NULL
+              AND ended_at IS NULL
+              AND status IN ('running', 'waiting', 'paused')
+            UNION
+            SELECT child.run_id FROM workflow_runs child
+            JOIN tree ON child.parent_run_id = tree.run_id
+            WHERE child.ended_at IS NULL
+              AND child.status IN ('running', 'waiting', 'paused')
+          )
         SELECT ${previewColumns} FROM workflow_runs
-        WHERE run_id IN (SELECT run_id FROM matched)
-          AND parent_run_id IS NULL
-          AND ended_at IS NULL
-          AND status IN ('running', 'waiting', 'paused')
+        WHERE run_id IN (SELECT run_id FROM tree)
         ORDER BY started_at DESC, rowid DESC
       `.pipe(Effect.orDie);
       return yield* cacheResultPreviews(rows);
