@@ -1,9 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  NodeId,
+  ProviderThreadId,
+  TurnItemId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as DateTime from "effect/DateTime";
@@ -1539,4 +1545,166 @@ describe("Regressions: Run Execution", () => {
       );
     },
   );
+
+  const nativeChildCall = (
+    threadId: ThreadId,
+    input: {
+      readonly child: ThreadId;
+      readonly callId: string;
+      readonly status: "running" | "completed";
+    },
+  ): ProviderEventBuilder => {
+    const base = Provider.nativeChild(threadId, { child: input.child, status: input.status });
+    const subagentId = NodeId.make(`node:native:${input.callId}`);
+    const itemId = TurnItemId.make(`item:native:${input.callId}`);
+    return {
+      ...base,
+      label: `native child call ${input.callId} -> ${input.child} (${input.status})`,
+      build: Effect.fn("nativeChildCall.build")(function* (turn, ctx) {
+        const built = yield* base.build(turn, ctx);
+        const now = yield* DateTime.now;
+        const settled = input.status !== "running";
+        const childProviderThreadId = ProviderThreadId.make(
+          `provider-thread:native:${input.child}`,
+        );
+        const events = built.events.flatMap(
+          (event): Array<ProviderAdapter.ProviderAdapterEvent> => {
+            if (event.type !== "subagent.updated") return [event];
+            return [
+              {
+                type: "node.updated",
+                driver: turn.driver,
+                node: {
+                  id: subagentId,
+                  threadId: turn.threadId,
+                  runId: turn.runId,
+                  parentNodeId: turn.rootNodeId,
+                  rootNodeId: turn.rootNodeId,
+                  kind: "subagent",
+                  status: input.status,
+                  countsForRun: false,
+                  providerThreadId: childProviderThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: settled ? now : null,
+                },
+              },
+              { ...event, subagent: { ...event.subagent, id: subagentId } },
+              {
+                type: "turn_item.updated",
+                driver: turn.driver,
+                turnItem: {
+                  id: itemId,
+                  threadId: turn.threadId,
+                  runId: turn.runId,
+                  nodeId: subagentId,
+                  providerThreadId: turn.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: input.status,
+                  title: input.child,
+                  startedAt: now,
+                  completedAt: settled ? now : null,
+                  updatedAt: now,
+                  type: "subagent",
+                  subagentId,
+                  origin: "provider_native",
+                  driver: turn.driver,
+                  providerInstanceId: turn.instanceId,
+                  childThreadId: input.child,
+                  prompt: `work for ${input.child}`,
+                  result: null,
+                },
+              },
+            ];
+          },
+        );
+        return {
+          events,
+          ingested: (event) =>
+            event.type === "subagent.updated" &&
+            event.payload.id === subagentId &&
+            event.payload.status === input.status,
+        };
+      }),
+    };
+  };
+
+  it.effect("releases a handed-off child call without detaching sibling calls", () => {
+    const parent = Thread.ref("child-release-parent");
+    const child = Thread.ref("child-release-child");
+    const sibling = Thread.ref("child-release-sibling");
+    const call1 = "child-release-call-1";
+    const call2 = "child-release-call-2";
+    const siblingCall = "child-release-sibling-call";
+    const nodeOf = (callId: string) => `node:native:${callId}`;
+    const itemOf = (callId: string) => `item:native:${callId}`;
+    return story(
+      Story.runningTurn(parent, "spawn children"),
+      Story.emit(nativeChildCall(parent, { child, callId: call1, status: "running" })),
+      Story.emit(
+        nativeChildCall(parent, { child: sibling, callId: siblingCall, status: "running" }),
+      ),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.browserFocus(parent, true),
+
+      // A newer run takes over the running child with a different subagent call id.
+      Story.when(Thread.send(parent, "resume child")),
+      Story.turnStarts(parent, "resume child"),
+      Story.emit(nativeChildCall(parent, { child, callId: call2, status: "running" })),
+
+      // If the shared session stream dies, R1 must only fail its sibling call, not call1.
+      Story.emit(
+        Provider.fromPreviousTurn(
+          Provider.streamFailed(parent, { cause: "provider process exited" }),
+        ),
+      ),
+      Story.call(Provider.interruptTurn, { threadId: parent }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      Story.runs(parent, ["completed", "failed"]),
+      Story.projection(parent, (p) => {
+        const statusBySubagent = (callId: string) =>
+          p.subagents.find((s) => s.id === nodeOf(callId))?.status;
+        const statusByNode = (callId: string) =>
+          p.nodes.find((n) => n.id === nodeOf(callId))?.status;
+        const statusByItem = (callId: string) =>
+          p.turnItems.find((item) => item.id === itemOf(callId))?.status;
+        assert.equal(statusBySubagent(call1), "running");
+        assert.equal(statusByNode(call1), "running");
+        assert.equal(statusByItem(call1), "running");
+        assert.equal(statusBySubagent(call2), "failed");
+        assert.equal(statusByNode(call2), "failed");
+        assert.equal(statusByItem(call2), "failed");
+        assert.equal(statusBySubagent(siblingCall), "failed");
+        assert.equal(statusByNode(siblingCall), "failed");
+        assert.equal(statusByItem(siblingCall), "failed");
+      }),
+      Story.browserFocus(parent, false),
+    );
+  });
+
+  it.effect("clears preview focus when the handed-off child settles in the newer run", () => {
+    const parent = Thread.ref("child-release-focus-parent");
+    const child = Thread.ref("child-release-focus-child");
+    const call1 = "child-release-focus-call-1";
+    const call2 = "child-release-focus-call-2";
+    return story(
+      Story.runningTurn(parent, "spawn child"),
+      Story.emit(nativeChildCall(parent, { child, callId: call1, status: "running" })),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.browserFocus(parent, true),
+
+      Story.when(Thread.send(parent, "resume child")),
+      Story.turnStarts(parent, "resume child"),
+      Story.emit(nativeChildCall(parent, { child, callId: call2, status: "running" })),
+      Story.emit(nativeChildCall(parent, { child, callId: call2, status: "completed" })),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.browserFocus(parent, false),
+    );
+  });
 });

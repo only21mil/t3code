@@ -2310,22 +2310,36 @@ export const layer: Layer.Layer<
             const detached = yield* Ref.modify(openRunOwnedSubagents, (current) => {
               const subagentIds = new Set(moved.id === null ? [] : [moved.id]);
               for (const subagent of current.subagents.values()) {
-                if (subagent.threadId === moved.childThreadId) subagentIds.add(subagent.id);
+                if (
+                  subagent.threadId === moved.childThreadId ||
+                  subagent.childThreadId === moved.childThreadId
+                ) {
+                  subagentIds.add(subagent.id);
+                }
               }
+              for (const item of [
+                ...current.turnItems.values(),
+                ...current.childTurnItems.values(),
+              ]) {
+                if (item.type === "subagent" && item.childThreadId === moved.childThreadId) {
+                  subagentIds.add(item.subagentId);
+                }
+              }
+              const isDetachedItem = (item: OrchestrationV2TurnItem) =>
+                item.threadId === moved.childThreadId ||
+                (item.type === "subagent" && subagentIds.has(item.subagentId)) ||
+                (item.nodeId !== null && subagentIds.has(item.nodeId));
               const childTurnItems = new Map(
-                [...current.childTurnItems].filter(
-                  ([, item]) => item.threadId !== moved.childThreadId,
+                [...current.childTurnItems].filter(([, item]) => !isDetachedItem(item)),
+              );
+              const turnItems = new Map(
+                [...current.turnItems].filter(
+                  ([id, item]) => !subagentIds.has(id) && !isDetachedItem(item),
                 ),
               );
-              const turnItems = new Map(current.turnItems);
-              if (moved.id !== null) turnItems.delete(moved.id);
               const detachedItems = new Set(
                 [...current.childTurnItems.values(), ...current.turnItems.values()]
-                  .filter(
-                    (item) =>
-                      item.threadId === moved.childThreadId ||
-                      (moved.id !== null && item.nodeId === moved.id),
-                  )
+                  .filter(isDetachedItem)
                   .map((item) => item.id),
               );
               return [
@@ -2336,7 +2350,7 @@ export const layer: Layer.Layer<
                   childTurnItems,
                   nodes: new Map(
                     [...current.nodes].filter(
-                      ([id, node]) => id !== moved.id && node.threadId !== moved.childThreadId,
+                      ([id, node]) => !subagentIds.has(id) && node.threadId !== moved.childThreadId,
                     ),
                   ),
                   linkedChildThreadIds: new Set(
