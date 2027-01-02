@@ -1,3 +1,4 @@
+import type { ScheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
 import {
   webhookFilterDraftsChanged,
   type WebhookDedupeDraft,
@@ -82,24 +83,37 @@ function rebaseFields<T extends object>(
     : { ...rebased, kept: session.kept };
 }
 
+type TaskDestination = {
+  readonly projectId: unknown;
+  readonly threadId: string | null;
+  readonly threadMode: ScheduledTaskThreadMode;
+};
+
 /** Merges a live task update into a draft: what the user changed stays, the rest follows. */
-export function rebaseScheduledTaskFields<T extends { readonly projectId: unknown }>(
+export function rebaseScheduledTaskFields<T extends TaskDestination>(
   groups: {
     readonly fields: ReadonlyArray<FieldGroup<T>>;
-    readonly destination: FieldGroup<T>;
     readonly workspace: FieldGroup<T>;
   },
   session: RebasedDraft<T>,
   remote: T,
 ): RebasedDraft<T> {
-  // A workspace belongs to its project, so a project changed on either side takes it along.
-  const destinationGroups =
-    remote.projectId === session.base.projectId &&
-    session.draft.projectId === session.base.projectId
-      ? [groups.destination, groups.workspace]
-      : [[...groups.destination, ...groups.workspace]];
-  // A draft in another project holds that project's thread and checkout, not edits of this one's.
   const ownProject = session.draft.projectId === session.base.projectId;
+  const destination: FieldGroup<T> = ["projectId", "threadId", "threadMode"];
+  let destinationGroups: ReadonlyArray<FieldGroup<T>>;
+  if (!ownProject || remote.projectId !== session.base.projectId) {
+    // A project change takes the thread and workspace along.
+    destinationGroups = [[...destination, ...groups.workspace]];
+  } else if (
+    session.base.threadMode !== "new_thread" &&
+    session.draft.threadMode !== "new_thread" &&
+    remote.threadMode !== "new_thread"
+  ) {
+    // Both one-thread modes use the same thread, even when the first run binds it mid-edit.
+    destinationGroups = [["projectId", "threadId"], ["threadMode"], groups.workspace];
+  } else {
+    destinationGroups = [destination, groups.workspace];
+  }
   return rebaseFields(
     [...groups.fields, ...destinationGroups],
     session,
@@ -181,7 +195,7 @@ type MobileScheduleDraft = WebhookDedupeDraft & {
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
 };
 
-type MobileTaskDraft = {
+type MobileTaskDraft = TaskDestination & {
   readonly task: unknown;
   readonly title: unknown;
   readonly prompt: unknown;
@@ -191,9 +205,6 @@ type MobileTaskDraft = {
   readonly gateScript: unknown;
   readonly modelSelection: unknown;
   readonly modelSelectionIsExplicit: unknown;
-  readonly projectId: unknown;
-  readonly threadId: unknown;
-  readonly threadMode: unknown;
   readonly workspace: unknown;
   readonly baseRef: unknown;
   readonly checkoutPath: unknown;
@@ -217,7 +228,6 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
         ["gateScript"],
         ["modelSelection", "modelSelectionIsExplicit"],
       ],
-      destination: ["projectId", "threadId", "threadMode"],
       workspace: ["workspace", "baseRef", "checkoutPath", "startFromOrigin"],
     },
     session,

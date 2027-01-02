@@ -411,7 +411,6 @@ export function rebaseTaskDraft(
           ["gateScript"],
           ["modelSelection"],
         ],
-        destination: ["projectId", "threadId", "threadMode"],
         workspace: ["workspaceMode", "baseRef", "startFromOrigin", "existingWorktreePath"],
       },
       session,

@@ -167,6 +167,21 @@ describe("fixed-time scheduled tasks", () => {
   });
 });
 
+it("follows the first run's thread while switching how sessions start in it", () => {
+  const task: ScheduledTask = { ...legacyTask, threadMode: "continue" };
+  const base = taskToDraft(task);
+  const bound = { ...task, threadId: ThreadId.make("first-run") };
+  const draft = { ...base, threadMode: "fresh_session" } as const;
+  const updated = rebaseTaskDraft({ base, draft }, bound);
+  expect(updated.draft).toMatchObject({ threadId: bound.threadId, threadMode: "fresh_session" });
+  expect(updated.base.threadId).toBe(bound.threadId);
+
+  const chosen = { ...draft, threadId: "chosen" };
+  expect(rebaseTaskDraft({ base, draft: chosen }, bound).draft.threadId).toBe("chosen");
+  const separate = { ...draft, threadMode: "new_thread" } as const;
+  expect(rebaseTaskDraft({ base, draft: separate }, bound).draft.threadId).toBe("");
+});
+
 it("merges days changed elsewhere into an open form unless its days were edited", () => {
   const at = (weekdays: number[]): ScheduledTask => ({
     ...legacyTask,
