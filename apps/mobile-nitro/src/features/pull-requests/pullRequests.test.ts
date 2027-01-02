@@ -17,7 +17,6 @@ import { mSource } from "gt-i18n";
 import {
   appendPullRequestListPage,
   EMPTY_PULL_REQUEST_STATS_CACHE,
-  isPullRequestListRowSelected,
   mergeEnvironmentPullRequestPages,
   nextPullRequestListInput,
   pullRequestListHead,
@@ -25,6 +24,7 @@ import {
   pullRequestListNotices,
   pullRequestStatKey,
   readPullRequestStat,
+  scopedPullRequestListKey,
   selectedPullRequestKey,
   withAnsweredPullRequestStats,
   withListedPullRequests,
@@ -365,82 +365,164 @@ describe("pull request merge method", () => {
 
 describe("pull request row selection", () => {
   const env = EnvironmentId.make("env-1");
-  const row = {
+  const otherEnv = EnvironmentId.make("env-2");
+  const githubProjectId = ProjectId.make("p1");
+  const gheProjectId = ProjectId.make("p2");
+  const noIdentityProjectId = ProjectId.make("p3");
+  const githubRow = {
+    ...entry(42, "2026-11-01T00:00:00Z", "Acme/App"),
     environmentId: env,
+    projectId: githubProjectId,
     host: "github.com",
-    repository: "PingDotGG/T3Code",
-    number: 42,
   };
+  const gheRow = {
+    ...entry(42, "2026-11-01T00:00:00Z", "Acme/App"),
+    environmentId: env,
+    projectId: gheProjectId,
+    host: "ghe.example.com",
+  };
+  const projects = [
+    {
+      id: githubProjectId,
+      environmentId: env,
+      repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+    },
+    {
+      id: gheProjectId,
+      environmentId: env,
+      repositoryIdentity: { canonicalKey: "ghe.example.com/acme/app" },
+    },
+    {
+      id: noIdentityProjectId,
+      environmentId: env,
+      repositoryIdentity: null,
+    },
+    {
+      id: githubProjectId,
+      environmentId: otherEnv,
+      repositoryIdentity: { canonicalKey: "ghe.example.com/acme/app" },
+    },
+  ];
 
-  it("matches host and repository case-insensitively and allows a missing route host", () => {
+  it("matches explicit host and repository case-insensitively", () => {
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
+      selectedPullRequestKey(
+        {
           environmentId: env,
+          projectId: gheProjectId,
           host: "GitHub.com",
-          repository: "pingdotgg/t3code",
+          repository: "acme/app",
           number: 42,
-        }),
-        row,
+        },
+        projects,
       ),
-    ).toBe(true);
+    ).toBe(scopedPullRequestListKey(githubRow));
+  });
+
+  it("resolves a missing host from the route's environment and project without selecting another host", () => {
+    const key = selectedPullRequestKey(
+      {
+        environmentId: env,
+        projectId: githubProjectId,
+        repository: "acme/app",
+        number: 42,
+      },
+      projects,
+    );
+    expect(key).toBe(scopedPullRequestListKey(githubRow));
+    expect(key).not.toBe(scopedPullRequestListKey(gheRow));
+  });
+
+  it("leaves rows unselected when a missing host cannot be resolved unambiguously", () => {
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
+      selectedPullRequestKey(
+        {
           environmentId: env,
-          repository: "pingdotgg/t3code",
+          repository: "acme/app",
           number: 42,
-        }),
-        row,
+        },
+        projects,
       ),
-    ).toBe(true);
+    ).toBeNull();
+    expect(
+      selectedPullRequestKey(
+        {
+          environmentId: env,
+          projectId: noIdentityProjectId,
+          repository: "acme/app",
+          number: 42,
+        },
+        projects,
+      ),
+    ).toBeNull();
+    expect(
+      selectedPullRequestKey(
+        {
+          environmentId: env,
+          projectId: ProjectId.make("unknown"),
+          repository: "acme/app",
+          number: 42,
+        },
+        projects,
+      ),
+    ).toBeNull();
+    expect(
+      selectedPullRequestKey(
+        {
+          environmentId: env,
+          projectId: githubProjectId,
+          repository: "acme/app",
+          number: 42,
+        },
+        [
+          {
+            id: githubProjectId,
+            environmentId: otherEnv,
+            repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+          },
+          {
+            id: githubProjectId,
+            environmentId: env,
+            repositoryIdentity: { canonicalKey: "" },
+          },
+        ],
+      ),
+    ).toBeNull();
   });
 
   it("rejects mismatched environment, host, repository, number, or incomplete params", () => {
-    expect(isPullRequestListRowSelected(selectedPullRequestKey(undefined), row)).toBe(false);
+    expect(selectedPullRequestKey(undefined, projects)).toBeNull();
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
-          environmentId: EnvironmentId.make("env-2"),
-          host: "github.com",
-          repository: "PingDotGG/T3Code",
-          number: 42,
-        }),
-        row,
-      ),
-    ).toBe(false);
+      selectedPullRequestKey({
+        environmentId: otherEnv,
+        host: "github.com",
+        repository: "Acme/App",
+        number: 42,
+      }),
+    ).not.toBe(scopedPullRequestListKey(githubRow));
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
-          environmentId: env,
-          host: "ghe.example.com",
-          repository: "PingDotGG/T3Code",
-          number: 42,
-        }),
-        row,
-      ),
-    ).toBe(false);
+      selectedPullRequestKey({
+        environmentId: env,
+        host: "ghe.example.com",
+        repository: "Acme/App",
+        number: 42,
+      }),
+    ).not.toBe(scopedPullRequestListKey(githubRow));
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
-          environmentId: env,
-          host: "github.com",
-          repository: "other/repo",
-          number: 42,
-        }),
-        row,
-      ),
-    ).toBe(false);
+      selectedPullRequestKey({
+        environmentId: env,
+        host: "github.com",
+        repository: "other/repo",
+        number: 42,
+      }),
+    ).not.toBe(scopedPullRequestListKey(githubRow));
     expect(
-      isPullRequestListRowSelected(
-        selectedPullRequestKey({
-          environmentId: env,
-          host: "github.com",
-          repository: "PingDotGG/T3Code",
-          number: 43,
-        }),
-        row,
-      ),
-    ).toBe(false);
+      selectedPullRequestKey({
+        environmentId: env,
+        host: "github.com",
+        repository: "Acme/App",
+        number: 43,
+      }),
+    ).not.toBe(scopedPullRequestListKey(githubRow));
   });
 });

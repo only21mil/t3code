@@ -61,7 +61,6 @@ import { SavedViewsChip } from "../forge/SavedViews.tsx";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import {
   type EnvironmentPullRequestListEntry,
-  isPullRequestListRowSelected,
   pullRequestListInput,
   pullRequestListNotices,
   pullRequestListQueryAtom,
@@ -187,12 +186,12 @@ export function PullRequestsScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
-  const selectedPrKey =
-    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
-      ? selectedPullRequestKey(selectedSplitDetail.params)
-      : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
+  const selectedPrKey =
+    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
+      ? selectedPullRequestKey(selectedSplitDetail.params, allProjects)
+      : null;
   const listControls = usePullRequestListControls();
   const [query, setQuery] = useAtom(pullRequestListQueryAtom);
   const searchField = useSearchField();
@@ -406,14 +405,17 @@ export function PullRequestsScreen() {
           : readFailed
             ? []
             : [{ type: "message" as const, key: "message", data: emptyMessage }]
-        : entries.map((entry) => ({
-            type: "pullRequest" as const,
-            key: scopedPullRequestListKey(entry),
-            data: {
-              entry,
-              selected: isPullRequestListRowSelected(selectedPrKey, entry),
-            },
-          }))),
+        : entries.map((entry) => {
+            const key = scopedPullRequestListKey(entry);
+            return {
+              type: "pullRequest" as const,
+              key,
+              data: {
+                entry,
+                selected: selectedPrKey === key,
+              },
+            };
+          })),
       // Filters can hide every row of a loaded page, so the footer follows the unfiltered listing.
       ...((list.hasMore || list.loadMoreError !== null) && listing !== null
         ? [

@@ -8,6 +8,7 @@ import {
   combinePullRequestFilters,
   parsePullRequestQuery,
 } from "@t3tools/client-runtime/pull-request-query";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { ProjectId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   PullRequestDiffStat,
@@ -33,39 +34,46 @@ export type EnvironmentPullRequestListEntry = PullRequestListEntry & {
 export const scopedPullRequestListKey = (entry: EnvironmentPullRequestListEntry) =>
   `${entry.environmentId}:${pullRequestListKey(entry)}`;
 
-export function selectedPullRequestKey(params: object | undefined): string | null {
+export function selectedPullRequestKey(
+  params: object | undefined,
+  projects: ReadonlyArray<{
+    readonly id: string;
+    readonly environmentId: string;
+    readonly repositoryIdentity?: Parameters<typeof sourceControlClients.changeRequestHost>[0];
+  }> = [],
+): string | null {
   if (
-    params &&
-    "environmentId" in params &&
-    "repository" in params &&
-    "number" in params &&
-    typeof params.environmentId === "string" &&
-    typeof params.repository === "string" &&
-    typeof params.number === "number"
+    !params ||
+    !("environmentId" in params) ||
+    !("repository" in params) ||
+    !("number" in params) ||
+    typeof params.environmentId !== "string" ||
+    typeof params.repository !== "string" ||
+    typeof params.number !== "number"
   ) {
-    return `${params.environmentId}:${pullRequestListKey({
-      host: "host" in params && typeof params.host === "string" ? params.host : "",
-      repository: params.repository,
-      number: params.number,
-    })}`;
+    return null;
   }
-  return null;
-}
-
-export function isPullRequestListRowSelected(
-  selectedKey: string | null | undefined,
-  entry: Pick<EnvironmentPullRequestListEntry, "environmentId" | "host" | "repository" | "number">,
-): boolean {
-  if (!selectedKey) return false;
-  return (
-    selectedKey === `${entry.environmentId}:${pullRequestListKey(entry)}` ||
-    selectedKey ===
-      `${entry.environmentId}:${pullRequestListKey({
-        host: "",
-        repository: entry.repository,
-        number: entry.number,
-      })}`
-  );
+  const explicitHost =
+    "host" in params && typeof params.host === "string" ? params.host.trim() : "";
+  const projectId =
+    "projectId" in params && typeof params.projectId === "string" ? params.projectId : undefined;
+  const projectIdentity =
+    explicitHost.length === 0 && projectId !== undefined
+      ? projects.find(
+          (project) => project.environmentId === params.environmentId && project.id === projectId,
+        )?.repositoryIdentity
+      : undefined;
+  const host =
+    explicitHost ||
+    (projectIdentity
+      ? sourceControlClients.changeRequestHost(projectIdentity, undefined)
+      : undefined);
+  if (!host) return null;
+  return `${params.environmentId}:${pullRequestListKey({
+    host,
+    repository: params.repository,
+    number: params.number,
+  })}`;
 }
 
 export const pullRequestStatKey = (
