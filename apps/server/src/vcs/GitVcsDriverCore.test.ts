@@ -67,6 +67,7 @@ import {
   findStoppedRemovalAside,
   hasPendingRemovalAside,
   REMOVAL_MARK,
+  removeLinkedWorktree,
   undoStoppedRemoval,
 } from "./worktreeRemoval.ts";
 
@@ -10999,7 +11000,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             }),
           );
 
-          removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir));
+          removeWorktreeContents(
+            worktreePath,
+            mark,
+            process.pid,
+            readHeadState(adminDir),
+            // On macOS without /proc, non-forced removal falls back to moveTree.
+            HostProcess.Platform.defaultValue() === "darwin",
+          );
 
           if (HostProcess.Platform.defaultValue() === "linux") assert.isTrue(lsattrCalled);
           assert.equal(mkdir.mock.calls.length, 0);
@@ -11871,7 +11879,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* Effect.addFinalizer(() => Effect.sync(() => renameSpy.mockRestore()));
 
           assert.throws(
-            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            () =>
+              removeWorktreeContents(
+                worktreePath,
+                mark,
+                process.pid,
+                undefined,
+                HostProcess.Platform.defaultValue() === "darwin",
+              ),
             /could not put back the files moved to '/,
           );
           assert.isTrue(injected);
@@ -11948,7 +11963,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* Effect.addFinalizer(() => Effect.sync(() => rename.mockRestore()));
 
         assert.throws(
-          () => removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir)),
+          () =>
+            removeWorktreeContents(
+              worktreePath,
+              mark,
+              process.pid,
+              readHeadState(adminDir),
+              HostProcess.Platform.defaultValue() === "darwin",
+            ),
           /killed before rename/,
         );
         assert.isTrue(lockBeforeRename);
@@ -12003,7 +12025,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }),
         );
 
-        removeWorktreeContents(worktreePath, mark, process.pid);
+        removeWorktreeContents(
+          worktreePath,
+          mark,
+          process.pid,
+          undefined,
+          HostProcess.Platform.defaultValue() === "darwin",
+        );
 
         assert.deepEqual(fs.readdirSync(root), []);
 
@@ -12042,7 +12070,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* Effect.addFinalizer(() => Effect.sync(() => unlink.mockRestore()));
 
         assert.throws(
-          () => removeWorktreeContents(rollbackPath, mark, process.pid),
+          () =>
+            removeWorktreeContents(
+              rollbackPath,
+              mark,
+              process.pid,
+              undefined,
+              HostProcess.Platform.defaultValue() === "darwin",
+            ),
           /EPERM: operation not permitted, unlink/,
         );
         assert.deepEqual(fs.readdirSync(root), ["link-rollback"]);
@@ -12103,7 +12138,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
 
         assert.throws(
-          () => removeWorktreeContents(worktreePath, mark, process.pid),
+          () =>
+            removeWorktreeContents(
+              worktreePath,
+              mark,
+              process.pid,
+              undefined,
+              HostProcess.Platform.defaultValue() === "darwin",
+            ),
           /ENAMETOOLONG: name too long/,
         );
         assert.isFalse(markPresentDuringFirstUnlink);
@@ -12579,7 +12621,143 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
           assert.isTrue(moved.some((entry) => entry.from === forcedPath));
           assert.isFalse(fs.existsSync(forcedPath));
+
+          // ENOSPC during mkdtempSync on simulated macOS renames the worktree as one piece.
+          const { mkdtempSync, mkdirSync } = fs;
+          const fullPath = pathService.join(root, "full-mkdtemp");
+          const fullAdminDir = yield* makeTmpDir("git-darwin-full-admin-");
+          const fullMark = pathService.join(fullAdminDir, REMOVAL_MARK);
+          yield* writeTextFile(fullPath, ".git", `gitdir: ${fullAdminDir}\n`);
+          yield* writeTextFile(fullPath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(fullAdminDir, "HEAD", "saved\n");
+          const mkdtempSpy = vi.spyOn(fs, "mkdtempSync").mockImplementation(() => {
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          });
+          moved.length = 0;
+          yield* Effect.addFinalizer(() => Effect.sync(() => mkdtempSpy.mockRestore()));
+          removeWorktreeContents(fullPath, fullMark, process.pid, readHeadState(fullAdminDir));
+          mkdtempSpy.mockRestore();
+          assert.isTrue(moved.some((entry) => entry.from === fullPath));
+          assert.isFalse(fs.existsSync(fullPath));
+          assert.isFalse(fs.existsSync(fullMark));
+
+          // ENOSPC on nested mkdirSync after partial moveTree renames what remains as one piece.
+          const partialPath = pathService.join(root, "full-mkdir");
+          const partialAdminDir = yield* makeTmpDir("git-darwin-partial-admin-");
+          const partialMark = pathService.join(partialAdminDir, REMOVAL_MARK);
+          yield* writeTextFile(partialPath, ".git", `gitdir: ${partialAdminDir}\n`);
+          yield* writeTextFile(partialPath, "README.md", "hello\n");
+          yield* writeTextFile(partialPath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(partialAdminDir, "HEAD", "saved\n");
+          const mkdirSpy = vi.spyOn(fs, "mkdirSync").mockImplementation((target, options) => {
+            if (/\.removing-[^/]+\/src$/.test(String(target))) {
+              throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+            }
+            return mkdirSync(target, options);
+          });
+          moved.length = 0;
+          yield* Effect.addFinalizer(() => Effect.sync(() => mkdirSpy.mockRestore()));
+          removeWorktreeContents(
+            partialPath,
+            partialMark,
+            process.pid,
+            readHeadState(partialAdminDir),
+          );
+          mkdirSpy.mockRestore();
+          assert.isTrue(moved.some((entry) => entry.from === partialPath));
+          assert.isFalse(fs.existsSync(partialPath));
+          assert.isFalse(fs.existsSync(partialMark));
+          assert.deepEqual(
+            fs.readdirSync(root).filter((name) => name.startsWith("full-mkdir")),
+            [],
+          );
+
+          // On Linux with an idle cwd holder and ENOSPC on mkdtempSync, fall back to moveWhole.
+          existsSpy.mockRestore();
+          osSpy.mockRestore();
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const cwdPath = pathService.join(root, "linux-cwd-full");
+          const cwdAdminDir = yield* makeTmpDir("git-linux-cwd-admin-");
+          const cwdMark = pathService.join(cwdAdminDir, REMOVAL_MARK);
+          yield* writeTextFile(cwdPath, ".git", `gitdir: ${cwdAdminDir}\n`);
+          yield* writeTextFile(cwdPath, "src/index.ts", "export const ok = true;\n");
+          yield* writeTextFile(cwdAdminDir, "HEAD", "saved\n");
+          const holder = childProcess.spawn(
+            process.execPath,
+            ["-e", "console.log('ready'); setInterval(() => {}, 10_000);"],
+            { cwd: cwdPath, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() => Effect.sync(() => holder.kill("SIGKILL")));
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                holder.stdout.once("data", () => resolve());
+                holder.once("error", reject);
+                holder.once("exit", () => reject(new Error("holder exited early")));
+              }),
+          );
+          const linuxMkdtempSpy = vi.spyOn(fs, "mkdtempSync").mockImplementation((prefix) => {
+            if (String(prefix).startsWith(`${cwdPath}.removing-`)) {
+              throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+            }
+            return mkdtempSync(prefix);
+          });
+          moved.length = 0;
+          yield* Effect.addFinalizer(() => Effect.sync(() => linuxMkdtempSpy.mockRestore()));
+          removeWorktreeContents(cwdPath, cwdMark, process.pid, readHeadState(cwdAdminDir));
+          linuxMkdtempSpy.mockRestore();
+          assert.isTrue(moved.some((entry) => entry.from === cwdPath));
+          assert.isFalse(fs.existsSync(cwdPath));
+          assert.isFalse(fs.existsSync(cwdMark));
         }),
+    );
+
+    it.effect("omits worker --force when force is set with discard false", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir("git-discard-repo-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-discard-wt-"), "topic");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/discard-false",
+        });
+
+        const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const workerArgs: Array<ReadonlyArray<string>> = [];
+        const gitArgs: Array<ReadonlyArray<string>> = [];
+        const recordingSpawner = ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") {
+            const args = command.args.filter((arg): arg is string => typeof arg === "string");
+            if (args.includes("__remove-worktree-contents")) {
+              workerArgs.push(args);
+            }
+          }
+          return baseSpawner.spawn(command);
+        });
+        yield* removeLinkedWorktree({
+          operation: "StorageCleanup.cleanupGit",
+          cwd,
+          worktreePath,
+          force: true,
+          discard: false,
+          execute: driver.execute,
+          run: (args) =>
+            Effect.sync(() => {
+              gitArgs.push([...args]);
+              return { exitCode: 0, stdout: "", stderr: "", args };
+            }),
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, recordingSpawner));
+
+        assert.equal(workerArgs.length, 1);
+        assert.isFalse(workerArgs[0]!.includes("--force"));
+        assert.equal(gitArgs.length, 1);
+        assert.isTrue(gitArgs[0]!.includes("--force"));
+        assert.isFalse(NodeFS.existsSync(worktreePath));
+      }),
     );
 
     it.effect("matches stopped-removal asides case-insensitively on Windows", () =>

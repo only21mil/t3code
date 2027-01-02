@@ -134,6 +134,31 @@ const canonicalSiblingPath = Effect.fnUntraced(function* (target: string) {
   return path.join(parent, path.basename(target));
 });
 
+/**
+ * Resolves a symlink alias's destination without requiring the destination to exist (for example,
+ * when whole-directory removal moved the target aside and left the alias dangling).
+ */
+export const resolveAliasDestination = Effect.fn("WorktreeRemoval.resolveAliasDestination")(
+  function* (
+    aliasPath: string,
+    maxHops = 8,
+  ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    let current = path.resolve(aliasPath);
+    for (let hop = 0; hop < maxHops; hop++) {
+      const stat = yield* fileSystem.lstat(current).pipe(Effect.orElseSucceed(() => null));
+      if (stat?.type !== "SymbolicLink") {
+        return hop === 0 ? null : yield* canonicalSiblingPath(current);
+      }
+      const linkTarget = yield* fileSystem.readLink(current).pipe(Effect.orElseSucceed(() => null));
+      if (linkTarget === null) return null;
+      current = path.resolve(path.dirname(current), linkTarget);
+    }
+    return null;
+  },
+);
+
 const isRemovalAsideFor = (
   path: Path.Path,
   aside: string,
@@ -339,21 +364,26 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
   let matchesAside =
     canonicalAside !== null && isRemovalAsideFor(path, canonicalAside, root, normalize);
   if (rootStat?.type === "SymbolicLink" && canonicalAside !== null && !matchesAside) {
-    // Follow a symlink alias only when its real directory belongs to this adminDir and owns aside.
-    const realTarget = yield* fileSystem
+    // Follow a symlink alias only when its destination matches aside and belongs to this adminDir.
+    const liveTarget = yield* fileSystem
       .realPath(targetPath)
       .pipe(Effect.orElseSucceed(() => null));
-    if (realTarget !== null && isRemovalAsideFor(path, canonicalAside, realTarget, normalize)) {
-      const realTargetStat = yield* fileSystem
-        .lstat(realTarget)
+    const aliasTarget = liveTarget ?? (yield* resolveAliasDestination(targetPath));
+    if (aliasTarget !== null && isRemovalAsideFor(path, canonicalAside, aliasTarget, normalize)) {
+      const aliasTargetStat = yield* fileSystem
+        .lstat(aliasTarget)
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-      if (
-        realTargetStat?.type === "Directory" &&
-        (yield* isSameAdminDir(realTarget, adminDir, normalize)) &&
-        (yield* gitdirMatchesRealRoot(adminDir, realTarget, normalize))
-      ) {
-        root = realTarget;
-        effectiveRootStat = realTargetStat;
+      const matchesLiveTarget =
+        aliasTargetStat?.type === "Directory" &&
+        (yield* isSameAdminDir(aliasTarget, adminDir, normalize)) &&
+        (yield* gitdirMatchesRealRoot(adminDir, aliasTarget, normalize));
+      const matchesDanglingTarget =
+        aliasTargetStat === null &&
+        (yield* gitdirMatchesWorktree(adminDir, aliasTarget, normalize)) &&
+        (yield* isSameAdminDir(canonicalAside, adminDir, normalize));
+      if (matchesLiveTarget || matchesDanglingTarget) {
+        root = aliasTarget;
+        effectiveRootStat = aliasTargetStat;
         matchesAside = true;
       }
     }
@@ -553,6 +583,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
+  /** User-chosen force: lets the worker skip live-writer, mtime, and moveTree fallback checks. */
+  readonly discard?: boolean;
   readonly allowUntracked?: boolean;
   /** From `readHeadState`. The worktree stays if its HEAD has moved since or is being moved. */
   readonly headState?: string | undefined;
@@ -822,9 +854,10 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   }
 
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
+  const workerForce = input.discard ?? input.force;
   const folderFailure = yield* runRemovalWorker([
     "__remove-worktree-contents",
-    ...(input.force ? ["--force"] : []),
+    ...(workerForce ? ["--force"] : []),
     worktreePath,
     path.join(adminDir, REMOVAL_MARK),
     String(process.pid),

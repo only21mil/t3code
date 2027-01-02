@@ -20,6 +20,7 @@ import {
   findStoppedRemovalAside,
   linkedAdminDir,
   REMOVAL_MARK,
+  resolveAliasDestination,
   undoStoppedRemoval,
 } from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
@@ -320,12 +321,14 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       options: {
         readonly requireManaged: boolean;
         readonly checkManaged?: (() => Effect.Effect<boolean>) | undefined;
-        readonly allowSymlinkProbe?: boolean | undefined;
+        readonly allowSymlinkProbe?: (() => Effect.Effect<boolean>) | undefined;
       },
     ) {
       const checkManaged = options.checkManaged ?? (() => isManagedWorktreePath(worktreePath));
       if (options.requireManaged && !(yield* checkManaged())) {
-        if (options.allowSymlinkProbe === false) return false;
+        if (options.allowSymlinkProbe !== undefined && !(yield* options.allowSymlinkProbe())) {
+          return false;
+        }
         // A symlink replacing a managed checkout resolves outside the managed root; check its
         // parent location so a stopped removal aside beside the link is still caught and kept.
         const targetPath = path.resolve(worktreePath);
@@ -340,10 +343,25 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           return false;
         }
       }
-      const stopped = yield* findStoppedRemovalAside(worktreePath).pipe(
+      let stopped = yield* findStoppedRemovalAside(worktreePath).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );
+      if (stopped === null) {
+        const aliasTarget = yield* resolveAliasDestination(worktreePath).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (
+          aliasTarget !== null &&
+          (!options.requireManaged || (yield* isManagedWorktreePath(aliasTarget)))
+        ) {
+          stopped = yield* findStoppedRemovalAside(aliasTarget).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+        }
+      }
       if (stopped === null) return false;
       yield* undoStoppedRemoval(worktreePath, stopped.adminDir).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -607,7 +625,6 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
               }),
             ),
           );
-    const isScratch = branch === null && (yield* isKnownScratchFolder(worktreePath));
     // Windows says a broken link exists.
     const exists = yield* (
       branch === null
@@ -631,7 +648,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       recoveredRemoval = yield* recoverStoppedRemoval(worktreePath, {
         requireManaged: true,
         checkManaged,
-        allowSymlinkProbe: !isScratch,
+        allowSymlinkProbe:
+          branch === null
+            ? () => Effect.map(isKnownScratchFolder(worktreePath), (scratch) => !scratch)
+            : undefined,
       }).pipe(
         Effect.mapError((cause) =>
           cause._tag === "PlatformError" && cause.reason._tag === "AlreadyExists"

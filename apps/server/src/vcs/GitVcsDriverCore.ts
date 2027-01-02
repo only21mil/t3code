@@ -13245,6 +13245,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd: input.cwd,
       worktreePath: target,
       force: input.force === true,
+      ...(input.discard === undefined ? {} : { discard: input.discard }),
       allowUntracked: input.allowUntracked === true,
       headState: input.headState,
       execute,
