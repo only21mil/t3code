@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/entities";
 import {
   CAPTAIN_THREAD_GROUPS,
   captainRequestsByThread,
@@ -278,7 +279,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     projection,
     shells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
-    isThreadHidden: (id) => hiddenKeys.has(scopedThreadKey(scopeThreadRef(environmentId, id))),
+    isThreadHidden: (id) => hiddenKeys.has(threadEntityKey({ environmentId, threadId: id })),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });

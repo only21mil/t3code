@@ -15,6 +15,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
@@ -2540,4 +2541,51 @@ it("a captain's thread search can still be closed once a nested thread ends and 
   await expect.element(list.getByRole("heading")).toHaveTextContent("7 threads");
   await find.click();
   await expect.element(list.getByRole("searchbox")).not.toBeInTheDocument();
+});
+
+it("a captain's thread list hides a local child thread hidden by the tag filter", async () => {
+  const hidden = {
+    ...threadWithHistory("hidden-child", 1),
+    tags: ["private"],
+    working: true as const,
+  };
+  const visible = { ...threadWithHistory("visible-child", 1), working: true as const };
+  const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const captainId = ThreadId.make("tag-filter-captain");
+  const childRecord = (child: FakeThread, id: string) => ({
+    id: NodeId.make(id),
+    threadId: captainId,
+    runId: null,
+    parentNodeId: NodeId.make(id),
+    origin: "app_owned" as const,
+    createdBy: "agent" as const,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: child.id,
+    nativeTaskRef: null,
+    prompt: child.title,
+    title: child.title,
+    model: "gpt-5.4",
+    status: "running" as const,
+    result: null,
+    startedAt: at,
+    completedAt: null,
+    updatedAt: at,
+  });
+  const captain: FakeThread = {
+    ...threadWithHistory("tag-filter-captain", 1),
+    captain: true,
+    subagents: [childRecord(hidden, "sub-hidden"), childRecord(visible, "sub-visible")],
+  };
+  using _environment = installFakeEnvironment([captain, hidden, visible], {
+    settings: { hideTaggedThreads: true, hiddenThreadTags: ["private"] },
+  });
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  const list = page.getByTestId("captain-threads");
+  await expect.element(list.getByText("Thread visible-child")).toBeVisible();
+  await expect.element(list.getByText("Thread hidden-child")).not.toBeInTheDocument();
+  await expect.element(list.getByRole("heading")).toHaveTextContent("1 thread");
 });
