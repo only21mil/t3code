@@ -707,6 +707,9 @@ function splitBodyAt(
     let previousEnd = 0;
     let videoStart: number | undefined;
     for (const tag of tags.matchAll(VIDEO_SOURCE_TAG_PATTERN)) {
+      let slashes = 0;
+      while (tags[tag.index - 1 - slashes] === "\\") slashes += 1;
+      if (slashes % 2 === 1) continue;
       if (STANDALONE_VIDEO_TAG_PATTERN.test(tag[0])) videoStart ??= tag.index;
       if (videoStart === undefined || !tag[0].startsWith("</")) continue;
       const source = videoTagSource(html.slice(videoStart, tag.index));

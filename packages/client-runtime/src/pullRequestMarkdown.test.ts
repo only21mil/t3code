@@ -204,6 +204,34 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps escaped video tags as markdown when tags share a line", () => {
+    const a = "https://example.com/a.mp4";
+    const x = "https://example.com/x.mp4";
+    const b = "https://example.com/b.mp4";
+    const body = `<video src="${a}"></video> \\<video src="${x}"></video> <video src="${b}"></video>`;
+    expect(split(body)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: a, media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` \\<video src="${x}"></video>`,
+        sourceOffset: 47,
+      },
+      { id: "attachment:2", kind: "attachment", url: b, media: "video" },
+    ]);
+    // An escaped backslash leaves the tag live; an escaped closing tag leaves the video as prose.
+    const unescaped = `<video src="${a}"></video> \\\\<video src="${b}"></video>`;
+    expect(split(unescaped)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: a, media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: 47 },
+      { id: "attachment:2", kind: "attachment", url: b, media: "video" },
+    ]);
+    const escapedClose = `<video src="${a}">\\</video>`;
+    expect(split(escapedClose)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: escapedClose, sourceOffset: 0 },
+    ]);
+  });
+
   it("leaves the img tag GitHub writes for a dropped image as markdown", () => {
     const body =
       '<img width="1414" alt="image" src="https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422" />';
