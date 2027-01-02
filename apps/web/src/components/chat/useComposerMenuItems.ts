@@ -455,7 +455,7 @@ export function useComposerMenuItems({
                   return false;
                 }
                 const provider = pullRequestLookup.data?.providers.find(
-                  (candidate) => candidate.host === entry.host,
+                  (candidate) => candidate.host.toLowerCase() === entry.host.toLowerCase(),
                 );
                 return (
                   provider?.searchesOnHost === true ||
