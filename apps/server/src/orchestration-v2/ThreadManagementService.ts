@@ -1,3 +1,4 @@
+import * as Deferred from "effect/Deferred";
 import {
   CommandId,
   MessageId,
@@ -2194,22 +2195,6 @@ const make = Effect.gen(function* () {
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
     if (yield* orchestrator.restartContinuationPending(run))
       yield* orchestrator.awaitRestartContinuation(run);
-    const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
-    // A message steered into this run and read after the request supersedes it.
-    const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
-      turnItemRunIds: [run.id],
-      turnItemTypes: ["user_message", "run_interrupt_request"],
-    });
-    if (
-      turnItems.some(
-        (item) =>
-          item.type === "user_message" &&
-          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
-          item.completedAt !== null &&
-          !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
-      )
-    )
-      return;
     const tryAction = Effect.gen(function* () {
       const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
       const records = yield* getProjectThreadRecords(input, ["runs"]);
@@ -2304,19 +2289,53 @@ const make = Effect.gen(function* () {
     });
     // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
     // Stop drops those, so only after it does an ended item leave nothing to wait for.
-    let stopRequested = turnItems.some((item) => item.type === "run_interrupt_request");
-    yield* Stream.fromEffect(tryAction).pipe(
-      Stream.concat(
-        orchestrator.streamStoredEventsFrom({ threadId: input.threadId, afterSequence }).pipe(
-          Stream.filter(({ event }) => {
-            if (event.type === "run.updated") return true;
-            if (event.type === "provider-thread.updated")
-              return input.action === "archive" || stopRequested;
-            if (event.type !== "turn-item.updated") return false;
-            if (event.payload.type === "run_interrupt_request") return (stopRequested = true);
-            return stopRequested && turnItemUpdateCanEndBackgroundWork(event.payload);
-          }),
-          Stream.mapEffect(() => tryAction),
+    let stopRequested = false;
+    const ready = yield* Deferred.make<void>();
+    const initialChecked = yield* Deferred.make<boolean>();
+    // A busy thread may evict every event from the ring during the initial state read.
+    const changes = orchestrator
+      .streamStoredEventsFrom({
+        threadId: input.threadId,
+        liveOnly: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+      })
+      .pipe(
+        Stream.filter(({ event }) => {
+          if (event.type === "run.updated") return true;
+          if (event.type === "provider-thread.updated")
+            return input.action === "archive" || stopRequested;
+          if (event.type !== "turn-item.updated") return false;
+          if (event.payload.type === "run_interrupt_request") return (stopRequested = true);
+          return stopRequested && turnItemUpdateCanEndBackgroundWork(event.payload);
+        }),
+        Stream.map(() => undefined),
+      );
+    // Read after subscribing so a Stop request cannot slip between the query and liveOnly.
+    const initialCheck = Deferred.await(ready).pipe(
+      Effect.andThen(
+        // A message steered into this run and read after the request supersedes it.
+        getProjectThreadRecords(input, ["turnItems"], {
+          turnItemRunIds: [run.id],
+          turnItemTypes: ["user_message", "run_interrupt_request"],
+        }),
+      ),
+      Effect.flatMap(({ turnItems }) => {
+        const superseded = turnItems.some(
+          (item) =>
+            item.type === "user_message" &&
+            (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+            item.completedAt !== null &&
+            !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
+        );
+        if (!superseded && turnItems.some((item) => item.type === "run_interrupt_request")) {
+          stopRequested = true;
+        }
+        return Deferred.succeed(initialChecked, superseded).pipe(Effect.asVoid);
+      }),
+    );
+    yield* Stream.merge(Stream.fromEffect(initialCheck), changes).pipe(
+      Stream.mapEffect(() =>
+        Deferred.await(initialChecked).pipe(
+          Effect.flatMap((superseded) => (superseded ? Effect.succeed(true) : tryAction)),
         ),
       ),
       Stream.filter((done) => done),
