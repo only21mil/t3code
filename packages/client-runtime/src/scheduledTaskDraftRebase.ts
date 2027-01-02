@@ -103,6 +103,33 @@ export function selectScheduledTaskThread<T extends Pick<TaskDestination, "threa
   };
 }
 
+/** Drops a discarded project's thread marker and keeps `base` in sync with a restored destination. */
+export function rebaseScheduledTaskProjectChange<T extends TaskDestination>(
+  session: RebasedDraft<T>,
+  nextDraft: T,
+  saved: Pick<TaskDestination, "projectId"> | null,
+): RebasedDraft<T> {
+  if (nextDraft.projectId === session.draft.projectId) {
+    return nextDraft === session.draft ? session : { ...session, draft: nextDraft };
+  }
+  let kept = session.kept;
+  if (kept?.has("threadId")) {
+    const next = new Set(kept);
+    next.delete("threadId");
+    kept = next.size > 0 ? next : undefined;
+  }
+  const restoredSavedDestination =
+    saved !== null &&
+    nextDraft.projectId === saved.projectId &&
+    session.base.projectId === saved.projectId &&
+    nextDraft.threadMode !== "new_thread";
+  const base =
+    restoredSavedDestination && session.base.threadId !== nextDraft.threadId
+      ? { ...session.base, threadId: nextDraft.threadId }
+      : session.base;
+  return { base, draft: nextDraft, kept };
+}
+
 /** An inherited thread may have changed again by the time the server receives this edit. */
 export function scheduledTaskThreadInput(
   draft: TaskDestination,

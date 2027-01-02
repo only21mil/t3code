@@ -6,6 +6,7 @@ import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-sett
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import {
   type RebasedDraft,
+  rebaseScheduledTaskProjectChange,
   scheduledTaskThreadInput,
   selectScheduledTaskThread,
 } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
@@ -2129,7 +2130,14 @@ function ScheduledTaskEditorForm({
               <Select
                 value={selectedProjectId}
                 onValueChange={(projectId) =>
-                  setDraft((current) => changeDraftProject(current, projectId ?? "", session.task))
+                  setSession((current) => ({
+                    ...current,
+                    ...rebaseScheduledTaskProjectChange(
+                      current,
+                      changeDraftProject(current.draft, projectId ?? "", current.task),
+                      current.task,
+                    ),
+                  }))
                 }
               >
                 <SelectTrigger size="sm" id="scheduled-task-project">

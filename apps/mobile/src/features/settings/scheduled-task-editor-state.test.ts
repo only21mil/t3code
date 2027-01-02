@@ -10,7 +10,7 @@ import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
-import { createDraft, editDraft } from "./scheduledTaskDraft";
+import { changeDraftProject, createDraft, editDraft } from "./scheduledTaskDraft";
 import {
   readScheduledTaskEditor,
   rebaseScheduledTaskEditor,
@@ -19,6 +19,7 @@ import {
   startScheduledTaskEditor,
   takeScheduledTaskNewLink,
   updateScheduledTaskEditor,
+  updateScheduledTaskEditorProject,
 } from "./scheduled-task-editor-state";
 
 afterEach(() => appAtomRegistry.set(scheduledTaskEditorSessionAtom, null));
@@ -136,6 +137,38 @@ describe("live update of the edited task", () => {
         reselected.kept,
       ),
     ).toEqual({ threadId: threadA });
+  });
+
+  it("follows the first run's thread after returning from another project where a thread was picked", () => {
+    const otherProject = ProjectId.make("project-other");
+    const otherThread = ThreadId.make("other-thread");
+    const firstRun = ThreadId.make("first-run");
+    const unbound: ScheduledTask = { ...task, threadId: null, threadMode: "continue" };
+    startScheduledTaskEditor({
+      environmentId,
+      environmentLabel: "Environment",
+      draft: editDraft(unbound),
+    });
+
+    updateScheduledTaskEditorProject(
+      environmentId,
+      (current) => changeDraftProject(current, otherProject),
+      null,
+    );
+    selectScheduledTaskEditorThread(otherThread, null);
+    updateScheduledTaskEditorProject(
+      environmentId,
+      (current) => changeDraftProject(current, unbound.projectId),
+      null,
+    );
+    rebaseScheduledTaskEditor(environmentId, { ...unbound, threadId: firstRun });
+
+    const session = appAtomRegistry.get(scheduledTaskEditorSessionAtom)!;
+    expect(session.current!.draft.threadId).toBe(firstRun);
+    expect(session.kept).toBeUndefined();
+    expect(
+      scheduledTaskThreadInput(session.current!.draft, session.initial!.draft, session.kept),
+    ).toEqual({});
   });
 });
 

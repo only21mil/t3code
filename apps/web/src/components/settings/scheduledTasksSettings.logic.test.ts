@@ -1,4 +1,5 @@
 import {
+  rebaseScheduledTaskProjectChange,
   scheduledTaskThreadInput,
   selectScheduledTaskThread,
 } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
@@ -222,6 +223,63 @@ it("keeps an explicitly reselected thread after a live switch to new_thread", ()
   expect(scheduledTaskThreadInput(afterRemote.draft, afterRemote.base, afterRemote.kept)).toEqual({
     threadId: threadA,
   });
+
+  // Reselecting the same project keeps the explicit thread marker.
+  const sameProject = rebaseScheduledTaskProjectChange(
+    afterRemote,
+    changeDraftProject(afterRemote.draft, task.projectId, clearedRemotely),
+    clearedRemotely,
+  );
+  expect(scheduledTaskThreadInput(sameProject.draft, sameProject.base, sameProject.kept)).toEqual({
+    threadId: threadA,
+  });
+});
+
+it("follows the first run's thread after returning from another project where a thread was picked", () => {
+  const otherProject = ProjectId.make("project:other");
+  const otherThread = ThreadId.make("other-thread");
+  const firstRun = ThreadId.make("first-run");
+  const task: ScheduledTask = { ...legacyTask, threadId: null, threadMode: "continue" };
+  const opened = taskToDraft(task);
+
+  const inOther = rebaseScheduledTaskProjectChange(
+    { base: opened, draft: opened },
+    changeDraftProject(opened, otherProject, task),
+    task,
+  );
+  const pickedOther = selectScheduledTaskThread(inOther.draft, otherThread, inOther.kept);
+  const returned = rebaseScheduledTaskProjectChange(
+    { base: inOther.base, draft: pickedOther.draft, kept: pickedOther.kept },
+    changeDraftProject(pickedOther.draft, task.projectId, task),
+    task,
+  );
+  expect(returned.kept).toBeUndefined();
+
+  const bound = rebaseTaskDraft(returned, { ...task, threadId: firstRun });
+  expect(bound.draft.threadId).toBe(firstRun);
+  expect(scheduledTaskThreadInput(bound.draft, bound.base, bound.kept)).toEqual({});
+
+  // Also handles the first run binding while the draft is still on the other project.
+  const boundTask = { ...task, threadId: firstRun };
+  const awayUpdate = rebaseTaskDraft(
+    { base: inOther.base, draft: pickedOther.draft, kept: pickedOther.kept },
+    boundTask,
+  );
+  const returnedAfterBind = rebaseScheduledTaskProjectChange(
+    awayUpdate,
+    changeDraftProject(awayUpdate.draft, task.projectId, boundTask),
+    boundTask,
+  );
+  expect(returnedAfterBind.draft.threadId).toBe(firstRun);
+  expect(returnedAfterBind.base.threadId).toBe(firstRun);
+  expect(returnedAfterBind.kept).toBeUndefined();
+  expect(
+    scheduledTaskThreadInput(
+      returnedAfterBind.draft,
+      returnedAfterBind.base,
+      returnedAfterBind.kept,
+    ),
+  ).toEqual({});
 });
 
 it("merges days changed elsewhere into an open form unless its days were edited", () => {

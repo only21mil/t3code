@@ -512,6 +512,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
     voiceOwnerKey,
     readEditor,
     setEditor,
+    updateProject,
     hasChanges,
     saving,
     setSaving,
@@ -641,6 +642,9 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                     : current,
                 );
             }}
+            updateProject={(update) => {
+              if (!saving) updateProject(editor.environmentId, update);
+            }}
             onSaved={(task) => {
               if (navigation.isFocused()) {
                 saved.current = true;
@@ -696,6 +700,7 @@ function TaskForm({
   promptField,
   setDraft,
   setEnvironmentDraft,
+  updateProject,
   onSaved,
   onChangeEnvironment,
 }: {
@@ -709,6 +714,7 @@ function TaskForm({
   readonly promptField: ReactNode;
   readonly setDraft: (update: (current: Draft) => Draft) => void;
   readonly setEnvironmentDraft: (update: (current: Draft) => Draft) => void;
+  readonly updateProject: (update: (current: Draft) => Draft) => void;
   readonly onSaved: (task: ScheduledTask) => void;
   readonly onChangeEnvironment: (target: SettingsTarget) => void;
 }) {
@@ -991,7 +997,7 @@ function TaskForm({
             onSelect={(id) => {
               const project = projects.find((item) => item.id === id);
               if (!project) return;
-              setEnvironmentDraft((current) => {
+              updateProject((current) => {
                 const selectedProvider = config?.providers.find(
                   (provider) => provider.instanceId === current.modelSelection?.instanceId,
                 );

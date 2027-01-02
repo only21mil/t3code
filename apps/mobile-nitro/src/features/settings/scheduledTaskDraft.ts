@@ -11,6 +11,7 @@ import {
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import {
   rebaseMobileScheduledTaskDraft,
+  rebaseScheduledTaskProjectChange,
   selectScheduledTaskThread,
 } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
@@ -85,6 +86,19 @@ export function selectScheduledTaskEditorThread(threadId: ThreadId): void {
     session.kept,
   );
   appAtomRegistry.set(scheduledTaskEditorAtom, { ...session, ...selected });
+}
+
+export function updateScheduledTaskEditorProject(
+  update: (current: ScheduledTaskDraft) => ScheduledTaskDraft,
+): void {
+  const session = appAtomRegistry.get(scheduledTaskEditorAtom);
+  if (session === null) return;
+  const rebased = rebaseScheduledTaskProjectChange(
+    session,
+    update(session.draft),
+    session.draft.task,
+  );
+  appAtomRegistry.set(scheduledTaskEditorAtom, { ...session, ...rebased });
 }
 
 export function readScheduledTaskEditorSession(): ScheduledTaskEditorSession | null {

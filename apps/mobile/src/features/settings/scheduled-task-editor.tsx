@@ -8,7 +8,7 @@ import { useMemo, useCallback, type Dispatch, type SetStateAction } from "react"
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadFamilies } from "../../state/threads";
-import { createDraft } from "./scheduledTaskDraft";
+import { createDraft, type ScheduledTaskDraft } from "./scheduledTaskDraft";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { settingsTargetsForProject } from "./settings-environment-filter.logic";
 
@@ -19,6 +19,7 @@ import {
   setScheduledTaskEditorSaving,
   startScheduledTaskEditor,
   updateScheduledTaskEditor,
+  updateScheduledTaskEditorProject,
   readScheduledTaskEditor,
   type ScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
@@ -106,6 +107,10 @@ export function useScheduledTaskEditor() {
   };
   const selectThread = (threadId: ThreadId) =>
     selectScheduledTaskEditorThread(threadId, defaultEditor);
+  const updateProject = (
+    environmentId: EnvironmentId,
+    update: (draft: ScheduledTaskDraft) => ScheduledTaskDraft,
+  ) => updateScheduledTaskEditorProject(environmentId, update, defaultEditor);
   const startEditor = startScheduledTaskEditor;
   const resetEditor = () => startEditor(defaultEditor);
   const readEditor = () => readScheduledTaskEditor(voiceOwnerKey, defaultEditor);
@@ -115,6 +120,7 @@ export function useScheduledTaskEditor() {
     readEditor,
     setEditor,
     selectThread,
+    updateProject,
     startEditor,
     hasChanges,
     saving,

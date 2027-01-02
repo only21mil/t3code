@@ -20,6 +20,7 @@ import {
   selectScheduledTaskEditorThread,
   setScheduledTaskEditorSession,
   unbindDraftFromThread,
+  updateScheduledTaskEditorProject,
 } from "./scheduledTaskDraft.ts";
 import { scheduleFromDraft } from "./scheduledTaskForm.ts";
 
@@ -341,6 +342,27 @@ describe("scheduledTaskDraft", () => {
       expect(scheduledTaskThreadInput(reselected.draft, reselected.base, reselected.kept)).toEqual({
         threadId: thread1,
       });
+    } finally {
+      setScheduledTaskEditorSession(null);
+    }
+  });
+
+  it("follows the first run's thread after returning from another project where a thread was picked", () => {
+    const otherThread = ThreadId.make("other-thread");
+    const firstRun = ThreadId.make("first-run");
+    const unbound: ScheduledTask = { ...task, threadId: null, threadMode: "continue" };
+
+    setScheduledTaskEditorSession(editorSession(unbound));
+    try {
+      updateScheduledTaskEditorProject((current) => changeDraftProject(current, projectB));
+      selectScheduledTaskEditorThread(otherThread);
+      updateScheduledTaskEditorProject((current) => changeDraftProject(current, projectA));
+      const returned = readScheduledTaskEditorSession()!;
+      expect(returned.kept).toBeUndefined();
+
+      const bound = rebaseScheduledTaskEditorSession(returned, { ...unbound, threadId: firstRun });
+      expect(bound.draft.threadId).toBe(firstRun);
+      expect(scheduledTaskThreadInput(bound.draft, bound.base, bound.kept)).toEqual({});
     } finally {
       setScheduledTaskEditorSession(null);
     }

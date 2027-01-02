@@ -1,5 +1,6 @@
 import {
   rebaseMobileScheduledTaskDraft,
+  rebaseScheduledTaskProjectChange,
   selectScheduledTaskThread,
 } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -91,6 +92,29 @@ export function selectScheduledTaskEditorThread(
     initial: session ? session.initial : previous,
     current: { ...previous, draft: selected.draft },
     kept: selected.kept,
+    saving: session?.saving ?? false,
+  });
+}
+
+export function updateScheduledTaskEditorProject(
+  environmentId: EnvironmentId,
+  update: (draft: ScheduledTaskDraft) => ScheduledTaskDraft,
+  defaultEditor: ScheduledTaskEditor | null,
+): void {
+  const session = appAtomRegistry.get(scheduledTaskEditorSessionAtom);
+  const previous = session ? session.current : defaultEditor;
+  if (!previous || previous.environmentId !== environmentId) return;
+  const initial = session ? session.initial : previous;
+  const rebased = rebaseScheduledTaskProjectChange(
+    { base: initial ? initial.draft : previous.draft, draft: previous.draft, kept: session?.kept },
+    update(previous.draft),
+    previous.draft.task,
+  );
+  appAtomRegistry.set(scheduledTaskEditorSessionAtom, {
+    id: session?.id ?? 0,
+    initial: initial ? { ...initial, draft: rebased.base } : null,
+    current: { ...previous, draft: rebased.draft },
+    kept: rebased.kept,
     saving: session?.saving ?? false,
   });
 }

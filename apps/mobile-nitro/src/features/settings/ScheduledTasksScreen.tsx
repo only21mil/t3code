@@ -91,6 +91,7 @@ import {
   setScheduledTaskEditorSession,
   unbindDraftFromThread,
   updateScheduledTaskEditorDraft,
+  updateScheduledTaskEditorProject,
   withImplicitFastModeSelection,
   type ScheduledTaskDraft,
 } from "./scheduledTaskDraft.ts";
@@ -891,7 +892,7 @@ function ScheduledTaskEditor(props: {
                 onSelect={(id) => {
                   const project = projects.find((item) => item.id === id);
                   if (!project) return;
-                  updateDraft((current) => {
+                  updateScheduledTaskEditorProject((current) => {
                     const selectedProvider = config?.providers.find(
                       (provider) => provider.instanceId === current.modelSelection?.instanceId,
                     );
