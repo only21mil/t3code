@@ -1796,6 +1796,367 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("keeps a local subagent out of Finished across multi-hop remote chains", () => {
+    const thirdEnvironmentId = EnvironmentId.make("third-environment-v2");
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+      thirdEnvironmentId,
+    ]);
+    const parent = {
+      ...v2ThreadShell,
+      id: ThreadId.make("panel-parent"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+    };
+    const runningSibling = {
+      ...v2ThreadShell,
+      id: ThreadId.make("running-sibling"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const localChildA = {
+      ...v2ThreadShell,
+      id: ThreadId.make("local-a"),
+      status: "completed" as const,
+      activityRunStatus: null,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const remoteBBase = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-b"),
+      creationSource: "mcp" as const,
+      status: "completed" as const,
+      activityRunStatus: null,
+      delegatedFrom: { environmentId, threadId: localChildA.id, title: localChildA.title },
+    };
+    const remoteBLocalSubagent = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-b-local"),
+      status: "completed" as const,
+      activityRunStatus: null,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: remoteBBase.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const remoteCBase = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-c"),
+      creationSource: "mcp" as const,
+      status: "completed" as const,
+      activityRunStatus: null,
+      delegatedFrom: {
+        environmentId: remoteEnvironmentId,
+        threadId: remoteBBase.id,
+        title: remoteBBase.title,
+      },
+    };
+    const parentRef = { environmentId, threadId: parent.id };
+    const partitionRows = () => {
+      const overview = deriveThreadSubagentsOverview({
+        currentThreadId: parent.id,
+        projection: null,
+        shells: registry.get(threads.descendantSubagentsAtom(parentRef)),
+      });
+      const remoteActiveThreadIds = registry.get(threads.remoteActiveThreadIdsAtom(environmentId));
+      return {
+        remoteActiveThreadIds,
+        partition: partitionThreadSubagentRows(overview.rows, { remoteActiveThreadIds }),
+      };
+    };
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [parent, runningSibling, localChildA],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [remoteBBase],
+    });
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...remoteCBase, status: "running" as const, activityRunStatus: "running" as const },
+      ],
+    });
+
+    // Running remote C keeps local A active without counting A as remotely working.
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: localChildA.id }))
+        ?.remoteWorking,
+    ).toBe(false);
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Waiting remote C on t3_thread_wait also keeps local A active.
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteCBase,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          blockedOnThreadWait: true,
+        },
+      ],
+    });
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Failed intermediate remote B still propagates remote C activity to local A.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteBBase,
+          latestRunId: RunId.make("run-remote-b-failed"),
+          status: "failed" as const,
+        },
+      ],
+    });
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Disconnecting intermediate remote B drops propagation to local A.
+    registry.set(connectionPhaseAtom(remoteEnvironmentId), "offline");
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(false);
+    expect(partitionRows().partition.finished.map((row) => row.childThreadId)).toEqual([
+      localChildA.id,
+    ]);
+
+    // Archiving intermediate remote B also stops propagation.
+    registry.set(connectionPhaseAtom(remoteEnvironmentId), "connected");
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...remoteBBase, archivedAt: v2Now }],
+    });
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(false);
+
+    // Local subagent inside remote B delegating to remote C also propagates back to local A.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [remoteBBase, remoteBLocalSubagent],
+    });
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteCBase,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          delegatedFrom: {
+            environmentId: remoteEnvironmentId,
+            threadId: remoteBLocalSubagent.id,
+            title: remoteBLocalSubagent.title,
+          },
+        },
+      ],
+    });
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(true);
+    expect(partitionRows().partition.finished).toEqual([]);
+
+    // Delegation cycle between B and C terminates cleanly.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteBBase,
+          delegatedFrom: {
+            environmentId: thirdEnvironmentId,
+            threadId: remoteCBase.id,
+            title: remoteCBase.title,
+          },
+        },
+      ],
+    });
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteCBase,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          delegatedFrom: {
+            environmentId: remoteEnvironmentId,
+            threadId: remoteBBase.id,
+            title: remoteBBase.title,
+          },
+        },
+      ],
+    });
+    expect(partitionRows().remoteActiveThreadIds.has(localChildA.id)).toBe(false);
+
+    registry.dispose();
+  });
+
+  it("keeps an idle captain-claimed remote thread out of Finished while its remote child runs", () => {
+    const thirdEnvironmentId = EnvironmentId.make("third-environment-v2");
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+      thirdEnvironmentId,
+    ]);
+    const captain = {
+      ...v2ThreadShell,
+      id: ThreadId.make("captain-parent"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      captain: { promotedAt: DateTime.formatIso(v2Now) },
+    };
+    const runningSibling = {
+      ...v2ThreadShell,
+      id: ThreadId.make("running-sibling"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: captain.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const claimId = "claim-idle-a";
+    const remoteABase = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-a"),
+      creationSource: "mcp" as const,
+      status: "completed" as const,
+      activityRunStatus: null,
+      delegatedFrom: {
+        environmentId,
+        threadId: captain.id,
+        title: captain.title,
+        claimId,
+      },
+    };
+    const remoteBBase = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-b"),
+      creationSource: "mcp" as const,
+      status: "completed" as const,
+      activityRunStatus: null,
+      delegatedFrom: {
+        environmentId: remoteEnvironmentId,
+        threadId: remoteABase.id,
+        title: remoteABase.title,
+      },
+    };
+    const captainRef = { environmentId, threadId: captain.id };
+    const remoteAKey = threadKey({ environmentId: remoteEnvironmentId, threadId: remoteABase.id });
+    const projectionAtom = Atom.make({
+      runs: [],
+      subagents: [],
+      thread: {
+        id: captain.id,
+        createdAt: v2Now,
+        linkedThreads: [
+          {
+            claimId,
+            environmentId: remoteEnvironmentId,
+            threadId: remoteABase.id,
+            label: "Remote A",
+            title: remoteABase.title,
+            modelSelection: v2ThreadShell.modelSelection,
+          },
+        ],
+      },
+    });
+    const waitingKeysAtom = createRemoteSubagentWaitingKeysAtom({
+      subagentsSourceAtom: () => projectionAtom as never,
+      connectionPhaseAtom,
+      quietThreadShellAtom: threads.quietThreadShellAtom,
+      remoteActiveKeysAtom: threads.remoteActiveKeysAtom,
+    });
+    const partitionRows = () => {
+      const overview = deriveThreadSubagentsOverview({
+        currentThreadId: captain.id,
+        projection: registry.get(projectionAtom) as never,
+        shells: registry.get(threads.descendantSubagentsAtom(captainRef)),
+      });
+      return partitionThreadSubagentRows(overview.rows, {
+        remoteWaitingThreadKeys: registry.get(waitingKeysAtom(captainRef)),
+      });
+    };
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [captain, runningSibling],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [remoteABase],
+    });
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...remoteBBase, status: "running" as const, activityRunStatus: "running" as const },
+      ],
+    });
+
+    // Synthetic linked thread row stays active via A's remoteWorking flag while B runs.
+    expect(
+      registry.get(
+        threads.threadShellAtom({ environmentId: remoteEnvironmentId, threadId: remoteABase.id }),
+      )?.remoteWorking,
+    ).toBe(true);
+    expect([...registry.get(waitingKeysAtom(captainRef))]).toEqual([remoteAKey]);
+    expect(partitionRows().finished).toEqual([]);
+
+    // Waiting B keeps A active via remoteActiveKeysAtom even with remoteWorking false.
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteBBase,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          blockedOnThreadWait: true,
+        },
+      ],
+    });
+    expect([...registry.get(waitingKeysAtom(captainRef))]).toEqual([remoteAKey]);
+    expect(partitionRows().finished).toEqual([]);
+
+    // Failed A keeps A active via remoteActiveKeysAtom while B runs.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteABase,
+          latestRunId: RunId.make("run-remote-a-failed"),
+          status: "failed" as const,
+        },
+      ],
+    });
+    registry.set(snapshotAtom(thirdEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...remoteBBase, status: "running" as const, activityRunStatus: "running" as const },
+      ],
+    });
+    expect([...registry.get(waitingKeysAtom(captainRef))]).toEqual([remoteAKey]);
+    expect(partitionRows().finished).toEqual([]);
+
+    // Disconnecting B's host folds A under Finished.
+    registry.set(connectionPhaseAtom(thirdEnvironmentId), "offline");
+    expect(registry.get(waitingKeysAtom(captainRef)).size).toBe(0);
+    expect(partitionRows().finished.map((row) => row.key)).toEqual([
+      `remote:${remoteEnvironmentId}:${remoteABase.id}`,
+    ]);
+
+    registry.dispose();
+  });
+
   it.each([{ reason: "switched-off", state: { enabled: false } }])(
     "leaves $reason environments out of navigation until restored",
     ({ state }) => {

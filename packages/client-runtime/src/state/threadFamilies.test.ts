@@ -605,6 +605,39 @@ describe("createThreadFamilyAtoms", () => {
     expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
     expect([...registry.get(reopenedAtom(parentRef))]).toEqual([NodeId.make("remote-task")]);
 
+    // Idle captain-claimed linkedThreads without a recorded task are still checked, while
+    // tasks belonging to released claims are ignored.
+    const claimedTask = {
+      ...makeTask("claimed-task", DateTime.makeUnsafe("2026-06-20T00:00:01.000Z")),
+      remoteChild: {
+        ...remoteChild,
+        claimId: "released-claim",
+      },
+    };
+    registry.set(shellAtom, {
+      ...baseShell,
+      remoteWorking: true,
+    } as unknown as EnvironmentThreadShell);
+    registry.set(tasksAtom, {
+      subagents: [claimedTask],
+      thread: { linkedThreads: [] },
+    } as never);
+    expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+
+    registry.set(tasksAtom, {
+      subagents: [],
+      thread: {
+        linkedThreads: [
+          {
+            claimId: "held-claim",
+            environmentId: remoteEnv,
+            threadId: remoteThreadId,
+          },
+        ],
+      },
+    } as never);
+    expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+
     registry.dispose();
   });
 });

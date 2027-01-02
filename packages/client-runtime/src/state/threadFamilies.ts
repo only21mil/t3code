@@ -156,9 +156,14 @@ function isRemoteChildWaiting(
  * thread, or delegating live remote work/wait, kept visible independently of the working count.
  */
 export function createRemoteSubagentWaitingKeysAtom(input: {
-  readonly subagentsSourceAtom: (
-    ref: ScopedThreadRef,
-  ) => Atom.Atom<Pick<OrchestrationV2ThreadProjection, "subagents"> | null>;
+  readonly subagentsSourceAtom: (ref: ScopedThreadRef) => Atom.Atom<
+    | (Pick<OrchestrationV2ThreadProjection, "subagents"> & {
+        readonly thread?: {
+          readonly linkedThreads?: OrchestrationV2ThreadProjection["thread"]["linkedThreads"];
+        };
+      })
+    | null
+  >;
   readonly connectionPhaseAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
@@ -179,19 +184,20 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
       const waiting = new Set<string>();
       const seen = new Set<string>();
       let remoteActiveKeys: ReadonlySet<string> | undefined;
-      const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
-      for (let i = tasks.length - 1; i >= 0; i -= 1) {
-        const child = tasks[i]!.remoteChild;
-        if (child === undefined) continue;
+      const source = get(input.subagentsSourceAtom(ref));
+      const held = source?.thread?.linkedThreads ?? [];
+      const claimIds = new Set(held.map((claim) => claim.claimId));
+      const visit = (child: Pick<ScopedThreadRef, "environmentId" | "threadId"> | undefined) => {
+        if (child === undefined) return;
         const childKey = threadKey(child);
-        if (seen.has(childKey)) continue;
+        if (seen.has(childKey)) return;
         seen.add(childKey);
         // Idle/completed shells omit connectionPhase, so read the environment phase directly.
-        if (get(input.connectionPhaseAtom(child.environmentId)) !== "connected") continue;
+        if (get(input.connectionPhaseAtom(child.environmentId)) !== "connected") return;
         const shell = get(input.quietThreadShellAtom(child));
         if (shell !== null && isRemoteChildWaiting(shell)) {
           waiting.add(childKey);
-          continue;
+          return;
         }
         if (input.remoteActiveKeysAtom !== undefined) {
           remoteActiveKeys ??= get(input.remoteActiveKeysAtom);
@@ -199,6 +205,15 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
             waiting.add(childKey);
           }
         }
+      };
+      const tasks = source?.subagents ?? [];
+      for (let i = tasks.length - 1; i >= 0; i -= 1) {
+        const child = tasks[i]!.remoteChild;
+        if (child?.claimId !== undefined && !claimIds.has(child.claimId)) continue;
+        visit(child);
+      }
+      for (const claim of held) {
+        visit(claim);
       }
       const next = waiting.size === 0 ? empty : waiting;
       if (sameSet(previous, next)) return previous;

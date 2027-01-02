@@ -749,13 +749,46 @@ export function createEnvironmentThreadShellAtoms(input: {
     "environment-remote-thread-wait",
     delegatedChildIsWaitingOnThread,
   );
+  // Parents with a task working or waiting on a thread on another connected environment,
+  // including ancestors across multi-hop delegation chains and local subagents.
+  // Kept apart from remoteWorkAtom so thread waits and indirect hops do not count as working.
   const remoteActiveKeysAtom = Atom.make((get): ReadonlySet<string> => {
     const working = get(remoteWorkAtom);
     const waiting = get(remoteThreadWaitAtom);
-    if (working.size === 0) return waiting;
-    if (waiting.size === 0) return working;
-    const next = new Set(working);
-    for (const key of waiting) next.add(key);
+    if (working.size === 0 && waiting.size === 0) return EMPTY_REMOTE_WORK;
+    const next = new Set<string>();
+    const queue: string[] = [];
+    const enqueue = (key: string) => {
+      if (next.has(key)) return;
+      next.add(key);
+      queue.push(key);
+    };
+    for (const key of working) enqueue(key);
+    for (const key of waiting) enqueue(key);
+    for (let index = 0; index < queue.length; index += 1) {
+      const ref = parseThreadKey(queue[index]!);
+      if (get(input.connectionPhaseAtom(ref.environmentId)) !== "connected") continue;
+      const thread = get(environmentThreadIndexAtom(ref.environmentId)).get(ref.threadId);
+      if (thread === undefined || thread.archivedAt !== null) continue;
+      const parent = delegatingParent(get, thread);
+      if (parent !== undefined) {
+        if (parent.environmentId !== ref.environmentId) {
+          enqueue(threadKey(parent));
+        }
+      } else if (
+        thread.delegatedFrom == null &&
+        thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.sideChat !== true &&
+        thread.lineage.parentThreadId !== null
+      ) {
+        enqueue(
+          threadKey({
+            environmentId: ref.environmentId,
+            threadId: thread.lineage.parentThreadId,
+          }),
+        );
+      }
+    }
     return next;
   }).pipe(Atom.withEquality(sameKeySet), Atom.withLabel("environment-remote-active-keys"));
 
