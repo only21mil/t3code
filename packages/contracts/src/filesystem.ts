@@ -28,7 +28,7 @@ export const FilesystemGetMetadataResult = Schema.Struct({
 export type FilesystemGetMetadataResult = typeof FilesystemGetMetadataResult.Type;
 
 export const FilesystemBrowseInput = Schema.Struct({
-  partialPath: TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH)),
+  partialPath: NonBlankString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH)),
   cwd: Schema.optional(NonBlankString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH))),
 });
 export type FilesystemBrowseInput = typeof FilesystemBrowseInput.Type;
@@ -60,7 +60,7 @@ function decodedFilesystemBrowseErrorMessage(props: object): string | undefined 
 export class FilesystemBrowseError extends Schema.TaggedError<FilesystemBrowseError>()(
   "FilesystemBrowseError",
   {
-    partialPath: Schema.optional(TrimmedNonEmptyString),
+    partialPath: Schema.optional(NonBlankString),
     cwd: Schema.optional(NonBlankString),
     failure: Schema.optional(FilesystemBrowseFailure),
     parentPath: Schema.optional(NonBlankString),

@@ -9,6 +9,7 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
 } from "./assets.ts";
 import { ThreadId } from "./baseSchemas.ts";
+import { FilesystemBrowseError } from "./filesystem.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
@@ -114,5 +115,46 @@ describe("WebSocket RPC contracts", () => {
 
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
+  });
+
+  it("keeps edge spaces in filesystem.browse partialPath payloads and errors", () => {
+    const browse = WsRpcGroup.requests.get(WS_METHODS.filesystemBrowse);
+    if (browse === undefined) throw new Error("filesystem.browse is not registered");
+    const decodePayload = Schema.decodeUnknownSync(browse.payloadSchema);
+    const encodePayload = Schema.encodeSync(browse.payloadSchema);
+    const decodePayloadExit = Schema.decodeUnknownExit(browse.payloadSchema);
+    const decodeError = Schema.decodeUnknownSync(FilesystemBrowseError);
+    const encodeError = Schema.encodeSync(FilesystemBrowseError);
+
+    for (const input of [
+      { partialPath: "/tmp/Projects " },
+      { partialPath: " /tmp/Projects", cwd: "/tmp/work " },
+      { partialPath: "./Projects ", cwd: "/tmp/work " },
+    ]) {
+      const encoded = encodePayload(input);
+      expect(encoded).toEqual(input);
+      expect(decodePayload(encoded)).toEqual(input);
+    }
+
+    expect(Exit.isFailure(decodePayloadExit({ partialPath: "" }))).toBe(true);
+    expect(Exit.isFailure(decodePayloadExit({ partialPath: "   " }))).toBe(true);
+    expect(Exit.isFailure(decodePayloadExit({ partialPath: `/${"a".repeat(4096)}` }))).toBe(true);
+    expect(Exit.isSuccess(decodePayloadExit({ partialPath: `/${"a".repeat(4094)} ` }))).toBe(true);
+
+    const error = new FilesystemBrowseError({
+      partialPath: "/tmp/Projects ",
+      cwd: "/tmp/work ",
+      failure: "read_directory_failed",
+      parentPath: "/tmp ",
+      pathMissing: true,
+    });
+    const encodedError = encodeError(error);
+    expect(encodedError.partialPath).toBe("/tmp/Projects ");
+    expect(encodedError.cwd).toBe("/tmp/work ");
+    expect(encodedError.parentPath).toBe("/tmp ");
+    expect(decodeError(encodedError).partialPath).toBe("/tmp/Projects ");
+    expect(decodeError(encodedError).message).toBe(
+      "Failed to browse filesystem path '/tmp/Projects ' from '/tmp/work '.",
+    );
   });
 });
