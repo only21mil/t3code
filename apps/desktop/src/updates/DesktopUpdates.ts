@@ -762,14 +762,11 @@ export const make = Effect.gen(function* () {
           }),
         }),
       );
-    });
+    }).pipe(Effect.onInterrupt(() => setState(state)));
 
     return yield* actionReservation === "held"
       ? check
-      : check.pipe(
-          Effect.onInterrupt(() => setState(state)),
-          Effect.ensuring(finishUpdateAction("check")),
-        );
+      : check.pipe(Effect.ensuring(finishUpdateAction("check")));
   });
 
   const failDownload = Effect.fn("desktop.updates.failDownload")(function* (message: string) {

@@ -586,6 +586,42 @@ describe("DesktopRemoteUpdates", () => {
     );
   });
 
+  it.effect("restores update state when a cancelled track switch is interrupted mid-check", () => {
+    const releaseCheck = Deferred.makeUnsafe<void>();
+    const harness = makeHarness({
+      beforeSetUpdateChannel: Effect.void,
+      checkForUpdates: Deferred.await(releaseCheck),
+    });
+
+    return runRemoteUpdatesTest(harness, ({ requests, cancellations }) =>
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* Queue.offer(requests, {
+          ...request("req-cancel-switch"),
+          channel: "nightly",
+          targetVersion: "1.2.4-nightly.20261027.1",
+        });
+        yield* settle;
+        assert.equal((yield* updates.getState).status, "checking");
+
+        yield* Queue.offer(cancellations, {
+          version: 1,
+          type: "cancelDesktopUpdate",
+          requestId: "req-cancel-switch",
+        });
+        yield* settle;
+        assert.equal((yield* updates.getState).status, "idle");
+        assert.isFalse(yield* updates.isActionActive);
+
+        yield* Deferred.succeed(releaseCheck, undefined);
+        yield* Queue.offer(requests, request("req-after-cancel-switch"));
+        yield* settle;
+
+        assert.equal(harness.checkCount(), 2);
+      }),
+    );
+  });
+
   it.effect("does not install after cancellation wins the commit claim", () => {
     const harness = makeHarness();
 
