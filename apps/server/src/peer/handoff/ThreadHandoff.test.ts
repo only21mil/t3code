@@ -2571,7 +2571,7 @@ it.live.each([
                 environmentId: box.environmentId,
                 projectId: null,
                 projectSelectionRequired: true,
-                suggestedProjectMissing: true,
+                missingSuggestedProjectId: removedX,
                 projectChoices: [
                   { id: matchY.id, title: matchY.title, workspaceRoot: matchY.workspaceRoot },
                   { id: matchZ.id, title: matchZ.title, workspaceRoot: matchZ.workspaceRoot },
@@ -2587,7 +2587,7 @@ it.live.each([
                 environmentId: box.environmentId,
                 projectId: matchY.id,
                 reason: null,
-                suggestedProjectMissing: true,
+                missingSuggestedProjectId: removedX,
               },
               expectedStart: { kind: "project" as const, projectId: matchY.id },
             };
@@ -2599,7 +2599,7 @@ it.live.each([
                 environmentId: box.environmentId,
                 projectId: null,
                 projectSelectionRequired: true,
-                suggestedProjectMissing: true,
+                missingSuggestedProjectId: removedX,
               },
               expectedStart: { kind: "error" as const, reason: "project_required" },
             };
@@ -2622,7 +2622,7 @@ it.live.each([
                 environmentId: box.environmentId,
                 projectId: null,
                 projectSelectionRequired: true,
-                suggestedProjectMissing: true,
+                missingSuggestedProjectId: removedX,
               },
               expectedStart: { kind: "error" as const, reason: "project_required" },
             };
@@ -2669,35 +2669,155 @@ it.live.each([
       );
       if (card === undefined) return yield* Effect.die("Missing pending handoff request");
 
-      const { options } = yield* a.handoff.options(threadId);
+      const { options } = yield* a.handoff.options(threadId, card.id);
       expect(options[0]).toMatchObject(config.expectedOption);
-      if (!("suggestedProjectMissing" in config.expectedOption)) {
-        expect(options[0]?.suggestedProjectMissing).toBeUndefined();
+      if (!("missingSuggestedProjectId" in config.expectedOption)) {
+        expect(options[0]?.missingSuggestedProjectId).toBeUndefined();
       }
 
-      const result = yield* Effect.result(
+      // When a card still holds stale options it echoes the suggested projectId explicitly.
+      const echoedResult = yield* Effect.result(
         a.handoff.start({
           threadId,
           environmentId: box.environmentId,
+          projectId: config.suggestedProjectId,
           turnItemId: card.id,
         }),
       );
       if (config.expectedStart.kind === "error") {
-        expect(result._tag).toBe("Failure");
-        if (result._tag === "Failure") {
-          expect(result.failure.reason).toBe(config.expectedStart.reason);
+        expect(echoedResult._tag).toBe("Failure");
+        if (echoedResult._tag === "Failure") {
+          expect(echoedResult.failure.reason).toBe(config.expectedStart.reason);
+        }
+        const afterEcho = yield* a.orchestrator.getThreadProjection(threadId);
+        const afterEchoCard = afterEcho.turnItems.find((item) => item.id === card.id);
+        expect(afterEchoCard?.type === "handoff_request" && afterEchoCard.handoffStatus).toBe(
+          "pending",
+        );
+
+        const omittedResult = yield* Effect.result(
+          a.handoff.start({
+            threadId,
+            environmentId: box.environmentId,
+            turnItemId: card.id,
+          }),
+        );
+        expect(omittedResult._tag).toBe("Failure");
+        if (omittedResult._tag === "Failure") {
+          expect(omittedResult.failure.reason).toBe(config.expectedStart.reason);
         }
         const after = yield* a.orchestrator.getThreadProjection(threadId);
         const afterCard = after.turnItems.find((item) => item.id === card.id);
         expect(afterCard?.type === "handoff_request" && afterCard.handoffStatus).toBe("pending");
       } else {
-        expect(result._tag).toBe("Success");
-        if (result._tag === "Success") {
-          expect(result.success.state === "pending" ? result.success.projectId : undefined).toBe(
-            config.expectedStart.projectId,
-          );
+        expect(echoedResult._tag).toBe("Success");
+        if (echoedResult._tag === "Success") {
+          expect(
+            echoedResult.success.state === "pending" ? echoedResult.success.projectId : undefined,
+          ).toBe(config.expectedStart.projectId);
         }
       }
+      yield* Queue.offer(releases, undefined);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("binds options checks to the requested card and preserves explicit user overrides", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+      const otherMatchRepo = path.join(root, "other-match");
+      yield* git(root, ["clone", "--quiet", origin, otherMatchRepo]);
+      yield* git(otherMatchRepo, ["remote", "set-url", "origin", forgeUrl]);
+      const forkRepo = path.join(root, "fork-match");
+      yield* git(root, ["clone", "--quiet", origin, forkRepo]);
+      yield* git(forkRepo, [
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/other-owner/handoff-app.git",
+      ]);
+      const matchY = { ...projectAt("project:y", boxRepo), title: "Checkout Y" };
+      const matchZ = { ...projectAt("project:z", otherMatchRepo), title: "Checkout Z" };
+      const forkX = { ...projectAt("project:fork", forkRepo), title: "Fork X" };
+      const removedX = ProjectId.make("project:removed");
+
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const releases = yield* Queue.unbounded<void>();
+      const hold = Queue.take(releases);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
+        matchY,
+        matchZ,
+        forkX,
+      ]);
+      const a = yield* makeLaptop(laptopRepo, turns, hold);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopRepo);
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:send:replace-request"),
+        threadId,
+        messageId: MessageId.make("message:replace-request"),
+        text: "ask to move",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* until(a.orchestrator, threadId, (p) => p.runs.some((run) => run.status === "running"));
+      const agentScope = {
+        environmentId: laptop.environmentId,
+        requestNamespace: "test",
+        thread: {
+          threadId,
+          providerSessionId: "session",
+          providerInstanceId: modelSelection.instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 0,
+      };
+      yield* a.handoff.propose(agentScope, {
+        environmentId: box.environmentId,
+        projectId: removedX,
+      });
+      const firstProjection = yield* a.orchestrator.getThreadProjection(threadId);
+      const firstCard = firstProjection.turnItems.find(
+        (item) => item.type === "handoff_request" && item.handoffStatus === "pending",
+      );
+      if (firstCard === undefined) return yield* Effect.die("Missing first handoff request");
+      expect((yield* a.handoff.options(threadId, firstCard.id)).options[0]).toMatchObject({
+        missingSuggestedProjectId: removedX,
+      });
+
+      // Replacing the request cancels the first card and suggests a valid non-matching fork.
+      yield* a.handoff.propose(agentScope, {
+        environmentId: box.environmentId,
+        projectId: forkX.id,
+      });
+      const secondProjection = yield* a.orchestrator.getThreadProjection(threadId);
+      const secondCard = secondProjection.turnItems.find(
+        (item) => item.type === "handoff_request" && item.handoffStatus === "pending",
+      );
+      if (secondCard === undefined) return yield* Effect.die("Missing second handoff request");
+      expect(
+        (yield* a.handoff.options(threadId, firstCard.id)).options[0]?.missingSuggestedProjectId,
+      ).toBeUndefined();
+      expect(
+        (yield* a.handoff.options(threadId, secondCard.id)).options[0]?.missingSuggestedProjectId,
+      ).toBeUndefined();
+
+      // A genuine user override different from the suggestion is preserved.
+      const overrideResult = yield* a.handoff.start({
+        threadId,
+        environmentId: box.environmentId,
+        projectId: matchZ.id,
+        turnItemId: secondCard.id,
+      });
+      expect(overrideResult.state === "pending" ? overrideResult.projectId : undefined).toBe(
+        matchZ.id,
+      );
       yield* Queue.offer(releases, undefined);
     }),
   ).pipe(Effect.provide(layerTestHost)),

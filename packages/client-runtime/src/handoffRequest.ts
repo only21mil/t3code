@@ -3,7 +3,9 @@ import type { M } from "gt-i18n";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import { THREAD_HANDOFF_NOT_ANSWERING } from "@t3tools/contracts/rpc";
+import * as Schema from "effect/Schema";
 
 import type { LinkableMachine } from "./linkRequest.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -79,10 +81,17 @@ export const handoffRequestTarget = <
       (option.reason === null || option.projectSelectionRequired),
   );
 
+const isThreadHandoffError = Schema.is(ThreadHandoffError);
+
+/** Whether a failed move asks the user to choose a destination project. */
+export const isHandoffProjectRequiredError = (error: unknown): boolean =>
+  isThreadHandoffError(error) && error.reason === "project_required";
+
 /**
  * The suggested project from a move request and whether the user must pick one instead.
- * Only when the server confirms the suggested project is missing from the destination is it
- * replaced by the destination's single repository match (if any) or cleared to prompt selection.
+ * Only when the server confirms this request's suggested project is missing from the
+ * destination is it replaced by the destination's single repository match (if any) or cleared
+ * to prompt selection.
  */
 export const handoffRequestProjectSelection = (params: {
   readonly item: Pick<HandoffRequestItem, "environmentId" | "projectId">;
@@ -92,14 +101,17 @@ export const handoffRequestProjectSelection = (params: {
         readonly environmentId: EnvironmentId;
         readonly projectId?: ProjectId | null;
         readonly projectSelectionRequired?: boolean;
-        readonly suggestedProjectMissing?: boolean;
+        readonly missingSuggestedProjectId?: ProjectId;
       }
     | undefined;
   readonly scratch: boolean | undefined;
 }): { readonly suggestedProject: ProjectId | undefined; readonly needsProject: boolean } => {
   const { item, toLink, chosen, scratch } = params;
   const target = toLink ?? chosen;
-  const suggestedMissing = toLink === undefined && chosen?.suggestedProjectMissing === true;
+  const suggestedMissing =
+    toLink === undefined &&
+    item.projectId !== undefined &&
+    chosen?.missingSuggestedProjectId === item.projectId;
   const suggestedProject =
     target?.environmentId === item.environmentId && item.projectId !== undefined
       ? suggestedMissing

@@ -135,6 +135,7 @@ export class ThreadHandoff extends Context.Service<
     /** Where the thread can go: linked environments that can accept the move. */
     readonly options: (
       threadId: ThreadId,
+      turnItemId?: TurnItemId,
     ) => Effect.Effect<
       { readonly options: ReadonlyArray<ThreadHandoffOption>; readonly scratch: boolean },
       ThreadHandoffError
@@ -461,20 +462,23 @@ const make = Effect.gen(function* () {
             .resolve(here.workspaceRoot)
             .pipe(Effect.orElseSucceed(() => null));
     if (identity === null) {
-      const suggestedProjectMissing =
-        suggestedProjectId === undefined
-          ? false
-          : !(yield* listRemoteProjects(scope, environmentId)).has(suggestedProjectId);
+      const missingSuggestedProjectId =
+        suggestedProjectId !== undefined &&
+        !(yield* listRemoteProjects(scope, environmentId)).has(suggestedProjectId)
+          ? suggestedProjectId
+          : undefined;
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
-        ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
+        ...(missingSuggestedProjectId === undefined ? {} : { missingSuggestedProjectId }),
       } as const;
     }
     const rowsById = yield* listRemoteProjects(scope, environmentId);
-    const suggestedProjectMissing =
-      suggestedProjectId !== undefined && !rowsById.has(suggestedProjectId);
+    const missingSuggestedProjectId =
+      suggestedProjectId !== undefined && !rowsById.has(suggestedProjectId)
+        ? suggestedProjectId
+        : undefined;
     const matches = projectsWithRepository([...rowsById.values()], identity).map(
       ({ id, title, workspaceRoot }): ThreadHandoffProjectChoice => ({ id, title, workspaceRoot }),
     );
@@ -482,7 +486,7 @@ const make = Effect.gen(function* () {
       return {
         projectId: matches[0]!.id,
         reason: null,
-        ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
+        ...(missingSuggestedProjectId === undefined ? {} : { missingSuggestedProjectId }),
       } as const;
     }
     return {
@@ -493,7 +497,7 @@ const make = Effect.gen(function* () {
           ? `No project there has this repository (${repositoryGroupingKeyOf(identity)}). Add it there first.`
           : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
-      ...(suggestedProjectMissing ? { suggestedProjectMissing: true } : {}),
+      ...(missingSuggestedProjectId === undefined ? {} : { missingSuggestedProjectId }),
     } as const;
   });
 
@@ -514,7 +518,8 @@ const make = Effect.gen(function* () {
     if (requested !== undefined) return requested;
     if (fallback !== undefined) {
       const match = yield* inspectRemoteProject(scope, environmentId, thread.projectId, fallback);
-      if (!("suggestedProjectMissing" in match && match.suggestedProjectMissing)) return fallback;
+      if (!("missingSuggestedProjectId" in match && match.missingSuggestedProjectId === fallback))
+        return fallback;
       if (match.projectId !== null) return match.projectId;
       return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
     }
@@ -1426,7 +1431,7 @@ const make = Effect.gen(function* () {
     );
 
   const options: ThreadHandoff["Service"]["options"] = Effect.fn("ThreadHandoff.options")(
-    function* (threadId) {
+    function* (threadId, turnItemId) {
       const records = yield* threads
         .getThreadRecords(threadId, ["turnItems"], {
           turnItemTypes: ["handoff_request"],
@@ -1444,7 +1449,9 @@ const make = Effect.gen(function* () {
         );
       const pendingRequest = records.turnItems.findLast(
         (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "handoff_request" }> =>
-          item.type === "handoff_request" && item.handoffStatus === "pending",
+          item.type === "handoff_request" &&
+          item.handoffStatus === "pending" &&
+          (turnItemId === undefined || item.id === turnItemId),
       );
       const listed = yield* links.list.pipe(
         Effect.mapError(
@@ -1712,12 +1719,15 @@ const make = Effect.gen(function* () {
       // The project the agent named holds only for the machine it suggested.
       const suggestedProjectId =
         request?.environmentId === input.environmentId ? request.projectId : undefined;
+      // Cards echo the suggestion explicitly, so validate it even when passed back as projectId.
+      const requestedProjectId =
+        input.projectId === suggestedProjectId ? undefined : input.projectId;
       // Resolved once and kept, so a restart mid-move lands in the same project.
       const projectId = yield* remoteProject(
         scopeFor(thread),
         input.environmentId,
         thread,
-        input.projectId,
+        requestedProjectId,
         suggestedProjectId,
       );
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");

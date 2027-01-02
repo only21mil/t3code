@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
@@ -8,7 +9,7 @@ import {
   resolvePendingHandoff,
   type HandoffTimelineRun,
 } from "./handoff.ts";
-import { handoffRequestProjectSelection } from "./handoffRequest.ts";
+import { handoffRequestProjectSelection, isHandoffProjectRequiredError } from "./handoffRequest.ts";
 
 const from = ProviderInstanceId.make("codex_personal");
 const to = ProviderInstanceId.make("claudeAgent");
@@ -156,6 +157,7 @@ describe("handoffRequestProjectSelection", () => {
   const envC = EnvironmentId.make("env-c");
   const projectX = ProjectId.make("project-x");
   const projectY = ProjectId.make("project-y");
+  const projectZ = ProjectId.make("project-z");
 
   it("drops a removed suggestion when multiple or zero matching projects remain", () => {
     expect(
@@ -166,7 +168,7 @@ describe("handoffRequestProjectSelection", () => {
           environmentId: envB,
           projectId: null,
           projectSelectionRequired: true,
-          suggestedProjectMissing: true,
+          missingSuggestedProjectId: projectX,
         },
         scratch: undefined,
       }),
@@ -179,14 +181,13 @@ describe("handoffRequestProjectSelection", () => {
           environmentId: envB,
           projectId: null,
           projectSelectionRequired: true,
-          suggestedProjectMissing: false,
         },
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: projectX, needsProject: false });
   });
 
-  it("switches to the single remaining match when the suggested project is missing", () => {
+  it("switches to the single remaining match only when the same suggested project is missing", () => {
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectX },
@@ -194,11 +195,23 @@ describe("handoffRequestProjectSelection", () => {
         chosen: {
           environmentId: envB,
           projectId: projectY,
-          suggestedProjectMissing: true,
+          missingSuggestedProjectId: projectX,
         },
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: projectY, needsProject: false });
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectZ },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectId: projectY,
+          missingSuggestedProjectId: projectX,
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: projectZ, needsProject: false });
   });
 
   it("keeps an existing suggestion even when it is not the repository match", () => {
@@ -248,5 +261,19 @@ describe("handoffRequestProjectSelection", () => {
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: undefined, needsProject: true });
+  });
+
+  it("recognizes only project_required handoff failures", () => {
+    expect(
+      isHandoffProjectRequiredError(
+        new ThreadHandoffError({ reason: "project_required", message: "Pick one." }),
+      ),
+    ).toBe(true);
+    expect(
+      isHandoffProjectRequiredError(
+        new ThreadHandoffError({ reason: "refused", message: "Already answered." }),
+      ),
+    ).toBe(false);
+    expect(isHandoffProjectRequiredError(new Error("project_required"))).toBe(false);
   });
 });

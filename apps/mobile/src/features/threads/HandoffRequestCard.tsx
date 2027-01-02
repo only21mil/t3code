@@ -7,6 +7,7 @@ import {
   type HandoffRequestItem,
   handoffRequestProjectSelection,
   handoffRequestTarget,
+  isHandoffProjectRequiredError,
 } from "@t3tools/client-runtime/handoff-request";
 import {
   linkRequestFailureMessage,
@@ -79,7 +80,7 @@ function PendingHandoffRequest(props: {
   const targets = useEnvironmentQuery(
     threadHandoffEnvironment.options({
       environmentId: props.environmentId,
-      input: { threadId: item.threadId },
+      input: { threadId: item.threadId, turnItemId: item.id },
     }),
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
@@ -155,6 +156,7 @@ function PendingHandoffRequest(props: {
     });
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
+    if (isHandoffProjectRequiredError(failure)) targets.refresh();
     setError(failure instanceof Error ? failure.message : gt`The thread could not be moved.`);
   };
 

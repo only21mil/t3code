@@ -1087,12 +1087,16 @@ const ThreadHandoffOption = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   projectSelectionRequired: Schema.optionalKey(Schema.Boolean),
   projectChoices: Schema.optionalKey(Schema.Array(ThreadHandoffProjectChoice)),
-  suggestedProjectMissing: Schema.optionalKey(Schema.Boolean),
+  missingSuggestedProjectId: Schema.optionalKey(ProjectId),
 });
 export type ThreadHandoffOption = typeof ThreadHandoffOption.Type;
 
 const WsThreadHandoffOptionsRpc = Rpc.make(WS_METHODS.threadHandoffOptions, {
-  payload: Schema.Struct({ threadId: ThreadId }),
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    /** Checks the suggested project on this request instead of the latest pending one. */
+    turnItemId: Schema.optional(TurnItemId),
+  }),
   success: Schema.Struct({
     options: Schema.Array(ThreadHandoffOption),
     scratch: Schema.optionalKey(Schema.Boolean),
