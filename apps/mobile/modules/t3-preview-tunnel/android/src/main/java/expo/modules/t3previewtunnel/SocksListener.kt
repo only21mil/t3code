@@ -204,6 +204,7 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     val url = base.replaceFirst(Regex("^ws"), "http").toHttpUrlOrNull()
       ?.newBuilder()?.addQueryParameter("port", handshake.port.toString())?.build()
     if (url == null) {
+      lastFailure = TunnelFailure.ENVIRONMENT
       output.write(handshake.reply(false))
       return
     }
