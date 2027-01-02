@@ -8,6 +8,9 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, vi } from "vite-plus/test";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -21,7 +24,11 @@ import { EnvironmentRegistry } from "./connection/index.ts";
 import { ManagedRelay } from "./relay/index.ts";
 import { layerRemoteHttpClient } from "./rpc/index.ts";
 
-import { readCloudLinkState, unlinkEnvironmentFromCloud } from "./cloudLink.ts";
+import {
+  createCloudLinkStateAtom,
+  readCloudLinkState,
+  unlinkEnvironmentFromCloud,
+} from "./cloudLink.ts";
 
 const TARGET = {
   environmentId: "environment-1",
@@ -233,6 +240,124 @@ describe("unlinkEnvironmentFromCloud", () => {
       requested.length = 0;
       yield* Effect.flip(unlink({}));
       expect(requested).toEqual([TARGET.httpBaseUrl]);
+    }),
+  );
+});
+
+describe("createCloudLinkStateAtom", () => {
+  const makeSession = (): RpcSession => {
+    const client = {} as unknown as RpcSession["client"];
+    return {
+      client,
+      initialConfig: Effect.never,
+      subscribeServerConfig: (input = {}) => client.subscribeServerConfig(input),
+      ready: Effect.void,
+      probe: Effect.void,
+      socketOpened: Effect.void,
+      inboundFrames: Effect.succeed(0),
+      awaitingReply: Effect.succeed(false),
+      closed: Effect.never,
+    };
+  };
+
+  it.effect("re-reads link state on reconnect both while mounted and after remounting", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make(TARGET.environmentId);
+      const sessionRef = yield* SubscriptionRef.make<Option.Option<RpcSession>>(
+        Option.some(makeSession()),
+      );
+      const preparedRef = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+        Option.some({
+          environmentId,
+          label: TARGET.label,
+          httpBaseUrl: TARGET.httpBaseUrl,
+          socketUrl: `${TARGET.wsBaseUrl}/ws`,
+          httpAuthorization: { _tag: "Bearer", token: "desktop-bearer-token" },
+          target: new PrimaryConnectionTarget({
+            environmentId,
+            label: TARGET.label,
+            httpBaseUrl: TARGET.httpBaseUrl,
+            wsBaseUrl: TARGET.wsBaseUrl,
+          }),
+        }),
+      );
+      const stateRef = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: new PrimaryConnectionTarget({
+          environmentId,
+          label: TARGET.label,
+          httpBaseUrl: TARGET.httpBaseUrl,
+          wsBaseUrl: TARGET.wsBaseUrl,
+        }),
+        state: stateRef,
+        session: sessionRef,
+        prepared: preparedRef,
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        run: <A, E, R>(_id: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        runStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        followStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      let publish = true;
+      const fetchMock = vi.fn(async () =>
+        Response.json({
+          linked: true,
+          cloudUserId: "user-1",
+          relayUrl: "https://relay.example.test",
+          relayIssuer: "https://relay.example.test",
+          managedTunnelActive: true,
+          publishAgentActivity: publish,
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const services = Layer.mergeAll(
+        layerRelay(),
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+      );
+      const linkStateAtom = createCloudLinkStateAtom(Atom.runtime(services))(environmentId);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+
+      // Mounted: reads on first session.
+      const stopMounted = registry.subscribe(linkStateAtom, () => {});
+      const first = yield* AtomRegistry.getResult(registry, linkStateAtom);
+      expect(first.publishAgentActivity).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Reconnect while mounted: immediately marks waiting and re-reads.
+      publish = false;
+      yield* SubscriptionRef.set(sessionRef, Option.none());
+      expect(registry.get(linkStateAtom).waiting).toBe(true);
+      yield* SubscriptionRef.set(sessionRef, Option.some(makeSession()));
+      const second = yield* AtomRegistry.getResult(registry, linkStateAtom, {
+        suspendOnWaiting: true,
+      });
+      expect(second.publishAgentActivity).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      stopMounted();
+
+      // Reconnect while unmounted (within idle TTL): remounting immediately marks waiting and re-reads.
+      publish = true;
+      yield* SubscriptionRef.set(sessionRef, Option.none());
+      yield* SubscriptionRef.set(sessionRef, Option.some(makeSession()));
+      const remounted = registry.get(linkStateAtom);
+      expect(remounted.waiting).toBe(true);
+      const stopRemounted = registry.subscribe(linkStateAtom, () => {});
+      const third = yield* AtomRegistry.getResult(registry, linkStateAtom, {
+        suspendOnWaiting: true,
+      });
+      expect(third.publishAgentActivity).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(AsyncResult.isSuccess(registry.get(linkStateAtom))).toBe(true);
+      stopRemounted();
     }),
   );
 });

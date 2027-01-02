@@ -47,6 +47,7 @@ export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
   presentationsAtom: environmentPresentations.presentationsAtom,
   sessionStateAtom: environmentSession.sessionStateAtom,
   linkStateAtom: cloudLinkStateAtom,
+  transportSessionAtom: environmentSession.transportSessionAtom,
   cloudConfigured: () => true,
 });
 

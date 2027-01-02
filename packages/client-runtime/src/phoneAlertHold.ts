@@ -60,6 +60,16 @@ export function phoneAlertHoldTargets<Environment extends PhoneAlertEnvironment>
   });
 }
 
+interface ConfirmedPublishing {
+  readonly session: object;
+  readonly value: boolean;
+}
+
+interface PublishingState {
+  readonly confirmed: ReadonlyMap<EnvironmentId, ConfirmedPublishing>;
+  readonly values: ReadonlyMap<EnvironmentId, boolean>;
+}
+
 export function createPhoneAlertPublishingAtom(input: {
   readonly presentationsAtom: Atom.Atom<
     ReadonlyMap<EnvironmentId, Pick<PhoneAlertEnvironment, "connection" | "serverConfig">>
@@ -70,10 +80,15 @@ export function createPhoneAlertPublishingAtom(input: {
   readonly linkStateAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>;
+  readonly transportSessionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<Option.Option<object>, unknown>>;
   readonly cloudConfigured: () => boolean;
 }): Atom.Atom<ReadonlyMap<EnvironmentId, boolean>> {
-  return Atom.make((get) => {
-    const publishing = new Map<EnvironmentId, boolean>();
+  const stateAtom = Atom.make((get): PublishingState => {
+    const previous = Option.getOrNull(get.self<PublishingState>());
+    const confirmed = new Map<EnvironmentId, ConfirmedPublishing>();
+    const values = new Map<EnvironmentId, boolean>();
     if (input.cloudConfigured()) {
       for (const [environmentId, presentation] of get(input.presentationsAtom)) {
         if (
@@ -88,20 +103,38 @@ export function createPhoneAlertPublishingAtom(input: {
             ? null
             : AsyncResult.getOrElse(sessionResult, () => null);
         if (session === null || !sessionGrantsScope(session, AuthRelayReadScope)) continue;
+        const transportSession = Option.getOrNull(
+          AsyncResult.getOrElse(get(input.transportSessionAtom(environmentId)), () =>
+            Option.none<object>(),
+          ),
+        );
+        if (transportSession === null) continue;
         const linkResult = get(input.linkStateAtom(environmentId));
-        const link =
-          linkResult._tag === "Failure" ? null : AsyncResult.getOrElse(linkResult, () => null);
-        if (link !== null) publishing.set(environmentId, link.linked && link.publishAgentActivity);
+        if (linkResult._tag === "Failure") continue;
+        const link = AsyncResult.getOrElse(linkResult, () => null);
+        if (link !== null && !linkResult.waiting) {
+          const value = link.linked && link.publishAgentActivity;
+          confirmed.set(environmentId, { session: transportSession, value });
+          values.set(environmentId, value);
+        } else {
+          // Keep the last confirmed answer while revalidating the same connection, never across a reconnect.
+          const prior = previous?.confirmed.get(environmentId);
+          if (prior?.session === transportSession) {
+            confirmed.set(environmentId, prior);
+            values.set(environmentId, prior.value);
+          }
+        }
       }
     }
-    const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, boolean>>());
-    if (
-      previous !== null &&
-      previous.size === publishing.size &&
-      [...publishing].every(([id, value]) => previous.get(id) === value)
-    ) {
-      return previous;
-    }
-    return publishing;
-  }).pipe(Atom.withLabel("phone-alert-hold:publishing"));
+    const previousValues = previous?.values ?? null;
+    const sameValues =
+      previousValues !== null &&
+      previousValues.size === values.size &&
+      [...values].every(([id, value]) => previousValues.get(id) === value);
+    return { confirmed, values: sameValues ? previousValues : values };
+  }).pipe(Atom.withLabel("phone-alert-hold:publishing-state"));
+
+  return Atom.make((get) => get(stateAtom).values).pipe(
+    Atom.withLabel("phone-alert-hold:publishing"),
+  );
 }

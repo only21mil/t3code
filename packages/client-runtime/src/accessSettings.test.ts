@@ -500,6 +500,7 @@ describe("createPhoneAlertPublishingAtom", () => {
         readLinks.push(id);
         return links.get(id)!;
       },
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
       cloudConfigured: () => true,
     });
 
@@ -547,6 +548,7 @@ describe("createPhoneAlertPublishingAtom", () => {
         readLinkCount += 1;
         return Atom.make(link(false));
       },
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
       cloudConfigured: () => false,
     });
 
@@ -563,6 +565,7 @@ describe("createPhoneAlertPublishingAtom", () => {
       presentationsAtom,
       sessionStateAtom: () => Atom.make(session(PHONE)),
       linkStateAtom: () => Atom.make(link(false)),
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
       cloudConfigured: () => true,
     });
 
@@ -574,5 +577,133 @@ describe("createPhoneAlertPublishingAtom", () => {
     );
     const second = registry.get(publishingAtom);
     expect(second).toBe(first);
+  });
+
+  it("drops the previous connection's override on reconnect until a fresh link read succeeds", () => {
+    const firstSession = { id: "s1" };
+    const secondSession = { id: "s2" };
+    const env = (phase: EnvironmentPresentation["connection"]["phase"], publishing: boolean) =>
+      presentation({ id: "machine", phase, agentActivityPublishing: publishing });
+    const targetIds = (
+      current: ReturnType<typeof env>,
+      publishing: ReadonlyMap<EnvironmentId, boolean>,
+    ) =>
+      phoneAlertHoldTargets(
+        [current],
+        () => true,
+        mSource,
+        (id) => publishing.get(id),
+      ).map(({ environment: { environmentId } }) => environmentId);
+
+    const presentationsAtom = Atom.make(
+      new Map([[env("connected", true).environmentId, env("connected", true)]]),
+    );
+    const transportSessionAtom = Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
+      AsyncResult.success(Option.some(firstSession)),
+    );
+    const linkStateAtom = Atom.make<
+      AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
+    >(link(true));
+
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom,
+      sessionStateAtom: () => Atom.make(session(PHONE)),
+      linkStateAtom: () => linkStateAtom,
+      transportSessionAtom: () => transportSessionAtom,
+      cloudConfigured: () => true,
+    });
+
+    const registry = AtomRegistry.make();
+    // Connection 1 confirms publishing=true.
+    expect(registry.get(publishingAtom).get(env("connected", true).environmentId)).toBe(true);
+
+    // Same-connection refresh keeps the confirmed answer without flickering back to snapshot.
+    registry.set(linkStateAtom, AsyncResult.waiting(link(true)));
+    expect(registry.get(publishingAtom).get(env("connected", true).environmentId)).toBe(true);
+
+    // Disconnect and disable publishing on the host; reconnect with fresh snapshot=false while link read is still waiting with old true.
+    const id = env("connected", true).environmentId;
+    registry.set(presentationsAtom, new Map([[id, env("offline", true)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.none()));
+    registry.set(presentationsAtom, new Map([[id, env("connected", false)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.some(secondSession)));
+    expect(registry.get(publishingAtom).has(id)).toBe(false);
+    expect(targetIds(env("connected", false), registry.get(publishingAtom))).toEqual([]);
+
+    // If the new connection's link read fails, keep falling back to the fresh snapshot instead of old true.
+    registry.set(
+      linkStateAtom,
+      AsyncResult.fail(new Error("link failed"), { previousSuccess: Option.some(link(true)) }),
+    );
+    expect(registry.get(publishingAtom).has(id)).toBe(false);
+    expect(targetIds(env("connected", false), registry.get(publishingAtom))).toEqual([]);
+
+    // Once connection 2's fresh link read succeeds with false, it becomes the confirmed override.
+    registry.set(linkStateAtom, link(false));
+    expect(registry.get(publishingAtom).get(id)).toBe(false);
+    expect(targetIds(env("connected", false), registry.get(publishingAtom))).toEqual([]);
+
+    // Trigger B: publishing turned on at the host during disconnect; reconnect with fresh snapshot=true while link read is still waiting with old false.
+    const thirdSession = { id: "s3" };
+    registry.set(linkStateAtom, AsyncResult.waiting(link(false)));
+    registry.set(presentationsAtom, new Map([[id, env("offline", false)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.none()));
+    registry.set(presentationsAtom, new Map([[id, env("connected", true)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.some(thirdSession)));
+    expect(registry.get(publishingAtom).has(id)).toBe(false);
+    expect(targetIds(env("connected", true), registry.get(publishingAtom))).toEqual([id]);
+
+    // When connection 3 confirms true, it stays visible.
+    registry.set(linkStateAtom, link(true));
+    expect(registry.get(publishingAtom).get(id)).toBe(true);
+    expect(targetIds(env("connected", true), registry.get(publishingAtom))).toEqual([id]);
+  });
+
+  it("ignores a stale cached link result when remounted after a reconnect", () => {
+    const id = EnvironmentId.make("machine");
+    const firstSession = { id: "s1" };
+    const secondSession = { id: "s2" };
+    const makeEnv = (phase: EnvironmentPresentation["connection"]["phase"], publishing: boolean) =>
+      presentation({ id: "machine", phase, agentActivityPublishing: publishing });
+    const presentationsAtom = Atom.make(new Map([[id, makeEnv("connected", true)]]));
+    const transportSessionAtom = Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
+      AsyncResult.success(Option.some(firstSession)),
+    );
+    const linkStateAtom = Atom.make<
+      AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
+    >(link(true));
+
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom,
+      sessionStateAtom: () => Atom.make(session(PHONE)),
+      linkStateAtom: () => linkStateAtom,
+      transportSessionAtom: () => transportSessionAtom,
+      cloudConfigured: () => true,
+    });
+
+    const registry = AtomRegistry.make();
+    const stopFirst = registry.subscribe(publishingAtom, () => {});
+    expect(registry.get(publishingAtom).get(id)).toBe(true);
+    stopFirst();
+
+    // Reconnect happens while the screen is closed; link cache is still waiting on its re-read.
+    registry.set(presentationsAtom, new Map([[id, makeEnv("offline", true)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.none()));
+    registry.set(linkStateAtom, AsyncResult.waiting(link(true)));
+    registry.set(presentationsAtom, new Map([[id, makeEnv("connected", false)]]));
+    registry.set(transportSessionAtom, AsyncResult.success(Option.some(secondSession)));
+
+    const stopSecond = registry.subscribe(publishingAtom, () => {});
+    expect(registry.get(publishingAtom).has(id)).toBe(false);
+    expect(
+      phoneAlertHoldTargets(
+        [makeEnv("connected", false)],
+        () => true,
+        mSource,
+        (envId) => registry.get(publishingAtom).get(envId),
+      ),
+    ).toEqual([]);
+    stopSecond();
+    registry.dispose();
   });
 });

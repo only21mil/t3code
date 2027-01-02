@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as HttpClient from "effect/http/HttpClient";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { type M, msg, type Msg } from "gt-i18n";
 
@@ -38,6 +39,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "./state/runtime.ts";
+import { createEnvironmentSessionAtoms } from "./state/session.ts";
 import { cloudChangeReplacesLink } from "./t3ConnectState.ts";
 
 export class CloudEnvironmentLinkError extends Schema.TaggedError<CloudEnvironmentLinkError>()(
@@ -455,16 +457,26 @@ type CloudLinkRuntime<R, E> = Atom.AtomRuntime<
 >;
 
 /** An environment's T3 Connect link, which only a session that may read the relay gets. */
-export const createCloudLinkStateAtom = <R, E>(runtime: CloudLinkRuntime<R, E>) =>
-  Atom.family((environmentId: EnvironmentId) =>
+export const createCloudLinkStateAtom = <R, E>(runtime: CloudLinkRuntime<R, E>) => {
+  const { transportSessionAtom } = createEnvironmentSessionAtoms(runtime);
+  return Atom.family((environmentId: EnvironmentId) =>
     runtime
-      .atom(readCloudLinkState({ target: { environmentId } }))
+      .atom((get) => {
+        const connection = AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () =>
+          Option.none(),
+        );
+        if (Option.isNone(connection)) {
+          return Effect.never;
+        }
+        return readCloudLinkState({ target: { environmentId } });
+      })
       .pipe(
         Atom.swr({ staleTime: 5_000, revalidateOnMount: true }),
         Atom.setIdleTTL(5 * 60_000),
         Atom.withLabel(`cloud-link:${environmentId}`),
       ),
   );
+};
 
 /** The writes behind the T3 Connect settings, one at a time per environment. */
 export function createCloudLinkCommands<R, E>(
