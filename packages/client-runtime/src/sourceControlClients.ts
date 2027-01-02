@@ -17,6 +17,7 @@ import type {
   SourceControlProviderKind,
 } from "@t3tools/contracts/sourceControl";
 import { decodeGitRemotePathSeparators, parseGitRemoteRepository } from "@t3tools/shared/git";
+import { parseUrl } from "@t3tools/shared/url";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type M } from "gt-i18n";
@@ -167,7 +168,7 @@ export function appSignInTargetForRemote(remoteUrl: string): {
   const appSignIn = definition?.credentials?.appSignIn;
   if (parsed === null || provider === null || definition === undefined || appSignIn === undefined)
     return null;
-  const host = URL.parse(provider.baseUrl)?.host.toLowerCase() ?? parsed.host;
+  const host = parseUrl(provider.baseUrl)?.host.toLowerCase() ?? parsed.host;
   if (!appSignIn.hosts.includes(host)) return null;
   // The parser lowercases; keep the remote's own casing for display when it names the same path.
   const asWritten = decodeGitRemotePathSeparators(remoteUrl.trim())

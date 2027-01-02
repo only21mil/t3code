@@ -177,6 +177,45 @@ describe("ssh.github.com remotes", () => {
       },
     );
   });
+
+  it("preserves gh-resolved with a non-GitHub remote and an ssh.github.com upstream", () => {
+    const remotes = [
+      "origin\tgit@github.com:me/app.git (fetch)",
+      "origin\tgit@github.com:me/app.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (push)",
+      "mirror\tgit@gitlab.com:me/app.git (fetch)",
+      "mirror\tgit@gitlab.com:me/app.git (push)",
+    ].join("\n");
+    for (const [resolved, expected] of [
+      ["remote.origin.gh-resolved base", { owner: "me", name: "app" }],
+      ["remote.origin.gh-resolved acme/other", { owner: "acme", name: "other" }],
+      [
+        "remote.origin.gh-resolved base\nremote.mirror.gh-resolved base",
+        { owner: "acme", name: "app" },
+      ],
+      [
+        "remote.origin.gh-resolved base\nremote.upstream.gh-resolved base",
+        { owner: "acme", name: "app" },
+      ],
+      ["remote.mirror.gh-resolved acme/other", { owner: "acme", name: "app" }],
+      ["", { owner: "acme", name: "app" }],
+    ] as const) {
+      assert.deepStrictEqual(
+        resolveGitHubRepository({
+          remotes,
+          resolved,
+          hostHint: undefined,
+          defaultHost: "github.com",
+        }),
+        {
+          host: "github.com",
+          locator: { host: "github.com", ...expected },
+        },
+        resolved,
+      );
+    }
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {

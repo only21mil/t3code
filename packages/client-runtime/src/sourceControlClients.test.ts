@@ -256,18 +256,26 @@ describe("isSameRepositoryAsRemote", () => {
 
 describe("appSignInTargetForRemote", () => {
   it("names the repository a GitHub remote points at, in the remote's casing", () => {
-    for (const remote of [
-      "https://github.com/octocat/Hello-World.git",
-      "git@github.com:octocat/Hello-World.git",
-      "ssh://git@ssh.github.com:443/octocat/Hello-World.git",
-      "git@ssh.github.com:octocat/Hello-World.git",
-    ]) {
-      expect(appSignInTargetForRemote(remote)?.input).toEqual({
-        provider: "github",
-        host: "github.com",
-        repository: "octocat/Hello-World",
-      });
+    const parse = URL.parse;
+    Reflect.deleteProperty(URL, "parse");
+    try {
+      for (const remote of [
+        "https://github.com/octocat/Hello-World.git",
+        "git@github.com:octocat/Hello-World.git",
+        "ssh://git@ssh.github.com:443/octocat/Hello-World.git",
+        "git@ssh.github.com:octocat/Hello-World.git",
+      ]) {
+        expect(appSignInTargetForRemote(remote)?.input).toEqual({
+          provider: "github",
+          host: "github.com",
+          repository: "octocat/Hello-World",
+        });
+      }
+      expect(
+        appSignInTargetForRemote("https://github.com:8443/octocat/Hello-World.git"),
+      ).toBeNull();
+    } finally {
+      URL.parse = parse;
     }
-    expect(appSignInTargetForRemote("https://github.com:8443/octocat/Hello-World.git")).toBeNull();
   });
 });
