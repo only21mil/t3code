@@ -668,7 +668,7 @@ describe("Spec: Server Config Cache and Provider Catalog Digests", () => {
       scope,
       enabled: true,
     });
-    const retained = [{ instanceId: "claudeAgent", skills: ["land"] }];
+    const retained = [{ instanceId: "claudeAgent", skills: ["land", "release"] }];
     const scan = (
       instanceId: string,
       cwd: string,
@@ -696,16 +696,18 @@ describe("Spec: Server Config Cache and Provider Catalog Digests", () => {
       Server.connect(host),
       ...scan(
         "claudeAgent",
-        "/repo",
+        "/home/dev/.Claude",
         "2026-04-10T00:02:00.000Z",
         [
-          skill("land", "user"),
+          // POSIX paths differing only by case are distinct from the scanned folders.
+          skill("land", "user", "/home/dev/.claude/skills"),
+          skill("release", "user", "/home/dev/.main/skills"),
           skill("deploy", "project"),
           // A relative config directory: user scope, but the folder's own files.
-          skill("lint", "user", "/repo/.claude/skills"),
-          skill("ship", "user", "/main/.claude/skills"),
+          skill("lint", "user", "/home/dev/.Claude/.claude/skills"),
+          skill("ship", "user", "/home/dev/.Main/.claude/skills"),
         ],
-        "/main",
+        "/home/dev/.Main",
       ),
       Server.expectSkillMentions(host, retained),
       // No folder has a scan after a restart, and Claude lists no skills outside one.

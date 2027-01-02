@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/server";
 import { SERVER_SETTINGS_DEFAULTS_DIGEST } from "@t3tools/contracts/settings";
 import { KEYBINDINGS_DEFAULTS_DIGEST } from "@t3tools/shared/keybindings";
+import { isSameOrInsideProjectPath } from "@t3tools/shared/path";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -619,8 +620,6 @@ export type RetainedSkillMentions = typeof RetainedSkillMentions.Type;
 const skillMentionsPersistence = persistQuery(Schema.Array(RetainedSkillMentions));
 const SKILL_MENTIONS_KEY = "provider-skill-mentions";
 
-const comparablePath = (pathValue: string) => pathValue.replaceAll("\\", "/").toLowerCase();
-
 function recordSkillMentions(
   current: ReadonlyArray<RetainedSkillMentions>,
   instanceId: ProviderInstanceId,
@@ -632,16 +631,13 @@ function recordSkillMentions(
     return current;
   }
   // A config or plugin directory given relative to the folder reports user scope from inside it.
-  const folders = [scanned.cwd, scanned.fallbackCwd].flatMap((folder) =>
-    folder === undefined ? [] : [`${comparablePath(folder).replace(/\/+$/, "")}/`],
-  );
+  const folders = [scanned.cwd, scanned.fallbackCwd].filter((folder) => folder !== undefined);
   const names = new Set<string>();
   for (const skill of scanned.skills) {
     const kind = resolveProviderSkillSourceKind(skill);
-    const skillPath = comparablePath(skill.path);
     if (
       (kind === "personal" || kind === "system") &&
-      !folders.some((folder) => skillPath.startsWith(folder))
+      !folders.some((folder) => isSameOrInsideProjectPath(folder, skill.path))
     ) {
       names.add(skill.name);
     }
