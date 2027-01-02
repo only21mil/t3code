@@ -192,6 +192,35 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps captions and multiple video tags on one line while leaving escaped and coded tags as prose", () => {
+    const video = (name: string) => `<video src="https://example.com/${name}.mp4"></video>`;
+    expect(split(`${video("a")} middle caption ${video("b")}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " middle caption", sourceOffset: 47 },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+    const escaped = ` \\${video("b")}`;
+    expect(split(`${video("a")}${escaped}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: escaped, sourceOffset: 47 },
+    ]);
+    expect(split(`${video("a")}${escaped} ${video("c")}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: escaped, sourceOffset: 47 },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/c.mp4", media: "video" },
+    ]);
+    expect(split(`${video("a")} \\\\${video("b")}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: 47 },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+    const coded = ` \`${video("example")}\ncontinued\``;
+    expect(split(`${video("a")}${coded}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: coded, sourceOffset: 47 },
+    ]);
+  });
+
   it("skips commented-out sources inside a video tag", () => {
     const hidden = '<source src="https://example.org/before.mp4">';
     const url = "https://example.org/after.mp4";
