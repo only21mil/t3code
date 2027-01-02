@@ -31,6 +31,7 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -52,6 +53,7 @@ import * as RemoteDelegation from "./RemoteDelegation.ts";
 const laptop = descriptorOf("environment-laptop", "Laptop", { captainClaims: true });
 const box = descriptorOf("environment-box", "Box", {
   captainClaims: true,
+  captainClaimPins: true,
   runScopedThreadWait: true,
 });
 const instanceId = ProviderInstanceId.make("codex");
@@ -267,12 +269,14 @@ const until = <A, E>(
   read: Effect.Effect<A, E>,
   done: (value: A) => boolean,
 ) =>
-  machine.orchestrator.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
-    Stream.mapEffect(() => read),
-    Stream.filter(done),
-    Stream.runHead,
-    Effect.map(Option.getOrThrow),
-  );
+  machine.orchestrator
+    .streamStoredEventsFrom({ threadId, afterSequence: 0, lifecycleOnly: true })
+    .pipe(
+      Stream.mapEffect(() => read),
+      Stream.filter(done),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
 
 /** Drops the reply of each matching call after the other machine handled it. */
 const losingReplies = Effect.map(
@@ -344,6 +348,134 @@ live(
     assert.deepEqual(yield* move(here, "take"), { settled: true });
     const [claim] = (yield* here.read(captainId)).linkedThreads!;
     assert.include(claim, { threadId: loginId, title: "login", pinned: true });
+  }),
+);
+
+live(
+  "pinning and unpinning a claimed remote thread refreshes the captain claim over the link",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.claims.start();
+
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    assert.include((yield* here.read(captainId)).linkedThreads![0], { pinned: false });
+    const initialNotices = yield* notices(here);
+
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:remote-after-take"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    const afterPin = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+    assert.include(afterPin.linkedThreads![0], { threadId: loginId, pinned: true });
+    assert.deepEqual(yield* notices(here), initialNotices);
+
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:remote-after-take"),
+      threadId: loginId,
+    });
+    const afterUnpin = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === false,
+    );
+    assert.include(afterUnpin.linkedThreads![0], { threadId: loginId, pinned: false });
+    assert.deepEqual(yield* notices(here), initialNotices);
+
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:remote-before-settle"),
+      threadId: loginId,
+      orderKey: "gn",
+    });
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+    yield* there.threads.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("command:settle:remote-after-pin"),
+      threadId: loginId,
+    });
+    const afterSettle = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === false,
+    );
+    assert.include(afterSettle.linkedThreads![0], { threadId: loginId, pinned: false });
+    assert.deepEqual(yield* notices(here), initialNotices);
+  }),
+);
+
+live(
+  "unpinning after a pinned takeover and restart clears the pin on the captain claim",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:before-take-restart"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    assert.include((yield* here.read(captainId)).linkedThreads![0], { pinned: true });
+
+    const restarted = yield* makeMachine(laptop, here.kept);
+    yield* restarted.claims.start();
+
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:after-restart"),
+      threadId: loginId,
+    });
+    const updated = yield* until(
+      restarted,
+      captainId,
+      restarted.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === false,
+    );
+    assert.include(updated.linkedThreads![0], { threadId: loginId, pinned: false });
+  }),
+);
+
+live(
+  "watchPins ignores threads that do not match the caller's active claim",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    const result = yield* there.claims
+      .watchPins({
+        claims: [{ threadId: loginId, claimId: "claim:wrong", pinned: true }],
+        timeoutMs: 25,
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: box.environmentId,
+          requestNamespace: "test",
+          thread: undefined,
+          client: {
+            sessionId: "peer-session",
+            label: "Laptop",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 0,
+        }),
+        Effect.provideService(ThreadManagement.ThreadManagementService, there.threads),
+      );
+    assert.deepEqual(result, { updates: [], timedOut: true });
   }),
 );
 

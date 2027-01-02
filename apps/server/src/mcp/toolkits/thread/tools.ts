@@ -22,6 +22,8 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpCaptainClaimInput,
+  OrchestratorMcpCaptainClaimPinsInput,
+  OrchestratorMcpCaptainClaimPinsResult,
   OrchestratorMcpCaptainClaimResult,
   OrchestratorMcpDelegationClaimsInput,
   OrchestratorMcpDelegationClaimsResult,
@@ -360,6 +362,19 @@ const ThreadCaptainClaimTool = Tool.make("t3_thread_captain_claim", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ThreadCaptainClaimPinsTool = Tool.make("t3_thread_captain_claim_pins", {
+  ...commandTool,
+  description:
+    "Wait for pin state changes on threads currently claimed by a captain in the calling environment.",
+  parameters: OrchestratorMcpCaptainClaimPinsInput,
+  success: OrchestratorMcpCaptainClaimPinsResult,
+  dependencies: [...commandTool.dependencies, CaptainClaims.CaptainClaims],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -373,4 +388,5 @@ export const ThreadToolkit = Toolkit.make(
   SubmitOutputTool,
   ThreadDelegationClaimsTool,
   ThreadCaptainClaimTool,
+  ThreadCaptainClaimPinsTool,
 );
