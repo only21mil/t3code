@@ -32,6 +32,8 @@ const CONTROLS = new RegExp(
   [
     // A complete image may span lines.
     `${ESC}P[^${ESC}]*${ESC}\\\\`,
+    // An unfinished Sixel image may span lines; keep its opener so later chunks stay hidden.
+    `(${ESC}P)[\\d;]*q[#"$!\\d;?-~\\r\\n-]*(${ESC}?)$`,
     `${ESC}[\\]PX^_][^\\u0007${ESC}\\n]*(?:\\u0007|${ESC}\\\\|(?=\\n|${ESC}[^\\\\]))`,
     `(${ESC}[\\]PX^_])[^\\u0007${ESC}\\n]*(${ESC}?)$`,
     `${ESC}\\[[ -?]*(?:[@-~]|(?=[^ -~]))`,
@@ -44,7 +46,10 @@ const CONTROLS = new RegExp(
 const KEPT_CONTROL = new RegExp(`^${ESC}\\[(?:[\\d;:]*m|\\d*[CDGK])$`, "u");
 const CURSOR_MOVE = new RegExp(`\\r(?!\\n)|\\x08|${ESC}\\[\\d*[CDGK]`, "u");
 const LINE_TOKEN = new RegExp(`${ESC}\\[([\\d;:]*)([CDGKm])|[\\r\\b\\t]|[^\\r\\b\\t${ESC}]+`, "gu");
-const UNFINISHED_ESCAPE = new RegExp(`(?:${ESC}(?:\\[[ -?]*|[ -/]*|[\\]PX^_]${ESC}?))?$`, "u");
+const UNFINISHED_ESCAPE = new RegExp(
+  `(?:${ESC}(?:\\[[ -?]*|[ -/]*|(?:[\\]PX^_]|Pq)${ESC}?))?$`,
+  "u",
+);
 /** How far past a line's end a cursor escape can move. */
 const MAX_COLUMN = 256;
 const TAB_WIDTH = 8;
@@ -52,7 +57,14 @@ const TAB_WIDTH = 8;
  * later tabs moving the cursor. */
 const REDRAWN = `${ESC}[K`;
 
-function simplifyControl(sequence: string, unfinishedString?: string, escape = ""): string {
+function simplifyControl(
+  sequence: string,
+  sixelOpener?: string,
+  sixelEscape = "",
+  unfinishedString?: string,
+  escape = "",
+): string {
+  if (sixelOpener !== undefined) return `${sixelOpener}q${sixelEscape}`;
   if (unfinishedString !== undefined) return unfinishedString + escape;
   if (KEPT_CONTROL.test(sequence)) return sequence;
   return sequence === `${ESC}[J` || sequence === `${ESC}[0J` ? `${ESC}[K` : "";

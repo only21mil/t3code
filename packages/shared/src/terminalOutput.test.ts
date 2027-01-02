@@ -45,6 +45,17 @@ describe("appendTerminalOutput", () => {
     ],
     ["title with a return inside", "a\u001b]0;x\ry\u0007b", "ab"],
     ["unterminated title", "ok\u001b]0;title\nafter", "ok\nafter"],
+    ["unterminated DCS", "ok\u001bPbroken\nafter", "ok\nafter"],
+    [
+      "multiline Sixel image",
+      "Plot:\n\u001bPq#0;2;100;0;0!50~-\n!50~\u001b\\done\n",
+      "Plot:\ndone\n",
+    ],
+    [
+      "parameterized multiline Sixel image",
+      "Plot:\n\u001bP0;1;0q#0;2;100;0;0!50~-\r\n!50~-\n!50~\u001b\\done\n",
+      "Plot:\ndone\n",
+    ],
     ["interrupted escape", "a\u001b[1;\u001b[32mb\u001b[0m", "a\u001b[32mb\u001b[0m"],
     ["redraw inside a cut-off escape", "50%\u001b[1\r\u001b]0;zsh\u0007\u001b[K100%\n", "100%\n"],
     ["cursor movement between rows", "a: 10%\n\u001b[1A\u001b[2Ka: 90%\n", "a: 10%\na: 90%\n"],
@@ -72,6 +83,10 @@ describe("appendTerminalOutput", () => {
     const state = feed(["a\u001b]1337;File=", "x".repeat(200_000)]);
     expect(state.pending.length).toBeLessThan(10);
     expect(appendTerminalOutput(state, "\u0007b").text).toBe("ab");
+    const sixel = feed(["a\u001bPq#0;2;100;0;0!50~-\n", `${"~".repeat(200_000)}\n`]);
+    expect(sixel.text).toBe("a");
+    expect(sixel.pending.length).toBeLessThan(10);
+    expect(appendTerminalOutput(sixel, "!50~\u001b\\b").text).toBe("ab");
     expect(feed([`a\u001b[${"1".repeat(200_000)}`])).toMatchObject({ text: "a", pending: "" });
   });
 

@@ -22,6 +22,23 @@ describe("applyCommandOutputFrame", () => {
     expect(view.running).toBe(true);
   });
 
+  it("keeps a multiline Sixel image hidden across a running replace and append", () => {
+    let view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "Plot:\n\u001bPq",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("Plot:\n");
+    view = applyCommandOutputFrame(view, {
+      kind: "append",
+      text: "!50~-\n!50~\u001b\\done\n",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("Plot:\ndone\n");
+  });
+
   it("removes the old server's scroll padding only from a running replacement", () => {
     const padding = "\n".repeat(63);
     const text = `before\n${padding}\u001b[2Jafter`;
