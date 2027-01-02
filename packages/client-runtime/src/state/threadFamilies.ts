@@ -34,7 +34,7 @@ import {
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
-import { deriveThreadSubagentsOverview } from "./threadSubagents.ts";
+import { deriveThreadSubagentsOverview, partitionProjectionSubagents } from "./threadSubagents.ts";
 
 const EMPTY_FAMILY: OrchestrationV2ThreadFamily = { snapshotSequence: 0, threads: [] };
 const EMPTY_READS: ReadonlyArray<OrchestrationV2ThreadFamily> = [];
@@ -99,7 +99,7 @@ function sameSet<T>(previous: ReadonlySet<T>, next: ReadonlySet<T>): boolean {
 }
 
 type RemoteSubagentsSource =
-  | (Pick<OrchestrationV2ThreadProjection, "subagents"> & {
+  | (Pick<OrchestrationV2ThreadProjection, "runs" | "subagents"> & {
       readonly thread?: {
         readonly linkedThreads?: OrchestrationV2ThreadProjection["thread"]["linkedThreads"];
       };
@@ -128,7 +128,7 @@ export function createReopenedRemoteTasksAtom(input: {
       const held = source?.thread?.linkedThreads ?? [];
       const claimIds = new Set(held.map((claim) => claim.claimId));
       const taskedClaimIds = new Set<string>();
-      const tasks = source?.subagents ?? [];
+      const tasks = partitionProjectionSubagents(source).eligible;
       // Follow-ups share a child thread, so only its newest task shows the live work.
       for (let i = tasks.length - 1; i >= 0; i -= 1) {
         const task = tasks[i]!;
@@ -232,7 +232,7 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
           }
         }
       };
-      const tasks = source?.subagents ?? [];
+      const tasks = partitionProjectionSubagents(source).eligible;
       for (let i = tasks.length - 1; i >= 0; i -= 1) {
         const child = tasks[i]!.remoteChild;
         if (child?.claimId !== undefined && !claimIds.has(child.claimId)) continue;

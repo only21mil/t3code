@@ -44,6 +44,7 @@ import {
   createThreadFamilyAtoms,
   threadFamilyRead,
 } from "./threadFamilies.ts";
+import { deriveThreadSubagentsOverview, partitionThreadSubagentRows } from "./threadSubagents.ts";
 
 const row = (id: string, title = id) =>
   ({ id: ThreadId.make(id), title }) as unknown as OrchestrationV2ThreadShell;
@@ -368,10 +369,12 @@ describe("createThreadFamilyAtoms", () => {
     } as unknown as EnvironmentThreadShell;
 
     const tasksAtom = Atom.make<{
+      readonly runs: ReadonlyArray<{ readonly id: string; readonly status: string }>;
       readonly subagents: ReadonlyArray<
         Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">
       >;
     } | null>({
+      runs: [],
       subagents: [
         makeTask("old-task", DateTime.makeUnsafe("2026-06-20T00:00:00.000Z")),
         makeTask("latest-task", DateTime.makeUnsafe("2026-06-20T00:00:01.000Z")),
@@ -402,7 +405,7 @@ describe("createThreadFamilyAtoms", () => {
     expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
 
     registry.set(shellAtom, workingShell);
-    registry.set(tasksAtom, { subagents: [makeTask("still-running", null)] });
+    registry.set(tasksAtom, { runs: [], subagents: [makeTask("still-running", null)] });
     expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
 
     registry.dispose();
@@ -447,10 +450,12 @@ describe("createThreadFamilyAtoms", () => {
     } as unknown as EnvironmentThreadShell;
 
     const tasksAtom = Atom.make<{
+      readonly runs: ReadonlyArray<{ readonly id: string; readonly status: string }>;
       readonly subagents: ReadonlyArray<
         Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">
       >;
     } | null>({
+      runs: [],
       subagents: [makeTask("remote-task", DateTime.makeUnsafe("2026-06-20T00:00:01.000Z"))],
     });
     const shellAtom = Atom.make<EnvironmentThreadShell | null>(baseShell);
@@ -619,12 +624,14 @@ describe("createThreadFamilyAtoms", () => {
       remoteWorking: true,
     } as unknown as EnvironmentThreadShell);
     registry.set(tasksAtom, {
+      runs: [],
       subagents: [claimedTask],
       thread: { linkedThreads: [] },
     } as never);
     expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
 
     registry.set(tasksAtom, {
+      runs: [],
       subagents: [],
       thread: {
         linkedThreads: [
@@ -684,6 +691,7 @@ describe("createThreadFamilyAtoms", () => {
       },
     } as unknown as EnvironmentThreadShell);
     registry.set(tasksAtom, {
+      runs: [],
       subagents: [claimedTask],
       thread: {
         linkedThreads: [
@@ -711,6 +719,216 @@ describe("createThreadFamilyAtoms", () => {
       },
     } as unknown as EnvironmentThreadShell);
     expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.dispose();
+  });
+
+  it("ignores tasks from rolled-back runs when reopening remote children or captain claims", () => {
+    const t0 = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const t1 = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
+    const t2 = DateTime.makeUnsafe("2026-06-20T00:00:02.000Z");
+    const parentEnv = EnvironmentId.make("here");
+    const remoteEnv = EnvironmentId.make("remote");
+    const parentRef = { environmentId: parentEnv, threadId: ThreadId.make("parent") };
+    const remoteThreadId = ThreadId.make("remote-child");
+    const remoteChild = {
+      environmentId: remoteEnv,
+      threadId: remoteThreadId,
+      label: "Remote",
+      title: "Remote worker",
+    };
+    const makeProjectedTask = (input: {
+      readonly id: string;
+      readonly runId: string;
+      readonly status: "completed" | "running";
+      readonly completedAt: DateTime.Utc | null;
+      readonly updatedAt: DateTime.Utc;
+      readonly claimId?: string;
+    }) => ({
+      id: NodeId.make(input.id),
+      threadId: parentRef.threadId,
+      runId: input.runId,
+      parentNodeId: NodeId.make(`root-${input.runId}`),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      childThreadId: null,
+      remoteChild:
+        input.claimId === undefined ? remoteChild : { ...remoteChild, claimId: input.claimId },
+      nativeTaskRef: null,
+      prompt: input.id,
+      title: input.id,
+      model: "gpt-5",
+      status: input.status,
+      result: null,
+      startedAt: t0,
+      completedAt: input.completedAt,
+      updatedAt: input.updatedAt,
+    });
+    const workingShell = {
+      connectionPhase: "connected" as const,
+      pendingSubagentRequest: null,
+      remoteWorking: false,
+      source: {
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+        status: "running",
+        activityRunStatus: "running",
+        lineage: { relationshipToParent: "root", parentThreadId: null },
+        delegatedFrom: parentRef,
+        pendingRuntimeRequest: null,
+        pendingBackgroundTasks: [],
+        providerInstanceId: "codex",
+        updatedAt: t2,
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const projectionAtom = Atom.make<unknown>(null);
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(workingShell);
+    const phaseAtom = Atom.make<EnvironmentConnectionPhase | undefined>("connected");
+    const reopenedAtom = createReopenedRemoteTasksAtom({
+      subagentsSourceAtom: () => projectionAtom as never,
+      quietThreadShellAtom: () => shellAtom,
+    });
+    const waitingKeysAtom = createRemoteSubagentWaitingKeysAtom({
+      subagentsSourceAtom: () => projectionAtom as never,
+      connectionPhaseAtom: () => phaseAtom,
+      quietThreadShellAtom: () => shellAtom,
+    });
+    const registry = AtomRegistry.make();
+    const partition = () => {
+      const projection = registry.get(projectionAtom);
+      const reopenedRemoteTaskIds = registry.get(reopenedAtom(parentRef));
+      const overview = deriveThreadSubagentsOverview({
+        currentThreadId: parentRef.threadId,
+        projection: projection as never,
+        shells: [],
+        reopenedRemoteTaskIds,
+      });
+      return {
+        reopened: [...reopenedRemoteTaskIds],
+        waiting: [...registry.get(waitingKeysAtom(parentRef))],
+        ...partitionThreadSubagentRows(overview.rows, {
+          remoteWaitingThreadKeys: registry.get(waitingKeysAtom(parentRef)),
+        }),
+      };
+    };
+
+    // Trigger A (rewound follow-up completed): run-1 task is kept and reopened, not run-2.
+    registry.set(projectionAtom, {
+      runs: [
+        { id: "run-1", ordinal: 1, status: "completed", startedAt: t0 },
+        { id: "run-2", ordinal: 2, status: "rolled_back", startedAt: t1 },
+      ],
+      subagents: [
+        makeProjectedTask({
+          id: "run-1-task",
+          runId: "run-1",
+          status: "completed",
+          completedAt: t0,
+          updatedAt: t0,
+        }),
+        makeProjectedTask({
+          id: "run-2-task",
+          runId: "run-2",
+          status: "completed",
+          completedAt: t1,
+          updatedAt: t1,
+        }),
+      ],
+    });
+    const completedFollowUp = partition();
+    expect(completedFollowUp.reopened).toEqual([NodeId.make("run-1-task")]);
+    expect(completedFollowUp.active.map((row) => [row.subagent?.id, row.status])).toEqual([
+      [NodeId.make("run-1-task"), "running"],
+    ]);
+    expect(completedFollowUp.finished).toEqual([]);
+
+    // Trigger A (rewound follow-up still running in projection): run-1 task is still reopened.
+    registry.set(projectionAtom, {
+      runs: [
+        { id: "run-1", ordinal: 1, status: "completed", startedAt: t0 },
+        { id: "run-2", ordinal: 2, status: "rolled_back", startedAt: t1 },
+      ],
+      subagents: [
+        makeProjectedTask({
+          id: "run-1-task",
+          runId: "run-1",
+          status: "completed",
+          completedAt: t0,
+          updatedAt: t0,
+        }),
+        makeProjectedTask({
+          id: "run-2-task",
+          runId: "run-2",
+          status: "running",
+          completedAt: null,
+          updatedAt: t1,
+        }),
+      ],
+    });
+    const runningFollowUp = partition();
+    expect(runningFollowUp.reopened).toEqual([NodeId.make("run-1-task")]);
+    expect(runningFollowUp.active.map((row) => [row.subagent?.id, row.status])).toEqual([
+      [NodeId.make("run-1-task"), "running"],
+    ]);
+    expect(runningFollowUp.finished).toEqual([]);
+
+    // Trigger B (captain held claim whose only task was in a rolled-back run): synthetic row is reopened.
+    registry.set(projectionAtom, {
+      runs: [{ id: "run-1", ordinal: 1, status: "rolled_back", startedAt: t0 }],
+      subagents: [
+        makeProjectedTask({
+          id: "rolled-back-claim-task",
+          runId: "run-1",
+          status: "completed",
+          completedAt: t1,
+          updatedAt: t1,
+          claimId: "claim-1",
+        }),
+      ],
+      thread: {
+        id: parentRef.threadId,
+        createdAt: t0,
+        linkedThreads: [
+          {
+            claimId: "claim-1",
+            environmentId: remoteEnv,
+            threadId: remoteThreadId,
+            label: "Remote",
+            title: "Remote worker",
+            modelSelection: { provider: "codex", instanceId: "codex", model: "gpt-5" },
+          },
+        ],
+      },
+    });
+    const claimResult = partition();
+    expect(claimResult.reopened).toEqual([NodeId.make("linked-thread:claim-1")]);
+    expect(claimResult.active.map((row) => [row.subagent?.id, row.status])).toEqual([
+      [NodeId.make("linked-thread:claim-1"), "running"],
+    ]);
+    expect(claimResult.finished).toEqual([]);
+
+    // Rolled-back-only remote task (no held claim) does not enter waiting keys.
+    registry.set(shellAtom, {
+      ...workingShell,
+      remoteWorking: true,
+    } as unknown as EnvironmentThreadShell);
+    registry.set(projectionAtom, {
+      runs: [{ id: "run-1", ordinal: 1, status: "rolled_back", startedAt: t0 }],
+      subagents: [
+        makeProjectedTask({
+          id: "rolled-back-only",
+          runId: "run-1",
+          status: "completed",
+          completedAt: t1,
+          updatedAt: t1,
+        }),
+      ],
+    });
+    expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
 
     registry.dispose();
   });

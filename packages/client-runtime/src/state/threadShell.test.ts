@@ -1665,6 +1665,7 @@ describe("v2 thread shell lists", () => {
     const parentRef = { environmentId, threadId: parent.id };
     const remoteAKey = threadKey({ environmentId: remoteEnvironmentId, threadId: remoteABase.id });
     const projectionAtom = Atom.make({
+      runs: [],
       subagents: [
         {
           id: "sub-remote-a",
