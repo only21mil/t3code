@@ -1672,27 +1672,34 @@ function startAnnotation(
     const candidates = Array.from(document.querySelectorAll("body *"))
       .filter((element) => !isAnnotationNode(element))
       .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-      .filter(({ rect: candidate }) => {
+      .filter(({ element, rect: candidate }) => {
         if (candidate.width < 2 || candidate.height < 2) return false;
-        return !(
+        if (
           candidate.right < rect.x ||
           candidate.left > rect.x + rect.width ||
           candidate.bottom < rect.y ||
           candidate.top > rect.y + rect.height
+        ) {
+          return false;
+        }
+        return (
+          element.children.length === 0 ||
+          element instanceof HTMLButtonElement ||
+          element instanceof HTMLAnchorElement ||
+          element.getAttribute("role") === "button"
         );
       })
-      .filter(({ element, rect: candidate }) => {
-        const centerX = candidate.left + candidate.width / 2;
-        const centerY = candidate.top + candidate.height / 2;
+      // Filter with clipped bounds only after the cheap raw-rect and target checks pass.
+      .map(({ element }) => ({ element, rect: visibleElementRect(element) }))
+      .filter(({ rect: visible }) => {
+        if (visible.width < 2 || visible.height < 2) return false;
+        const centerX = visible.x + visible.width / 2;
+        const centerY = visible.y + visible.height / 2;
         return (
           centerX >= rect.x &&
           centerX <= rect.x + rect.width &&
           centerY >= rect.y &&
-          centerY <= rect.y + rect.height &&
-          (element.children.length === 0 ||
-            element instanceof HTMLButtonElement ||
-            element instanceof HTMLAnchorElement ||
-            element.getAttribute("role") === "button")
+          centerY <= rect.y + rect.height
         );
       })
       .sort(

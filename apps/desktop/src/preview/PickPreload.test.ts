@@ -456,3 +456,60 @@ it("erases a region under a selected element that is scrolled out of view", () =
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("ignores an overflow-clipped element during marquee selection and creates a region instead", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const container = document.body.appendChild(document.createElement("div"));
+  container.style.overflowX = "hidden";
+  container.style.overflowY = "hidden";
+  container.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100);
+  using _containerWidth = vi.spyOn(container, "clientWidth", "get").mockReturnValue(200);
+  using _containerHeight = vi.spyOn(container, "clientHeight", "get").mockReturnValue(100);
+  const clipped = container.appendChild(document.createElement("button"));
+  clipped.getBoundingClientRect = () => new DOMRect(10, 120, 100, 40);
+  const partial = container.appendChild(document.createElement("button"));
+  partial.getBoundingClientRect = () => new DOMRect(10, 80, 100, 60);
+  const visible = container.appendChild(document.createElement("button"));
+  visible.getBoundingClientRect = () => new DOMRect(10, 10, 100, 40);
+  const shadowRoot = startAnnotation();
+  const drag = (x1: number, y1: number, x2: number, y2: number) => {
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, clientX: x1, clientY: y1, bubbles: true }),
+    );
+    window.dispatchEvent(
+      new PointerEvent("pointerup", { button: 0, clientX: x2, clientY: y2, bubbles: true }),
+    );
+  };
+
+  const selectionOutlines = () =>
+    Array.from(shadowRoot.querySelectorAll<HTMLElement>("div"))
+      .filter(
+        (box) =>
+          !box.hasAttribute("data-region-id") &&
+          box.style.display === "block" &&
+          box.style.width !== "" &&
+          box.style.transform.startsWith("translate("),
+      )
+      .map((box) => [box.style.transform, box.style.width, box.style.height]);
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+  drag(0, 105, 130, 170);
+
+  expect(shadowRoot.querySelector("[data-region-id]")).not.toBeNull();
+  expect(selectionOutlines()).toEqual([]);
+
+  drag(0, 70, 130, 100);
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(1);
+  expect(selectionOutlines()).toEqual([["translate(10px, 80px)", "100px", "20px"]]);
+
+  drag(0, 0, 130, 60);
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(1);
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 80px)", "100px", "20px"],
+    ["translate(10px, 10px)", "100px", "40px"],
+  ]);
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  container.remove();
+});
