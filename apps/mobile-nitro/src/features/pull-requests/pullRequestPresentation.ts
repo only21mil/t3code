@@ -359,3 +359,26 @@ export function pullRequestListReview(
 export const pullRequestHasConflict = (
   entry: Pick<PullRequestListEntry, "state" | "isDraft" | "mergeability">,
 ) => entry.state === "open" && !entry.isDraft && entry.mergeability === "conflicting";
+
+/** Heading parts distinguishing loaded files from the reported total while paging diffs. */
+export function pullRequestChangedFilesLabel(
+  loaded: number,
+  reported: number | undefined,
+  hasMore: boolean,
+  resolve: MessageResolver,
+): ReadonlyArray<string> {
+  if (hasMore && (reported === undefined || reported < loaded)) {
+    return [
+      resolve(
+        msg`${plural({ count: loaded }, { one: part`${{ count: loaded }}+ files`, other: part`${{ count: loaded }}+ files` })}`,
+      ),
+    ];
+  }
+  const total = Math.max(reported ?? 0, loaded);
+  return [
+    resolve(
+      msg`${plural({ count: total }, { one: part`${{ count: total }} changed file`, other: part`${{ count: total }} changed files` })}`,
+    ),
+    ...(loaded < total ? [resolve(msg`${{ shown: loaded }} of ${{ total }} shown`)] : []),
+  ];
+}

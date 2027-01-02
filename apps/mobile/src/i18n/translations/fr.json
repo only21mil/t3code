@@ -1174,6 +1174,7 @@
   "9d31e7cd446b847f": "Résolvez les conflits de la branche avant de fusionner.",
   "c89d8c9ab933775f": "Ce dépôt n’a aucune méthode de fusion disponible.",
   "205d0815dc742152": "Votre revue est demandée",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ fichiers"], "other": [["count"], "+ fichiers"] }]],
   "5b773c314d28d6ea": "Impossible de charger la pile.",
   "936d9a0e60f04dcf": ["Cette ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], " ne fait plus partie de la pile. Actualisez-la."],
   "83152226298ed84d": ["Aucune couche ouverte à fusionner jusqu’à cette ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], "."],

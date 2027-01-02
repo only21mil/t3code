@@ -1174,6 +1174,7 @@
   "9d31e7cd446b847f": "Resolve the branch conflicts before merging.",
   "c89d8c9ab933775f": "This repository has no available merge methods.",
   "205d0815dc742152": "Your review requested",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ files"], "other": [["count"], "+ files"] }]],
   "5b773c314d28d6ea": "Couldn't load the stack.",
   "936d9a0e60f04dcf": ["This ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " is no longer in the stack. Refresh it."],
   "83152226298ed84d": ["There are no open layers to merge through this ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], "."],

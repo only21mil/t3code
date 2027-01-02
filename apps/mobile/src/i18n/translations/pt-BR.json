@@ -1174,6 +1174,7 @@
   "9d31e7cd446b847f": "Resolva os conflitos do branch antes de mesclar.",
   "c89d8c9ab933775f": "Este repositório não tem métodos de merge disponíveis.",
   "205d0815dc742152": "Sua revisão foi solicitada",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ arquivos"], "other": [["count"], "+ arquivos"] }]],
   "5b773c314d28d6ea": "Não foi possível carregar a pilha.",
   "936d9a0e60f04dcf": [["term", "select", { "cr": "Esta solicitação de alteração", "mr": "Este merge request", "other": "Este pull request" }], " não está mais na pilha. Atualize-", ["term", "select", { "cr": "a", "mr": "o", "other": "o" }], "."],
   "83152226298ed84d": ["Não há camadas abertas para mesclar até ", ["term", "select", { "cr": "esta solicitação de alteração", "mr": "este merge request", "other": "este pull request" }], "."],

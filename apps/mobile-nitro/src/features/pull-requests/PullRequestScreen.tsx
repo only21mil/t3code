@@ -144,6 +144,7 @@ import {
   TimelineDiscussionRow,
 } from "./PullRequestTimeline.tsx";
 import { PullRequestAgentCard } from "./PullRequestAgentCard.tsx";
+import { pullRequestChangedFilesLabel } from "./pullRequestPresentation.ts";
 import { PullRequestFilesScreen } from "./PullRequestFilesScreen.tsx";
 import { ForgeChangeRequest, ForgeMarkdown } from "../forge/ForgeMarkdown.tsx";
 import { CardGroup, CardRow, DiffStats, PrimaryButton, SectionHeading } from "./PullRequestUI.tsx";
@@ -987,8 +988,11 @@ export function PullRequestScreen() {
           key: "files-heading",
           data: {
             summary: [
-              m(
-                msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} changed file`, other: part`${{ count: parsed.fileCount }} changed files` })}`,
+              ...pullRequestChangedFilesLabel(
+                parsed.fileCount,
+                changedFilesCount,
+                diff.nextCursor !== null,
+                m,
               ),
               viewed.supported
                 ? m(

@@ -29,7 +29,11 @@ import {
   withShownPullRequestStats,
 } from "./pullRequestList.ts";
 import type { PullRequestActionSubject } from "@t3tools/client-runtime/pull-request-actions";
-import { pullRequestReviewSummary, resolveMergeMethod } from "./pullRequestPresentation.ts";
+import {
+  pullRequestChangedFilesLabel,
+  pullRequestReviewSummary,
+  resolveMergeMethod,
+} from "./pullRequestPresentation.ts";
 
 const projectId = ProjectId.make("project");
 
@@ -358,5 +362,34 @@ describe("pull request merge method", () => {
     expect(resolveMergeMethod(detail, null, "rebase", "merge")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, "squash", "rebase")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, null, null)).toBe("merge");
+  });
+});
+
+describe("pullRequestChangedFilesLabel", () => {
+  it("distinguishes loaded files from the reported total while paging", () => {
+    expect(pullRequestChangedFilesLabel(30, 310, true, mSource)).toEqual([
+      "310 changed files",
+      "30 of 310 shown",
+    ]);
+    expect(pullRequestChangedFilesLabel(60, 310, true, mSource)).toEqual([
+      "310 changed files",
+      "60 of 310 shown",
+    ]);
+    expect(pullRequestChangedFilesLabel(300, 310, false, mSource)).toEqual([
+      "310 changed files",
+      "300 of 310 shown",
+    ]);
+    expect(pullRequestChangedFilesLabel(5, 5, false, mSource)).toEqual(["5 changed files"]);
+  });
+
+  it("handles missing totals, stale totals, and full final pages with empty continuations", () => {
+    expect(pullRequestChangedFilesLabel(30, undefined, true, mSource)).toEqual(["30+ files"]);
+    expect(pullRequestChangedFilesLabel(30, undefined, false, mSource)).toEqual([
+      "30 changed files",
+    ]);
+    expect(pullRequestChangedFilesLabel(30, 25, true, mSource)).toEqual(["30+ files"]);
+    expect(pullRequestChangedFilesLabel(30, 25, false, mSource)).toEqual(["30 changed files"]);
+    expect(pullRequestChangedFilesLabel(30, 30, true, mSource)).toEqual(["30 changed files"]);
+    expect(pullRequestChangedFilesLabel(30, 30, false, mSource)).toEqual(["30 changed files"]);
   });
 });

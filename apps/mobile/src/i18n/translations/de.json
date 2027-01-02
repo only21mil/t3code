@@ -1200,6 +1200,7 @@
   "9d31e7cd446b847f": "Löse die Branch-Konflikte vor dem Mergen.",
   "c89d8c9ab933775f": "Dieses Repository hat keine verfügbaren Merge-Methoden.",
   "205d0815dc742152": "Dein Review angefordert",
+  "4b385e7de73cb88a": [["count", "plural", { "one": [["count"], "+ Dateien"], "other": [["count"], "+ Dateien"] }]],
   "5b773c314d28d6ea": "Der Stack konnte nicht geladen werden.",
   "936d9a0e60f04dcf": [["term", "select", { "cr": "Diese Änderungsanfrage ist nicht mehr im Stack. Aktualisiere sie.", "mr": "Dieser Merge Request ist nicht mehr im Stack. Aktualisiere ihn.", "other": "Dieser Pull Request ist nicht mehr im Stack. Aktualisiere ihn." }]],
   "83152226298ed84d": [
