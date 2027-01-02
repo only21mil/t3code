@@ -135,6 +135,8 @@ describe("github.com-<name> SSH aliases", () => {
     for (const [url, host] of [
       ["git@github.com-evil.example:acme/web.git", "github.com-evil.example"],
       ["ssh://git@github.com-evil.example/acme/web.git", "github.com-evil.example"],
+      ["git+ssh://git@github.com-evil.example:22/acme/web.git", "github.com-evil.example"],
+      ["ssh+git://git@github.com-evil.example:22/acme/web.git", "github.com-evil.example"],
       ["git@github.com.evil.example:acme/web.git", "github.com.evil.example"],
       ["git@evil-github.com:acme/web.git", null],
       ["https://github.com-scale/acme/web.git", "github.com-scale"],
@@ -144,18 +146,42 @@ describe("github.com-<name> SSH aliases", () => {
   });
 
   it("resolves the API host and repository from an alias remote and its host hint", () => {
-    const remotes = [
-      "origin\tgit@github.com-scale:scalable-so/scalablev2.git (fetch)",
-      "origin\tgit@github.com-scale:scalable-so/scalablev2.git (push)",
-    ].join("\n");
     const expected = {
       host: "github.com",
       locator: { host: "github.com", owner: "scalable-so", name: "scalablev2" },
     };
+    for (const remoteUrl of [
+      "git@github.com-scale:scalable-so/scalablev2.git",
+      "git+ssh://git@github.com-scale:22/scalable-so/scalablev2.git",
+      "ssh+git://git@github.com-scale:22/scalable-so/scalablev2.git",
+    ]) {
+      const remotes = [`origin\t${remoteUrl} (fetch)`, `origin\t${remoteUrl} (push)`].join("\n");
+      assert.strictEqual(gitHubApiHostForRemote(remoteUrl), "github.com", remoteUrl);
+      for (const hostHint of ["github.com-scale", undefined]) {
+        assert.deepStrictEqual(
+          resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
+          expected,
+          `${remoteUrl} (${hostHint ?? "no hint"})`,
+        );
+      }
+    }
+    const httpsRemote = "https://github.com-scale/scalable-so/scalablev2.git";
+    const httpsRemotes = [`origin\t${httpsRemote} (fetch)`, `origin\t${httpsRemote} (push)`].join(
+      "\n",
+    );
     for (const hostHint of ["github.com-scale", undefined]) {
       assert.deepStrictEqual(
-        resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
-        expected,
+        resolveGitHubRepository({
+          remotes: httpsRemotes,
+          resolved: "",
+          hostHint,
+          defaultHost: "github.com",
+        }),
+        {
+          host: "github.com-scale",
+          locator: { host: "github.com-scale", owner: "scalable-so", name: "scalablev2" },
+        },
+        `${httpsRemote} (${hostHint ?? "no hint"})`,
       );
     }
   });
