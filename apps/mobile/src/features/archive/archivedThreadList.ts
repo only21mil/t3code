@@ -1,5 +1,8 @@
 import { foldSearchText } from "@t3tools/shared/path";
-import type { ArchivedSnapshotEntry } from "@t3tools/client-runtime/state/threads";
+import {
+  selectListedArchivedThreads,
+  type ArchivedSnapshotEntry,
+} from "@t3tools/client-runtime/state/threads";
 import {
   scopeProject,
   scopeThreadShell,
@@ -54,7 +57,7 @@ export function buildArchivedThreadGroups(input: {
 
     const environmentLabel = input.environmentLabels[entry.environmentId] ?? null;
     const threadsByProjectId = new Map<string, EnvironmentThreadShell[]>();
-    for (const thread of entry.snapshot.threads) {
+    for (const thread of selectListedArchivedThreads(entry.snapshot.threads)) {
       if (thread.archivedAt === null) {
         continue;
       }

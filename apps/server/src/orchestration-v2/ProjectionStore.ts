@@ -885,8 +885,6 @@ export interface ShellSnapshotOptions {
   readonly worktreePath?: string;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly groupId?: string;
-  /** Excludes subagents, side chats, and workflow steps (`isListedThreadLineage`). */
-  readonly listedOnly?: boolean;
 }
 
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
@@ -14202,6 +14200,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         listedOnly = false,
         awarenessOnly = false,
       }: ShellSnapshotOptions & {
+        readonly listedOnly?: boolean;
         readonly awarenessOnly?: boolean;
       } = {},
     ) =>
@@ -14359,8 +14358,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE t.deleted_at IS NULL${
               listedOnly
                 ? sql` AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
-                    AND ${indexedField("$.lineage.sideChat")} IS NOT 1
-                    AND ${indexedField("$.lineage.workflowStep")} IS NOT 1`
+                    AND ${indexedField("$.lineage.sideChat")} IS NOT 1`
                 : sql``
             }${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
               projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`

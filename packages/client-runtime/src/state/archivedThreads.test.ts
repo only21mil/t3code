@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ArchivedShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -9,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
+  selectListedArchivedThreads,
 } from "./archivedThreads.ts";
 import { v2Project, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -113,7 +115,7 @@ it("drops a thread another client unarchived, keeping one with the same id on an
   registry.dispose();
 });
 
-it("drops archived subagents, side chats, and workflow steps while keeping top-level threads and forks", () => {
+it("keeps unlisted threads in the shared archived snapshot atom for relationship and cleanup lookups", () => {
   const environmentId = EnvironmentId.make("env-a");
   const rootId = ThreadId.make("thread-root");
   const forkId = ThreadId.make("thread-fork");
@@ -185,6 +187,113 @@ it("drops archived subagents, side chats, and workflow steps while keeping top-l
   const { snapshots } = registry.get(
     snapshotsAtom(makeArchivedThreadsEnvironmentKey([environmentId])),
   );
-  expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([rootId, forkId]);
+  expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([
+    rootId,
+    forkId,
+    subagentId,
+    sideChatId,
+    workflowStepId,
+  ]);
   registry.dispose();
+});
+
+it("selects listed archived threads and independently archived side chats for archive settings", () => {
+  const rootId = ThreadId.make("thread-root");
+  const forkId = ThreadId.make("thread-fork");
+  const subagentId = ThreadId.make("thread-subagent");
+  const workflowStepId = ThreadId.make("thread-workflow-step");
+  const cascadedSideChatId = ThreadId.make("thread-side-chat-cascaded");
+  const laterSideChatId = ThreadId.make("thread-side-chat-later");
+  const earlierSideChatId = ThreadId.make("thread-side-chat-earlier");
+  const activeParentId = ThreadId.make("thread-active-parent");
+  const orphanSideChatId = ThreadId.make("thread-side-chat-active-parent");
+  const parentArchivedAt = DateTime.makeUnsafe("2027-01-02T12:00:00.000Z");
+  const earlierArchivedAt = DateTime.makeUnsafe("2027-01-02T11:59:59.000Z");
+  const laterArchivedAt = DateTime.makeUnsafe("2027-01-02T12:00:05.000Z");
+
+  const selected = selectListedArchivedThreads([
+    { ...v2ThreadShell, id: rootId, archivedAt: parentArchivedAt },
+    {
+      ...v2ThreadShell,
+      id: forkId,
+      archivedAt: parentArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "fork",
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: subagentId,
+      archivedAt: earlierArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "subagent",
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: workflowStepId,
+      archivedAt: earlierArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "fork",
+        workflowStep: true,
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: cascadedSideChatId,
+      archivedAt: parentArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: laterSideChatId,
+      archivedAt: laterArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: earlierSideChatId,
+      archivedAt: earlierArchivedAt,
+      lineage: {
+        rootThreadId: rootId,
+        parentThreadId: rootId,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    },
+    {
+      ...v2ThreadShell,
+      id: orphanSideChatId,
+      archivedAt: parentArchivedAt,
+      lineage: {
+        rootThreadId: activeParentId,
+        parentThreadId: activeParentId,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    },
+  ]);
+
+  expect(selected.map((thread) => thread.id)).toEqual([
+    rootId,
+    forkId,
+    earlierSideChatId,
+    orphanSideChatId,
+  ]);
 });

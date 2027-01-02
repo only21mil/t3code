@@ -1,10 +1,11 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isListedThreadLineage,
   type OrchestrationV2ArchivedShellSnapshot,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
 import * as Function from "effect/Function";
 import * as Order from "effect/Order";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -98,14 +99,10 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
         hidingAnywhere,
       );
       // Unarchiving is not a shell removal, so this page is not refetched when another client
-      // unarchives a thread; the thread is live again and no longer belongs here. Older servers
-      // may also return subagents, side chats, or workflow steps that never belong in thread lists.
-      const shown = (
-        environmentId: EnvironmentId,
-        thread: OrchestrationV2ArchivedShellSnapshot["threads"][number],
-      ) => {
+      // unarchives a thread; the thread is live again and no longer belongs here.
+      const shown = (environmentId: EnvironmentId, thread: { readonly id: ThreadId }) => {
         const key = threadKey({ environmentId, threadId: thread.id });
-        return isListedThreadLineage(thread.lineage) && !hidden.has(key) && !live.has(key);
+        return !hidden.has(key) && !live.has(key);
       };
       if (
         snapshots.every(({ environmentId, snapshot }) =>
@@ -127,4 +124,46 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
       };
     }).pipe(Atom.withLabel(`${options.labelPrefix}:${environmentKey}`)),
   );
+}
+
+type ArchivedListThread = Pick<
+  OrchestrationV2ArchivedShellSnapshot["threads"][number],
+  "id" | "lineage" | "archivedAt"
+>;
+
+/**
+ * Filters archived threads for Settings -> Archived. Subagents and workflow steps are hidden,
+ * and side chats archived at or after their archived parent are hidden because unarchiving the
+ * parent restores them. Side chats archived independently stay visible so they can be restored.
+ */
+export function selectListedArchivedThreads<T extends ArchivedListThread>(
+  threads: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  const archivedAtById = new Map<ThreadId, DateTime.Utc | null>();
+  for (const thread of threads) {
+    archivedAtById.set(thread.id, thread.archivedAt);
+  }
+  return threads.filter((thread) => {
+    if (isListedThreadLineage(thread.lineage)) {
+      return true;
+    }
+    if (
+      thread.lineage.sideChat !== true ||
+      thread.lineage.relationshipToParent === "subagent" ||
+      thread.lineage.workflowStep === true
+    ) {
+      return false;
+    }
+    const parentId = thread.lineage.parentThreadId;
+    if (parentId === null || !archivedAtById.has(parentId)) {
+      return true;
+    }
+    // Mirror Orchestrator's unarchive cascade: only side chats archived at or after their parent
+    // are restored when the parent is unarchived.
+    const parentArchivedAt = archivedAtById.get(parentId);
+    if (thread.archivedAt === null || parentArchivedAt == null) {
+      return true;
+    }
+    return DateTime.toEpochMillis(thread.archivedAt) < DateTime.toEpochMillis(parentArchivedAt);
+  });
 }
