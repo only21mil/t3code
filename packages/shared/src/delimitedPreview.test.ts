@@ -107,6 +107,32 @@ describe("delimited file previews", () => {
       ["Alice", "red;blue", "12 Main St"],
       ["Bob", "green", "45 Park Rd\nLeeds"],
     ]);
+    expect(
+      parseDelimitedPreview('Product;Notes;Qty\nTea\n"Coffee";"Light\nroast";2\n"Milk";Cold;3', ",")
+        .rows,
+    ).toEqual([
+      ["Product", "Notes", "Qty"],
+      ["Tea"],
+      ["Coffee", "Light\nroast", "2"],
+      ["Milk", "Cold", "3"],
+    ]);
+    const afterSingleCell = createCsvPreviewDetector();
+    expect(afterSingleCell.push("Product;Notes;Qty\nTea")).toBeUndefined();
+    expect(afterSingleCell.finish(true)).toBe(";");
+    const afterSingleCellNewline = createCsvPreviewDetector();
+    expect(afterSingleCellNewline.push("Product;Notes;Qty\nTea\n")).toBeUndefined();
+    expect(afterSingleCellNewline.finish(false)).toBe(";");
+    const splitAfterSingleCell = createCsvPreviewDetector();
+    expect(splitAfterSingleCell.push("Product;Notes;Qty\nTea")).toBeUndefined();
+    expect(splitAfterSingleCell.push('\n"Coffee";"Light\nroast";2\n"Milk";Cold;3')).toBe(";");
+    expect(
+      parseDelimitedPreview("Contacts; Europe; 2026\nNotes\nAlice,red;blue,12 Main St", ",").rows,
+    ).toEqual([["Contacts; Europe; 2026"], ["Notes"], ["Alice", "red;blue", "12 Main St"]]);
+    expect(parseDelimitedPreview("Title; Subtitle\n1,2\n3,4", ",").rows).toEqual([
+      ["Title; Subtitle"],
+      ["1", "2"],
+      ["3", "4"],
+    ]);
   });
   it("respects a standalone sep=; first line without dropping it from the preview", () => {
     expect(parseDelimitedPreview('"sep=;"\nItem;Qty;Price\nTea;2;2,50', ",").rows).toEqual([

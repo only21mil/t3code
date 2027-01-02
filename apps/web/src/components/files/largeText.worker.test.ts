@@ -94,6 +94,29 @@ it("detects a semicolon CSV streamed with quotes and line breaks across chunks",
   }
 });
 
+it("detects a semicolon CSV when a chunk ends after a one-cell first data row", async () => {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const part of ["Product;Notes;Qty\nTea", '\n"Coffee";"Light\nroast";2\n"Milk";Cold;3'])
+        controller.enqueue(encoder.encode(part));
+      controller.close();
+    },
+  });
+  vi.stubGlobal("fetch", async () => new Response(body));
+  try {
+    const page = await openWorker({ src: "/orders.csv", delimiter: "," });
+    expect(await page(0)).toEqual([
+      ["Product", "Notes", "Qty"],
+      ["Tea"],
+      ["Coffee", "Light\nroast", "2"],
+      ["Milk", "Cold", "3"],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("honors a sep=; directive after leading blank lines in a streamed CSV", async () => {
   const encoder = new TextEncoder();
   const body = new ReadableStream({
