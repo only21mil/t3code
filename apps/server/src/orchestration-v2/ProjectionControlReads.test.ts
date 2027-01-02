@@ -567,6 +567,32 @@ it.effect("revalidates idle model selections against the active provider thread 
 
     yield* Effect.gen(function* () {
       const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      const setThreadSelection = (
+        id: string,
+        next: {
+          readonly instanceId: ProviderInstanceId;
+          readonly model: string;
+          readonly options?: ReadonlyArray<{
+            readonly id: string;
+            readonly value: string | boolean;
+          }>;
+        },
+      ) =>
+        Effect.gen(function* () {
+          const { thread } = yield* store.getThreadRecords(threadId, []);
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(id),
+                type: "thread.model-selection-updated",
+                threadId,
+                occurredAt: now,
+                payload: { ...thread, modelSelection: next, updatedAt: now },
+              },
+            ],
+          });
+        });
+
       yield* control.applyModelSelection({
         threadId,
         providerThreadId: ProviderThreadId.make("provider-thread:stale"),
@@ -590,25 +616,48 @@ it.effect("revalidates idle model selections against the active provider thread 
       });
       assert.deepEqual(applied, []);
 
+      // Two queued picks on the same live session (switch away, then back before either runs).
+      const restored = { ...modelSelection, model: "restored-when-idle" };
+      const superseded = { ...modelSelection, model: "superseded-when-idle" };
+      yield* setThreadSelection("control:model-superseded", superseded);
+      yield* setThreadSelection("control:model-restored", restored);
       yield* control.applyModelSelection({
         threadId,
         providerThreadId,
         providerSessionId,
-        modelSelection: { ...modelSelection, model: "applied-when-idle" },
+        modelSelection: superseded,
       });
-      assert.deepEqual(applied, ["applied-when-idle"]);
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId,
+        modelSelection: {
+          ...restored,
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+      });
+      assert.deepEqual(applied, []);
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId,
+        modelSelection: restored,
+      });
+      assert.deepEqual(applied, ["restored-when-idle"]);
 
       currentSession = {
         ...currentSession,
         appliesModelSelectionWhenIdle: false,
       };
+      const skipped = { ...modelSelection, model: "skipped-without-capability" };
+      yield* setThreadSelection("control:model-skipped", skipped);
       yield* control.applyModelSelection({
         threadId,
         providerThreadId,
         providerSessionId,
-        modelSelection: { ...modelSelection, model: "skipped-without-capability" },
+        modelSelection: skipped,
       });
-      assert.deepEqual(applied, ["applied-when-idle"]);
+      assert.deepEqual(applied, ["restored-when-idle"]);
     }).pipe(
       Effect.provide(
         ProviderTurnControlService.layer.pipe(

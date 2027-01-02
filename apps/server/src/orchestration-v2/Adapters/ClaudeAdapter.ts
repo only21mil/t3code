@@ -6912,6 +6912,8 @@ interface ClaudeLiveQueryContext {
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
+  // Bumped whenever a selection decision supersedes any earlier queued pending-selection drain.
+  selectionGeneration: number;
   readonly program: string | undefined;
   readonly startedWithApiModelId: string;
   readonly closed: Deferred.Deferred<void, never>;
@@ -13293,8 +13295,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             !live.stopping &&
             live.nativeThreadId === input.context.nativeThreadId
           ) {
+            const pendingGeneration = live.selectionGeneration;
             live.pendingSelection = undefined;
-            yield* applySelectionBeforeWake(live, pendingSelection).pipe(
+            yield* applySelectionBeforeWake(live, pendingSelection, pendingGeneration).pipe(
               Effect.forkIn(sessionScope),
             );
           }
@@ -17607,7 +17610,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLiveUnlocked = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
+          expectedGeneration?: number,
         ) {
+          if (expectedGeneration !== undefined && live.selectionGeneration !== expectedGeneration) {
+            return;
+          }
+          live.selectionGeneration += 1;
           live.pendingSelection = undefined;
           if (selection.settings.fastMode !== true) {
             // Claude can answer at standard speed before it acknowledges the change.
@@ -17640,15 +17648,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLive = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
-        ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+          expectedGeneration?: number,
+        ) =>
+          selectionApplyLock.withPermits(1)(
+            applySelectionLiveUnlocked(live, selection, expectedGeneration),
+          );
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
         // The cleared identity makes the next turn retry.
-        const applySelectionBeforeWake = (
+        const applySelectionBeforeWakeUnlocked = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
+          expectedGeneration?: number,
         ) =>
-          applySelectionLive(live, selection).pipe(
+          applySelectionLiveUnlocked(live, selection, expectedGeneration).pipe(
             Effect.timeoutOrElse({
               duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
               orElse: () =>
@@ -17667,6 +17680,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
             ),
+          );
+        const applySelectionBeforeWake = (
+          live: ClaudeLiveQueryContext,
+          selection: CompiledClaudeModelSelection,
+          expectedGeneration?: number,
+        ) =>
+          selectionApplyLock.withPermits(1)(
+            applySelectionBeforeWakeUnlocked(live, selection, expectedGeneration),
           );
 
         const openQuery = Effect.fnUntraced(function* (
@@ -18259,6 +18280,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             backgroundWorkPolicyKey,
             selection: compiledSelection,
             pendingSelection: undefined,
+            selectionGeneration: 0,
             program,
             startedWithApiModelId: compiledSelection.apiModelId,
             closed,
@@ -20519,43 +20541,59 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             providerThread,
             modelSelection,
           }) {
-            yield* awaitSelectionApply;
-            const live = Option.getOrUndefined(
+            const initialLive = Option.getOrUndefined(
               yield* liveQueryForThread(providerThread).pipe(Effect.option),
             );
-            if (live === undefined) return;
+            if (initialLive === undefined) return;
             const selection = compileClaudeModelSelection(
               modelSelection,
-              yield* routedCatalogFor(live),
+              yield* routedCatalogFor(initialLive),
             );
-            if (
-              live.selection.queryIdentity === selection.queryIdentity ||
-              !canApplyClaudeSelectionLive(live.selection, selection)
-            ) {
-              live.pendingSelection = undefined;
-              return;
-            }
-            const isIdle = (yield* Ref.get(activeTurn)) === null;
-            // A model change waits for the running turn to settle, so its run keeps one model.
-            if (live.selection.apiModelId !== selection.apiModelId) {
-              if (live.openedPermissionMode !== live.queryPolicy.permissionMode) {
-                live.pendingSelection = undefined;
-                return;
-              }
-              if (!isIdle) {
-                live.pendingSelection = selection;
-                return;
-              }
-            }
-            // An unanswered idle update must not hold the lock or block a wake or next send.
-            // A failed update clears the live identity, so the next turn applies the selection again.
-            yield* isIdle
-              ? applySelectionBeforeWake(live, selection)
-              : applySelectionLive(live, selection).pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
-                  ),
+            yield* selectionApplyLock.withPermits(1)(
+              Effect.gen(function* () {
+                const live = Option.getOrUndefined(
+                  yield* liveQueryForThread(providerThread).pipe(Effect.option),
                 );
+                if (
+                  live === undefined ||
+                  live.settingsCwd !== initialLive.settingsCwd ||
+                  live.launchArgSettings !== initialLive.launchArgSettings
+                ) {
+                  return;
+                }
+                live.selectionGeneration += 1;
+                if (
+                  live.selection.queryIdentity === selection.queryIdentity ||
+                  !canApplyClaudeSelectionLive(live.selection, selection)
+                ) {
+                  live.pendingSelection = undefined;
+                  return;
+                }
+                const isIdle = (yield* Ref.get(activeTurn)) === null;
+                // A model change waits for the running turn to settle, so its run keeps one model.
+                if (live.selection.apiModelId !== selection.apiModelId) {
+                  if (live.openedPermissionMode !== live.queryPolicy.permissionMode) {
+                    live.pendingSelection = undefined;
+                    return;
+                  }
+                  if (!isIdle) {
+                    live.pendingSelection = selection;
+                    return;
+                  }
+                }
+                // An unanswered idle update must not hold the lock or block a wake or next send.
+                // A failed update clears the live identity, so the next turn applies the selection again.
+                yield* isIdle
+                  ? applySelectionBeforeWakeUnlocked(live, selection)
+                  : applySelectionLiveUnlocked(live, selection).pipe(
+                      Effect.catch((cause) =>
+                        Effect.logWarning("orchestration-v2.claude-live-selection-failed", {
+                          cause,
+                        }),
+                      ),
+                    );
+              }),
+            );
           }),
           applyThreadTitle: Effect.fn("ClaudeAdapter.applyThreadTitle")(function* ({
             providerThread,

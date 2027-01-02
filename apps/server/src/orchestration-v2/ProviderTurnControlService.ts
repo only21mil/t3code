@@ -1,4 +1,5 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
@@ -273,7 +274,8 @@ export const layer: Layer.Layer<
             );
             if (
               thread.activeProviderThreadId !== input.providerThreadId ||
-              thread.providerInstanceId !== input.modelSelection.instanceId
+              thread.providerInstanceId !== input.modelSelection.instanceId ||
+              !modelSelectionsEqual(thread.modelSelection, input.modelSelection)
             ) {
               return;
             }

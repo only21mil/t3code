@@ -6177,6 +6177,112 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "does not overwrite or drop a newer selection while a settled pending change drains",
+    () =>
+      Effect.gen(function* () {
+        const opus: ModelSelection = {
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        };
+        const sonnet: ModelSelection = { ...opus, model: "claude-sonnet-4-6" };
+        const opus48: ModelSelection = { ...opus, model: "claude-opus-4-8" };
+
+        // Case 1: opus -> sonnet mid-turn, then opus-4-8 right as the turn settles.
+        const hOverwrite = yield* makeClaudeHarness({ modelSelection: opus });
+        yield* hOverwrite.startTurn("Kick off.");
+        yield* hOverwrite.runtime.applyModelSelection!({
+          providerThread: hOverwrite.providerThread,
+          modelSelection: sonnet,
+        });
+        assert.deepEqual(hOverwrite.claude.selectionWrites(), []);
+        yield* hOverwrite.claude.emitAll([
+          wakeTaskStarted,
+          wakeNotification,
+          F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+          turnOneResult,
+        ]);
+        yield* hOverwrite.awaitTerminal(1);
+        yield* hOverwrite.runtime.applyModelSelection!({
+          providerThread: hOverwrite.providerThread,
+          modelSelection: opus48,
+        });
+        yield* yieldTicks(10);
+        const overwriteModels = hOverwrite.claude
+          .selectionWrites()
+          .flatMap((write) => ("model" in write ? [write.model] : []));
+        assert.equal(overwriteModels.at(-1), "claude-opus-4-8");
+        assert.isNull(
+          yield* hOverwrite.runtime.prepareCompaction!({
+            providerThread: hOverwrite.providerThread,
+            modelSelection: opus48,
+          }),
+        );
+
+        // Case 2: opus -> sonnet mid-turn, then revert to opus while sonnet is in flight.
+        const catalogStarted = yield* Deferred.make<void>();
+        const releaseCatalog = yield* Deferred.make<void>();
+        const sonnetStarted = yield* Deferred.make<void>();
+        const releaseSonnet = yield* Deferred.make<void>();
+        let gateNextCatalog = false;
+        const hRevert = yield* makeClaudeHarness({
+          modelSelection: opus,
+          routeModelCatalog: (catalog) =>
+            gateNextCatalog
+              ? Effect.sync(() => {
+                  gateNextCatalog = false;
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(catalogStarted, undefined)),
+                  Effect.andThen(Deferred.await(releaseCatalog)),
+                  Effect.as(catalog),
+                )
+              : Effect.succeed(catalog),
+          query: {
+            onSetModel: (model) =>
+              model === "claude-sonnet-4-6"
+                ? Deferred.succeed(sonnetStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseSonnet)),
+                  )
+                : Effect.void,
+          },
+        });
+        yield* hRevert.startTurn("Kick off.");
+        yield* hRevert.runtime.applyModelSelection!({
+          providerThread: hRevert.providerThread,
+          modelSelection: sonnet,
+        });
+        gateNextCatalog = true;
+        const revertFiber = yield* hRevert.runtime.applyModelSelection!({
+          providerThread: hRevert.providerThread,
+          modelSelection: opus,
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(catalogStarted);
+        yield* hRevert.claude.emitAll([
+          wakeTaskStarted,
+          wakeNotification,
+          F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+          turnOneResult,
+        ]);
+        yield* hRevert.awaitTerminal(1);
+        yield* Deferred.await(sonnetStarted);
+        yield* Deferred.succeed(releaseCatalog, undefined);
+        yield* Deferred.succeed(releaseSonnet, undefined);
+        yield* Fiber.join(revertFiber);
+        assert.deepEqual(
+          hRevert.claude
+            .selectionWrites()
+            .flatMap((write) => ("model" in write ? [write.model] : [])),
+          ["claude-sonnet-4-6", "claude-opus-5-5"],
+        );
+        assert.isNull(
+          yield* hRevert.runtime.prepareCompaction!({
+            providerThread: hRevert.providerThread,
+            modelSelection: opus,
+          }),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
