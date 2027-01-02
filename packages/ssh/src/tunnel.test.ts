@@ -1795,7 +1795,76 @@ describe("SSH launch during desktop update", () => {
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
     }),
   );
+
+  it.effect.skipIf(noMachineId)(
+    "does not block on or delete a pre-existing owner temp FIFO in t3_write_lock_owner",
+    () =>
+      Effect.gen(function* () {
+        const script = yield* captureLauncher;
+        const start = script.indexOf("t3_write_lock_owner() {");
+        const end = script.indexOf("\nt3_pid_alive() {", start);
+        assert.isAbove(start, 0);
+        assert.isAbove(end, start);
+        const fnSource = script.slice(start, end);
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-owner-fifo-"));
+        try {
+          const minimalBin = NodePath.join(tempDir, "bin");
+          NodeFS.mkdirSync(minimalBin);
+          for (const tool of ["cat", "readlink", "stat", "tr", "mv", "rm", "mkfifo"]) {
+            const toolPath = NodeChildProcess.execFileSync("which", [tool], {
+              encoding: "utf8",
+            }).trim();
+            NodeFS.symlinkSync(toolPath, NodePath.join(minimalBin, tool));
+          }
+          for (const [label, pathEnv] of [
+            ["with-mktemp", undefined],
+            ["without-mktemp", minimalBin],
+          ] as const) {
+            const caseDir = NodePath.join(tempDir, label);
+            NodeFS.mkdirSync(caseDir);
+            const lockPath = NodePath.join(caseDir, ".launch.lock");
+            NodeFS.writeFileSync(lockPath, "1\n");
+            const result = runWriteOwnerFifoCheck(fnSource, lockPath, pathEnv);
+            assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+            const lines = result.stdout.trim().split("\n");
+            assert.equal(lines.length, 2, label);
+            assert.isTrue(lines[0]!.startsWith(`${lines[1]} `), label);
+          }
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });
+
+const runWriteOwnerFifoCheck = (
+  fnSource: string,
+  lockPath: string,
+  pathOverride: string | undefined,
+) =>
+  NodeChildProcess.spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      `${fnSource}
+lock="$1"
+fifo="$lock.owner.$$"
+mkfifo "$fifo"
+t3_write_lock_owner "$lock"
+[ -p "$fifo" ] || exit 2
+[ -f "$lock.owner" ] || exit 3
+cat "$lock.owner"
+printf '%s\\n' "$$"
+`,
+      "_",
+      lockPath,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: pathOverride === undefined ? process.env : { ...process.env, PATH: pathOverride },
+    },
+  );
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop script", () => {
   // In a container whose PID 1 never reaps orphans (`sshd && exec sleep infinity`),

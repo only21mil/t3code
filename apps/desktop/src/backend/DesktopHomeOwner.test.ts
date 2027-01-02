@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -166,6 +166,21 @@ const withPrependedPath = (dir: string) =>
     (originalPath) => Effect.sync(() => restorePath(originalPath)),
   );
 
+const replacePath = (dir: string): string => {
+  const originalPath = process.env.PATH ?? "";
+  process.env.PATH = dir;
+  return originalPath;
+};
+
+const withReplacedPath = (dir: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => replacePath(dir)),
+    (originalPath) => Effect.sync(() => restorePath(originalPath)),
+  );
+
+const findExecutable = (name: string): string =>
+  NodeChildProcess.execFileSync("which", [name], { encoding: "utf8" }).trim();
+
 const waitForFifoEof = (fifoPath: string) =>
   Effect.callback<void>((resume) => {
     const stream = NodeFS.createReadStream(fifoPath, { autoClose: true });
@@ -314,6 +329,149 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
           assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
           assert.strictEqual(yield* fs.readFileString(breakLock), "99999998\n");
         }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.live.skipIf(!hasLocalMachineId)(
+    "fails closed on a stale .launch.lock without deleting an abandoned same-machine .launch.lock.break when neither flock nor perl is available",
+    () =>
+      withTempHome((userdata) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const home = userdata.slice(0, -"/userdata".length);
+          const owner = yield* spawnSshLaunchedOwner(userdata);
+          const machineId = localMachineId()!;
+          yield* fs.writeFileString(
+            `${userdata}/server-runtime.json`,
+            JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+          );
+          yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+          yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+          yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+          const launchLock = `${home}/ssh-launch/.launch.lock`;
+          const breakLock = `${home}/ssh-launch/.launch.lock.break`;
+          writeLockWithOwner(launchLock, "99999999", machineId);
+
+          const minimalBin = `${home}/minimal-bin`;
+          NodeFS.mkdirSync(minimalBin, { recursive: true });
+          NodeFS.symlinkSync(findExecutable("sh"), `${minimalBin}/sh`);
+          NodeFS.symlinkSync(findExecutable("ps"), `${minimalBin}/ps`);
+          yield* withReplacedPath(minimalBin);
+
+          assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+          assert.strictEqual(yield* fs.readFileString(launchLock), "99999999\n");
+          assert.isTrue(yield* fs.exists(`${launchLock}.owner`));
+          assert.isFalse(yield* fs.exists(breakLock));
+          assert.isNull(owner.exitCode ?? owner.signalCode);
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.live.skipIf(!hasLocalMachineId)(
+    "does not block on or remove pre-existing owner temp FIFOs during claim or stale recovery",
+    () =>
+      Effect.all(
+        [
+          // Uncontended claim with a readerless FIFO at .launch.lock.owner.<pid>.
+          withTempHome((userdata) =>
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const home = userdata.slice(0, -"/userdata".length);
+              const owner = yield* spawnSshLaunchedOwner(userdata);
+              const machineId = localMachineId()!;
+              yield* fs.writeFileString(
+                `${userdata}/server-runtime.json`,
+                JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+              );
+              yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+              yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+              yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+              const launchLock = `${home}/ssh-launch/.launch.lock`;
+              const ownerFifo = `${launchLock}.owner.${process.pid}`;
+              NodeChildProcess.execFileSync("mkfifo", [ownerFifo]);
+
+              assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+              if (owner.signalCode === null) {
+                yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+              }
+              assert.strictEqual(owner.signalCode, "SIGTERM");
+              assert.isTrue(NodeFS.lstatSync(ownerFifo).isFIFO());
+              assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
+              assert.include(
+                yield* fs.readFileString(`${launchLock}.owner`),
+                `${process.pid} ${machineId} `,
+              );
+            }).pipe(Effect.scoped),
+          ),
+          // Stale recovery with readerless FIFOs at both break and lock owner temp paths.
+          withTempHome((userdata) =>
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const home = userdata.slice(0, -"/userdata".length);
+              const owner = yield* spawnSshLaunchedOwner(userdata);
+              const machineId = localMachineId()!;
+              yield* fs.writeFileString(
+                `${userdata}/server-runtime.json`,
+                JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+              );
+              yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+              yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+              yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+              const launchLock = `${home}/ssh-launch/.launch.lock`;
+              const breakLock = `${launchLock}.break`;
+              const lockOwnerFifo = `${launchLock}.owner.${process.pid}`;
+              const breakOwnerFifo = `${breakLock}.owner.${process.pid}`;
+              writeLockWithOwner(launchLock, "99999999", machineId);
+              NodeChildProcess.execFileSync("mkfifo", [lockOwnerFifo]);
+              NodeChildProcess.execFileSync("mkfifo", [breakOwnerFifo]);
+
+              assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+              if (owner.signalCode === null) {
+                yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+              }
+              assert.strictEqual(owner.signalCode, "SIGTERM");
+              assert.isTrue(NodeFS.lstatSync(lockOwnerFifo).isFIFO());
+              assert.isTrue(NodeFS.lstatSync(breakOwnerFifo).isFIFO());
+              assert.strictEqual(yield* fs.readFileString(launchLock), `${process.pid}\n`);
+              assert.include(
+                yield* fs.readFileString(`${launchLock}.owner`),
+                `${process.pid} ${machineId} `,
+              );
+              assert.isFalse(yield* fs.exists(breakLock));
+            }).pipe(Effect.scoped),
+          ),
+          // Failed rename cleans up only the temp file this writer created.
+          withTempHome((userdata) =>
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const home = userdata.slice(0, -"/userdata".length);
+              const owner = yield* spawnSshLaunchedOwner(userdata);
+              yield* fs.writeFileString(
+                `${userdata}/server-runtime.json`,
+                JSON.stringify({ version: 1, pid: owner.pid, port: 3999, serverVersion: "0.0.0" }),
+              );
+              yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
+              yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
+              yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+              const launchLock = `${home}/ssh-launch/.launch.lock`;
+              const ownerFifo = `${launchLock}.owner.${process.pid}`;
+              NodeChildProcess.execFileSync("mkfifo", [ownerFifo]);
+              NodeFS.mkdirSync(`${launchLock}.owner`);
+
+              assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+              if (owner.signalCode === null) {
+                yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+              }
+              assert.strictEqual(owner.signalCode, "SIGTERM");
+              assert.isTrue(NodeFS.lstatSync(ownerFifo).isFIFO());
+              const leftoverTemps = NodeFS.readdirSync(`${home}/ssh-launch`).filter((name) =>
+                name.startsWith(`.launch.lock.owner.${process.pid}.`),
+              );
+              assert.deepEqual(leftoverTemps, []);
+            }).pipe(Effect.scoped),
+          ),
+        ],
+        { concurrency: "unbounded" },
       ),
   );
 
@@ -469,9 +627,15 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
           yield* Fiber.join(fifoClosed);
           const fakePid = Number(NodeFS.readFileSync(pidFile, "utf8").trim());
           assert.isAbove(fakePid, 0);
-          const alive = isPidRunning(fakePid);
-          if (alive) forceKillPid(fakePid);
-          assert.isFalse(alive);
+          yield* Effect.promise(async () => {
+            try {
+              await expect
+                .poll(() => isPidRunning(fakePid), { timeout: 2_000, interval: 10 })
+                .toBe(false);
+            } finally {
+              if (isPidRunning(fakePid)) forceKillPid(fakePid);
+            }
+          });
         }).pipe(Effect.scoped),
       ),
   );

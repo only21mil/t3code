@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Probes the server's native SQLite ownership lock and an SSH-launched server's command line.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
@@ -9,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -393,14 +395,15 @@ const writeLockOwner = Effect.fn("DesktopHomeOwner.writeLockOwner")(function* (
   const pid = lockContents.trim();
   const ownerContents = `${pid} ${machineId} ${ino.value.toString()}\n`;
   const ownerPath = `${filePath}.owner`;
-  const tmpPath = `${ownerPath}.${pid}`;
-  const written = yield* fs
-    .writeFileString(tmpPath, ownerContents, { flag: "w", mode: 0o600 })
-    .pipe(
-      Effect.flatMap(() => fs.rename(tmpPath, ownerPath)),
-      Effect.as(ownerContents),
-      Effect.catch(() => fs.remove(tmpPath).pipe(Effect.ignore, Effect.as(undefined))),
-    );
+  const tmpPath = `${ownerPath}.${pid}.${NodeCrypto.randomUUID()}`;
+  const written = yield* Effect.acquireUseRelease(
+    fs.writeFileString(tmpPath, ownerContents, { flag: "wx", mode: 0o600 }),
+    () => fs.rename(tmpPath, ownerPath),
+    (_, exit) => (Exit.isSuccess(exit) ? Effect.void : fs.remove(tmpPath).pipe(Effect.ignore)),
+  ).pipe(
+    Effect.as(ownerContents),
+    Effect.orElseSucceed(() => undefined),
+  );
   return { ownerContents: written, ino };
 });
 
@@ -480,7 +483,7 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
     | { readonly _tag: "retry" }
     | { readonly _tag: "wait" };
 
-  const tryRecoverUnderBreak = (guarded: boolean) =>
+  const tryRecoverUnderBreak = () =>
     Effect.acquireUseRelease(
       Effect.gen(function* () {
         const breakState = yield* createExclusive(fs, breakPath, lockContents);
@@ -506,8 +509,7 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
             );
             if (breakOwner === undefined) return { _tag: "wait" as const };
             // Older launchers serialize stale removal only on .break; leave an
-            // abandoned marker in place and require the flock guard to proceed.
-            if (!guarded) return { _tag: "wait" as const };
+            // abandoned marker in place and rely on the flock guard to proceed.
           }
 
           const current = yield* readLaunchLockFile(fs, lockPath);
@@ -597,11 +599,11 @@ const acquireLaunchLock = Effect.fn("DesktopHomeOwner.acquireLaunchLock")(functi
                 acquireLaunchLockGuard(guardPath, guardBudget, isWindows),
               );
               const body: Effect.Effect<RecoveryResult | { readonly _tag: "invalid" }> =
-                guard.status === "invalid"
+                guard.status === "invalid" || guard.status === "unguarded"
                   ? Effect.succeed({ _tag: "invalid" as const })
                   : guard.status === "busy"
                     ? Effect.succeed({ _tag: "wait" as const })
-                    : tryRecoverUnderBreak(guard.status === "guarded");
+                    : tryRecoverUnderBreak();
               return yield* body.pipe(Effect.ensuring(guard.release));
             }),
           );

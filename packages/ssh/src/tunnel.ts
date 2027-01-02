@@ -533,11 +533,21 @@ t3_write_lock_owner() {
   T3_LOCK_INO="$(stat -c %i "$1" 2>/dev/null || true)"
   [ -n "$T3_BOOT_ID" ] && [ -n "$T3_PID_NS" ] && [ -n "$T3_MACHINE_ID" ] && [ -n "$T3_LOCK_INO" ] || return 0
   case "$T3_LOCK_INO" in *[!0-9]*) return 0 ;; esac
-  T3_OWNER_TMP="$1.owner.$$"
-  if (umask 077; printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" >"$T3_OWNER_TMP") 2>/dev/null; then
+  if command -v mktemp >/dev/null 2>&1; then
+    T3_OWNER_TMP="$(mktemp "$1.owner.XXXXXX" 2>/dev/null)" || return 0
+    if (umask 077; printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" >"$T3_OWNER_TMP") 2>/dev/null; then
+      mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null || rm -f "$T3_OWNER_TMP" 2>/dev/null || true
+    else
+      rm -f "$T3_OWNER_TMP" 2>/dev/null || true
+    fi
+    return 0
+  fi
+  T3_OWNER_NONCE="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+  [ -n "$T3_OWNER_NONCE" ] || return 0
+  T3_OWNER_TMP="$1.owner.$$.$T3_OWNER_NONCE"
+  [ ! -e "$T3_OWNER_TMP" ] && [ ! -L "$T3_OWNER_TMP" ] || return 0
+  if (umask 077; set -C; { printf '%s %s %s\\n' "$$" "$T3_MACHINE_ID" "$T3_LOCK_INO" || { rm -f "$T3_OWNER_TMP"; exit 1; }; } >"$T3_OWNER_TMP") 2>/dev/null; then
     mv -f "$T3_OWNER_TMP" "$1.owner" 2>/dev/null || rm -f "$T3_OWNER_TMP" 2>/dev/null || true
-  else
-    rm -f "$T3_OWNER_TMP" 2>/dev/null || true
   fi
 }
 t3_pid_alive() {
