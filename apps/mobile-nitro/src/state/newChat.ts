@@ -36,6 +36,7 @@ import { randomUUID } from "../platform/native.ts";
 import {
   type DraftAttachment,
   draftAttachmentsAtom,
+  draftImportsPending,
   moveDraftAttachments,
   readDraftAttachments,
   restoreDraftAttachments,
@@ -47,6 +48,7 @@ import {
   flushComposerDrafts,
   forgetNewChatTarget,
   moveComposerDraft,
+  readComposerDraft,
   setNewChatTarget,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
@@ -57,6 +59,7 @@ import { appAtomRegistry } from "./registry.ts";
 import { serverEnvironment } from "./server.ts";
 import {
   moveReviewComments,
+  readPendingReviewComments,
   takeReviewComments,
   waitForReviewCommentsLoaded,
 } from "./reviewComments.ts";
@@ -70,6 +73,7 @@ import {
   threadPendingMessageAtom,
 } from "./threadOutbox.ts";
 import {
+  type ComposerSettings,
   composerSettingsAtom,
   environmentProjects,
   environmentThreadShells,
@@ -368,6 +372,76 @@ export function beginNewChatInGroup(projectRef: ScopedProjectRef, group: ThreadG
   });
 }
 
+function moveNewChatDraftContent(from: NewChatDraft, to: NewChatDraft): void {
+  const fromEnv = from.environmentId;
+  const toEnv = to.environmentId;
+  if (fromEnv === null || toEnv === null || fromEnv === toEnv) return;
+  const fromRef: ScopedThreadRef = { environmentId: fromEnv, threadId: from.threadId };
+  const toRef: ScopedThreadRef = { environmentId: toEnv, threadId: to.threadId };
+  const fromKey = `${fromEnv}:${from.threadId}`;
+  const toKey = `${toEnv}:${to.threadId}`;
+  const source = readComposerDraft(fromKey);
+  const ready = appAtomRegistry.get(newChatReadyAtom(fromKey));
+  const liveAttachments = readDraftAttachments(fromKey);
+  const cachedPicks = !ready ? source.newChatPicks : undefined;
+  const { attachments: cachedAttachments, ...cachedSettings } = cachedPicks ?? {
+    attachments: [],
+  };
+  const sourceSettings = appAtomRegistry.get(composerSettingsAtom(fromRef));
+  const hasSourceSettings = Object.keys(sourceSettings).length > 0;
+  const effectiveSettings: ComposerSettings = hasSourceSettings ? sourceSettings : cachedSettings;
+  const hasSource =
+    source.text !== "" ||
+    source.records.length > 0 ||
+    source.newChat !== undefined ||
+    source.newChatPicks !== undefined ||
+    liveAttachments.length > 0 ||
+    cachedAttachments.length > 0 ||
+    draftImportsPending(fromKey) ||
+    readPendingReviewComments(fromRef).length > 0 ||
+    hasSourceSettings;
+  if (!hasSource) return;
+
+  // Forget the old target before moving text/attachments so neither writes back to the old env key.
+  forgetNewChatTarget(fromKey);
+  if (source.text !== "" || source.records.length > 0) {
+    moveComposerDraft(fromKey, toKey);
+  }
+  moveDraftAttachments(fromKey, toKey, toEnv);
+  if (liveAttachments.length === 0 && cachedAttachments.length > 0) {
+    restoreDraftAttachments(toKey, toEnv, cachedAttachments);
+  }
+  moveReviewComments(fromRef, toRef);
+
+  const { modelSelection, ...restSettings } = effectiveSettings;
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(toEnv));
+  const models = buildModelOptions(config, modelSelection ?? null, to.projectId);
+  const nextSettings: ComposerSettings = {
+    ...restSettings,
+    ...(modelSelection && (config === null || findModelOption(config, models, modelSelection))
+      ? { modelSelection }
+      : {}),
+  };
+  if (hasSourceSettings || Object.keys(nextSettings).length > 0) {
+    appAtomRegistry.set(composerSettingsAtom(toRef), nextSettings);
+  }
+  if (hasSourceSettings) {
+    appAtomRegistry.set(composerSettingsAtom(fromRef), {});
+  }
+
+  const movedAttachments = readDraftAttachments(toKey);
+  const persistedAttachments = movedAttachments.length > 0 ? movedAttachments : cachedAttachments;
+  if (
+    to.projectId !== null &&
+    (source.text.trim() !== "" || persistedAttachments.length > 0 || draftImportsPending(toKey))
+  ) {
+    setNewChatTarget(
+      { ...to, environmentId: toEnv, projectId: to.projectId },
+      { ...nextSettings, attachments: persistedAttachments },
+    );
+  }
+}
+
 export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): void {
   const current = appAtomRegistry.get(newChatDraftAtom);
   if (current === null) return;
@@ -375,15 +449,19 @@ export function updateNewChat(patch: Partial<Omit<NewChatDraft, "threadId">>): v
   const sameProject =
     (patch.environmentId === undefined || patch.environmentId === current.environmentId) &&
     (patch.projectId === undefined || patch.projectId === current.projectId);
-  const { pullRequestReference, ...next } = {
+  const { pullRequestReference, ...rest } = {
     ...current,
     ...(sameProject ? {} : { pullRequestReference: undefined }),
     ...patch,
   };
   // The saved draft's schema takes a missing key, not an undefined one.
-  appAtomRegistry.set(newChatDraftAtom, {
-    ...next,
+  const next: NewChatDraft = {
+    ...rest,
     ...(pullRequestReference !== undefined ? { pullRequestReference } : {}),
+  };
+  Atom.batch(() => {
+    moveNewChatDraftContent(current, next);
+    appAtomRegistry.set(newChatDraftAtom, next);
   });
 }
 
