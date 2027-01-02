@@ -1,7 +1,10 @@
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
-import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
+import {
+  type GitRemoteHost,
+  parseGitRemoteHost,
+} from "@t3tools/source-control-core/shared/definition";
 import { definition } from "../shared/definition.ts";
 import { isGitHubHost } from "./GitHubCredentials.ts";
 
@@ -31,11 +34,8 @@ export function selectGitHubBaseRepository(input: {
   const host = input.host.toLowerCase();
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
   for (const remote of parseFetchRemotes(input.remotes)) {
-    const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
-    const remoteHost =
-      normalizedHost && isSshRemoteUrl(remote.url)
-        ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
-        : normalizedHost;
+    const [, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
+    const remoteHost = parseApiHost(remote.url)?.host;
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }
@@ -89,8 +89,7 @@ export function resolveGitHubRepository(input: {
   const candidates = fetchRemotes
     .filter(
       (remote) =>
-        remote.host === host ||
-        (remote.host === null && normalizeGitRemoteUrl(remote.url).split("/")[0] === host),
+        remote.host === host || (remote.host === null && parseApiHost(remote.url)?.host === host),
     )
     .toSorted((left, right) => {
       const l = rank(left.name);
@@ -175,8 +174,11 @@ function apiHostForSshAlias(host: string): string | null | undefined {
   return GITHUB_DOT_COM_SSH_ALIAS.test(host) ? "github.com" : undefined;
 }
 
-/** Recognized GitHub SSH aliases use github.com for API requests. */
-export function gitHubApiHostForRemote(remoteUrl: string): string | null {
+function parseApiHost(remoteUrl: string): {
+  readonly remote: GitRemoteHost;
+  readonly host: string;
+  readonly isSshAlias: boolean;
+} | null {
   const remote = parseGitRemoteHost(remoteUrl);
   if (remote === null) return null;
   const parsed = URL.parse(`https://${remote.host}`);
@@ -184,9 +186,19 @@ export function gitHubApiHostForRemote(remoteUrl: string): string | null {
   const host = parsed.host.toLowerCase();
   if (isSshRemoteUrl(remoteUrl)) {
     const aliased = apiHostForSshAlias(host);
-    if (aliased !== undefined) return aliased;
+    if (aliased !== undefined) {
+      return aliased === null ? null : { remote, host: aliased, isSshAlias: true };
+    }
   }
-  return definition.recognizeRemote(remote) === null ? null : host;
+  return { remote, host, isSshAlias: false };
+}
+
+/** Recognized GitHub SSH aliases use github.com for API requests. */
+export function gitHubApiHostForRemote(remoteUrl: string): string | null {
+  const parsed = parseApiHost(remoteUrl);
+  if (parsed === null) return null;
+  if (parsed.isSshAlias) return parsed.host;
+  return definition.recognizeRemote(parsed.remote) === null ? null : parsed.host;
 }
 
 function apiHostForHint(host: string, remotes: ReadonlyArray<{ readonly url: string }>): string {

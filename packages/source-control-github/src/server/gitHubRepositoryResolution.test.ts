@@ -48,6 +48,83 @@ describe("selectGitHubBaseRepository", () => {
       { owner: "acme", name: "web" },
     );
   });
+
+  it("compares HTTPS API hosts with ports preserved before ranking", () => {
+    const mixedPorts = remotes(
+      ["origin", "https://github.example.com/acme/web.git"],
+      ["upstream", "https://github.example.com:8443/other/web.git"],
+      ["backup", "git+ssh://git@github.example.com/acme/web.git"],
+    );
+    assert.strictEqual(
+      selectGitHubBaseRepository({
+        remotes: mixedPorts,
+        resolved: "",
+        host: "github.example.com",
+      }),
+      null,
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: mixedPorts,
+        resolved: "",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.example.com",
+        locator: { host: "github.example.com", owner: "acme", name: "web" },
+      },
+    );
+
+    const originCustomPort = remotes(
+      ["origin", "https://github.example.com:8443/acme/web.git"],
+      ["upstream", "https://github.example.com/other/web.git"],
+      ["backup", "git+ssh://git@github.example.com/other/web.git"],
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: originCustomPort,
+        resolved: "",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.example.com:8443",
+        locator: { host: "github.example.com:8443", owner: "acme", name: "web" },
+      },
+    );
+
+    const defaultPortNormalized = remotes(
+      ["origin", "https://github.example.com:443/acme/web.git"],
+      ["upstream", "https://github.example.com/other/web.git"],
+    );
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes: defaultPortNormalized,
+        resolved: "",
+        host: "github.example.com",
+      }),
+      { owner: "other", name: "web" },
+    );
+
+    const enterpriseMixedPorts = remotes(
+      ["origin", "https://ghe.example.com/acme/web.git"],
+      ["upstream", "https://ghe.example.com:8443/other/web.git"],
+      ["backup", "git+ssh://git@ghe.example.com/acme/web.git"],
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: enterpriseMixedPorts,
+        resolved: "",
+        hostHint: "ghe.example.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "ghe.example.com",
+        locator: { host: "ghe.example.com", owner: "acme", name: "web" },
+      },
+    );
+  });
 });
 
 describe("parseGitHubRepositorySelector", () => {
