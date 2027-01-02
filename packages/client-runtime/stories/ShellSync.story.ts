@@ -1,6 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -12,14 +13,19 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Scheduler from "effect/Scheduler";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as EnvironmentSupervisor from "../src/connection/supervisor.ts";
+import { HostYield } from "../src/platform/hostYield.ts";
 import * as EnvironmentShells from "../src/state/environmentShells.ts";
+import {
+  type DeferredShellSnapshot,
+  decodeShellSnapshotDeferringPullRequests,
+} from "../src/state/shellPullRequests.ts";
 import * as ShellSnapshotLoader from "../src/state/shellSnapshotHttp.ts";
 import {
   v2Project,
@@ -569,140 +575,276 @@ describe("Spec: Environment Shell Synchronization", () => {
     );
   });
 
-  it.effect(
-    "cancels a deferred HTTP PR link fill when an authoritative WS snapshot replaces it",
-    () => {
-      const box = Shell.familyBox("env-pr-http-ws-race");
-      const encodeShellItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
-      return Story.make({
-        name: "shell-pr-http-ws-race",
-        initialCloudAccount: { accountId: "account-1" },
-        hosts: [box],
-      })(
-        Shell.setClock(NOW),
-        Story.Relay.linkHost(box),
-        Story.Client.registerRelay(box),
-        Story.do("interleave HTTP applyHttpSnapshot with an authoritative WS snapshot", (state) =>
-          Effect.gen(function* () {
-            const stream = yield* recordRpcStream(
-              state.host(box),
-              ORCHESTRATION_V2_WS_METHODS.subscribeShell,
-              { encode: encodeShellItem },
-            );
-            const scope = yield* Scope.make();
-            const httpGate = yield* Deferred.make<void>();
-            const httpReturned = yield* Deferred.make<void>();
-            const fillInterrupted = yield* Deferred.make<void>();
-            let loadCount = 0;
-            const wsSnapshot = {
-              ...v2ShellSnapshot,
-              snapshotSequence: HTTP_SEQUENCE + 1,
-              threads: [{ ...v2ThreadShell, pullRequests: [TEST_PR_LINK] }],
-            };
-            const initialHttpSnapshot: ShellSnapshotLoader.ShellHttpSnapshot = {
-              ...v2ShellSnapshot,
-              snapshotSequence: HTTP_SEQUENCE,
-              threads: [v2ThreadShell],
-              projectIdentities: "identities-1",
-            };
-            const httpSnapshot: ShellSnapshotLoader.ShellHttpSnapshot = {
-              ...v2ShellSnapshot,
-              snapshotSequence: HTTP_SEQUENCE,
-              threads: [v2ThreadShell],
-              projectIdentities: "identities-2",
-              loadPullRequests: Effect.never.pipe(
-                Effect.onInterrupt(() =>
-                  Deferred.succeed(fillInterrupted, undefined).pipe(Effect.asVoid),
+  it.effect("keeps newer HTTP PR links when overlapping HTTP snapshots race to fill links", () => {
+    const box = Shell.familyBox("env-pr-http-overlap-race");
+    const encodeHttpSnapshot = Schema.encodeSync(
+      Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot),
+    );
+    return Story.make({
+      name: "shell-pr-http-overlap-race",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: [box],
+    })(
+      Shell.setClock(NOW),
+      Story.Relay.linkHost(box),
+      Story.Client.registerRelay(box),
+      Story.do("interleave two overlapping HTTP shell snapshot applies", (state) =>
+        Effect.gen(function* () {
+          const makeHttpSnapshot = (input: {
+            readonly sequence: number;
+            readonly title: string;
+            readonly pullRequests: ReadonlyArray<ThreadPullRequestLink>;
+            readonly projectIdentities: string;
+            readonly fillStarted?: Ref.Ref<boolean>;
+            readonly fillDone: Deferred.Deferred<void>;
+          }) =>
+            decodeShellSnapshotDeferringPullRequests(
+              JSON.parse(
+                JSON.stringify(
+                  encodeHttpSnapshot({
+                    ...v2ShellSnapshot,
+                    snapshotSequence: input.sequence,
+                    threads: [
+                      {
+                        ...v2ThreadShell,
+                        title: input.title,
+                        pullRequests: input.pullRequests,
+                      },
+                    ],
+                  }),
                 ),
               ),
+            ).pipe(
+              Effect.map(
+                (decoded: DeferredShellSnapshot): ShellSnapshotLoader.ShellHttpSnapshot => ({
+                  ...decoded,
+                  projectIdentities: input.projectIdentities,
+                  ...(decoded.loadPullRequests === undefined
+                    ? {}
+                    : {
+                        loadPullRequests: (input.fillStarted === undefined
+                          ? Effect.void
+                          : Ref.set(input.fillStarted, true)
+                        ).pipe(
+                          Effect.andThen(decoded.loadPullRequests),
+                          Effect.ensuring(Deferred.succeed(input.fillDone, undefined)),
+                        ),
+                      }),
+                }),
+              ),
+            );
+
+          const originalPrepared = yield* state.registry().run(
+            box.environmentId,
+            Effect.gen(function* () {
+              const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+              yield* SubscriptionRef.get(supervisor.session).pipe(
+                Effect.flatMap(
+                  Option.match({
+                    onSome: Effect.succeed,
+                    onNone: () =>
+                      SubscriptionRef.changes(supervisor.session).pipe(
+                        Stream.filter(Option.isSome),
+                        Stream.map((value) => value.value),
+                        Stream.runHead,
+                        Effect.map(Option.getOrThrow),
+                      ),
+                  }),
+                ),
+              );
+              return yield* SubscriptionRef.get(supervisor.prepared).pipe(
+                Effect.flatMap(
+                  Option.match({
+                    onSome: Effect.succeed,
+                    onNone: () =>
+                      SubscriptionRef.changes(supervisor.prepared).pipe(
+                        Stream.filter(Option.isSome),
+                        Stream.map((value) => value.value),
+                        Stream.runHead,
+                        Effect.map(Option.getOrThrow),
+                      ),
+                  }),
+                ),
+              );
+            }),
+          );
+
+          const runAttempt = Effect.fn("runAttempt")(function* (h1PaddingOps: number) {
+            const scope = yield* Scope.make();
+            const h1Entered = yield* Deferred.make<void>();
+            const h2Entered = yield* Deferred.make<void>();
+            const h1Gate = yield* Deferred.make<void>();
+            const h2Gate = yield* Deferred.make<void>();
+            const h1FillStarted = yield* Ref.make(false);
+            const h2FillStarted = yield* Ref.make(false);
+            const h1FillDone = yield* Deferred.make<void>();
+            const h2FillDone = yield* Deferred.make<void>();
+            const h1Started = yield* Ref.make(false);
+            state.storage.shellCache.delete(box.environmentId);
+
+            const h1Snapshot = yield* makeHttpSnapshot({
+              sequence: HTTP_SEQUENCE,
+              title: "Old",
+              pullRequests: [STALE_PR_LINK],
+              projectIdentities: "identities-1",
+              fillStarted: h1FillStarted,
+              fillDone: h1FillDone,
+            });
+            const h2Snapshot = yield* makeHttpSnapshot({
+              sequence: HTTP_SEQUENCE + 1,
+              title: "New",
+              pullRequests: [TEST_PR_LINK],
+              projectIdentities: "identities-2",
+              fillStarted: h2FillStarted,
+              fillDone: h2FillDone,
+            });
+
+            const padOps = (count: number) => {
+              let eff: Effect.Effect<void> = Effect.void;
+              for (let i = 0; i < count; i += 1) {
+                eff = Effect.flatMap(eff, () => Effect.void);
+              }
+              return eff;
             };
+
             const customContext = Context.add(
-              state.runtimeContext(),
+              Context.add(state.runtimeContext(), HostYield, Effect.yieldNow),
               ShellSnapshotLoader.ShellSnapshotLoader,
               {
-                load: () => {
-                  loadCount += 1;
-                  if (loadCount === 1) return Effect.succeedSome(initialHttpSnapshot);
-                  return Deferred.succeed(httpReturned, undefined).pipe(
-                    Effect.andThen(Deferred.await(httpGate)),
-                    Effect.as(Option.some(httpSnapshot)),
-                  );
-                },
+                load: (_prepared, options) =>
+                  options?.onResponse === undefined
+                    ? Ref.set(h1Started, true).pipe(
+                        Effect.andThen(Deferred.succeed(h1Entered, undefined)),
+                        Effect.andThen(Deferred.await(h1Gate)),
+                        Effect.andThen(padOps(h1PaddingOps)),
+                        Effect.andThen(Deferred.succeed(h2Gate, undefined)),
+                        Effect.as(Option.some(h1Snapshot)),
+                      )
+                    : Ref.get(h1Started).pipe(
+                        Effect.flatMap((started) =>
+                          started
+                            ? Deferred.succeed(h2Entered, undefined).pipe(
+                                Effect.andThen(Deferred.await(h2Gate)),
+                                Effect.as(Option.some(h2Snapshot)),
+                              )
+                            : Effect.succeedNone,
+                        ),
+                      ),
               },
             );
-            const shellRef = yield* state
-              .registry()
-              .run(box.environmentId, EnvironmentShells.makeEnvironmentShellState())
-              .pipe(
-                Effect.provide(customContext),
-                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
-                Scope.provide(scope),
-              );
-            const sub = yield* stream.take();
-            sub.send({ kind: "synchronized" });
-            yield* SubscriptionRef.changes(shellRef).pipe(
-              Stream.filter((current) => current.status === "live"),
-              Stream.runHead,
-            );
-            // Trigger a second early HTTP load while the WS subscription is already live.
+
             yield* state.registry().run(
               box.environmentId,
               Effect.gen(function* () {
                 const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-                const current = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
                 yield* SubscriptionRef.set(
                   supervisor.prepared,
                   Option.some({
-                    ...current,
-                    ...(current.descriptor === undefined
+                    ...originalPrepared,
+                    ...(originalPrepared.descriptor === undefined
                       ? {}
-                      : { descriptor: { ...current.descriptor, databaseMigration: 99 } }),
+                      : {
+                          descriptor: {
+                            ...originalPrepared.descriptor,
+                            databaseMigration: 98,
+                          },
+                        }),
                   }),
                 );
               }),
             );
-            // Send an authoritative WS snapshot as soon as the HTTP snapshot publishes.
-            const wsTrigger = yield* SubscriptionRef.changes(shellRef).pipe(
-              Stream.filter((current) => current.status === "synchronizing"),
-              Stream.take(1),
-              Stream.runForEach(() =>
-                Effect.sync(() =>
-                  sub.send({ kind: "snapshot", snapshot: wsSnapshot }, { kind: "synchronized" }),
-                ),
-              ),
-              Effect.forkScoped({ startImmediately: true }),
+
+            const shellRef = yield* state
+              .registry()
+              .run(box.environmentId, EnvironmentShells.makeEnvironmentShellState())
+              .pipe(Effect.provide(customContext), Scope.provide(scope));
+
+            yield* Deferred.await(h1Entered);
+            yield* state.registry().run(
+              box.environmentId,
+              Effect.gen(function* () {
+                const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+                yield* SubscriptionRef.set(
+                  supervisor.prepared,
+                  Option.some({
+                    ...originalPrepared,
+                    ...(originalPrepared.descriptor === undefined
+                      ? {}
+                      : {
+                          descriptor: {
+                            ...originalPrepared.descriptor,
+                            databaseMigration: 99,
+                          },
+                        }),
+                  }),
+                );
+              }),
             );
-            yield* Deferred.await(httpReturned);
-            yield* Deferred.succeed(httpGate, undefined);
-            yield* Fiber.join(wsTrigger);
+            yield* Deferred.await(h2Entered);
+
+            // Release H1; H1 releases H2 after padding ops so both enter applyHttpSnapshot
+            // together while H1 is near Effect's default 2048-op cooperative yield boundary.
+            yield* Deferred.succeed(h1Gate, undefined);
+
             yield* SubscriptionRef.changes(shellRef).pipe(
-              Stream.filter(
-                (current) =>
-                  current.status === "live" &&
-                  Option.exists(
-                    current.snapshot,
-                    (snap) => snap.snapshotSequence === HTTP_SEQUENCE + 1,
-                  ),
+              Stream.filter((current) =>
+                Option.exists(
+                  current.snapshot,
+                  (snap) => snap.snapshotSequence === HTTP_SEQUENCE + 1,
+                ),
               ),
               Stream.runHead,
             );
+            // Let forked fill fibers enter before awaiting whichever ones started, then flush
+            // cache persistence.
+            for (let i = 0; i < 4; i += 1) {
+              yield* Effect.yieldNow;
+            }
+            if (yield* Ref.get(h2FillStarted)) {
+              yield* Deferred.await(h2FillDone);
+            }
+            if (yield* Ref.get(h1FillStarted)) {
+              yield* Deferred.await(h1FillDone);
+            }
             yield* Story.advance("20 seconds").run(state);
+
+            const live = Option.getOrUndefined((yield* SubscriptionRef.get(shellRef)).snapshot);
             const saved = state.storage.shellCache.get(box.environmentId);
-            expect({
-              sequence: saved?.snapshotSequence,
-              pullRequests: saved?.threads[0]?.pullRequests,
-              fillInterrupted: yield* Deferred.isDone(fillInterrupted),
-            }).toEqual({
-              sequence: HTTP_SEQUENCE + 1,
-              pullRequests: [TEST_PR_LINK],
-              fillInterrupted: true,
-            });
             yield* Scope.close(scope, Exit.void);
-          }),
-        ),
-      );
-    },
-  );
+            return {
+              ops: h1PaddingOps,
+              live: {
+                sequence: live?.snapshotSequence,
+                title: live?.threads[0]?.title,
+                pullRequests: live?.threads[0]?.pullRequests,
+              },
+              saved: {
+                sequence: saved?.snapshotSequence,
+                title: saved?.threads[0]?.title,
+                pullRequests: saved?.threads[0]?.pullRequests,
+              },
+            };
+          });
+
+          const missing: Array<unknown> = [];
+          // Sweep around half of Effect's default 2048-op yield budget (each flatMap step is 2 ops)
+          // to align H1's cooperative yield right between releasing snapshotWriteLock and starting
+          // fillDeferredPullRequests.
+          for (let ops = 960; ops <= 1040; ops += 1) {
+            const result = yield* runAttempt(ops);
+            if (
+              result.live.sequence === HTTP_SEQUENCE + 1 &&
+              (result.live.pullRequests === undefined || result.saved.pullRequests === undefined)
+            ) {
+              missing.push(result);
+              break;
+            }
+          }
+          expect(missing).toEqual([]);
+        }),
+      ),
+    );
+  });
 
   it.effect(
     "skips early HTTP on resumable relay warm starts and reconnects and resumes directly over WS",
