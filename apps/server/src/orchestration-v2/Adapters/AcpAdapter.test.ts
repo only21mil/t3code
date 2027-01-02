@@ -2924,6 +2924,48 @@ describe("AcpAdapter", () => {
                   },
                 ],
               }),
+              u.done("padded-structured-diff", {
+                title: "Edit padded files",
+                kind: "edit",
+                content: [
+                  {
+                    type: "diff",
+                    changes: [
+                      {
+                        operation: "move",
+                        oldPath: "/workspace/ old.ts ",
+                        path: "/workspace/ new.ts ",
+                      },
+                    ],
+                  },
+                ],
+              }),
+              u.done("padded-location-diff", {
+                kind: "edit",
+                locations: [{ path: "/workspace/ trailing.ts " }],
+                content: [
+                  { type: "diff", path: "/workspace/ trailing.ts ", oldText: null, newText: "new" },
+                ],
+              }),
+              u.done("padded-raw-input-diff", {
+                kind: "edit",
+                rawInput: { path: " raw-padded.ts " },
+                content: [
+                  { type: "diff", path: " raw-padded.ts ", oldText: "old", newText: "new" },
+                ],
+              }),
+              u.done("padded-diff-only", {
+                kind: "edit",
+                locations: [],
+                content: [{ type: "diff", path: " diff-only.ts ", oldText: null, newText: "new" }],
+              }),
+              u.done("padded-mismatch-diff", {
+                kind: "edit",
+                locations: [{ path: "/workspace/ trailing.ts " }],
+                content: [
+                  { type: "diff", path: "/workspace/trailing.ts", oldText: null, newText: "new" },
+                ],
+              }),
               ...readCases.map(([id, fields]) => u.done(id, { kind: "read", ...fields })),
               ...searchCases.map(([id, fields]) =>
                 u.done(id, { title: "Grep", kind: "search", ...fields }),
@@ -3090,6 +3132,53 @@ describe("AcpAdapter", () => {
       );
       assert.ok(ambiguous?.type === "file_change");
       assert.isUndefined(ambiguous.operation);
+      const fileChangeById = (id: string) =>
+        items.find(
+          (item) => item.type === "file_change" && item.nativeItemRef?.nativeId?.endsWith(id),
+        );
+      const paddedStructured = fileChangeById("padded-structured-diff");
+      assert.deepEqual(
+        paddedStructured?.type === "file_change"
+          ? {
+              fileName: paddedStructured.fileName,
+              oldPath: paddedStructured.changes?.[0]?.oldPath,
+              path: paddedStructured.changes?.[0]?.path,
+            }
+          : null,
+        {
+          fileName: "/workspace/ new.ts ",
+          oldPath: "/workspace/ old.ts ",
+          path: "/workspace/ new.ts ",
+        },
+      );
+      const paddedLocation = fileChangeById("padded-location-diff");
+      assert.deepEqual(
+        paddedLocation?.type === "file_change"
+          ? { fileName: paddedLocation.fileName, operation: paddedLocation.operation }
+          : null,
+        { fileName: "/workspace/ trailing.ts ", operation: "create" },
+      );
+      const paddedRawInput = fileChangeById("padded-raw-input-diff");
+      assert.deepEqual(
+        paddedRawInput?.type === "file_change"
+          ? { fileName: paddedRawInput.fileName, operation: paddedRawInput.operation }
+          : null,
+        { fileName: " raw-padded.ts ", operation: "edit" },
+      );
+      const paddedDiffOnly = fileChangeById("padded-diff-only");
+      assert.deepEqual(
+        paddedDiffOnly?.type === "file_change"
+          ? { fileName: paddedDiffOnly.fileName, operation: paddedDiffOnly.operation }
+          : null,
+        { fileName: " diff-only.ts ", operation: "create" },
+      );
+      const paddedMismatch = fileChangeById("padded-mismatch-diff");
+      assert.deepEqual(
+        paddedMismatch?.type === "file_change"
+          ? { fileName: paddedMismatch.fileName, operation: paddedMismatch.operation }
+          : null,
+        { fileName: "/workspace/ trailing.ts ", operation: undefined },
+      );
 
       for (const [id, , expected] of readCases) {
         const i = items.findLast(
