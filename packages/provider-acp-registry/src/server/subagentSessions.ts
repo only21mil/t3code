@@ -55,7 +55,9 @@ export function extractAcpSubagentSessionEvent(
             status:
               state.state === "running" || state.state === "requires_action"
                 ? "running"
-                : state.stopReason === "error" || unfinishedMessage !== undefined
+                : state.stopReason === "error" ||
+                    state.error != null ||
+                    unfinishedMessage !== undefined
                   ? "failed"
                   : state.stopReason === "cancelled" || state.state === "unknown"
                     ? "cancelled"

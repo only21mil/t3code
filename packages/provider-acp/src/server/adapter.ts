@@ -1498,6 +1498,12 @@ export function acpUnfinishedStopMessage(
   stopReason: EffectAcpSchema.StopReason | null | undefined,
 ): string | undefined {
   switch (stopReason) {
+    case undefined:
+    case null:
+    case "end_turn":
+    case "cancelled":
+    case "error":
+      return undefined;
     case "refusal":
       return "The agent refused this request. The agent's next turn won't include this message or its reply.";
     case "max_tokens":
@@ -1505,7 +1511,9 @@ export function acpUnfinishedStopMessage(
     case "max_turn_requests":
       return "The agent stopped because it reached its request limit for this turn.";
     default:
-      return undefined;
+      return stopReason.length === 0
+        ? "The agent stopped unexpectedly."
+        : `The agent stopped unexpectedly (${stopReason}).`;
   }
 }
 
@@ -6613,7 +6621,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               child,
               update.state !== "idle"
                 ? "running"
-                : update.stopReason === "error" || unfinishedMessage !== undefined
+                : update.stopReason === "error" ||
+                    update.error != null ||
+                    unfinishedMessage !== undefined
                   ? "failed"
                   : update.stopReason === "cancelled"
                     ? "cancelled"
@@ -8311,7 +8321,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           stopReason: EffectAcpSchema.StopReason | null | undefined,
           error: EffectAcpSchema.PromptResponse["error"],
         ) => {
-          if (stopReason === "error") return idleErrorFailure(error);
+          if (stopReason === "error" || error != null) return idleErrorFailure(error);
           const message = acpUnfinishedStopMessage(stopReason);
           return message === undefined
             ? undefined
@@ -12804,7 +12814,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   } else if (
                     result.stopReason !== "cancelled" &&
                     result.stopReason !== "refusal" &&
-                    result.stopReason !== "error"
+                    result.stopReason !== "error" &&
+                    result.error == null
                   ) {
                     const promptParts = settle.promptParts;
                     confirmInstructions(promptParts?.sentInstructions);
@@ -12871,7 +12882,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     settle.checkPromptOutcome === undefined ||
                     context.interrupted ||
                     result.stopReason === "error" ||
-                    result.stopReason === "cancelled"
+                    result.stopReason === "cancelled" ||
+                    result.error != null
                       ? undefined
                       : yield* settle.checkPromptOutcome(result, {
                           hasBackgroundWork: hasLiveWork,
@@ -13556,7 +13568,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     // An idle state an earlier turn already settled on is not this run's outcome.
                     agentWork =
                       liveWork?.state === "idle" && liveWork === settledAgentWork
-                        ? { ...liveWork, stopReason: "end_turn" }
+                        ? { ...liveWork, stopReason: "end_turn", error: null }
                         : liveWork;
                     agentBackgroundWork = liveBackgroundWork;
                     context.workAccepted = true;

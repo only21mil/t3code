@@ -2451,12 +2451,53 @@ describe("AcpRegistryAdapter", () => {
   );
 
   it.effect.each([
-    { stopReason: "refusal", childUpdate: "state_update" },
-    { stopReason: "max_tokens", childUpdate: "subagent_update" },
+    {
+      stopReason: "refusal",
+      childUpdate: "state_update",
+      error: undefined,
+      expectedCode: "refusal",
+      expectedMessage: undefined,
+    },
+    {
+      stopReason: "max_tokens",
+      childUpdate: "subagent_update",
+      error: undefined,
+      expectedCode: "max_tokens",
+      expectedMessage: undefined,
+    },
+    {
+      stopReason: "end_turn",
+      childUpdate: "state_update",
+      error: { code: -32603, message: "boom" },
+      expectedCode: "-32603",
+      expectedMessage: "boom",
+    },
+    {
+      stopReason: "end_turn",
+      childUpdate: "subagent_update",
+      error: { code: -32603, message: "boom" },
+      expectedCode: "-32603",
+      expectedMessage: "boom",
+    },
+    {
+      stopReason: "interrupted",
+      childUpdate: "state_update",
+      error: undefined,
+      expectedCode: "interrupted",
+      expectedMessage: "The agent stopped unexpectedly (interrupted).",
+    },
+    {
+      stopReason: "interrupted",
+      childUpdate: "subagent_update",
+      error: undefined,
+      expectedCode: "interrupted",
+      expectedMessage: "The agent stopped unexpectedly (interrupted).",
+    },
   ] as const)(
-    "fails Claude's turn and child and closes its running tool when they stop with $stopReason via $childUpdate",
-    ({ stopReason, childUpdate }) =>
+    "fails Claude's turn and child and closes its running tool when they stop with $stopReason (error=$error) via $childUpdate",
+    ({ stopReason, childUpdate, error, expectedCode, expectedMessage }) =>
       Effect.gen(function* () {
+        const extra = error === undefined ? undefined : { error };
         const reg = yield* openRegistryHarness({
           runtime: {
             onPrompt: (_p, _o, ctrl) =>
@@ -2467,18 +2508,24 @@ describe("AcpRegistryAdapter", () => {
                 u.bash("root-tool", "cat package.json", { title: "Read package" }),
                 ["child-1", u.state("running")],
                 childUpdate === "state_update"
-                  ? ["child-1", u.idle(stopReason)]
-                  : u.child("child-1", { state: "idle", stopReason }),
-                u.idle(stopReason),
-              ).pipe(Effect.as({ stopReason })),
+                  ? ["child-1", u.idle(stopReason, extra)]
+                  : u.child("child-1", { state: "idle", stopReason, ...extra }),
+                u.idle(stopReason, extra),
+              ).pipe(Effect.as({ stopReason, ...extra })),
           },
         });
         const { terminal } = yield* reg.thread.turn("test prompt");
         assert.equal(terminal.status, "failed");
-        assert.equal(terminal.failure?.code, stopReason);
+        assert.equal(terminal.failure?.code, expectedCode);
+        if (expectedMessage !== undefined) {
+          assert.equal(terminal.failure?.message, expectedMessage);
+        }
         const child = reg.harness.subagents().at(-1);
         assert.equal(child?.status, "failed");
         assert.isNotNull(child?.result);
+        if (expectedMessage !== undefined) {
+          assert.equal(child?.result, expectedMessage);
+        }
         assert.isFalse(
           reg.harness
             .eventsOf("message.updated")

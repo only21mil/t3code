@@ -1327,6 +1327,35 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    {
+      label: "end_turn with error payload",
+      response: { stopReason: "end_turn", error: { code: -32603, message: "boom" } },
+      expectedCode: "-32603",
+      expectedMessage: "boom",
+    },
+    {
+      label: "unknown stopReason",
+      response: { stopReason: "interrupted" },
+      expectedCode: "interrupted",
+      expectedMessage: "The agent stopped unexpectedly (interrupted).",
+    },
+  ] as const)(
+    "fails a prompt that settles with $label instead of completing it",
+    ({ response, expectedCode, expectedMessage }) =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: () => Effect.succeed(response),
+          },
+        });
+        const { terminal } = yield* acp.thread.turn("Run the task.");
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, expectedCode);
+        assert.equal(terminal.failure?.message, expectedMessage);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "reinjects ACP instructions after successful native compact, but not failed compact",
     () =>
