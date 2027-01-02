@@ -676,6 +676,10 @@ export interface ThreadManagementServiceShape {
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  /** Records that a stop command finished walking its thread's descendants. */
+  readonly markDelegatedTasksStopped: (
+    commandId: CommandId,
+  ) => Effect.Effect<void, CommandReceiptStore.CommandReceiptStoreV2Error>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -900,6 +904,10 @@ const make = Effect.gen(function* () {
       Effect.map((receipt) => Option.isSome(receipt) && receipt.value.status === "accepted"),
       Effect.orElseSucceed(() => false),
     );
+
+  const markDelegatedTasksStopped: ThreadManagementServiceShape["markDelegatedTasksStopped"] = (
+    commandId,
+  ) => receipts.markDelegatedTasksStopped(commandId);
 
   const ensureLegacyTranscript = Effect.fn(
     "orchestrationV2.threadManagement.ensureLegacyTranscript",
@@ -3391,6 +3399,7 @@ const make = Effect.gen(function* () {
     isProviderInstanceEnabledForProject,
     hasReceipt,
     hasAcceptedReceipt,
+    markDelegatedTasksStopped,
     waitForThread,
     closeAfterRun,
     closeThread,

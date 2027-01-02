@@ -276,6 +276,8 @@ export interface EventSinkV2Shape {
     readonly runFieldUpdates?: RunFieldUpdates;
     /** Reject the command if a thread other than threadId is in this group at commit time. */
     readonly unlessGroupShared?: string;
+    /** Optional JSON persisted on the command receipt row alongside the commit. */
+    readonly metadataJson?: string | null;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1858,6 +1860,7 @@ const layerBase: Layer.Layer<
             resultSequence: 0,
             status: "accepted",
             error: null,
+            metadataJson: input.metadataJson ?? null,
           };
           const { reserve, settle } = commandReceipts.prepareCommit(reserved);
           const storedEvents = yield* commitAtomicAndPublish(
@@ -1906,6 +1909,7 @@ const layerBase: Layer.Layer<
             resultSequence: 0,
             status: "accepted",
             error: null,
+            metadataJson: input.metadataJson ?? null,
           });
           if (!reserved) {
             const existing = yield* existingCommandResult(input.commandId);
@@ -1920,6 +1924,7 @@ const layerBase: Layer.Layer<
               resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
               status: "rejected",
               error,
+              metadataJson: null,
             };
             yield* commandReceipts.upsert(receipt);
             return {
@@ -2013,6 +2018,7 @@ const layerBase: Layer.Layer<
             resultSequence: sequence,
             status: "accepted",
             error: null,
+            metadataJson: input.metadataJson ?? null,
           };
           const trailingWrites = [
             ...(yield* effectOutbox.prepareEnqueue(input.effects)),

@@ -29,6 +29,7 @@ export const OrchestrationCommandReceipt = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: Schema.Literals(["accepted", "rejected"]),
   error: Schema.NullOr(Schema.String),
+  metadataJson: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type OrchestrationCommandReceipt = typeof OrchestrationCommandReceipt.Type;
 
@@ -65,6 +66,10 @@ export class OrchestrationCommandReceiptRepository extends Context.Service<
       Option.Option<OrchestrationCommandReceipt>,
       OrchestrationCommandReceiptRepositoryError
     >;
+
+    readonly markDelegatedTasksStopped: (
+      commandId: CommandId,
+    ) => Effect.Effect<void, OrchestrationCommandReceiptRepositoryError>;
   }
 >()("t3/persistence/OrchestrationCommandReceipts/OrchestrationCommandReceiptRepository") {}
 
@@ -80,7 +85,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
       accepted_at,
       result_sequence,
       status,
-      error
+      error,
+      metadata_json
     )
     VALUES (
       ${receipt.commandId},
@@ -90,7 +96,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
       ${receipt.acceptedAt},
       ${receipt.resultSequence},
       ${receipt.status},
-      ${receipt.error}
+      ${receipt.error},
+      ${receipt.metadataJson ?? null}
     )
   `;
   const prepareUpsert = (receipt: typeof OrchestrationCommandReceipt.Encoded) => sql`
@@ -103,7 +110,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
       accepted_at = excluded.accepted_at,
       result_sequence = excluded.result_sequence,
       status = excluded.status,
-      error = excluded.error
+      error = excluded.error,
+      metadata_json = excluded.metadata_json
   `;
   const upsertReceiptRow = SqlSchema.void({
     Request: OrchestrationCommandReceipt,
@@ -123,7 +131,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at AS "acceptedAt",
           result_sequence AS "resultSequence",
           status,
-          error
+          error,
+          metadata_json AS "metadataJson"
         FROM orchestration_command_receipts
         WHERE command_id = ${commandId}
       `,
@@ -169,12 +178,32 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
     `,
   });
 
+  const markDelegatedTasksStopped: OrchestrationCommandReceiptRepository["Service"]["markDelegatedTasksStopped"] =
+    (commandId) =>
+      sql`
+        UPDATE orchestration_command_receipts
+        SET metadata_json = json_set(
+          CASE WHEN metadata_json IS NOT NULL AND json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
+          '$.delegatedTasksStopped',
+          json('true')
+        )
+        WHERE command_id = ${commandId}
+      `.pipe(
+        Effect.asVoid,
+        Effect.mapError(
+          toPersistenceSqlError(
+            "OrchestrationCommandReceiptRepository.markDelegatedTasksStopped:query",
+          ),
+        ),
+      );
+
   return {
     insertIfAbsent,
     upsert,
     prepareUpsert,
     prepareCommit,
     getByCommandId,
+    markDelegatedTasksStopped,
   } satisfies OrchestrationCommandReceiptRepository["Service"];
 });
 

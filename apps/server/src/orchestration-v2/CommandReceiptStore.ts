@@ -49,6 +49,7 @@ export const CommandReceiptV2 = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: CommandReceiptV2Status,
   error: Schema.NullOr(Schema.String),
+  metadataJson: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type CommandReceiptV2 = typeof CommandReceiptV2.Type;
 
@@ -86,6 +87,10 @@ export interface CommandReceiptStoreV2Shape {
   readonly getProjectByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<Option.Option<ProjectCommandReceiptV2>, CommandReceiptStoreV2Error>;
+  /** Records that a stop command finished walking its thread's descendants. */
+  readonly markDelegatedTasksStopped: (
+    commandId: CommandId,
+  ) => Effect.Effect<void, CommandReceiptStoreV2Error>;
 }
 
 export class CommandReceiptStoreV2 extends Context.Service<
@@ -115,6 +120,7 @@ function fromApplicationReceipt(receipt: OrchestrationCommandReceipts.Orchestrat
     resultSequence: receipt.resultSequence,
     status: receipt.status,
     error: receipt.error,
+    metadataJson: receipt.metadataJson ?? null,
   });
 }
 
@@ -131,6 +137,7 @@ function toApplicationReceipt(
     resultSequence: receipt.resultSequence,
     status: receipt.status,
     error: receipt.error,
+    metadataJson: "metadataJson" in receipt ? (receipt.metadataJson ?? null) : null,
   };
 }
 
@@ -201,6 +208,16 @@ const layerBase: Layer.Layer<
                 }).pipe(Effect.asSome),
           ),
           Effect.mapError((cause) => new CommandReceiptStoreReadError({ commandId, cause })),
+        ),
+      markDelegatedTasksStopped: (commandId) =>
+        receipts.markDelegatedTasksStopped(commandId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new CommandReceiptStoreWriteError({
+                commandId,
+                cause,
+              }),
+          ),
         ),
     } satisfies CommandReceiptStoreV2Shape);
   }),

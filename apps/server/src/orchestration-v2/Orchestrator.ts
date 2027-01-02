@@ -339,6 +339,8 @@ import {
   captainRoleNotice,
   captainSaidNotice,
   captainThreadNotice,
+  decodeStopReceiptMetadata,
+  encodeStopReceiptMetadata,
   isCaptainHere,
   isRunBy,
   originalTaskId,
@@ -696,6 +698,10 @@ export interface OrchestratorV2DispatchResult {
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
+  /** Claim stops committed by a `thread.stop` or `run.interrupt` (empty when none existed). */
+  readonly claimStops?: ReadonlyArray<StoppedClaim>;
+  /** True once an MCP Stop finished walking this command's descendants. */
+  readonly delegatedTasksStopped?: boolean;
 }
 
 export interface OrchestratorV2Shape {
@@ -20060,7 +20066,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     );
     const projection = { ...records, turnItems };
-    if (projection.thread.deletedAt !== null) return undefined;
+    if (projection.thread.deletedAt !== null) {
+      return { cancelUnsettledEffects: undefined, claimStops: [] as ReadonlyArray<StoppedClaim> };
+    }
     yield* checkExpectedParent(command, projection.thread);
     yield* checkExpectedCaptainClaim(command, projection.thread);
     // Queued after the interrupt, since a thread's effects run in order.
@@ -20120,7 +20128,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* cancelIdleOrphans({ command, events, projection });
         const claimStops = yield* markClaimedStopsOwed({ command, events, projection });
         yield* enqueueStopDelegatedTasks(claimStops);
-        return interrupted.value;
+        return { cancelUnsettledEffects: interrupted.value, claimStops };
       }
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
         threadId: command.threadId,
@@ -20187,7 +20195,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* cancelIdleOrphans({ command, events, projection });
     const claimStops = yield* markClaimedStopsOwed({ command, events, projection });
     yield* enqueueStopDelegatedTasks(claimStops);
-    return undefined;
+    return { cancelUnsettledEffects: undefined, claimStops };
   });
 
   const dispatchCheckpointRollback = Effect.fn("Orchestrator.dispatchCheckpointRollback")(
@@ -22247,6 +22255,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
       readonly runFieldUpdates?: RunFieldUpdates;
+      readonly claimStops?: ReadonlyArray<StoppedClaim>;
       readonly startsQueuedRun?: boolean;
     },
     OrchestratorV2Error
@@ -22268,6 +22277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     let runFieldUpdates: RunFieldUpdates | undefined;
+    let claimStops: ReadonlyArray<StoppedClaim> | undefined;
     const startsQueuedRun = yield* Ref.make(false);
     switch (command.type) {
       case "thread.create": {
@@ -22793,20 +22803,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .getThread(command.threadId)
                   .pipe(mapDispatchError(command)),
               };
-          const claimStops = yield* markClaimedStopsOwed({
+          const owedClaimStops = yield* markClaimedStopsOwed({
             command,
             events,
             projection: claimProjection,
           });
+          claimStops = owedClaimStops;
           yield* Ref.update(effects, (existing) => [
             ...existing,
-            delegatedTasksStopEffect(command, claimStops),
+            delegatedTasksStopEffect(command, owedClaimStops),
           ]);
         }
         break;
-      case "thread.stop":
-        cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
+      case "thread.stop": {
+        const stopped = yield* dispatchThreadStop(command, events, effects);
+        cancelUnsettledEffects = stopped.cancelUnsettledEffects;
+        claimStops = stopped.claimStops;
         break;
+      }
       case "queued-message.promote-to-steer":
         cancelUnsettledEffects = yield* dispatchQueuedMessagePromoteToSteer(
           command,
@@ -23012,6 +23026,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
+      ...(claimStops === undefined ? {} : { claimStops }),
       startsQueuedRun: yield* Ref.get(startsQueuedRun),
     };
   });
@@ -23097,10 +23112,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }).pipe(Effect.ignore);
       }
     }
+    const stopMetadata =
+      command.type === "thread.stop" || command.type === "run.interrupt"
+        ? decodeStopReceiptMetadata(receipt.metadataJson)
+        : undefined;
     return {
       sequence: receipt.resultSequence,
       storedEvents,
       replayed: true,
+      ...(stopMetadata?.claimStops === undefined ? {} : { claimStops: stopMetadata.claimStops }),
+      ...(stopMetadata?.delegatedTasksStopped === true ? { delegatedTasksStopped: true } : {}),
     } satisfies OrchestratorV2DispatchResult;
   });
 
@@ -23210,6 +23231,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.group.set" ||
           // A claim released before, or one that no longer matches, changes nothing.
           command.type === "thread.delegated-from.release" ||
+          // A stale, superseded, or already-acknowledged claim stop changes nothing.
+          command.type === "thread.linked-thread.stopped" ||
+          // A superseded or already-settled stop confirmation on a remote task changes nothing.
+          (command.type === "delegated_task.remote.complete" &&
+            command.stoppedThere === "stopped") ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -23300,6 +23326,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+    const metadataJson =
+      plan.claimStops === undefined
+        ? null
+        : encodeStopReceiptMetadata({ claimStops: plan.claimStops });
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
       // A settle that ended nothing still records its receipt: a replayed Stop
       // effect then finds it instead of settling work that appeared since.
@@ -23313,6 +23343,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           resultSequence: sequence,
           status: "accepted",
           error: null,
+          metadataJson,
         });
         return { resultSequence: sequence, inserted };
       }).pipe(
@@ -23348,6 +23379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return {
         sequence: resultSequence,
         storedEvents: [],
+        ...(plan.claimStops === undefined ? {} : { claimStops: plan.claimStops }),
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
@@ -23381,6 +23413,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.type === "thread.group.set" && command.onlyIfAlone && command.expectedGroup
           ? { unlessGroupShared: command.expectedGroup.id }
           : {}),
+        ...(metadataJson === null ? {} : { metadataJson }),
       })
       .pipe(
         Effect.mapError(
@@ -23574,10 +23607,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const stopMetadata =
+      command.type === "thread.stop" || command.type === "run.interrupt"
+        ? decodeStopReceiptMetadata(committed.receipt.metadataJson)
+        : undefined;
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
       ...(committed.committed ? {} : { replayed: true as const }),
+      ...(stopMetadata?.claimStops === undefined ? {} : { claimStops: stopMetadata.claimStops }),
+      ...(stopMetadata?.delegatedTasksStopped === true ? { delegatedTasksStopped: true } : {}),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);
 

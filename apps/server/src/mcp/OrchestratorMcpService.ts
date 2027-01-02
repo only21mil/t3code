@@ -5239,23 +5239,28 @@ const make = Effect.gen(function* () {
             yield* Ref.set(claimReleased, true);
             return undefined;
           }
-          // A retry with the same clientRequestId repeats only the stops that failed.
-          const claimStops = stoppedClaimsFromEvents(input.threadId, stopped.storedEvents);
-          yield* threadManagement.stopDelegatedTasks({
-            threadId: input.threadId,
-            commandId,
-            reason,
-            stoppedBy,
-            ...(claimStops === undefined ? {} : { claimStops }),
-            ...(scope.captainClaimId === undefined
-              ? {}
-              : {
-                  expectedCaptainClaim: {
-                    threadId: input.threadId,
-                    claimId: scope.captainClaimId,
-                  },
-                }),
-          });
+          // A retry with the same clientRequestId skips a walk that already finished
+          // and otherwise uses the claim set persisted with the original stop receipt.
+          if (stopped.delegatedTasksStopped !== true) {
+            const claimStops =
+              stopped.claimStops ?? stoppedClaimsFromEvents(input.threadId, stopped.storedEvents);
+            yield* threadManagement.stopDelegatedTasks({
+              threadId: input.threadId,
+              commandId,
+              reason,
+              stoppedBy,
+              ...(claimStops === undefined ? {} : { claimStops }),
+              ...(scope.captainClaimId === undefined
+                ? {}
+                : {
+                    expectedCaptainClaim: {
+                      threadId: input.threadId,
+                      claimId: scope.captainClaimId,
+                    },
+                  }),
+            });
+            yield* threadManagement.markDelegatedTasksStopped(commandId);
+          }
           return stopped;
         }).pipe(
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),

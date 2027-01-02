@@ -1831,6 +1831,245 @@ live(
 );
 
 live(
+  "retrying a stop committed with no linked claims or pruned tag events keeps the original claim set",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const emptyStopCommandId = CommandId.make("command:stop-captain-no-claims");
+    const emptyStop = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: emptyStopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    assert.deepEqual(emptyStop.claimStops, []);
+
+    // Take over a running remote thread after the empty stop committed.
+    yield* there.startActiveRun(loginId);
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    const [acquiredTask] = yield* tasks(here);
+    assert.strictEqual(acquiredTask?.status, "running");
+
+    // Replay the empty stop receipt: it must keep [] instead of falling back to undefined.
+    const replayedEmpty = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: emptyStopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    assert.deepEqual(replayedEmpty.claimStops, []);
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: emptyStopCommandId,
+      ...(replayedEmpty.claimStops === undefined ? {} : { claimStops: replayedEmpty.claimStops }),
+    });
+    assert.strictEqual((yield* tasks(here))[0]?.status, "running");
+
+    // Now stop with the claim, then delete the thread.tags-updated event like history pruning does.
+    const claimStopCommandId = CommandId.make("command:stop-captain-pruned-event");
+    const claimStop = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: claimStopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    assert.deepEqual(claimStop.claimStops, [{ claimId: claim!.claimId, stopCount: 1 }]);
+    const sql = Context.get(here.kept.database, SqlClient.SqlClient);
+    yield* sql`
+      DELETE FROM orchestration_events
+      WHERE command_id = ${claimStopCommandId} AND event_type = 'thread.tags-updated'
+    `;
+    const replayedPruned = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: claimStopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    assert.isUndefined(stoppedClaimsFromEvents(captainId, replayedPruned.storedEvents));
+    assert.deepEqual(replayedPruned.claimStops, [{ claimId: claim!.claimId, stopCount: 1 }]);
+  }),
+);
+
+live(
+  "retrying a claim-only stop after a lost reply does not interrupt a worker created afterward",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    const forwarding = Context.get(here.context, PeerForwarding.PeerForwarding);
+    const scope = {
+      environmentId: laptop.environmentId,
+      requestNamespace: `remote-task:${captainId}`,
+      thread: {
+        threadId: captainId,
+        providerSessionId: `remote-task:${loginId}`,
+        providerInstanceId: instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration" as const]),
+      issuedAt: 0,
+    };
+    const clientRequestId = "claim-stop-lost-reply";
+    yield* forwarding.interruptThread(
+      scope,
+      box.environmentId,
+      { threadId: loginId, stop: true, clientRequestId },
+      claim!.claimId,
+    );
+
+    // Start a new app-owned worker under the still-claimed lead before the retry arrives.
+    const lateWorkerId = ThreadId.make("thread:late-worker-after-claim-stop");
+    const lead = yield* there.read(loginId);
+    const now = yield* DateTime.now;
+    yield* Context.get(there.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make(`command:create:${lateWorkerId}`),
+      events: [
+        {
+          id: EventId.make(`event:create:${lateWorkerId}`),
+          type: "thread.created",
+          threadId: lateWorkerId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...lead,
+            id: lateWorkerId,
+            title: lateWorkerId,
+            delegatedFrom: undefined,
+            lineage: {
+              rootThreadId: loginId,
+              parentThreadId: loginId,
+              relationshipToParent: "subagent",
+            },
+          },
+        },
+      ],
+    });
+    yield* there.startActiveRun(lateWorkerId);
+
+    // Retry with the same clientRequestId: the completed walk must not stop the new worker.
+    yield* forwarding.interruptThread(
+      scope,
+      box.environmentId,
+      { threadId: loginId, stop: true, clientRequestId },
+      claim!.claimId,
+    );
+    const { runs, turnItems } = yield* there.threads.getThreadRecords(lateWorkerId, [
+      "runs",
+      "turnItems",
+    ]);
+    assert.strictEqual(runs[0]?.status, "running");
+    assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_request"));
+  }),
+);
+
+live(
+  "acknowledging a removed or superseded claim stop succeeds without rejecting the receipt",
+  Effect.gen(function* () {
+    const { here } = yield* setup();
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:claim-stop-gen-1"),
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:claim-stop-gen-2"),
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    const receipts = Context.get(here.context, CommandReceiptStore.CommandReceiptStoreV2);
+
+    // Stale ack for generation 1 while generation 2 is owed must succeed as a no-op.
+    const supersededId = CommandId.make("command:ack-superseded-gen-1");
+    const superseded = yield* here.threads.dispatch({
+      type: "thread.linked-thread.stopped",
+      commandId: supersededId,
+      threadId: captainId,
+      claimId: claim!.claimId,
+      stopCount: 1,
+    });
+    assert.deepEqual(superseded.storedEvents, []);
+    assert.strictEqual(
+      Option.getOrThrow(yield* receipts.getByCommandId(supersededId)).status,
+      "accepted",
+    );
+    const stillOwed = (yield* here.read(captainId)).linkedThreads?.[0];
+    assert.strictEqual(stillOwed?.stopCount, 2);
+    assert.strictEqual(stillOwed?.stoppedThere, false);
+
+    // Ack after the claim was removed must also succeed as a no-op.
+    yield* move(here, "give_back");
+    const staleId = CommandId.make("command:ack-removed-claim");
+    const stale = yield* here.threads.dispatch({
+      type: "thread.linked-thread.stopped",
+      commandId: staleId,
+      threadId: captainId,
+      claimId: claim!.claimId,
+      stopCount: 2,
+    });
+    assert.deepEqual(stale.storedEvents, []);
+    assert.strictEqual(
+      Option.getOrThrow(yield* receipts.getByCommandId(staleId)).status,
+      "accepted",
+    );
+  }),
+);
+
+live(
+  "claim-covered stop treats a concurrently completed remote task as settled",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* there.startActiveRun(loginId);
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    const stopCommandId = CommandId.make("command:stop-races-ran-out");
+    const stopped = yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: stopCommandId,
+      threadId: captainId,
+      stopDelegatedTasks: false,
+    });
+    assert.deepEqual(stopped.claimStops, [{ claimId: claim!.claimId, stopCount: 1 }]);
+
+    const orchestrator = Context.get(here.context, Orchestrator.OrchestratorV2);
+    let followerWon = false;
+    const raceDispatch: typeof orchestrator.dispatch = (command) =>
+      Effect.gen(function* () {
+        if (!followerWon && command.type === "delegated_task.remote.complete") {
+          followerWon = true;
+          yield* orchestrator.dispatch({
+            type: "delegated_task.remote.complete",
+            commandId: CommandId.make("command:follower-ran-out-first"),
+            parentThreadId: command.parentThreadId,
+            taskId: command.taskId,
+            status: "completed",
+            result: "Finished first.",
+            stoppedThere: "ran-out",
+          });
+        }
+        return yield* orchestrator.dispatch(command);
+      });
+
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: stopCommandId,
+      claimStops: stopped.claimStops,
+      remoteDispatch: raceDispatch,
+    });
+    const [task] = yield* tasks(here);
+    assert.strictEqual(task?.status, "completed");
+    assert.strictEqual(task?.result, "Finished first.");
+  }),
+);
+
+live(
   "a machine on an older version is named as the reason",
   Effect.gen(function* () {
     const { here } = yield* setup({ box: descriptorOf("environment-box", "Box") });

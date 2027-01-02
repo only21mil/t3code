@@ -2,6 +2,7 @@ import {
   type EnvironmentId,
   EventId,
   type NodeId,
+  NonNegativeInt,
   type ProviderThreadId,
   type ThreadId,
   TurnItemId,
@@ -28,6 +29,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
@@ -402,6 +404,31 @@ export interface StoppedClaim {
   readonly claimId: string;
   readonly stopCount: number;
 }
+
+const StopReceiptMetadata = Schema.fromJsonString(
+  Schema.Struct({
+    claimStops: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          claimId: Schema.String,
+          stopCount: NonNegativeInt,
+        }),
+      ),
+    ),
+    delegatedTasksStopped: Schema.optional(Schema.Boolean),
+  }),
+);
+export type StopReceiptMetadata = typeof StopReceiptMetadata.Type;
+
+export const encodeStopReceiptMetadata = Schema.encodeSync(StopReceiptMetadata);
+const decodeStopReceiptMetadataOption = Schema.decodeUnknownOption(StopReceiptMetadata);
+
+export const decodeStopReceiptMetadata = (
+  metadataJson: string | null | undefined,
+): StopReceiptMetadata =>
+  metadataJson == null
+    ? {}
+    : Option.getOrElse(decodeStopReceiptMetadataOption(metadataJson), () => ({}));
 
 /**
  * Claims and stop generations whose whole-thread stop was committed by this
