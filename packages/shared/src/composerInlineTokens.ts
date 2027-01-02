@@ -79,6 +79,31 @@ function excludeMarkdownCode<T extends { readonly start: number; readonly end: n
   return excludeOverlappingRanges(items, markdownCodeRanges(source));
 }
 
+function skillMathRanges(text: string): Array<{ start: number; end: number }> {
+  if (!mayContainMath(text)) return [];
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const { start, end, source } of composerMathRanges(text, markdownMathRanges)) {
+    // Bare `$` inside paths or env assignments (`posts.$postId.tsx`, `FOO=$BAR`) closes
+    // a remark single-`$` span even though an ASCII identifier character immediately follows it.
+    if (
+      source.startsWith("$") &&
+      !source.startsWith("$$") &&
+      /[A-Za-z0-9_]/.test(text[end] ?? "")
+    ) {
+      continue;
+    }
+    ranges.push({ start, end });
+  }
+  return ranges;
+}
+
+/** Code and TeX math ranges where `$name` names no skill, sorted and non-overlapping. */
+export function skillMentionExcludedRanges(text: string): Array<{ start: number; end: number }> {
+  const code = markdownCodeRanges(text);
+  const math = skillMathRanges(text);
+  return code.length === 0 && math.length === 0 ? [] : mergeRanges([...code, ...math]);
+}
+
 /** Skills named in Markdown source. In code or TeX math, `$name` is not a skill. */
 export function matchSkillMentions(text: string) {
   const mentions = excludeMarkdownCode(
@@ -89,8 +114,8 @@ export function matchSkillMentions(text: string) {
       end: match.index + match[0].length,
     })),
   );
-  if (mentions.length === 0 || !mayContainMath(text)) return mentions;
-  return excludeOverlappingRanges(mentions, composerMathRanges(text, markdownMathRanges));
+  if (mentions.length === 0) return mentions;
+  return excludeOverlappingRanges(mentions, skillMathRanges(text));
 }
 
 /** Rewrites the skills `matchSkillMentions` finds; `undefined` keeps one as written. */
@@ -490,6 +515,22 @@ export function collectComposerInlineTokens(
   return resolved;
 }
 
+function mergeRanges(
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): Array<{ start: number; end: number }> {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of sorted) {
+    const last = merged.at(-1);
+    if (last && range.start <= last.end) {
+      if (range.end > last.end) last.end = range.end;
+    } else {
+      merged.push({ start: range.start, end: range.end });
+    }
+  }
+  return merged;
+}
+
 /** Items that overlap none of the `excluded` ranges, in their original order. */
 export function excludeOverlappingRanges<
   T extends { readonly start: number; readonly end: number },
@@ -498,16 +539,7 @@ export function excludeOverlappingRanges<
   excluded: ReadonlyArray<{ readonly start: number; readonly end: number }>,
 ): T[] {
   if (items.length === 0 || excluded.length === 0) return [...items];
-  const sorted = [...excluded].sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: Array<{ start: number; end: number }> = [];
-  for (const range of sorted) {
-    const last = merged.at(-1);
-    if (last && range.start < last.end) {
-      if (range.end > last.end) last.end = range.end;
-    } else {
-      merged.push({ start: range.start, end: range.end });
-    }
-  }
+  const merged = mergeRanges(excluded);
   return items.filter((item) => {
     let low = 0;
     let high = merged.length;

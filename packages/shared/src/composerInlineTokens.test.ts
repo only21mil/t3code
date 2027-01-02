@@ -540,8 +540,19 @@ describe("matchSkillMentions", () => {
     "$$\n$review\n$$",
     "\\[\n$review\n\\]",
     "Compute \\( $plan + 1 \\) please",
+    "设 $plan = 1$是正确的",
   ])("ignores dollar identifiers inside TeX math: %s", (text) => {
     expect(matchSkillMentions(text)).toEqual([]);
+  });
+
+  it.each([
+    "$review the routes/posts.$postId.tsx loader",
+    "Use $review on src/$id.tsx",
+    "$review @src/routes/posts.$postId.tsx please",
+    "Run $review with env FOO=$BAR",
+    "$review the routes/posts.$postId.tsx loader and compute $plan + 1$ please",
+  ])("keeps skills before a bare dollar glued to an identifier: %s", (text) => {
+    expect(matchSkillMentions(text).map(({ name }) => name)).toEqual(["review"]);
   });
 
   it("excludes math while keeping real skills outside formulas", () => {

@@ -1201,19 +1201,40 @@ describe("PiAdapter", () => {
   );
 
   piTest(
-    "tells Pi where handed-off history ends and code is before the prompt",
+    "tells Pi where handed-off history ends, code is, and math is before the prompt",
     Effect.gen(function* () {
       const { fake, thread } = yield* openPi();
       const history = "Earlier conversation:\nUser: $deploy the release\n\nUser message:\n";
-      const text = `${history}$review \`echo $deploy now\``;
-      yield* thread.startTurn(text, { inlineContextLength: history.length });
+      const text = `${history}$review \`echo $deploy now\` and $plan + 1$`;
+      const turn = yield* thread.startTurn(text, { inlineContextLength: history.length });
       const command = yield* fake.takeRequest("prompt");
       const prompt = yield* fake.takeRequest("prompt");
       assert.equal(
         command["message"],
-        `/${PI_T3_INLINE_CONTEXT_COMMAND} ${history.length} ${text.length} 8 26`,
+        `/${PI_T3_INLINE_CONTEXT_COMMAND} ${history.length} ${text.length} 8 26 31 41`,
       );
       assert.equal(prompt["message"], text);
+      yield* fake.emitTurnEnd();
+      yield* turn.awaitTerminal();
+
+      const displayMath = "$$\n$review\n$$\n\nThen $plan";
+      const displayTurn = yield* thread.startTurn(displayMath);
+      const displayCommand = yield* fake.takeRequest("prompt");
+      const displayPrompt = yield* fake.takeRequest("prompt");
+      assert.equal(
+        displayCommand["message"],
+        `/${PI_T3_INLINE_CONTEXT_COMMAND} 0 ${displayMath.length} 0 13`,
+      );
+      assert.equal(displayPrompt["message"], displayMath);
+      yield* fake.emitTurnEnd();
+      yield* displayTurn.awaitTerminal();
+
+      const barePath = "$review the routes/posts.$postId.tsx loader";
+      const barePathTurn = yield* thread.startTurn(barePath);
+      const barePathPrompt = yield* fake.takeRequest("prompt");
+      assert.equal(barePathPrompt["message"], barePath);
+      yield* fake.emitTurnEnd();
+      yield* barePathTurn.awaitTerminal();
     }),
   );
 
