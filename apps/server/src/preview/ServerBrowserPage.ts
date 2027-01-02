@@ -1593,212 +1593,165 @@ export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
 ): Promise<PreviewAutomationSelectResult> => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input)!;
+  const waitReasons = {
+    disabled: "<select> to be enabled",
+    "option-disabled": "requested <select> option to be enabled",
+    visible: "<select> to be visible",
+    options: "all requested <select> options to appear",
+  };
   let waitVisible = false;
-  let sawPending = false;
-  let pendingReason: "disabled" | "option-disabled" | "options" | "visible" = "options";
-  const timedOut = (reason: typeof pendingReason) => {
-    const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const message =
-      reason === "disabled"
-        ? `Timed out after ${timeoutMs}ms waiting for <select> to be enabled.`
-        : reason === "option-disabled"
-          ? `Timed out after ${timeoutMs}ms waiting for requested <select> option to be enabled.`
-          : reason === "visible"
-            ? `Timed out after ${timeoutMs}ms waiting for <select> to be visible.`
-            : `Timed out after ${timeoutMs}ms waiting for all requested <select> options to appear.`;
-    return new ServerBrowserOperationError({
+  let pendingReason: keyof typeof waitReasons | undefined;
+  const timedOut = () =>
+    new ServerBrowserOperationError({
       tag: "PreviewAutomationTimeoutError",
-      message,
+      message: `Timed out after ${timeoutMs}ms waiting for ${waitReasons[pendingReason ?? "options"]}.`,
       detail: { timeoutMs },
     });
+  const onTimeout = (cause: unknown): never => {
+    if (pendingReason && isTimeout(cause)) throw timedOut();
+    throw cause;
   };
   for (;;) {
     let waitedForVisible = false;
     if (waitVisible) {
-      await locator.waitFor({ state: "visible", timeout: remaining() }).catch((cause: unknown) => {
-        if (sawPending && isTimeout(cause)) throw timedOut(pendingReason);
-        throw cause;
-      });
+      await locator.waitFor({ state: "visible", timeout: remaining() }).catch(onTimeout);
       waitedForVisible = true;
       waitVisible = false;
     }
     const result = await locator
       .evaluate(
         (element, values) => {
-          type ShadowRootConstructor = abstract new (...args: never[]) => {
-            readonly host?: unknown;
+          type View = {
+            Node?: { prototype: object };
+            ShadowRoot?: abstract new (...args: never[]) => { host?: unknown };
+            getComputedStyle?(node: El): { visibility: string };
           };
-          type MinimalView = {
-            readonly Node?: { readonly prototype: object };
-            readonly ShadowRoot?: ShadowRootConstructor;
-            getComputedStyle?(node: MinimalNode): { readonly visibility: string };
-          };
-          type MinimalNode = {
-            readonly tagName: string;
-            readonly isConnected?: boolean;
-            readonly parentElement: MinimalNode | null;
-            readonly ownerDocument?: { readonly defaultView?: MinimalView | null } | null;
+          type El = {
+            tagName: string;
+            parentElement: El | null;
             hasAttribute(name: string): boolean;
             getAttribute(name: string): string | null;
-            closest(selector: string): MinimalNode | null;
-            querySelector(selector: string): MinimalNode | null;
-            contains(other: MinimalNode): boolean;
-            checkVisibility?(): boolean;
-            getBoundingClientRect(): { readonly width: number; readonly height: number };
+            closest(selector: string): El | null;
+            querySelector(selector: string): El | null;
+            contains(other: El): boolean;
             getRootNode?(): unknown;
           };
-          type MinimalOption = MinimalNode & {
-            value: string;
-            label: string;
-            selected: boolean;
-          };
-          type MinimalSelect = MinimalNode & {
+          type Opt = El & { value: string; label: string; selected: boolean };
+          type SelectEl = El & {
+            isConnected?: boolean;
+            ownerDocument?: { defaultView?: View | null } | null;
+            checkVisibility?(): boolean;
+            getBoundingClientRect(): { width: number; height: number };
             multiple: boolean;
             selectedIndex: number;
-            options: ArrayLike<MinimalOption>;
+            options: ArrayLike<Opt>;
             dispatchEvent(event: Event): boolean;
           };
-          if (element.tagName !== "SELECT") return { status: "not-select" as const };
-          const selectElement = element as unknown as MinimalSelect;
-          const isVisible = (node: MinimalNode) => {
-            if (!node.isConnected) return false;
-            const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
-            if (!style) return false;
-            if (typeof node.checkVisibility === "function" && !node.checkVisibility()) return false;
-            if (style.visibility !== "visible") return false;
-            const rect = node.getBoundingClientRect();
+          if (element.tagName !== "SELECT") return "not-select" as const;
+          const selectEl = element as unknown as SelectEl;
+          const view = selectEl.ownerDocument?.defaultView;
+          const isVisible = () => {
+            const style = selectEl.isConnected ? view?.getComputedStyle?.(selectEl) : undefined;
+            if (!style || selectEl.checkVisibility?.() === false || style.visibility !== "visible")
+              return false;
+            const rect = selectEl.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
           };
-          // Re-check connectedness and visibility on the exact element we mutate so a replacement
-          // created after waitFor cannot inherit the previous control's visibility check.
-          if (!isVisible(selectElement)) {
-            return { status: "hidden" as const };
-          }
-          const view =
-            selectElement.ownerDocument?.defaultView ?? (globalThis as unknown as MinimalView);
-          const parentElementGetter = view.Node
-            ? Object.getOwnPropertyDescriptor(view.Node.prototype, "parentElement")?.get
-            : undefined;
-          const parentElementOf = (node: MinimalNode): MinimalNode | null =>
-            typeof parentElementGetter === "function"
-              ? ((parentElementGetter.call(node) as MinimalNode | null) ?? null)
+          // Re-check connectedness and visibility on the exact element we mutate.
+          if (!isVisible()) return "hidden" as const;
+          const scope = view ?? (globalThis as unknown as View);
+          const parentGetter =
+            scope.Node &&
+            Object.getOwnPropertyDescriptor(scope.Node.prototype, "parentElement")?.get;
+          // Use the native getter so a form control named "parentElement" cannot loop forever.
+          const parentOf = (node: El): El | null =>
+            typeof parentGetter === "function"
+              ? ((parentGetter.call(node) as El | null) ?? null)
               : node.parentElement;
-          const isDisabled = (node: MinimalNode) => {
+          const isDisabled = (node: El) => {
             if (node.hasAttribute("disabled")) return true;
-            if (node.tagName === "OPTION" && node.closest("OPTGROUP[DISABLED]") !== null) {
-              return true;
+            if (node.tagName === "OPTION" && node.closest("OPTGROUP[DISABLED]")) return true;
+            let fs = node.closest("FIELDSET[DISABLED]");
+            while (fs) {
+              if (!fs.querySelector(":scope > LEGEND")?.contains(node)) return true;
+              fs = parentOf(fs)?.closest("FIELDSET[DISABLED]") ?? null;
             }
-            let fieldset = node.closest("FIELDSET[DISABLED]");
-            while (fieldset !== null) {
-              const legend = fieldset.querySelector(":scope > LEGEND");
-              if (legend === null || !legend.contains(node)) return true;
-              fieldset = parentElementOf(fieldset)?.closest("FIELDSET[DISABLED]") ?? null;
-            }
-            let current: MinimalNode | null = node;
-            while (current !== null) {
-              const ariaDisabled = (current.getAttribute("aria-disabled") ?? "").toLowerCase();
-              if (ariaDisabled === "true") return true;
-              if (ariaDisabled === "false") return false;
-              const parent: MinimalNode | null = parentElementOf(current);
-              if (parent !== null) {
-                current = parent;
-              } else {
-                const root: unknown = current.getRootNode?.();
-                const shadowRoot: ShadowRootConstructor | undefined = view.ShadowRoot;
-                current =
-                  typeof shadowRoot === "function" && root instanceof shadowRoot
-                    ? ((root.host as MinimalNode | null) ?? null)
-                    : null;
-              }
+            const shadowRoot = scope.ShadowRoot;
+            for (let cur: El | null = node; cur;) {
+              const aria = cur.getAttribute("aria-disabled")?.toLowerCase();
+              if (aria === "true") return true;
+              if (aria === "false") return false;
+              const parent = parentOf(cur);
+              const root: unknown = parent ? undefined : cur.getRootNode?.();
+              cur =
+                parent ??
+                (typeof shadowRoot === "function" && root instanceof shadowRoot
+                  ? ((root.host as El | null) ?? null)
+                  : null);
             }
             return false;
           };
-          if (isDisabled(selectElement)) {
-            return { status: "pending" as const, reason: "disabled" as const };
-          }
-          // Resolve and select against one live option snapshot so retries never freeze a stale
-          // index or drop single-select alternatives when options change while waiting.
-          const options = Array.from(selectElement.options);
-          const normalize = (label: string) =>
-            label
+          if (isDisabled(selectEl)) return "disabled" as const;
+          const options = Array.from(selectEl.options);
+          const norm = (s: string) =>
+            s
               .replace(/[\u200b\u00ad]/g, "")
               .trim()
               .replace(/\s+/g, " ");
           const matchIndex = (entry: string) => {
-            const byValue = options.findIndex((option) => option.value === entry);
+            const byValue = options.findIndex((o) => o.value === entry);
             if (byValue !== -1) return byValue;
-            const byLabel = options.findIndex((option) => option.label === entry);
+            const byLabel = options.findIndex((o) => o.label === entry);
             if (byLabel !== -1) return byLabel;
             const trimmed = entry.trim();
-            const byTrimmed = options.findIndex((option) => option.label.trim() === trimmed);
+            const byTrimmed = options.findIndex((o) => o.label.trim() === trimmed);
             if (byTrimmed !== -1) return byTrimmed;
-            const normalized = normalize(entry);
-            return options.findIndex((option) => normalize(option.label) === normalized);
+            const normalized = norm(entry);
+            return options.findIndex((o) => norm(o.label) === normalized);
           };
-          const matchedIndices = new Set<number>();
+          const matched = new Set<number>();
           for (const entry of values) {
             const index = matchIndex(entry);
-            if (index === -1) {
-              if (selectElement.multiple) {
-                return { status: "pending" as const, reason: "options" as const };
-              }
-              continue;
-            }
-            matchedIndices.add(index);
+            if (index !== -1) matched.add(index);
+            else if (selectEl.multiple) return "options" as const;
           }
-          if (!selectElement.multiple && values.length > 0 && matchedIndices.size === 0) {
-            return { status: "pending" as const, reason: "options" as const };
-          }
-          const ordered = [...matchedIndices].sort((a, b) => a - b);
-          const targetOptions = selectElement.multiple
-            ? ordered.map((index) => options[index]!)
-            : ordered.length > 0
-              ? [options[ordered[0]!]!]
-              : [];
-          if (targetOptions.some((option) => isDisabled(option))) {
-            return { status: "pending" as const, reason: "option-disabled" as const };
-          }
-          if (!isVisible(selectElement)) {
-            return { status: "hidden" as const };
-          }
-          selectElement.selectedIndex = -1;
-          for (const option of targetOptions) option.selected = true;
-          selectElement.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-          selectElement.dispatchEvent(new Event("change", { bubbles: true }));
-          return {
-            status: "selected" as const,
-            selected: targetOptions.map((option) => option.value),
-          };
+          if (values.length > 0 && matched.size === 0) return "options" as const;
+          const ordered = [...matched].sort((a, b) => a - b);
+          const targets = (selectEl.multiple ? ordered : ordered.slice(0, 1)).map(
+            (i) => options[i]!,
+          );
+          if (targets.some(isDisabled)) return "option-disabled" as const;
+          if (!isVisible()) return "hidden" as const;
+          selectEl.selectedIndex = -1;
+          for (const option of targets) option.selected = true;
+          selectEl.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+          return targets.map((option) => option.value);
         },
         input.values,
         { timeout: remaining() },
       )
-      .catch((cause: unknown) => {
-        if (sawPending && isTimeout(cause)) throw timedOut(pendingReason);
-        throw cause;
-      });
-    if (result.status === "not-select")
+      .catch(onTimeout);
+    if (result === "not-select")
       throw new ServerBrowserOperationError({
         tag: "PreviewAutomationTargetNotEditableError",
         message: "This element is not a <select>. Click a custom dropdown, then click its option.",
       });
-    if (result.status === "selected") return { selected: result.selected };
-    sawPending = true;
-    if (result.status === "hidden") {
-      pendingReason = "visible";
+    if (Array.isArray(result)) return { selected: result };
+    pendingReason = result === "hidden" ? "visible" : result;
+    if (result === "hidden") {
       waitVisible = true;
       if (!waitedForVisible) continue;
-    } else {
-      pendingReason = result.reason;
     }
     // Cap each sleep to half the remaining budget so short timeouts still leave time to re-read.
     const waitMs = Math.min(WAIT_POLL_MS, Math.floor((deadline - Date.now()) / 2));
-    if (waitMs <= 0) throw timedOut(pendingReason);
+    if (waitMs <= 0) throw timedOut();
     await new Promise((resolve) => setTimeout(resolve, waitMs));
-    if (Date.now() >= deadline) throw timedOut(pendingReason);
+    if (Date.now() >= deadline) throw timedOut();
   }
 };
 
