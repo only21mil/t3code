@@ -1974,6 +1974,89 @@ describe("UsageService", () => {
   );
 
   it.effect(
+    "skips the Cursor account scan when the effective CURSOR_BACKEND_URL is an unresolved secret reference",
+    () =>
+      Effect.gen(function* () {
+        const { settings, home } = yield* setup;
+        const baseSettings = withDefaultInstances(settings, "cursor");
+        const backendRef = {
+          provider: SecretProviderId.make("personal"),
+          reference: "op://Private/Cursor/backend-url",
+        };
+        for (const [index, testCase] of [
+          {
+            platform: "darwin" as const,
+            environment: [
+              { name: "CURSOR_API_KEY", value: "gateway-key", sensitive: true },
+              { name: "CURSOR_BACKEND_URL", value: backendRef, sensitive: true },
+            ],
+            expected: undefined,
+          },
+          {
+            platform: "win32" as const,
+            environment: [
+              { name: "CURSOR_API_KEY", value: "gateway-key", sensitive: true },
+              { name: "cursor_backend_url", value: backendRef, sensitive: true },
+            ],
+            expected: undefined,
+          },
+          {
+            platform: "darwin" as const,
+            environment: [
+              { name: "CURSOR_API_KEY", value: "gateway-key", sensitive: true },
+              { name: "CURSOR_BACKEND_URL", value: "https://api2.cursor.sh", sensitive: false },
+              { name: "CURSOR_BACKEND_URL", value: backendRef, sensitive: true },
+            ],
+            expected: undefined,
+          },
+          {
+            platform: "darwin" as const,
+            environment: [
+              { name: "CURSOR_API_KEY", value: "public-key", sensitive: true },
+              { name: "CURSOR_BACKEND_URL", value: backendRef, sensitive: true },
+              { name: "CURSOR_BACKEND_URL", value: "https://api2.cursor.sh", sensitive: false },
+            ],
+            expected: "public-key",
+          },
+        ].entries()) {
+          const cursor = makeFakeCursor();
+          const summary = yield* Effect.gen(function* () {
+            const service = yield* makeWithCursor(cursor.read);
+            return yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          }).pipe(
+            Effect.provide(
+              layerService({
+                prefix: `usage-service-cursor-backend-ref-${index}`,
+                home,
+                settings: {
+                  ...baseSettings,
+                  providerInstances: {
+                    ...baseSettings.providerInstances,
+                    [ProviderInstanceId.make("cursor")]: {
+                      driver: ProviderDriverKind.make("cursor"),
+                      environment: testCase.environment,
+                    },
+                  },
+                },
+                platform: testCase.platform,
+                environment: {},
+              }),
+            ),
+          );
+          if (testCase.expected === undefined) {
+            assert.deepStrictEqual(cursor.state.credentials, []);
+            assert.isUndefined(cursorSource(summary));
+            continue;
+          }
+          assert.deepStrictEqual(cursor.state.credentials, [
+            { kind: "apiKey", apiKey: testCase.expected },
+          ]);
+          assert.strictEqual(cursorSource(summary)?.status, "ok");
+        }
+      }),
+  );
+
+  it.effect(
     "does not restore saved Cursor usage after the API key becomes an unresolved secret",
     () =>
       Effect.gen(function* () {

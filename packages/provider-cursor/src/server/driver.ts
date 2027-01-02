@@ -1,4 +1,7 @@
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  type ProviderInstanceEnvironment,
+} from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { CursorSettings } from "../settings.ts";
@@ -67,6 +70,23 @@ export type CursorDriverEnv =
   | CursorSdk.CursorSdk
   | ProviderHost.ProviderHost;
 
+const isCursorBackendUrlVariable = (name: string, windows: boolean) =>
+  (windows ? name.toUpperCase() : name) === "CURSOR_BACKEND_URL";
+
+const hasUnresolvedCursorBackendUrl = (
+  providerInstances: Readonly<
+    Record<string, { readonly environment?: ProviderInstanceEnvironment }>
+  >,
+  instanceId: string,
+  windows: boolean,
+): boolean => {
+  if (!Object.hasOwn(providerInstances, instanceId)) return false;
+  const effective = providerInstances[instanceId]?.environment?.findLast((variable) =>
+    isCursorBackendUrlVariable(variable.name, windows),
+  );
+  return effective !== undefined && typeof effective.value !== "string";
+};
+
 export const CursorDriver: ProviderDriver<
   CursorSettings,
   CursorDriverEnv,
@@ -83,17 +103,25 @@ export const CursorDriver: ProviderDriver<
     kind: "scan",
     provider: "cursor",
     rateModel: cursorRateModel,
-    scan: ({ instances, windowStartMs, retentionCutoffMs, awaitRefresh }) =>
-      CursorUsageAccounts.CursorUsageAccounts.pipe(
-        Effect.flatMap((accounts) =>
-          accounts.scan({
-            instances,
-            windowStartMs,
-            retentionCutoffMs,
-            awaitRefresh,
-          }),
+    scan: Effect.fn("CursorDriver.usage.scan")(function* ({
+      instances,
+      settings,
+      windowStartMs,
+      retentionCutoffMs,
+      awaitRefresh,
+    }) {
+      const windows = (yield* HostProcess.Platform) === "win32";
+      const accounts = yield* CursorUsageAccounts.CursorUsageAccounts;
+      return yield* accounts.scan({
+        instances: instances.filter(
+          ({ instanceId }) =>
+            !hasUnresolvedCursorBackendUrl(settings.providerInstances, instanceId, windows),
         ),
-      ),
+        windowStartMs,
+        retentionCutoffMs,
+        awaitRefresh,
+      });
+    }),
   },
   create: Effect.fn("CursorDriver.create")(function* ({
     instanceId,
@@ -114,10 +142,7 @@ export const CursorDriver: ProviderDriver<
     const windows = (yield* HostProcess.Platform) === "win32";
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
     const entryDefinesBackendUrl =
-      environment?.some(
-        (variable) =>
-          (windows ? variable.name.toUpperCase() : variable.name) === "CURSOR_BACKEND_URL",
-      ) ?? false;
+      environment?.some((variable) => isCursorBackendUrlVariable(variable.name, windows)) ?? false;
     const instanceEnv: NodeJS.ProcessEnv =
       entryDefinesBackendUrl && processEnv.CURSOR_BACKEND_URL === undefined
         ? { ...processEnv, CURSOR_BACKEND_URL: "" }
