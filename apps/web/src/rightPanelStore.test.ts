@@ -939,6 +939,71 @@ describe("rightPanelStore", () => {
     expect(state.surfaces[0]).not.toHaveProperty("revealUrl");
   });
 
+  it("treats pull request repository casing as the same surface and migrates v17 tabs", async () => {
+    const upper = {
+      projectId: "project-a",
+      host: "GitHub.com",
+      repository: "PingDotGG/T3Code",
+      number: 4909,
+    };
+    const lower = {
+      projectId: "project-a",
+      host: "github.com",
+      repository: "pingdotgg/t3code",
+      number: 4909,
+    };
+    expect(pullRequestSurfaceId(upper)).toBe(pullRequestSurfaceId(lower));
+
+    useRightPanelStore.getState().openPullRequest(refA, upper);
+    useRightPanelStore.getState().openPullRequest(refA, lower);
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.surfaces.map((surface) => surface.id)).toEqual([pullRequestSurfaceId(lower)]);
+    expect(panel.activeSurfaceId).toBe(pullRequestSurfaceId(lower));
+
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    const upperId = "pull-request:project-a:github.com:PingDotGG%2FT3Code:4909";
+    await storage!.setItem(name!, {
+      version: 17,
+      state: {
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: upperId,
+            surfaces: [
+              {
+                ...lower,
+                id: pullRequestSurfaceId(lower),
+                kind: "pull-request",
+                detailTab: "summary",
+              },
+              {
+                ...upper,
+                host: "github.com",
+                id: upperId,
+                kind: "pull-request",
+                detailTab: "code",
+              },
+            ],
+          },
+        },
+        threadPanelVisibilityByThreadKey: {},
+      },
+    });
+    await useRightPanelStore.persist.rehydrate();
+
+    const migrated = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(migrated.surfaces).toEqual([
+      {
+        ...upper,
+        host: "github.com",
+        id: pullRequestSurfaceId(lower),
+        kind: "pull-request",
+        detailTab: "code",
+      },
+    ]);
+    expect(migrated.activeSurfaceId).toBe(pullRequestSurfaceId(lower));
+  });
+
   it("tracks split panes and the active pane within a terminal surface", () => {
     useRightPanelStore.getState().openTerminal(refA, "term-1");
     useRightPanelStore.getState().splitTerminal(refA, "terminal:term-1", "term-2");

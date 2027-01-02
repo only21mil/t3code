@@ -589,6 +589,42 @@ describe("the priority groups against a paginated feed", () => {
       isDraft: false,
     });
   });
+
+  it("seeds tab statuses regardless of repository casing", () => {
+    const mixedCase = entry({
+      number: 5501,
+      repository: "PingDotGG/T3Code",
+      updatedAt: "2026-08-10T17:00:00Z",
+      state: "open",
+      isDraft: true,
+    });
+
+    const { listedPullRequestTabStatuses } = pullRequestGroups({
+      known: [mixedCase],
+      baseline: undefined,
+      providers: [],
+      viewers: VIEWERS,
+      involvement: "all",
+      localFilters: {},
+      hasLocalFilters: false,
+      text: "",
+      answeredLocally: false,
+      baselineEmpty: false,
+      held: undefined,
+      authored: undefined,
+      reviewing: undefined,
+      partitionsWanted: false,
+    });
+
+    expect(
+      listedPullRequestTabStatuses[
+        pullRequestSurfaceId({ ...mixedCase, repository: "pingdotgg/t3code" })
+      ],
+    ).toEqual({
+      state: "open",
+      isDraft: true,
+    });
+  });
 });
 
 describe("pull request list overrides", () => {
