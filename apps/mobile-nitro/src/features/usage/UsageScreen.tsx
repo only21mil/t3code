@@ -630,6 +630,7 @@ function ChartCard(props: {
           props.days,
           props.timeZone,
           timeFormat !== "24-hour",
+          locale,
         )
       : formatDayShort(day, locale);
 
