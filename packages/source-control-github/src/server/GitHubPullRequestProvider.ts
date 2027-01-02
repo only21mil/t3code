@@ -209,7 +209,7 @@ function withWorkflowApprovals(
 function withUnfinishedWorkflowRuns(
   checks: ReadonlyArray<PullRequestCheck>,
   runs: ReadonlyArray<GitHubUnfinishedWorkflowRun>,
-  unavailable: boolean,
+  unavailableStatus: "pending" | "action-required" | null,
 ): ReadonlyArray<PullRequestCheck> {
   const runningRunIds = new Set<number>();
   for (const check of checks) {
@@ -230,11 +230,11 @@ function withUnfinishedWorkflowRuns(
             : "This workflow run has not finished.",
         url: run.url,
       })),
-    ...(unavailable
+    ...(unavailableStatus !== null
       ? [
           {
             name: "Workflow run status",
-            status: "pending" as const,
+            status: unavailableStatus,
             description: "GitHub could not determine whether workflow runs are unfinished.",
             url: null,
             placeholder: true,
@@ -434,9 +434,18 @@ export const make = Effect.gen(function* () {
   const readUnfinishedRuns = (
     input: NumberedRef,
     pullRequest: Pick<GitHubPullRequestCore, "state" | "headSha" | "workflowRuns">,
-  ) =>
+  ): Effect.Effect<
+    {
+      readonly runs: ReadonlyArray<GitHubUnfinishedWorkflowRun>;
+      readonly unavailable: "recoverable" | "refused" | null;
+    },
+    GitHubPullRequestApi.GitHubPullRequestApiError
+  > =>
     pullRequest.state !== "open" || pullRequest.headSha == null
-      ? Effect.succeed({ runs: [], unavailable: pullRequest.state === "open" })
+      ? Effect.succeed({
+          runs: [],
+          unavailable: pullRequest.state === "open" ? "refused" : null,
+        })
       : cli
           .listUnfinishedWorkflowRuns({
             ...input,
@@ -444,13 +453,18 @@ export const make = Effect.gen(function* () {
             runs: pullRequest.workflowRuns?.unfinished,
           })
           .pipe(
-            Effect.map((runs) => ({ runs, unavailable: false })),
-            // Only recoverable failures emit the pending placeholder so the watch reactor retries.
-            // Permanent refusals (403/404/501) rely on readApprovals' placeholder without 2-minute polling.
+            Effect.map((runs) => ({ runs, unavailable: null })),
+            // Recoverable failures emit a pending placeholder so the watch reactor retries.
+            // Permanent refusals emit a non-running one unless approvals already cover the refusal.
             Effect.catchIf(
               (error) => !isRateLimited(error),
               (error) =>
-                Effect.succeed({ runs: [], unavailable: isRecoverableUnfinishedRunsError(error) }),
+                Effect.succeed({
+                  runs: [],
+                  unavailable: isRecoverableUnfinishedRunsError(error)
+                    ? ("recoverable" as const)
+                    : ("refused" as const),
+                }),
             ),
           );
 
@@ -462,13 +476,19 @@ export const make = Effect.gen(function* () {
       readUnfinishedRuns(input, pullRequest),
       { concurrent: true },
     );
+    const unfinishedUnavailableStatus =
+      unfinishedRuns.unavailable === "recoverable"
+        ? "pending"
+        : unfinishedRuns.unavailable === "refused" && !approvals.unavailable
+          ? "action-required"
+          : null;
     return {
       ...pullRequest,
       checks: withWorkflowApprovals(
         withUnfinishedWorkflowRuns(
           pullRequest.checks,
           unfinishedRuns.runs,
-          unfinishedRuns.unavailable,
+          unfinishedUnavailableStatus,
         ),
         approvals.runs,
         approvals.unavailable,

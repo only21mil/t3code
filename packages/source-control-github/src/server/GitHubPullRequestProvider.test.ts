@@ -557,6 +557,7 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
         operation: "listUnfinishedWorkflowRuns",
         status: 503,
       });
+    let approvalsError: GitHubPullRequestApi.GitHubPullRequestApiError | null = null;
     const provider = yield* make.pipe(
       Effect.provide(
         mockApi({
@@ -603,7 +604,8 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
                     status: "pending",
                   },
                 ]),
-          listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          listWorkflowRunsRequiringApproval: () =>
+            approvalsError !== null ? Effect.fail(approvalsError) : Effect.succeed([]),
         }),
       ),
     );
@@ -612,6 +614,17 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
       name: "Workflow run status",
       status: "pending",
       description: "GitHub could not determine whether workflow runs are unfinished.",
+      url: null,
+      placeholder: true,
+    };
+    const refusedPlaceholder = {
+      ...placeholder,
+      status: "action-required",
+    };
+    const approvalsPlaceholder = {
+      name: "Workflow approval status",
+      status: "action-required",
+      description: "GitHub could not determine whether workflows are awaiting approval.",
       url: null,
       placeholder: true,
     };
@@ -636,7 +649,8 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
       rateLimitResource: "rest",
     });
 
-    // Permanent refusals rely on the approvals placeholder instead of adding a pending row.
+    // Permanent refusals emit a non-running placeholder when approvals succeed,
+    // and defer to the approvals placeholder when approvals also fail.
     for (const permanent of [
       new GitHubRequestPolicy.GitHubApiNotFoundError({
         host: "github.com",
@@ -654,10 +668,23 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
       }),
     ]) {
       unfinishedError = permanent;
-      expect((yield* provider.getChangeRequestChecks!(input)).checks).not.toContainEqual(
-        placeholder,
-      );
+      approvalsError = null;
+      const refusedOnly = yield* provider.getChangeRequestChecks!(input);
+      expect(refusedOnly.checks).toContainEqual(refusedPlaceholder);
+      expect(refusedOnly.checks).not.toContainEqual(placeholder);
+      expect(refusedOnly.checks).not.toContainEqual(approvalsPlaceholder);
+
+      approvalsError = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "listWorkflowRunsRequiringApproval",
+        status: 403,
+      });
+      const bothRefused = yield* provider.getChangeRequestChecks!(input);
+      expect(bothRefused.checks).toContainEqual(approvalsPlaceholder);
+      expect(bothRefused.checks).not.toContainEqual(refusedPlaceholder);
+      expect(bothRefused.checks).not.toContainEqual(placeholder);
     }
+    approvalsError = null;
 
     // Transport and decode failures are recoverable and still emit the placeholder.
     for (const recoverable of [
