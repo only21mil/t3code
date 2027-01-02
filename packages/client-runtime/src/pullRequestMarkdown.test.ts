@@ -360,11 +360,29 @@ describe("pull request body segmentation", () => {
             : [],
       );
 
-    expect(split(`${comment}\n\n${fresh}`)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: comment, sourceOffset: 0 },
-      { id: "attachment:1", kind: "attachment", url: fresh, media: "video" },
-    ]);
-    expect(attachmentUrls(split(`${comment}\n\n${fresh}`))).toEqual([fresh]);
+    const blankInsideTable = [
+      "- <!--",
+      "  <table><tr><td>",
+      "",
+      `  ${old}`,
+      "",
+      "  </td></tr></table>",
+      "  -->",
+    ].join("\n");
+    const blankBeforeTable = [
+      "- <!--",
+      "",
+      `  <table><tr><td>${old}</td></tr></table>`,
+      "  -->",
+    ].join("\n");
+
+    for (const hiddenComment of [comment, blankInsideTable, blankBeforeTable]) {
+      expect(split(`${hiddenComment}\n\n${fresh}`)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: hiddenComment, sourceOffset: 0 },
+        { id: "attachment:1", kind: "attachment", url: fresh, media: "video" },
+      ]);
+      expect(attachmentUrls(split(`${hiddenComment}\n\n${fresh}`))).toEqual([fresh]);
+    }
 
     const withLiveTable = split(`${comment}\n\n${liveTable}`);
     expect(withLiveTable.map((segment) => segment.kind)).toEqual(["markdown", "table"]);

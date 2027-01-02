@@ -515,8 +515,8 @@ function splitBodyAt(
   } | null = null;
   let openComment = false;
   let openPre = false;
-  // Whether the paragraph so far ends in a `<!--` that nothing closed yet: a comment only if the
-  // parse says so, as a code span, an escape or a block that ends the paragraph can undo it.
+  // Whether an earlier line opened a `<!--` that nothing closed yet, including across blank lines:
+  // a comment only if the parse says so, as a code span, an escape or a block end can undo it.
   let commentOpener = false;
   let commentParseBounded: boolean | undefined;
 
@@ -553,7 +553,7 @@ function splitBodyAt(
     const opener = line.lastIndexOf("<!--");
     // `<!-->` closes itself, so the closer is searched from just after `<!`.
     if (opener >= 0) commentOpener = !line.includes("-->", opener + 2);
-    else if (commentOpener) commentOpener = !line.includes("-->") && !BLANK_LINE_PATTERN.test(line);
+    else if (commentOpener) commentOpener = !line.includes("-->");
     if (openPre) {
       openPre = !HTML_PRE_END_PATTERN.test(line);
       markdown.push(line);
