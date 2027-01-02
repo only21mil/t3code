@@ -37,8 +37,11 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Scheduler from "effect/Scheduler";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -390,6 +393,142 @@ it.effect.each([
     }
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "sendToThread rejects without committing when the thread moves projects before dispatch takes the lock",
+  () =>
+    Effect.gen(function* () {
+      const projectA = ProjectId.make("project:send-move-a");
+      const projectB = ProjectId.make("project:send-move-b");
+      const threadId = ThreadId.make("thread:send-move");
+      const commandId = CommandId.make("cmd:send-move");
+      const orchestratorRef = yield* Ref.make<Orchestrator.OrchestratorV2["Service"] | null>(null);
+      const layer = makeLayer({
+        worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+          markSetupPending: () => Effect.void,
+          pendingSetup: () => Effect.undefined,
+          setupDone: () => Effect.void,
+          runSetupOnce: (_worktreePath, setup) => setup,
+          restoreLeased: () => Effect.void,
+          restore: () =>
+            Ref.get(orchestratorRef).pipe(
+              Effect.flatMap((orchestrator) =>
+                orchestrator === null
+                  ? Effect.die("missing orchestrator")
+                  : orchestrator.dispatch({
+                      type: "thread.workspace.move",
+                      commandId: CommandId.make("cmd:send-move:workspace"),
+                      threadId,
+                      projectId: projectB,
+                      worktreePath: null,
+                      expectedProjectId: projectA,
+                      expectedWorktreePath: null,
+                    }),
+              ),
+              Effect.orDie,
+            ),
+        }),
+      });
+
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-send-move-" });
+        const rawDirA = path.join(root, "project-a");
+        const rawDirB = path.join(root, "project-b");
+        yield* fs.makeDirectory(rawDirA);
+        yield* fs.makeDirectory(rawDirB);
+        const dirA = yield* fs.realPath(rawDirA);
+        const dirB = yield* fs.realPath(rawDirB);
+        const sql = yield* SqlClient.SqlClient;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* Ref.set(orchestratorRef, orchestrator);
+
+        const nowIso = "2026-11-01T08:00:00.000Z";
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectA,
+          title: "Project A",
+          workspace_root: dirA,
+          scripts_json: "[]",
+          created_at: nowIso,
+          updated_at: nowIso,
+        })}`;
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectB,
+          title: "Project B",
+          workspace_root: dirB,
+          scripts_json: "[]",
+          created_at: nowIso,
+          updated_at: nowIso,
+        })}`;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:send-move:create"),
+          threadId,
+          projectId: projectA,
+          title: "Move during restore",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const failed = yield* Effect.flip(
+          threads.sendToThread({
+            projectId: projectA,
+            threadId,
+            commandId,
+            messageId: MessageId.make("msg:send-move"),
+            text: "Do not commit in B.",
+            attachments: [],
+            mode: "auto",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        );
+        expect(failed._tag).toBe("ThreadManagementThreadNotFoundError");
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        expect(projection.thread.projectId).toBe(projectB);
+        expect(projection.messages).toEqual([]);
+        expect(projection.runs).toEqual([]);
+        expect(yield* threads.hasReceipt(commandId)).toBe(false);
+
+        // Replaying an already-committed command with the old expectedProjectId still succeeds.
+        const replayCommandId = CommandId.make("cmd:send-move:replay");
+        const first = yield* threads.sendToThread({
+          projectId: projectB,
+          threadId,
+          commandId: replayCommandId,
+          messageId: MessageId.make("msg:send-move:replay"),
+          text: "Committed in B.",
+          attachments: [],
+          mode: "auto",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const replayed = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: replayCommandId,
+          threadId,
+          expectedProjectId: projectA,
+          messageId: MessageId.make("msg:send-move:replay"),
+          text: "Committed in B.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        expect(replayed.replayed).toBe(true);
+        expect(first.dispatch.sequence).toBe(replayed.sequence);
+      }).pipe(Effect.provide(layer), Effect.scoped, Effect.provide(NodeServices.layer));
+    }),
+);
 
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");

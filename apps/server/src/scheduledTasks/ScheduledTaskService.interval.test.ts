@@ -955,3 +955,220 @@ it.effect(
       }
     }),
 );
+
+it.effect("defers only an uncommitted gated send when the thread moves around dispatch", () =>
+  Effect.gen(function* () {
+    for (const moveAt of ["before_lock", "after_commit"] as const) {
+      yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+      const projectA = ProjectId.make(`project-lock-a-${moveAt}`);
+      const projectB = ProjectId.make(`project-lock-b-${moveAt}`);
+      const threadId = ThreadId.make(`thread-lock-${moveAt}`);
+      const gateCwds = yield* Queue.unbounded<string | undefined>();
+      const dirARef = yield* Ref.make("");
+      const projectBExit = yield* Ref.make(1);
+      const moved = yield* Ref.make(false);
+      const dispatchAttempted = yield* Deferred.make<void>();
+      const gatedLayer = makeScheduledTaskServiceLayer({
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+        }),
+        processRunner: {
+          run: ({ cwd }) =>
+            Queue.offer(gateCwds, cwd).pipe(
+              Effect.andThen(Ref.get(dirARef)),
+              Effect.flatMap((dirA) =>
+                cwd === dirA
+                  ? Effect.succeed(processRunOutput(0))
+                  : Ref.get(projectBExit).pipe(Effect.map(processRunOutput)),
+              ),
+            ),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: `t3-gate-lock-${moveAt}-` });
+        const rawDirA = path.join(root, "project-a");
+        const rawDirB = path.join(root, "project-b");
+        yield* fs.makeDirectory(rawDirA);
+        yield* fs.makeDirectory(rawDirB);
+        const dirA = yield* fs.realPath(rawDirA);
+        const dirB = yield* fs.realPath(rawDirB);
+        yield* Ref.set(dirARef, dirA);
+        const sql = yield* SqlClient.SqlClient;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = DateTime.makeUnsafe("2026-11-01T08:00:00.000Z");
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectA,
+          title: "Project A",
+          workspace_root: dirA,
+          scripts_json: "[]",
+          created_at: "2026-11-01T08:00:00.000Z",
+          updated_at: "2026-11-01T08:00:00.000Z",
+        })}`;
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectB,
+          title: "Project B",
+          workspace_root: dirB,
+          scripts_json: "[]",
+          created_at: "2026-11-01T08:00:00.000Z",
+          updated_at: "2026-11-01T08:00:00.000Z",
+        })}`;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`seed:thread-lock-${moveAt}`),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: threadId,
+                projectId: projectA,
+                title: "Thread moving around dispatch lock",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  rootThreadId: threadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+                forkedFrom: null,
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            },
+          ],
+        });
+
+        const realDispatch = orchestrator.dispatch;
+        const moveThread = realDispatch({
+          type: "thread.workspace.move",
+          commandId: CommandId.make(`move-lock-${moveAt}`),
+          threadId,
+          projectId: projectB,
+          worktreePath: null,
+          expectedProjectId: projectA,
+          expectedWorktreePath: null,
+        });
+        const spy = vi.spyOn(orchestrator, "dispatch").mockImplementation((command) => {
+          if (command.type !== "message.dispatch") return realDispatch(command);
+          return Ref.modify(moved, (already) => [!already, true]).pipe(
+            Effect.flatMap((shouldMove) => {
+              if (!shouldMove) return realDispatch(command);
+              if (moveAt === "before_lock") {
+                return moveThread.pipe(
+                  Effect.andThen(Deferred.succeed(dispatchAttempted, undefined)),
+                  Effect.andThen(realDispatch(command)),
+                );
+              }
+              return realDispatch(command).pipe(
+                Effect.tap(() =>
+                  orchestrator.getThreadProjection(threadId).pipe(
+                    Effect.flatMap((projection) => {
+                      const run = projection.runs[0];
+                      return run === undefined
+                        ? Effect.die("expected committed run before post-dispatch move")
+                        : eventSink
+                            .write({
+                              events: [
+                                {
+                                  id: EventId.make(`complete-lock-${moveAt}`),
+                                  type: "run.updated",
+                                  threadId,
+                                  runId: run.id,
+                                  occurredAt: now,
+                                  payload: { ...run, status: "completed", completedAt: now },
+                                },
+                              ],
+                            })
+                            .pipe(Effect.orDie);
+                    }),
+                  ),
+                ),
+                Effect.tap(() => moveThread),
+                Effect.tap(() => Deferred.succeed(dispatchAttempted, undefined)),
+              );
+            }),
+          );
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ScheduledTaskService.ScheduledTaskService;
+          yield* service.upsert(
+            yield* decodeInput({
+              ...input,
+              id: ScheduledTaskId.make(`task-lock-${moveAt}`),
+              projectId: projectA,
+              threadId,
+              gateScript: "test -f ready",
+              schedule: { type: "interval", everyMs: 60_000 },
+            }),
+          );
+
+          yield* TestClock.adjust("66 seconds");
+          yield* Deferred.await(dispatchAttempted);
+          expect(yield* Queue.take(gateCwds)).toBe(dirA);
+
+          yield* service.subscribeList().pipe(
+            Stream.filter(({ tasks }) => tasks[0]?.lastRunStatus !== "running"),
+            Stream.runHead,
+          );
+          const after = (yield* service.list()).tasks[0];
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          expect(projection.thread.projectId).toBe(projectB);
+
+          if (moveAt === "before_lock") {
+            expect(projection.messages).toEqual([]);
+            expect(projection.runs).toEqual([]);
+            expect(after?.lastRunStatus).toBe("never");
+            expect(after?.runCount).toBe(0);
+
+            let nextCwd: Option.Option<string | undefined> = Option.none();
+            for (let tick = 0; tick < 5 && Option.isNone(nextCwd); tick += 1) {
+              yield* TestClock.adjust("5 seconds");
+              nextCwd = yield* Queue.poll(gateCwds);
+            }
+            expect(Option.getOrUndefined(nextCwd)).toBe(dirB);
+            expect((yield* orchestrator.getThreadProjection(threadId)).messages).toEqual([]);
+
+            yield* Ref.set(projectBExit, 0);
+            let retryCwd: Option.Option<string | undefined> = Option.none();
+            for (let tick = 0; tick < 15 && Option.isNone(retryCwd); tick += 1) {
+              yield* TestClock.adjust("5 seconds");
+              retryCwd = yield* Queue.poll(gateCwds);
+            }
+            expect(Option.getOrUndefined(retryCwd)).toBe(dirB);
+            yield* service.subscribeList().pipe(
+              Stream.filter(({ tasks }) => tasks[0]?.runCount === 1),
+              Stream.runHead,
+            );
+            expect((yield* orchestrator.getThreadProjection(threadId)).messages).toHaveLength(1);
+          } else {
+            // The send already committed in A before the post-dispatch read failed.
+            expect(after?.lastRunStatus).toBe("succeeded");
+            expect(after?.runCount).toBe(1);
+            expect(projection.messages).toHaveLength(1);
+            expect(projection.runs).toHaveLength(1);
+          }
+        }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+      }).pipe(Effect.provide(gatedLayer), Effect.scoped, Effect.provide(NodeServices.layer));
+    }
+  }),
+);

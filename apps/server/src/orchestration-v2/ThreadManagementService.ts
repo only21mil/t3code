@@ -992,7 +992,11 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const assertDispatchTargetEnabled = (command: OrchestrationV2ServerCommand) => {
+  const assertDispatchTargetEnabled = (
+    command:
+      | Exclude<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>
+      | Orchestrator.MessageDispatchCommand,
+  ) => {
     switch (command.type) {
       case "thread.metadata.update":
         return command.continuation === undefined
@@ -1009,11 +1013,16 @@ const make = Effect.gen(function* () {
       case "message.dispatch":
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
           Effect.flatMap((projection) =>
-            assertProviderInstanceEnabled({
-              projectId: projection.thread.projectId,
-              commandId: command.commandId,
-              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
-            }),
+            // Let orchestrator.dispatch take the lock so replays succeed and uncommitted moves reject.
+            command.expectedProjectId !== undefined &&
+            projection.thread.projectId !== command.expectedProjectId
+              ? Effect.void
+              : assertProviderInstanceEnabled({
+                  projectId: projection.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: (command.modelSelection ?? projection.thread.modelSelection)
+                    .instanceId,
+                }),
           ),
         );
       case "delegated_task.request":
@@ -1047,11 +1056,18 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
-    const result = ensureCommandTranscripts(command).pipe(
+  const dispatchCommand = (
+    command:
+      | Exclude<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>
+      | Orchestrator.MessageDispatchCommand,
+  ) =>
+    ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
     );
+
+  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
+    const result = dispatchCommand(command);
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
       Effect.map((response) => {
@@ -1207,10 +1223,11 @@ const make = Effect.gen(function* () {
         );
     }
 
-    const dispatched = yield* dispatch({
+    const dispatched = yield* dispatchCommand({
       type: "message.dispatch",
       commandId: input.commandId,
       threadId: input.threadId,
+      expectedProjectId: input.projectId,
       messageId: input.messageId,
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
@@ -1225,7 +1242,17 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-    });
+    }).pipe(
+      Effect.catchTags({
+        OrchestratorThreadProjectMismatchError: () =>
+          Effect.fail(
+            new ThreadManagementThreadNotFoundError({
+              projectId: input.projectId,
+              threadId: input.threadId,
+            }),
+          ),
+      }),
+    );
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,

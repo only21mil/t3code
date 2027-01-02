@@ -2,7 +2,7 @@ import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
   type GuestShareId,
-  type ProjectId,
+  ProjectId,
   type GuestMessageId,
   NodeId,
   type ProviderSessionId,
@@ -458,6 +458,21 @@ export class OrchestratorProviderAdapterError extends Schema.TaggedError<Orchest
   }
 }
 
+/** A message was bound to a project that no longer owns the thread under its lock. */
+export class OrchestratorThreadProjectMismatchError extends Schema.TaggedError<OrchestratorThreadProjectMismatchError>()(
+  "OrchestratorThreadProjectMismatchError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    expectedProjectId: ProjectId,
+    actualProjectId: ProjectId,
+  },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} moved from project ${this.expectedProjectId} to ${this.actualProjectId} before this message was sent.`;
+  }
+}
+
 export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<OrchestratorSubagentThreadReadOnlyError>()(
   "OrchestratorSubagentThreadReadOnlyError",
   { commandId: CommandId, threadId: ThreadId },
@@ -621,6 +636,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
+  OrchestratorThreadProjectMismatchError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
@@ -646,17 +662,26 @@ export type ThreadGroupSetCommand = Extract<
   /** Rejected when another thread is in `expectedGroup` as the change commits. */
   readonly onlyIfAlone?: true;
 };
+export type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  /** Rejected before commit when the thread is no longer in this project under its lock. */
+  readonly expectedProjectId?: ProjectId;
+};
 type DispatchCommand =
   | Exclude<
       OrchestrationV2ServerCommand,
       {
         readonly type:
+          | "message.dispatch"
           | "run.interrupt"
           | "queued-run.edit"
           | "thread.metadata.update"
           | "thread.group.set";
       }
     >
+  | MessageDispatchCommand
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.metadata.update" }> & {
       readonly automaticLimitRecovery?: true;
     })
@@ -22943,6 +22968,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    if (command.type === "message.dispatch" && command.expectedProjectId !== undefined) {
+      const shell = yield* projectionStore
+        .getThreadShell(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (shell !== null && shell.projectId !== command.expectedProjectId) {
+        return yield* new OrchestratorThreadProjectMismatchError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          expectedProjectId: command.expectedProjectId,
+          actualProjectId: shell.projectId,
+        });
+      }
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

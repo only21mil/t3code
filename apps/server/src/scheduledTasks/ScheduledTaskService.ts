@@ -2034,14 +2034,19 @@ export const layer = Layer.effect(
                 ),
               );
 
-        // A lost reply can hide a committed command. Check on the writer so a reader
-        // failure cannot strand an immediate delivery's replay key without a retry window.
+        // A lost reply or post-dispatch move can hide a committed command. Check on the writer
+        // so a reader failure cannot strand a webhook's replay key or defer a delivered gated run.
         const [receipt] =
-          webhook !== undefined && dispatch._tag === "Failure"
+          dispatch._tag === "Failure" &&
+          (webhook !== undefined || gatedThreadProjectChanged(dispatch.cause))
             ? yield* sql<{ aggregate_id: ThreadId }>`
                 SELECT aggregate_id FROM orchestration_command_receipts
                 WHERE command_id = ${commandId} AND status = 'accepted'
-              `.pipe(Effect.onError(() => Ref.set(webhook.dispatched, true)))
+              `.pipe(
+                Effect.onError(() =>
+                  webhook !== undefined ? Ref.set(webhook.dispatched, true) : Effect.void,
+                ),
+              )
             : [];
         const result =
           receipt === undefined
