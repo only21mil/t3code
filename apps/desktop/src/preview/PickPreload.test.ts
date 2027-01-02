@@ -456,3 +456,28 @@ it("erases a region under a selected element that is scrolled out of view", () =
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("creates a region instead of selecting the PDF embed when dragging across the viewport center", () => {
+  using _contentType = vi.spyOn(document, "contentType", "get").mockReturnValue("application/pdf");
+  const embed = document.body.appendChild(document.createElement("embed"));
+  embed.type = "application/pdf";
+  embed.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+      embed.remove();
+    },
+  };
+  const shadowRoot = startAnnotation();
+  const inputLayer = document.querySelector<HTMLElement>("[data-t3code-annotation-input]");
+  if (!inputLayer) throw new Error("PDF input layer not found");
+
+  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("marquee");
+  inputLayer.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 300, clientY: 200, bubbles: true }),
+  );
+  window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: 500, clientY: 400 }));
+
+  expect(shadowRoot.querySelector("[data-region-id]")).not.toBeNull();
+  expect(shadowRoot.textContent).not.toContain("embed");
+});
