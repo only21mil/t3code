@@ -1,4 +1,4 @@
-import { RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -8,6 +8,7 @@ import {
   resolvePendingHandoff,
   type HandoffTimelineRun,
 } from "./handoff.ts";
+import { handoffRequestProjectSelection } from "./handoffRequest.ts";
 
 const from = ProviderInstanceId.make("codex_personal");
 const to = ProviderInstanceId.make("claudeAgent");
@@ -147,5 +148,80 @@ describe("model switch change", () => {
         providers,
       ),
     ).toEqual({ modelChanged: false, effort: { from: "Default", to: "high" } });
+  });
+});
+
+describe("handoffRequestProjectSelection", () => {
+  const envB = EnvironmentId.make("env-b");
+  const envC = EnvironmentId.make("env-c");
+  const projectX = ProjectId.make("project-x");
+  const projectY = ProjectId.make("project-y");
+  const projectZ = ProjectId.make("project-z");
+
+  it("drops a suggested project that is missing from destination choices", () => {
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectSelectionRequired: true,
+          projectChoices: [{ id: projectY }, { id: projectZ }],
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: undefined, needsProject: true });
+  });
+
+  it("keeps a suggested project that is still present in destination choices", () => {
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectSelectionRequired: true,
+          projectChoices: [{ id: projectX }, { id: projectY }, { id: projectZ }],
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: projectX, needsProject: false });
+  });
+
+  it("keeps a suggested project when choices are absent or the machine is not linked yet", () => {
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envB,
+          projectSelectionRequired: true,
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: projectX, needsProject: false });
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: { environmentId: envB },
+        chosen: undefined,
+        scratch: false,
+      }),
+    ).toEqual({ suggestedProject: projectX, needsProject: false });
+  });
+
+  it("clears the suggested project when another machine is picked", () => {
+    expect(
+      handoffRequestProjectSelection({
+        item: { environmentId: envB, projectId: projectX },
+        toLink: undefined,
+        chosen: {
+          environmentId: envC,
+          projectSelectionRequired: true,
+          projectChoices: [{ id: projectY }, { id: projectZ }],
+        },
+        scratch: undefined,
+      }),
+    ).toEqual({ suggestedProject: undefined, needsProject: true });
   });
 });

@@ -1,7 +1,7 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { THREAD_HANDOFF_NOT_ANSWERING } from "@t3tools/contracts/rpc";
 
@@ -78,6 +78,39 @@ export const handoffRequestTarget = <
       option.environmentId === wanted &&
       (option.reason === null || option.projectSelectionRequired),
   );
+
+/**
+ * The suggested project from a move request and whether the user must pick one instead.
+ * When the destination reports matching `projectChoices`, a suggestion outside that list is
+ * dropped so a removed project does not suppress the picker.
+ */
+export const handoffRequestProjectSelection = (params: {
+  readonly item: Pick<HandoffRequestItem, "environmentId" | "projectId">;
+  readonly toLink: { readonly environmentId: EnvironmentId } | undefined;
+  readonly chosen:
+    | {
+        readonly environmentId: EnvironmentId;
+        readonly projectSelectionRequired?: boolean;
+        readonly projectChoices?: ReadonlyArray<{ readonly id: ProjectId }>;
+      }
+    | undefined;
+  readonly scratch: boolean | undefined;
+}): { readonly suggestedProject: ProjectId | undefined; readonly needsProject: boolean } => {
+  const { item, toLink, chosen, scratch } = params;
+  const target = toLink ?? chosen;
+  const suggestedProject =
+    target?.environmentId === item.environmentId &&
+    item.projectId !== undefined &&
+    (toLink !== undefined ||
+      chosen?.projectChoices === undefined ||
+      chosen.projectChoices.some((choice) => choice.id === item.projectId))
+      ? item.projectId
+      : undefined;
+  const needsProject =
+    suggestedProject === undefined &&
+    (toLink !== undefined ? scratch !== true : chosen?.projectSelectionRequired === true);
+  return { suggestedProject, needsProject };
+};
 
 /** Whether a machine only missed its probe, so asking again may make it available. */
 export const handoffOptionUnanswered = (option: { readonly reason: string | null }): boolean =>

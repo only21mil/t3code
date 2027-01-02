@@ -32,6 +32,7 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -2359,4 +2360,92 @@ it("the move card offers a machine that answers again once its picker is opened"
   reason = null;
   await picker.click();
   await expect.element(move).toBeEnabled();
+});
+
+it("the move card shows valid projects when its suggested project is missing from choices", async () => {
+  const history = threadWithHistory("move-card-removed-project", 1);
+  const answer = history.items.at(-1)!;
+  const linkedEnvironmentId = EnvironmentId.make("linked-environment");
+  const removedProjectId = ProjectId.make("project-x");
+  const projectY = ProjectId.make("project-y");
+  const projectZ = ProjectId.make("project-z");
+  const thread = {
+    ...history,
+    items: [
+      ...history.items,
+      {
+        id: TurnItemId.make("move-request-removed-project"),
+        threadId: answer.threadId,
+        runId: answer.runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed" as const,
+        title: null,
+        startedAt: answer.startedAt,
+        completedAt: answer.completedAt,
+        updatedAt: answer.updatedAt,
+        type: "handoff_request" as const,
+        environmentId: linkedEnvironmentId,
+        projectId: removedProjectId,
+        handoffStatus: "pending" as const,
+      },
+    ],
+  };
+  let startedProjectId: ProjectId | undefined;
+  using _environment = installFakeEnvironment([thread], { peerLinks: true });
+  using _links = answerRpc(WS_METHODS.peerLinksList, () => Effect.succeed({ links: [] }));
+  using _options = answerRpc(WS_METHODS.threadHandoffOptions, () =>
+    Effect.succeed({
+      options: [
+        {
+          environmentId: linkedEnvironmentId,
+          label: "Desktop",
+          projectId: null,
+          reason: "Several projects there have this repository; pick one: Checkout Y, Checkout Z.",
+          projectSelectionRequired: true,
+          projectChoices: [
+            { id: projectY, title: "Checkout Y", workspaceRoot: "/work/y" },
+            { id: projectZ, title: "Checkout Z", workspaceRoot: "/work/z" },
+          ],
+        },
+      ],
+    }),
+  );
+  using _start = answerRpc(
+    WS_METHODS.threadHandoffStart,
+    (payload: { readonly projectId?: ProjectId }) => {
+      startedProjectId = payload.projectId;
+      if (payload.projectId === removedProjectId) {
+        return Effect.fail(
+          new ThreadHandoffError({
+            reason: "failed",
+            message: "The project was not found.",
+          }),
+        );
+      }
+      return Effect.succeed({
+        state: "departing" as const,
+        handoffId: "handoff-1",
+        environmentId: linkedEnvironmentId,
+        label: "Desktop",
+        projectId: payload.projectId,
+      });
+    },
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const projectPicker = page.getByRole("combobox", { name: "Choose a project" });
+  const move = page.getByRole("button", { name: "Move", exact: true, includeHidden: true });
+  await expect.element(projectPicker).toBeVisible();
+  await expect.element(move).toBeDisabled();
+  await projectPicker.click();
+  await expect.element(page.getByRole("option", { name: /Checkout Y/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Checkout Z/ })).toBeVisible();
+  await page.getByRole("option", { name: /Checkout Y/ }).click();
+  await expect.element(move).toBeEnabled();
+  await move.click();
+  await vi.waitFor(() => expect(startedProjectId).toBe(projectY));
 });

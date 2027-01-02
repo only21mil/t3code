@@ -6,6 +6,7 @@ import {
   handoffOptionUnanswered,
   handoffRequestDisplay,
   type HandoffRequestItem,
+  handoffRequestProjectSelection,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
 import {
@@ -158,13 +159,12 @@ function PendingHandoffRequest(props: {
   const toLink = mayLink ? pickedLinkable : undefined;
   const chosen = pickedLinkable === undefined ? handoffRequestTarget(options, wanted) : undefined;
   const target = toLink ?? chosen;
-  const suggestedProject =
-    target?.environmentId === item.environmentId ? item.projectId : undefined;
-  const needsProject =
-    suggestedProject === undefined &&
-    (toLink !== undefined
-      ? targetsData?.scratch !== true
-      : chosen?.projectSelectionRequired === true);
+  const { suggestedProject, needsProject } = handoffRequestProjectSelection({
+    item,
+    toLink,
+    chosen,
+    scratch: targetsData?.scratch,
+  });
   const project = useHandoffProject(
     { environmentId: props.environmentId, threadId: item.threadId },
     target?.environmentId,

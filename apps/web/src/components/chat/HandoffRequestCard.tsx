@@ -5,6 +5,7 @@ import {
   handoffOptionUnanswered,
   handoffRequestDisplay,
   type HandoffRequestItem,
+  handoffRequestProjectSelection,
   handoffRequestTarget,
 } from "@t3tools/client-runtime/handoff-request";
 import { linkRequestFailureMessage } from "@t3tools/client-runtime/link-request";
@@ -104,13 +105,12 @@ function PendingHandoffRequest(props: {
   const toLink = linkable.find((machine) => machine.environmentId === wanted);
   const chosen = toLink === undefined ? handoffRequestTarget(options, wanted) : undefined;
   const target = toLink ?? chosen;
-  const suggestedProject =
-    target?.environmentId === item.environmentId ? item.projectId : undefined;
-  const needsProject =
-    suggestedProject === undefined &&
-    (toLink !== undefined
-      ? targets.data?.scratch !== true
-      : chosen?.projectSelectionRequired === true);
+  const { suggestedProject, needsProject } = handoffRequestProjectSelection({
+    item,
+    toLink,
+    chosen,
+    scratch: targets.data?.scratch,
+  });
   const project = useHandoffProject(
     { environmentId: props.environmentId, threadId: item.threadId },
     target?.environmentId,
