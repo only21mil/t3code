@@ -258,11 +258,10 @@ export const make = Effect.gen(function* () {
     environment: string,
     options?: {
       readonly quiet?: Duration.Duration | undefined;
-      readonly waitForBackgroundWork?: boolean | undefined;
+      readonly owesOutput?: boolean | undefined;
     },
   ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
     const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-    const waitForBackgroundWork = options?.waitForBackgroundWork !== false;
     // Seeing the turn at work breaks a streak of lost reads, even if the next drop is
     // while collecting the finished turn's activity, output or reply.
     let reached = false;
@@ -271,6 +270,45 @@ export const make = Effect.gen(function* () {
         ? new WorkflowAgentError({ reason: error.reason, reached })
         : error,
     );
+    let runScopedWait: boolean | undefined;
+    const peerSupportsRunScopedWait = Effect.fn("WorkflowAgentLinks.peerSupportsRunScopedWait")(
+      function* () {
+        if (runScopedWait !== undefined) return runScopedWait;
+        const isFinalLinkError = (reason: string) =>
+          reason === "disabled" ||
+          reason === "unknown_link" ||
+          reason === "expired" ||
+          reason === "incompatible";
+        const resolved = yield* links.resolve(environment as EnvironmentId).pipe(
+          Effect.retry({
+            schedule: Schedule.exponential("2 seconds"),
+            times: 5,
+            while: (error) => !isFinalLinkError(error.reason),
+          }),
+          Effect.mapError(
+            (error) =>
+              new WorkflowAgentError({
+                reason: `Could not check capabilities of environment ${environment}: ${error.message}`,
+                final: isFinalLinkError(error.reason),
+              }),
+          ),
+        );
+        runScopedWait = resolved.capabilities.runScopedThreadWait === true;
+        return runScopedWait;
+      },
+    );
+    // Older peers without `runScopedThreadWait` return the thread-wide `resultRun`, which can
+    // belong to another send queued on the same thread instead of the waited turn.
+    const trustedResultRun = Effect.fn("WorkflowAgentLinks.trustedResultRun")(function* (
+      turnId: string,
+      settled: OrchestratorMcpThreadWaitResult,
+    ) {
+      if (settled.resultRun === undefined) return undefined;
+      if (settled.resultRun.runId === turnId || settled.resultRun.runId === settled.runId) {
+        return settled.resultRun;
+      }
+      return (yield* peerSupportsRunScopedWait()) ? settled.resultRun : undefined;
+    });
     const settleBackgroundWork = Effect.fn("WorkflowAgentLinks.settleBackgroundWork")(function* (
       turnId: string,
     ) {
@@ -325,8 +363,9 @@ export const make = Effect.gen(function* () {
       settledTurnId: string,
     ) {
       let left = Duration.toMillis(quiet);
-      // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let counted = settledTurnId;
+      // Ended turns already seen without the result; monotonic so an older reporting run never
+      // un-counts a newer turn and keeps restarting the quiet window.
+      const counted = new Set([turnId, settledTurnId]);
       let resultTurnId = settledTurnId;
       let resultStatus: string | undefined = undefined;
       while (true) {
@@ -352,24 +391,23 @@ export const make = Effect.gen(function* () {
           runLimit: 1,
         });
         const latest = read.recentRuns[0];
-        if (latest === undefined || latest.runId === counted) {
+        if (latest === undefined || counted.has(latest.runId)) {
           return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
         }
         // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
-        if (ended.has(latest.status)) counted = latest.runId;
-        if (waitForBackgroundWork) {
-          const settled = yield* settleBackgroundWork(turnId);
-          if (settled.resultRun !== undefined) {
-            resultTurnId = settled.resultRun.runId;
-            resultStatus = settled.resultRun.status;
-            if (ended.has(resultStatus)) counted = resultTurnId;
-          }
-          if (settled.output !== undefined) {
-            return { output: Option.some(settled.output), resultTurnId, resultStatus };
-          }
-          if (resultStatus !== undefined && resultStatus !== "completed") {
-            return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
-          }
+        if (ended.has(latest.status)) counted.add(latest.runId);
+        const settled = yield* settleBackgroundWork(turnId);
+        const settledResultRun = yield* trustedResultRun(turnId, settled);
+        if (settledResultRun !== undefined) {
+          resultTurnId = settledResultRun.runId;
+          resultStatus = settledResultRun.status;
+          if (ended.has(resultStatus)) counted.add(resultTurnId);
+        }
+        if (settled.output !== undefined) {
+          return { output: Option.some(settled.output), resultTurnId, resultStatus };
+        }
+        if (resultStatus !== undefined && resultStatus !== "completed") {
+          return { output: Option.none<Schema.Json>(), resultTurnId, resultStatus };
         }
         left = Duration.toMillis(quiet);
       }
@@ -400,15 +438,37 @@ export const make = Effect.gen(function* () {
         let resultTurnId = turnId;
         let resultStatus: string = status;
         // Skip once accepted output is already on `waited` so leftover background work cannot stall.
-        if (waitForBackgroundWork && Option.isNone(output)) {
+        if (Option.isNone(output)) {
           const settled = yield* settleBackgroundWork(turnId).pipe(withProgress);
           output =
             settled.output !== undefined ? Option.some(settled.output) : Option.none<Schema.Json>();
-          if (settled.resultRun !== undefined) {
-            resultTurnId = settled.resultRun.runId;
-            resultStatus = settled.resultRun.status;
-          } else if (settled.runId !== null) {
+          const settledResultRun = yield* trustedResultRun(turnId, settled).pipe(withProgress);
+          if (settledResultRun !== undefined) {
+            resultTurnId = settledResultRun.runId;
+            resultStatus = settledResultRun.status;
+          } else if (settled.runId !== null && settled.runId !== turnId) {
             resultTurnId = settled.runId;
+            if (ended.has(settled.status)) resultStatus = settled.status;
+          }
+          // Pre-fix peers only follow an indirect restart rerun's output under `untilOutput`.
+          if (
+            Option.isNone(output) &&
+            options?.quiet === undefined &&
+            options?.owesOutput === true &&
+            resultStatus === "completed" &&
+            settled.resultRun !== undefined &&
+            settled.resultRun.runId !== turnId
+          ) {
+            const checked = yield* call(
+              environment,
+              "t3_thread_wait",
+              OrchestratorMcpThreadWaitResult,
+              { threadId: turn.threadId, runId: turnId, untilOutput: true, timeoutMs: 1 },
+            ).pipe(withProgress);
+            if (checked.output !== undefined) {
+              output = Option.some(checked.output);
+              if (checked.runId !== null) resultTurnId = checked.runId;
+            }
           }
         }
         if (Option.isNone(output) && options?.quiet !== undefined && resultStatus === "completed") {

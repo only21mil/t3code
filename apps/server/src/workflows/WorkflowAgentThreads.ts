@@ -308,7 +308,6 @@ const make = Effect.gen(function* () {
         threadId,
         runId: turn.turnId as RunId,
       });
-      const waitForBackgroundWork = options?.waitForBackgroundWork !== false;
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let quietSince = -1;
       while (true) {
@@ -347,7 +346,7 @@ const make = Effect.gen(function* () {
           }
         });
         // Skip once accepted output is already on `run` so leftover background work cannot stall.
-        if (waitForBackgroundWork && run.status === "completed" && run.output === undefined) {
+        if (run.status === "completed" && run.output === undefined) {
           yield* settleBackgroundWork(run.id);
         }
         // The agent may have ended its turn to wait for something that will wake it.
@@ -383,7 +382,7 @@ const make = Effect.gen(function* () {
           }
           if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
           quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
-          if (waitForBackgroundWork && run.status === "completed" && run.output === undefined) {
+          if (run.status === "completed" && run.output === undefined) {
             yield* settleBackgroundWork(run.id);
           }
         }

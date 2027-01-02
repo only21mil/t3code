@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -10,6 +11,8 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -32,7 +35,13 @@ interface Call {
 
 const TIMESTAMP = "2026-07-01T00:00:00.000Z";
 
-const peerLinksLayer = (disabledByOrg?: string) => {
+const peerLinksLayer = (
+  disabledByOrg?: string,
+  capabilities: ExecutionEnvironmentCapabilities = {
+    repositoryIdentity: true,
+    runScopedThreadWait: true,
+  },
+) => {
   const settings = ServerSettings.layerTest(
     undefined,
     disabledByOrg === undefined
@@ -52,7 +61,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(config),
     Layer.provide(node),
   );
-  return PeerLinks.layer.pipe(
+  const base = PeerLinks.layer.pipe(
     Layer.provide(
       Layer.succeed(PeerNameLookup.Resolver, {
         lookup: () => Promise.resolve([]),
@@ -67,13 +76,42 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(node),
     Layer.orDie,
   );
+  if (disabledByOrg !== undefined) return base;
+  return Layer.effect(
+    PeerLinks.PeerLinks,
+    Effect.map(PeerLinks.PeerLinks, (links) =>
+      PeerLinks.PeerLinks.of({
+        ...links,
+        resolve: (environmentId) =>
+          Effect.succeed({
+            link: {
+              environmentId,
+              label: "Env B",
+              urls: ["http://127.0.0.1:3773"],
+              access: "full-access",
+              linkedAt: DateTime.makeUnsafe(TIMESTAMP),
+              expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+              lastReachedAt: null,
+              lastError: null,
+            } satisfies PeerLink,
+            url: "http://127.0.0.1:3773",
+            token: "tok",
+            capabilities,
+          }),
+      }),
+    ),
+  ).pipe(Layer.provide(base));
 };
 
 const decodeAnswer = <S extends Schema.Decoder<unknown>>(schema: S, value: unknown) =>
   Schema.decodeUnknownEffect(schema)(value).pipe(Effect.orDie);
 
 /** The other environment, played by the test: each tool answers from a list, in order. */
-const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: string) => {
+const peer = (
+  answers: Record<string, ReadonlyArray<unknown>>,
+  disabledByOrg?: string,
+  capabilities?: ExecutionEnvironmentCapabilities,
+) => {
   const calls: Array<Call> = [];
   const left = new Map(Object.entries(answers).map(([tool, list]) => [tool, [...list]]));
   const layer = Layer.merge(
@@ -93,7 +131,7 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: s
           }),
       }),
     ),
-    peerLinksLayer(disabledByOrg),
+    peerLinksLayer(disabledByOrg, capabilities),
   );
   return { calls, layer };
 };
@@ -691,28 +729,39 @@ it.effect(
         { ending: "failed", detail: "failed: wake crashed", reply: "" },
       );
 
-      // 5. waitForBackgroundWork: false skips untilDelegatedWorkSettled.
-      const noWait = peer({
-        t3_thread_wait: [{ ...waited, timedOut: false }],
+      // 5. Quiet wait terminates when the peer's newest ended turn is newer than resultRun.
+      const quietMonotonic = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: false, resultRun: { runId: "turn-1", status: "completed" } },
+          // First quiet window expires, sees turn-3 ended, settleBackgroundWork still reports turn-1.
+          ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+          { ...waited, timedOut: false, resultRun: { runId: "turn-1", status: "completed" } },
+          // Second quiet window expires, still sees turn-3, which stays counted and exits.
+          ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+        ],
         t3_thread_read: [
           run("completed"),
-          readPage({ items: [assistant(1, "turn-1", "Waiting.")] }),
+          readPage({
+            recentRuns: [threadRun("turn-3", "completed", 3), threadRun("turn-1", "completed", 1)],
+          }),
+          readPage({
+            recentRuns: [threadRun("turn-3", "completed", 3), threadRun("turn-1", "completed", 1)],
+          }),
+          readPage({ items: [assistant(1, "turn-1", "Turn 1 reply.")] }),
         ],
       });
       assert.deepStrictEqual(
         yield* Effect.provide(
           Effect.flatMap(WorkflowAgentLinks.make, (links) =>
             links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
-              waitForBackgroundWork: false,
+              quiet: Duration.minutes(5),
+              owesOutput: true,
             }),
           ),
-          noWait.layer,
-        ),
-        { ending: "completed", detail: "", reply: "Waiting." },
-      );
-      assert.lengthOf(
-        noWait.calls.filter((call) => call.tool === "t3_thread_wait"),
-        1,
+          quietMonotonic.layer,
+        ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second")))),
+        { ending: "completed", detail: "", reply: "Turn 1 reply." },
       );
 
       // 6. Quiet countdown does not double after a wake turn settles without output.
@@ -741,6 +790,115 @@ it.effect(
         ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second")))),
         { ending: "completed", detail: "", reply: "Still working." },
       );
+
+      // 7. Older peer lacking runScopedThreadWait cannot spoof resultRun on initial or repeat waits.
+      const legacyInitial = peer(
+        {
+          t3_thread_wait: [
+            { ...waited, timedOut: false },
+            { ...waited, timedOut: false, resultRun: { runId: "turn-2", status: "failed" } },
+          ],
+          t3_thread_read: [
+            run("completed"),
+            readPage({
+              items: [
+                assistant(1, "turn-1", "Turn 1 own reply."),
+                assistant(2, "turn-2", "Other send reply."),
+              ],
+            }),
+          ],
+        },
+        undefined,
+        { repositoryIdentity: true },
+      );
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+          ),
+          legacyInitial.layer,
+        ),
+        { ending: "completed", detail: "", reply: "Turn 1 own reply." },
+      );
+
+      const legacyRepeat = peer(
+        {
+          t3_thread_wait: [
+            { ...waited, timedOut: false },
+            { ...waited, timedOut: false, resultRun: { runId: "turn-1", status: "completed" } },
+            ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+            { ...waited, timedOut: false, resultRun: { runId: "turn-2", status: "failed" } },
+            ...Array.from({ length: 7 }, () => ({ ...waited, timedOut: true })),
+          ],
+          t3_thread_read: [
+            run("completed"),
+            readPage({
+              recentRuns: [threadRun("turn-2", "failed", 2), threadRun("turn-1", "completed", 1)],
+            }),
+            readPage({
+              recentRuns: [threadRun("turn-2", "failed", 2), threadRun("turn-1", "completed", 1)],
+            }),
+            readPage({ items: [assistant(1, "turn-1", "Turn 1 own reply.")] }),
+          ],
+        },
+        undefined,
+        { repositoryIdentity: true },
+      );
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
+              quiet: Duration.minutes(5),
+              owesOutput: true,
+            }),
+          ),
+          legacyRepeat.layer,
+        ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second")))),
+        { ending: "completed", detail: "", reply: "Turn 1 own reply." },
+      );
+
+      // 8. Pre-fix peer returning a different rerun resultRun without output resolves via untilOutput.
+      const rerunOutput = peer({
+        t3_thread_wait: [
+          { ...waited, timedOut: false },
+          { ...waited, timedOut: false, resultRun: { runId: "turn-3", status: "completed" } },
+          {
+            threadId: "thread-1",
+            runId: "turn-3",
+            status: "completed",
+            timedOut: false,
+            output: { recovered: true },
+          },
+        ],
+        t3_thread_read: [
+          run("completed"),
+          readPage({
+            items: [
+              assistant(1, "turn-1", "Waiting."),
+              assistant(3, "turn-3", "Recovered output."),
+            ],
+          }),
+        ],
+      });
+      assert.deepStrictEqual(
+        yield* Effect.provide(
+          Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+            links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
+              owesOutput: true,
+            }),
+          ),
+          rerunOutput.layer,
+        ),
+        {
+          ending: "completed",
+          detail: "",
+          reply: "Recovered output.",
+          output: { recovered: true },
+        },
+      );
+      const rerunWaits = rerunOutput.calls.filter((call) => call.tool === "t3_thread_wait");
+      assert.strictEqual(rerunWaits[2]?.arguments.untilOutput, true);
+      assert.strictEqual(rerunWaits[2]?.arguments.timeoutMs, 1);
     }),
 );
 

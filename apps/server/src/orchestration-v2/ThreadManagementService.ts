@@ -1601,11 +1601,9 @@ const make = Effect.gen(function* () {
       const answer = answers.find((run) => run.output !== undefined) ?? answers.at(-1);
       return answer === undefined ? undefined : { runs, answer };
     });
-    const owesOutput = (run: OrchestrationV2Run) =>
-      input.untilOutput === true &&
-      run.status === "completed" &&
-      run.outputSchema !== undefined &&
-      run.output === undefined;
+    const needsOutput = (run: OrchestrationV2Run) =>
+      run.status === "completed" && run.outputSchema !== undefined && run.output === undefined;
+    const owesOutput = (run: OrchestrationV2Run) => input.untilOutput === true && needsOutput(run);
     // A restart links the rerun of an earlier run's lost work to the thread's latest run, so only
     // the rerun's source tells whose result it owes. It answers once it has ended with that result.
     const rerunWithOutput = Effect.fnUntraced(function* (followed: ReadonlySet<RunId>) {
@@ -1715,7 +1713,10 @@ const make = Effect.gen(function* () {
         followed.add(latest.id);
       }
       if (questionPending) watchRunInterrupt(latest);
-      if (input.runId !== undefined && owesOutput(latest)) {
+      if (
+        input.runId !== undefined &&
+        (owesOutput(latest) || (untilDelegatedWorkSettled && needsOutput(latest)))
+      ) {
         latest = (yield* rerunWithOutput(followed)) ?? latest;
         followed.add(latest.id);
       }
@@ -1748,12 +1749,13 @@ const make = Effect.gen(function* () {
           Queue.offerUnsafe(steerDeliveries, { runId: anchorRun.id, afterSequence });
         }
         if (unread || (yield* messageRunId(messageId)) !== anchorRun.id) {
-          return { run, held: true, settled: false };
+          return { run, held: true, settled: false, followed };
         }
       }
       return {
         run,
         held: false,
+        followed,
         settled:
           (terminal && !pending && !owesOutput(run)) ||
           (input.untilStarted === true && run.status !== "queued"),
@@ -2016,7 +2018,7 @@ const make = Effect.gen(function* () {
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
-      const current = yield* outcome(runs);
+      const { followed, ...current } = yield* outcome(runs);
       const work =
         current.settled && untilDelegatedWorkSettled ? yield* readDelegatedWork(input) : undefined;
       // `readDelegatedWork` yields and reads later than `runs`, so a wake turn's submitted output
@@ -2032,11 +2034,22 @@ const make = Effect.gen(function* () {
       // Only the runs whose work holds this wait open can ask its caller a question.
       const delegated =
         work === undefined ? undefined : yield* delegatedWorkResult(resolved.run, work);
-      if (input.questionCursor !== undefined && !resolved.held) {
+      // A restart rerun linked through an unrelated run can submit output between `outcome` and
+      // `readDelegatedWork`; resolve it here so `untilDelegatedWorkSettled` callers do not miss it.
+      const rerun =
+        delegated?.resultRun !== undefined &&
+        delegated.resultRun.id !== resolved.run.id &&
+        delegated.resultRun.output !== undefined &&
+        input.runId !== undefined &&
+        needsOutput(resolved.run)
+          ? yield* rerunWithOutput(followed)
+          : undefined;
+      const answered = rerun === undefined ? resolved : { ...resolved, run: rerun };
+      if (input.questionCursor !== undefined && !answered.held) {
         // A question answered after the result was read still counts as open. Otherwise no task
         // would follow the run its answer started.
         const requests =
-          resolved.run.status === "queued"
+          answered.run.status === "queued"
             ? []
             : (
                 work ??
@@ -2044,16 +2057,16 @@ const make = Effect.gen(function* () {
                   runtimeRequestStatuses: ["pending"],
                 }))
               ).runtimeRequests;
-        const asking = delegated?.runs ?? [resolved.run];
+        const asking = delegated?.runs ?? [answered.run];
         const pendingQuestionRequestIds = yield* openQuestions(asking, requests);
         const resultRun = delegated?.resultRun;
         if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
-          return { ...resolved, settled: true, resultRun, pendingQuestionRequestIds };
+          return { ...answered, settled: true, resultRun, pendingQuestionRequestIds };
         }
       }
-      if (!delegated) return { ...resolved, resultRun: undefined };
+      if (!delegated) return { ...answered, resultRun: undefined };
       return {
-        ...resolved,
+        ...answered,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
       };

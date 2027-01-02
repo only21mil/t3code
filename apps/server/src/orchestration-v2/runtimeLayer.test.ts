@@ -6973,20 +6973,138 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
           },
         );
 
-        // 7. Fallback reads with waitForBackgroundWork: false return turn 1 immediately.
-        const noWait = yield* seedTurn1({
-          key: "no-wait",
+        // 7. Structured step without quiet resolves output submitted on an owned restart rerun
+        //    linked through a later unrelated run.
+        const rerun = yield* seedTurn1({
+          key: "indirect-rerun-output",
           outputSchema: { type: "object" },
-          reply: "Waiting.",
-          awaited: true,
+          reply: "Waiting for long check.",
+          awaited: false,
         });
-        assert.deepEqual(
-          yield* agents.result(
-            { threadId: noWait.threadId, turnId: noWait.run1 },
-            { waitForBackgroundWork: false },
-          ),
-          { ending: "completed", detail: "", reply: "Waiting." },
-        );
+        const run2 = RunId.make(`${rerun.threadId}:run:2`);
+        const run3 = RunId.make(`${rerun.threadId}:run:3`);
+        const node2 = NodeId.make(`${run2}:node`);
+        const node3 = NodeId.make(`${run3}:node`);
+        const msg3 = MessageId.make(`${run3}:assistant`);
+        const run2Record: OrchestrationV2Run = {
+          id: run2,
+          threadId: rerun.threadId,
+          ordinal: 2,
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+          providerThreadId: rerun.providerThreadId,
+          userMessageId: MessageId.make(`${run2}:user`),
+          rootNodeId: node2,
+          activeAttemptId: RunAttemptId.make(`${run2}:attempt`),
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+          restartCancelledBackgroundWork: [
+            {
+              kind: "shell",
+              label: "long check",
+              awaited: true,
+              runId: rerun.run1,
+            },
+          ],
+        };
+        const run3Record: OrchestrationV2Run = {
+          id: run3,
+          threadId: rerun.threadId,
+          ordinal: 3,
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+          providerThreadId: rerun.providerThreadId,
+          userMessageId: MessageId.make(`${run3}:user`),
+          rootNodeId: node3,
+          activeAttemptId: RunAttemptId.make(`${run3}:attempt`),
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+          restartContinuationOfRunId: run2,
+          outputSchema: { type: "object" },
+          output: { value: { recovered: true }, submittedAt: DateTime.formatIso(now) },
+        };
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${run2}:run`),
+              type: "run.updated",
+              threadId: rerun.threadId,
+              runId: run2,
+              occurredAt: now,
+              payload: run2Record,
+            },
+            {
+              id: EventId.make(`${run3}:run`),
+              type: "run.updated",
+              threadId: rerun.threadId,
+              runId: run3,
+              occurredAt: now,
+              payload: run3Record,
+            },
+            {
+              id: EventId.make(`${run3}:msg`),
+              type: "message.updated",
+              threadId: rerun.threadId,
+              runId: run3,
+              occurredAt: now,
+              payload: {
+                id: msg3,
+                threadId: rerun.threadId,
+                runId: run3,
+                nodeId: node3,
+                role: "assistant",
+                text: "Recovered output.",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "provider",
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`${run3}:item`),
+              type: "turn-item.updated",
+              threadId: rerun.threadId,
+              runId: run3,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`${run3}:item`),
+                threadId: rerun.threadId,
+                runId: run3,
+                nodeId: node3,
+                providerThreadId: rerun.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "assistant_message",
+                messageId: msg3,
+                text: "Recovered output.",
+                streaming: false,
+              },
+            },
+          ],
+        });
+        assert.deepEqual(yield* agents.result({ threadId: rerun.threadId, turnId: rerun.run1 }), {
+          ending: "completed",
+          detail: "",
+          reply: "Recovered output.",
+          output: { recovered: true },
+        });
       }).pipe(Effect.provide(layerWorkflowAgentThreads)),
   );
 });

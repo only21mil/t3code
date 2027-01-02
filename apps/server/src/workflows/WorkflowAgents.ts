@@ -113,14 +113,14 @@ export class WorkflowAgents extends Context.Service<
       readonly launch?: AgentLaunch | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
-     * Wait for the turn and its awaited background work unless `waitForBackgroundWork` is `false`.
-     * With `quiet`, a turn still owing output waits until the thread stays idle for `quiet`.
+     * Wait for the turn and its awaited background work. With `quiet`, a turn still owing output
+     * waits until the thread stays idle for `quiet`.
      */
     readonly result: (
       turn: AgentTurn,
       options?: {
         readonly quiet?: Duration.Duration | undefined;
-        readonly waitForBackgroundWork?: boolean | undefined;
+        readonly owesOutput?: boolean | undefined;
       },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
     /**
