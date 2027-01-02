@@ -10617,7 +10617,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           if (Result.isFailure(result))
             assert.match(
               result.failure.message,
-              /failed to delete '.+': EACCES: permission denied, rename '.+\/build\/out\.txt'$/,
+              /failed to delete '.+': EACCES: permission denied, access '.+\/build'$/,
             );
           assert.deepEqual(NodeFS.readdirSync(worktreePath).toSorted(), before);
           assert.deepEqual(
@@ -10645,7 +10645,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const outside = yield* makeTmpDir("git-worktree-link-target-");
         yield* writeTextFile(outside, "entry", "outside\n");
         const fs = process.getBuiltinModule("node:fs");
-        const rmdirSync = fs.rmdirSync;
+        const { renameSync, rmdirSync } = fs;
+        // Force the EXDEV fallback so this covers moveTree rollback when a newer file appears.
+        const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (from === worktreePath)
+            throw Object.assign(new Error("EXDEV: cross-device link"), { code: "EXDEV" });
+          renameSync(from, to);
+        });
         // A dev server writes its log between the move out of `logs` and the removal of `logs`.
         const rmdir = vi.spyOn(fs, "rmdirSync").mockImplementation((path, options) => {
           if (path === logs && !fs.existsSync(log)) {
@@ -10654,7 +10660,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }
           rmdirSync(path, options);
         });
-        yield* Effect.addFinalizer(() => Effect.sync(() => rmdir.mockRestore()));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rename.mockRestore();
+            rmdir.mockRestore();
+          }),
+        );
 
         const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
         assert.throws(
@@ -10737,12 +10748,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const adminDir = pathService.dirname(mark);
         yield* writeTextFile(adminDir, "HEAD", "saved\n");
         const headState = readHeadState(adminDir);
-        const { chmodSync } = fs;
-        const chmod = vi.spyOn(fs, "chmodSync").mockImplementation((path, mode) => {
+        const { accessSync } = fs;
+        const access = vi.spyOn(fs, "accessSync").mockImplementation((path, mode) => {
           fs.writeFileSync(pathService.join(adminDir, "HEAD"), "late\n");
-          chmodSync(path, mode);
+          accessSync(path, mode);
         });
-        yield* Effect.addFinalizer(() => Effect.sync(() => chmod.mockRestore()));
+        yield* Effect.addFinalizer(() => Effect.sync(() => access.mockRestore()));
         assert.throws(
           () => removeWorktreeContents(worktreePath, mark, process.pid, headState),
           /is on another commit or branch now/,
@@ -10870,6 +10881,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       () =>
         Effect.gen(function* () {
           const { root, worktreePath, mark, fs } = yield* subvolumeWorktree([], (from, tree) => {
+            // Force the EXDEV fallback so this covers moveTree subvolume rollback.
+            if (from === tree)
+              throw Object.assign(new Error("EXDEV: cross-device link"), { code: "EXDEV" });
             // `.git` moves last, so the subvolume is already aside.
             if (from !== `${tree}/.git`) return;
             fs.mkdirSync(`${tree}/app/node_modules`, { recursive: true });
@@ -10884,6 +10898,142 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.isTrue(fs.existsSync(`${worktreePath}/src/index.ts`));
           const aside = fs.readdirSync(root).find((name) => name.startsWith("busy.removing-"))!;
           assert.isTrue(fs.existsSync(`${root}/${aside}/app/node_modules/pkg/index.js`));
+        }),
+    );
+
+    it.effect("removes a worktree with one top-level rename and no per-file chmod or mkdir", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "fast");
+        const adminDir = yield* makeTmpDir("git-worktree-admin-");
+        const mark = pathService.join(adminDir, "t3-removing");
+        yield* writeTextFile(adminDir, "HEAD", "saved\n");
+        yield* writeTextFile(worktreePath, ".git", `gitdir: ${adminDir}\n`);
+        for (let pkg = 0; pkg < 10; pkg++) {
+          for (let file = 0; file < 5; file++) {
+            yield* writeTextFile(worktreePath, `node_modules/pkg-${pkg}/f-${file}.js`, "x\n");
+          }
+        }
+        const fs = process.getBuiltinModule("node:fs");
+        const mkdir = vi.spyOn(fs, "mkdirSync");
+        const rename = vi.spyOn(fs, "renameSync");
+        const chmod = vi.spyOn(fs, "chmodSync");
+        const rmdir = vi.spyOn(fs, "rmdirSync");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            mkdir.mockRestore();
+            rename.mockRestore();
+            chmod.mockRestore();
+            rmdir.mockRestore();
+          }),
+        );
+
+        removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir));
+
+        assert.equal(mkdir.mock.calls.length, 0);
+        assert.equal(rename.mock.calls.length, 1);
+        assert.equal(rename.mock.calls[0]?.[0], worktreePath);
+        assert.equal(chmod.mock.calls.length, 0);
+        assert.equal(rmdir.mock.calls.length, 0);
+        assert.deepEqual(fs.readdirSync(root), []);
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "refuses foreign-owned entries in a sticky folder without calling rename or chmod",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "sticky");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          const stickyDir = pathService.join(worktreePath, "shared");
+          const foreignFile = pathService.join(stickyDir, "foreign.txt");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "shared/foreign.txt", "keep\n");
+          const fs = process.getBuiltinModule("node:fs");
+          const { lstatSync } = fs;
+          const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
+            path: string,
+            options?: object,
+          ) => {
+            const stat = lstatSync(path, options);
+            if (!stat) return stat;
+            if (path === stickyDir) {
+              stat.mode |= 0o1000;
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            } else if (path === foreignFile) {
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            }
+            return stat;
+          }) as typeof fs.lstatSync);
+          const rename = vi.spyOn(fs, "renameSync");
+          const chmod = vi.spyOn(fs, "chmodSync");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              lstat.mockRestore();
+              rename.mockRestore();
+              chmod.mockRestore();
+            }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EPERM: operation not permitted, unlink/,
+          );
+          assert.equal(rename.mock.calls.length, 0);
+          assert.equal(chmod.mock.calls.length, 0);
+          assert.equal(fs.readFileSync(foreignFile, "utf8"), "keep\n");
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+      "refuses foreign-owned symlinks in a sticky folder without calling rename or chmod",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "sticky-link");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          const stickyDir = pathService.join(worktreePath, "shared");
+          const foreignLink = pathService.join(stickyDir, "link");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "shared/target.txt", "keep\n");
+          const fs = process.getBuiltinModule("node:fs");
+          fs.symlinkSync("target.txt", foreignLink);
+          const { lstatSync } = fs;
+          const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
+            path: string,
+            options?: object,
+          ) => {
+            const stat = lstatSync(path, options);
+            if (!stat) return stat;
+            if (path === stickyDir) {
+              stat.mode |= 0o1000;
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            } else if (path === foreignLink) {
+              stat.uid = (process.geteuid?.() ?? 1000) + 1;
+            }
+            return stat;
+          }) as typeof fs.lstatSync);
+          const rename = vi.spyOn(fs, "renameSync");
+          const chmod = vi.spyOn(fs, "chmodSync");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              lstat.mockRestore();
+              rename.mockRestore();
+              chmod.mockRestore();
+            }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EPERM: operation not permitted, unlink/,
+          );
+          assert.equal(rename.mock.calls.length, 0);
+          assert.equal(chmod.mock.calls.length, 0);
+          assert.isTrue(lstatSync(foreignLink).isSymbolicLink());
         }),
     );
 
