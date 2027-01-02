@@ -19,7 +19,9 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -670,7 +672,7 @@ live(
 );
 
 live(
-  "stops a taken thread whose id embeds a long clientRequestId, whether running or queued",
+  "stops a taken thread with valid ids verbatim and hashes only overflowing stop ids",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
     const realFetch = yield* FetchHttpClient.Fetch;
@@ -693,6 +695,7 @@ live(
       }
       return realFetch(input, init);
     };
+    const shortId = ThreadId.make("thread:short-stop");
     const longRunningId = ThreadId.make(
       `thread:mcp:provider-session-1234567890-abcdef:${"a".repeat(220)}:0`,
     );
@@ -701,32 +704,27 @@ live(
     );
     assert.isAbove(longRunningId.length, 256);
     assert.isAbove(longQueuedId.length, 256);
+    yield* there.addThread(shortId);
     yield* there.addThread(longRunningId);
     yield* there.addThread(longQueuedId);
     yield* here.setRun(captainId, "running");
+    yield* there.setRun(shortId, "running");
     yield* there.setRun(longRunningId, "running");
     const queuedRunId = yield* there.setRun(longQueuedId, "queued");
-    assert.deepEqual(
-      yield* here.claims.move({
-        captainThreadId: captainId,
-        environmentId: box.environmentId,
-        threadId: longRunningId,
-        move: "take",
-      }),
-      { settled: true },
-    );
-    assert.deepEqual(
-      yield* here.claims.move({
-        captainThreadId: captainId,
-        environmentId: box.environmentId,
-        threadId: longQueuedId,
-        move: "take",
-      }),
-      { settled: true },
-    );
-    const scope = {
+    for (const threadId of [shortId, longRunningId, longQueuedId]) {
+      assert.deepEqual(
+        yield* here.claims.move({
+          captainThreadId: captainId,
+          environmentId: box.environmentId,
+          threadId,
+          move: "take",
+        }),
+        { settled: true },
+      );
+    }
+    const shortScope = {
       environmentId: laptop.environmentId,
-      requestNamespace: `cancel-ns:${"b".repeat(120)}`,
+      requestNamespace: "cancel-ns",
       thread: {
         threadId: captainId,
         providerSessionId: "captain",
@@ -736,14 +734,27 @@ live(
       capabilities: new Set(["orchestration"] as const),
       issuedAt: 0,
     };
+    const longScope = {
+      ...shortScope,
+      requestNamespace: `cancel-ns:${"b".repeat(120)}`,
+    };
     const runWithCapture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.provideService(effect, FetchHttpClient.Fetch, capturingFetch);
+
+    // Valid stop IDs stay verbatim so retries match receipts written by older versions.
+    const shortTask = (yield* tasks(here)).find((task) => task.remoteChild?.threadId === shortId)!;
+    yield* runWithCapture(
+      here.remote.cancel(shortScope, shortTask, {
+        reason: "Stop short thread",
+        clientRequestId: "short-key",
+      }),
+    );
 
     const runningTask = (yield* tasks(here)).find(
       (task) => task.remoteChild?.threadId === longRunningId,
     )!;
     yield* runWithCapture(
-      here.remote.cancel(scope, runningTask, {
+      here.remote.cancel(longScope, runningTask, {
         reason: "Stop long running thread",
         clientRequestId: "c".repeat(200),
       }),
@@ -754,7 +765,7 @@ live(
 
     // Retry with the same clientRequestId produces the exact same bounded forwarded key.
     yield* runWithCapture(
-      here.remote.cancel(scope, afterRunning, {
+      here.remote.cancel(longScope, afterRunning, {
         reason: "Stop long running thread",
         clientRequestId: "c".repeat(200),
       }),
@@ -764,7 +775,7 @@ live(
       (task) => task.remoteChild?.threadId === longQueuedId,
     )!;
     yield* runWithCapture(
-      here.remote.cancel(scope, queuedTask, {
+      here.remote.cancel(longScope, queuedTask, {
         reason: "Stop long queued run",
         clientRequestId: "d".repeat(200),
       }),
@@ -779,15 +790,232 @@ live(
       "cancelled",
     );
 
-    assert.lengthOf(interruptCalls, 3);
+    const crypto = Context.get(here.context, Digest.Digest);
+    const sha256Hex = (value: string) =>
+      crypto
+        .digest(Digest.sha256, new TextEncoder().encode(value))
+        .pipe(Effect.map(Hex.encode), Effect.orDie);
+    const forwardedId = (clientRequestId: string) =>
+      sha256Hex(`remote-task:${captainId}\n${clientRequestId}`).pipe(
+        Effect.map((hex) => `fwd:${hex}`),
+      );
+    const expectedShortId = yield* forwardedId(`cancel:cancel-ns:short-key:${shortId}`);
+    const longNs = encodeURIComponent(longScope.requestNamespace);
+    const expectedLongRunningId = yield* sha256Hex(
+      JSON.stringify([`cancel:${longNs}:${"c".repeat(200)}`, longRunningId]),
+    ).pipe(Effect.flatMap((hex) => forwardedId(`stop-sha256:${hex}`)));
+    const expectedLongQueuedId = yield* sha256Hex(
+      JSON.stringify([`cancel:${longNs}:${"d".repeat(200)}`, longQueuedId]),
+    ).pipe(Effect.flatMap((hex) => forwardedId(`stop-sha256:${hex}`)));
+
+    assert.lengthOf(interruptCalls, 4);
     assert.strictEqual(interruptCalls[0]?.stop, true);
+    assert.strictEqual(interruptCalls[0]?.clientRequestId, expectedShortId);
     assert.strictEqual(interruptCalls[1]?.stop, true);
-    assert.strictEqual(interruptCalls[2]?.runId, queuedRunId);
+    assert.strictEqual(interruptCalls[1]?.clientRequestId, expectedLongRunningId);
+    assert.strictEqual(interruptCalls[2]?.stop, true);
+    assert.strictEqual(interruptCalls[2]?.clientRequestId, expectedLongRunningId);
+    assert.strictEqual(interruptCalls[3]?.runId, queuedRunId);
+    assert.strictEqual(interruptCalls[3]?.clientRequestId, expectedLongQueuedId);
     for (const call of interruptCalls) {
       assert.isString(call.clientRequestId);
       assert.isAtMost(call.clientRequestId!.length, 256);
     }
-    assert.strictEqual(interruptCalls[0]?.clientRequestId, interruptCalls[1]?.clientRequestId);
-    assert.notStrictEqual(interruptCalls[0]?.clientRequestId, interruptCalls[2]?.clientRequestId);
+  }),
+);
+
+live(
+  "retrying a run-scoped cancel with the same 256-char key does not stop the thread while a fresh key does",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const realFetch = yield* FetchHttpClient.Fetch;
+    const interruptCalls: Array<{
+      readonly clientRequestId?: string;
+      readonly stop?: boolean;
+      readonly runId?: string;
+    }> = [];
+    const capturingFetch: typeof FetchHttpClient.Fetch.Service = async (input, init) => {
+      if (init?.body instanceof Uint8Array) {
+        const text = new TextDecoder().decode(init.body);
+        if (text.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(text) as {
+            params?: {
+              arguments?: { clientRequestId?: string; stop?: boolean; runId?: string };
+            };
+          };
+          interruptCalls.push(parsed.params?.arguments ?? {});
+        }
+      }
+      return realFetch(input, init);
+    };
+    const remoteThreadId = ThreadId.make("thread:shared-remote");
+    yield* there.addThread(remoteThreadId);
+    yield* here.setRun(captainId, "running");
+    const activeRunId = yield* there.setRun(remoteThreadId, "running");
+    const now = yield* DateTime.now;
+    const addQueuedRun = (suffix: string, ordinal: number) => {
+      const runId = RunId.make(`run:${remoteThreadId}:${suffix}`);
+      const nodeId = NodeId.make(`node:${remoteThreadId}:${suffix}`);
+      return Context.get(there.context, EventSink.EventSinkV2)
+        .write({
+          commandId: CommandId.make(`command:run:${remoteThreadId}:${suffix}`),
+          events: [
+            {
+              threadId: remoteThreadId,
+              runId,
+              nodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              id: EventId.make(`event:node:${remoteThreadId}:${suffix}`),
+              type: "node.updated",
+              driver,
+              payload: {
+                id: nodeId,
+                threadId: remoteThreadId,
+                runId,
+                parentNodeId: null,
+                rootNodeId: nodeId,
+                kind: "root_turn",
+                status: "running",
+                countsForRun: true,
+                providerThreadId: ProviderThreadId.make(`provider-thread:${remoteThreadId}`),
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              threadId: remoteThreadId,
+              runId,
+              nodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              id: EventId.make(`event:run:${remoteThreadId}:${suffix}`),
+              type: "run.updated",
+              payload: {
+                id: runId,
+                threadId: remoteThreadId,
+                ordinal,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`message:${remoteThreadId}:${suffix}`),
+                rootNodeId: nodeId,
+                activeAttemptId: null,
+                status: "queued",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        })
+        .pipe(Effect.as(runId));
+    };
+    const queuedTaskRunId = yield* addQueuedRun("b", 2);
+    const otherQueuedRunId = yield* addQueuedRun("c", 3);
+
+    // Take the thread so here records the remote child task, then attach it to queued run B.
+    assert.deepEqual(
+      yield* here.claims.move({
+        captainThreadId: captainId,
+        environmentId: box.environmentId,
+        threadId: remoteThreadId,
+        move: "take",
+      }),
+      { settled: true },
+    );
+    const taken = (yield* tasks(here)).find(
+      (task) => task.remoteChild?.threadId === remoteThreadId,
+    )!;
+    const queuedTask = {
+      ...taken,
+      remoteChild: { ...taken.remoteChild!, runId: queuedTaskRunId },
+    };
+    const scope = {
+      environmentId: laptop.environmentId,
+      requestNamespace: "cancel-ns",
+      thread: {
+        threadId: captainId,
+        providerSessionId: "captain",
+        providerInstanceId: instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"] as const),
+      issuedAt: 0,
+    };
+    const longKey = "k".repeat(256);
+    const runWithCapture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, FetchHttpClient.Fetch, capturingFetch);
+
+    // First cancel targets only queued run B.
+    yield* runWithCapture(
+      here.remote.cancel(scope, queuedTask, {
+        reason: "Cancel queued follow-up",
+        clientRequestId: longKey,
+      }),
+    );
+    const cancelledTask = {
+      ...(yield* tasks(here)).find((task) => task.id === taken.id)!,
+      remoteChild: {
+        ...(yield* tasks(here)).find((task) => task.id === taken.id)!.remoteChild!,
+        runId: queuedTaskRunId,
+      },
+    };
+    assert.strictEqual(cancelledTask.status, "cancelled");
+    let runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === queuedTaskRunId)?.status, "cancelled");
+    assert.strictEqual(runs.find((run) => run.id === activeRunId)?.status, "running");
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld ?? false, false);
+
+    // Retrying with the exact same 256-char key stays scoped to B and leaves A and C alone.
+    yield* runWithCapture(
+      here.remote.cancel(scope, cancelledTask, {
+        reason: "Cancel queued follow-up",
+        clientRequestId: longKey,
+      }),
+    );
+    runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === activeRunId)?.status, "running");
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld ?? false, false);
+
+    // A fresh key stops the thread and holds remaining queued work.
+    yield* runWithCapture(
+      here.remote.cancel(scope, cancelledTask, {
+        reason: "Stop later work",
+        clientRequestId: "fresh-stop-key",
+      }),
+    );
+    runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld, true);
+
+    const crypto = Context.get(here.context, Digest.Digest);
+    const sha256Hex = (value: string) =>
+      crypto
+        .digest(Digest.sha256, new TextEncoder().encode(value))
+        .pipe(Effect.map(Hex.encode), Effect.orDie);
+    const expectedLongCancelId = yield* sha256Hex(
+      JSON.stringify([`cancel:cancel-ns:${longKey}`, remoteThreadId]),
+    ).pipe(
+      Effect.flatMap((hex) =>
+        sha256Hex(`remote-task:${captainId}\nstop-sha256:${hex}`).pipe(
+          Effect.map((fwd) => `fwd:${fwd}`),
+        ),
+      ),
+    );
+
+    assert.lengthOf(interruptCalls, 3);
+    assert.strictEqual(interruptCalls[0]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[0]?.stop);
+    assert.strictEqual(interruptCalls[1]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[1]?.stop);
+    assert.strictEqual(interruptCalls[0]?.clientRequestId, expectedLongCancelId);
+    assert.strictEqual(interruptCalls[1]?.clientRequestId, expectedLongCancelId);
+    assert.strictEqual(interruptCalls[2]?.stop, true);
   }),
 );

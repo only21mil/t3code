@@ -19,6 +19,7 @@ import {
   MAX_DELEGATION_CLAIMS_RELEASED,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpDelegationClaimsInput,
   OrchestratorMcpDelegationClaimsResult,
   OrchestratorMcpFailure,
@@ -43,6 +44,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
@@ -749,12 +751,15 @@ const make = Effect.gen(function* () {
       readonly executedModel: string | undefined;
       readonly openQuestionRequestIds: ReadonlyArray<RuntimeRequestId>;
     },
+    commandId?: CommandId,
   ) {
-    const attempt = yield* random.uuidV4();
+    const resolvedCommandId =
+      commandId ??
+      CommandId.make(`command:remote-task-complete:${taskId}:${yield* random.uuidV4()}`);
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
-        commandId: CommandId.make(`command:remote-task-complete:${taskId}:${attempt}`),
+        commandId: resolvedCommandId,
         parentThreadId,
         taskId,
         status,
@@ -856,7 +861,29 @@ const make = Effect.gen(function* () {
       ? captainClaims.lost(scope.thread.threadId, remote.claimId)
       : Effect.void;
 
-  /** Bounded stable id so long peer threadIds or cancel keys pass wire validation before forwarding. */
+  const isClientRequestId = Schema.is(OrchestratorMcpClientRequestId);
+
+  /** Preserve previously valid stop IDs verbatim; hash only values that fail wire validation. */
+  const stopRequestId = (key: string, threadId: ThreadId) => {
+    const raw = `${key}:${threadId}`;
+    if (isClientRequestId(raw)) return Effect.succeed(raw);
+    return crypto
+      .digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([key, threadId])))
+      .pipe(
+        Effect.map((digest) => `stop-sha256:${Hex.encode(digest)}`),
+        Effect.orDie,
+      );
+  };
+
+  /** Deterministic command id marking a cancel key that targeted a single remote run. */
+  const runScopedCancelCommandId = (taskId: NodeId, key: string) =>
+    crypto.digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([taskId, key]))).pipe(
+      Effect.map((digest) =>
+        CommandId.make(`command:remote-task-cancel-run:${Hex.encode(digest)}`),
+      ),
+      Effect.orDie,
+    );
+
   const sendStop = (
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
@@ -864,25 +891,22 @@ const make = Effect.gen(function* () {
     target: { readonly stop: true } | { readonly runId: RunId },
     reason?: string,
   ) =>
-    crypto
-      .digest(Digest.sha256, new TextEncoder().encode(JSON.stringify([key, remote.threadId])))
-      .pipe(
-        Effect.orDie,
-        Effect.flatMap((digest) =>
-          forwarding.interruptThread(
-            scope,
-            remote.environmentId,
-            {
-              threadId: remote.threadId,
-              ...target,
-              ...(reason === undefined ? {} : { reason }),
-              clientRequestId: `stop:${Hex.encode(digest)}`,
-            },
-            remote.claimId,
-          ),
+    stopRequestId(key, remote.threadId).pipe(
+      Effect.flatMap((clientRequestId) =>
+        forwarding.interruptThread(
+          scope,
+          remote.environmentId,
+          {
+            threadId: remote.threadId,
+            ...target,
+            ...(reason === undefined ? {} : { reason }),
+            clientRequestId,
+          },
+          remote.claimId,
         ),
-        Effect.flatMap(({ status }) => afterStop(scope, remote, status)),
-      );
+      ),
+      Effect.flatMap(({ status }) => afterStop(scope, remote, status)),
+    );
 
   /**
    * Stops the task's own thread there as its Stop button does: its running turn, queued
@@ -907,6 +931,7 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     key: string,
     reason?: string,
+    onRunScoped?: () => void,
   ) => {
     const runId = remote.runId;
     if (runId === undefined) return stopThere(scope, remote, key, reason);
@@ -923,11 +948,13 @@ const make = Effect.gen(function* () {
             (read.thread.activeRunId !== runId &&
               !read.recentRuns.some((run) => run.runId === runId)),
         ),
-        Effect.flatMap((runScoped) =>
-          runScoped
-            ? sendStop(scope, remote, key, { runId }, reason)
-            : stopThere(scope, remote, key, reason),
-        ),
+        Effect.flatMap((runScoped) => {
+          if (runScoped) {
+            onRunScoped?.();
+            return sendStop(scope, remote, key, { runId }, reason);
+          }
+          return stopThere(scope, remote, key, reason);
+        }),
       );
   };
 
@@ -1579,9 +1606,22 @@ const make = Effect.gen(function* () {
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
+      const runCancelId =
+        input.clientRequestId === undefined
+          ? undefined
+          : yield* runScopedCancelCommandId(task.id, key);
       if (task.result !== null) {
+        const runId = remote.runId;
+        const retryRunOnly =
+          runId !== undefined &&
+          runCancelId !== undefined &&
+          (yield* threads.hasAcceptedReceipt(runCancelId));
         // Best effort: the result stands whether or not the stop gets there.
-        yield* stopThere(there, remote, key, reason).pipe(
+        yield* (
+          retryRunOnly && runId !== undefined
+            ? sendStop(there, remote, key, { runId }, reason)
+            : stopThere(there, remote, key, reason)
+        ).pipe(
           Effect.andThen(
             complete(
               task.threadId,
@@ -1604,7 +1644,10 @@ const make = Effect.gen(function* () {
       }
       // A link that is gone or a machine that is down still cancels the task
       // here; its follower keeps trying to stop it there, across restarts.
-      const unstopped = yield* stopTaskThere(there, remote, key, reason).pipe(
+      let runScoped = false;
+      const unstopped = yield* stopTaskThere(there, remote, key, reason, () => {
+        runScoped = true;
+      }).pipe(
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(error.message)),
       );
@@ -1618,6 +1661,8 @@ const make = Effect.gen(function* () {
           : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
         unstopped === undefined ? "stopped" : undefined,
         remote.stopCount,
+        undefined,
+        runScoped ? runCancelId : undefined,
       ).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),
