@@ -15,6 +15,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   deriveThreadSubagentsOverview,
@@ -24,6 +25,11 @@ import {
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
+import {
+  type ThreadBackgroundWorkflow,
+  workflowRunNow,
+  workflowRunState,
+} from "@t3tools/client-runtime/workflows";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
@@ -60,6 +66,8 @@ import {
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
 import {
   captainRequestsAtom,
   captainRequestThreadsAtom,
@@ -86,6 +94,7 @@ import { useLinkedThreadReach } from "../../state/linkedThread";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { WORKFLOW_TONE_CLASS, WorkflowChip } from "../workflows/WorkflowsScreen";
 
 const CARD_RADIUS = LIST_SECTION_RADIUS;
 
@@ -256,6 +265,48 @@ const NO_EXCLUDED_CHILDREN = Atom.make(null);
 const NO_FAMILY_MOUNT_ATOM = Atom.make(null).pipe(
   Atom.withLabel("mobile-thread-family-mount:empty"),
 );
+const EMPTY_BACKGROUND_WORKFLOWS: ReadonlyMap<
+  string,
+  ReadonlyArray<ThreadBackgroundWorkflow>
+> = new Map();
+const EMPTY_BACKGROUND_WORKFLOWS_ATOM = Atom.make(EMPTY_BACKGROUND_WORKFLOWS);
+
+const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
+  const connected = get(connectedEnvironmentIdsAtom);
+  const configs = get(environmentPresentations.serverConfigsAtom);
+  const ids = connected.filter((id) => configs.get(id)?.settings.workflowsEnabled === true);
+  return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
+});
+
+const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  const envKey = JSON.stringify([ref.environmentId]);
+  return Atom.make((get) => {
+    const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
+    if (
+      presentation?.connection.phase !== "connected" ||
+      presentation.serverConfig?.settings.workflowsEnabled !== true
+    ) {
+      return false;
+    }
+    return (
+      (get(serverEnvironment.activeBackgroundWorkflowsAcross(envKey)).get(key)?.length ?? 0) > 0
+    );
+  }).pipe(Atom.withLabel(`mobile-thread-has-background-workflow:${key}`));
+});
+const NO_BACKGROUND_WORKFLOW_ATOM = Atom.make(false);
+
+function useActiveBackgroundWorkflows(): ReadonlyMap<
+  string,
+  ReadonlyArray<ThreadBackgroundWorkflow>
+> {
+  const key = useAtomValue(workflowEnvironmentIdsKeyAtom);
+  return useAtomValue(
+    key === "[]"
+      ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
+      : serverEnvironment.activeBackgroundWorkflowsAcross(key),
+  );
+}
 
 function useMountThreadFamily(target: AgentsTarget | null, scope: "badge" | "sheet"): void {
   useAtomMount(
@@ -288,10 +339,16 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const hasActiveWorkflow = useAtomValue(
+    target === null
+      ? NO_BACKGROUND_WORKFLOW_ATOM
+      : threadHasActiveBackgroundWorkflowAtomFamily(threadKey(target)),
+  );
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (hasRunningSubagent || hasActiveWorkflow) return true;
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
+    environmentId: target.environmentId,
     projection: subagentsSource,
     shells: descendantShells,
     excludedChildIds,
@@ -321,6 +378,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const captain = parent?.captain ? parent : null;
   const serverConfig = useEnvironmentServerConfig(target.environmentId);
   const allProjects = useProjects();
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();
@@ -342,9 +400,11 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const requestByThread = captainRequestsByThread(requests);
   const overview = deriveThreadSubagentsOverview({
     currentThreadId: target.threadId,
+    environmentId: target.environmentId,
     projection: subagentsSource,
     shells: descendantShells,
     excludedChildIds,
+    activeWorkflowsByThread,
     resolve: messages,
   });
   const reachSubagents = [
@@ -451,6 +511,18 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       else if (!isInspector) navigation.goBack();
     },
     onDelete: (child) => confirmDeleteThread(scopeThreadShell(target.environmentId, child)),
+    onOpenWorkflow: (workflow) => {
+      void Haptics.selectionAsync();
+      const open = () =>
+        navigation.dispatch(
+          (isInspector ? StackActions.push : StackActions.replace)("WorkflowRun", {
+            environmentId: workflow.environmentId,
+            runId: workflow.node.run.runId,
+          }),
+        );
+      if (closeInspectorSheet !== null) closeInspectorSheet(open);
+      else open();
+    },
   };
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(
@@ -578,6 +650,7 @@ type AgentTreeContext = {
   readonly canMoveThreads: boolean;
   readonly modelNamedOnce: boolean;
   readonly onDelete: (child: OrchestrationV2ThreadShell) => void;
+  readonly onOpenWorkflow: (workflow: ThreadBackgroundWorkflow) => void;
 };
 
 function AgentSubtree(props: {
@@ -676,6 +749,46 @@ function AgentRowBody(props: {
   const { row, tree } = props;
   const gt = useGT();
   const messages = useMessages();
+  if (row.backgroundWorkflow !== undefined) {
+    const workflow = row.backgroundWorkflow;
+    const { run } = workflow.node;
+    const state = workflowRunState(workflow.node, messages);
+    const nowText = workflowRunNow(workflow.node, messages);
+    return (
+      <TreeRow
+        level={props.level}
+        branch={props.branch}
+        stem={props.stem}
+        trunkLines={props.trunkLines}
+        leading={<WorkflowChip name={run.workflow} />}
+        title={run.title || run.workflow}
+        meta={
+          <>
+            <Text
+              textRole="label"
+              className={cn("shrink-0 font-t3-medium", WORKFLOW_TONE_CLASS[state.tone])}
+            >
+              {state.word}
+            </Text>
+            <MetaSeparator />
+            <Text textRole="label" numberOfLines={1} className="shrink text-foreground-muted">
+              {run.workflow}
+            </Text>
+          </>
+        }
+        footer={
+          nowText ? (
+            <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
+              {nowText}
+            </Text>
+          ) : null
+        }
+        onPress={() => tree.onOpenWorkflow(workflow)}
+        accessibilityHint={gt`Opens this workflow run`}
+        stop={null}
+      />
+    );
+  }
   const { childShell } = row;
   const displaySubagent =
     row.subagent ??

@@ -76,7 +76,10 @@ import { readWrappedThreadHistory } from "./wrappedThreadHistory.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
+  indexActiveBackgroundWorkflowsByThread,
+  type ThreadBackgroundWorkflow,
   type WorkflowRunNode,
+  type WorkflowRunSnapshotSource,
   workflowRunRefreshKey,
 } from "../workflows.ts";
 import {
@@ -1553,6 +1556,29 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  const emptyActiveBackgroundWorkflows: ReadonlyMap<
+    string,
+    ReadonlyArray<ThreadBackgroundWorkflow>
+  > = new Map();
+  const activeBackgroundWorkflowsAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      atom: workflowsLive({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) => {
+      if (sources.length === 0) return emptyActiveBackgroundWorkflows;
+      const snapshots: WorkflowRunSnapshotSource[] = [];
+      for (const { environmentId, atom } of sources) {
+        const snapshot = Option.getOrUndefined(AsyncResult.value(get(atom)));
+        if (snapshot !== undefined) snapshots.push({ environmentId, snapshot });
+      }
+      return snapshots.length === 0
+        ? emptyActiveBackgroundWorkflows
+        : indexActiveBackgroundWorkflowsByThread(snapshots);
+    }).pipe(
+      Atom.withLabel(`environment-data:server:workflows:active-by-thread:${environmentIdsKey}`),
+    );
+  });
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,
@@ -1841,6 +1867,7 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
+    activeBackgroundWorkflowsAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,

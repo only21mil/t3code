@@ -380,6 +380,7 @@ import {
   useQuietThreadShell,
   useQuietThreadShellSelector,
   useReopenedRemoteTasks,
+  useThreadHasActiveBackgroundWorkflows,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
@@ -2489,11 +2490,15 @@ export default function ChatView(props: ChatViewProps) {
     childSubagentShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
+  const hasActiveBackgroundWorkflows = useThreadHasActiveBackgroundWorkflows(
+    isServerThread ? activeThreadRef : null,
+  );
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
     (pendingSubagentTasks.length > 0 ||
       (activeThreadShell?.runningSubagentCount ?? 0) > 0 ||
+      hasActiveBackgroundWorkflows ||
       hasAnyThreadSubagents({
         currentThreadId: activeThreadId,
         projection: serverProjection,

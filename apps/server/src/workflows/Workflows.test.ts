@@ -3890,6 +3890,23 @@ it.effect("a run says what it is about, and is found by it", () =>
           (yield* workflows.list({ subject: "thread-1" })).map((run) => run.runId),
           [moved.runId],
         );
+        const ownerRun = yield* workflows.start(
+          "about",
+          { subjects: [issue] },
+          { idempotencyKey: "owner", ownerThreadId: "lead-owner" },
+        );
+        yield* workflows.waitFor(ownerRun.runId, status("waiting"));
+        const ownerSnap = Option.getOrThrow(yield* Stream.runHead(workflows.watch));
+        const ownerListed = ownerSnap.runs.find((listed) => listed.runId === ownerRun.runId);
+        assert.equal(ownerListed?.subject?.kind, "issue");
+        assert.deepStrictEqual(ownerListed?.threadIds, ["lead-owner"]);
+        assert.deepStrictEqual((yield* workflows.get(ownerRun.runId)).run.threadIds, [
+          "lead-owner",
+        ]);
+        assert.deepStrictEqual(
+          (yield* workflows.list({ subject: "lead-owner" })).map((run) => run.runId),
+          [ownerRun.runId],
+        );
 
         const finder = yield* workflows.start(
           "aboutFinder",
@@ -3897,7 +3914,13 @@ it.effect("a run says what it is about, and is found by it", () =>
           { idempotencyKey: "f" },
         );
         const found = yield* workflows.waitFor(finder.runId, status("completed", "paused"));
-        assert.deepStrictEqual(found.result, ["started thread", "b thread", "b thread", "a issue"]);
+        assert.deepStrictEqual(found.result, [
+          "started thread",
+          "b thread",
+          "owner issue",
+          "b thread",
+          "a issue",
+        ]);
         assert.throws(() => subject("not an address"), /is not a web address/);
         assert.throws(() => subject({ project: "/x", url: "https://x" } as never), /subject takes/);
         // Nothing can open a bare project, so it is no subject.

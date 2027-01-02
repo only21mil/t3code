@@ -12,6 +12,13 @@ import {
   hasAnyThreadSubagents,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
+import { indexActiveBackgroundWorkflowsByThread } from "../workflows.ts";
+import {
+  groupBackgroundWorkflowsByParent,
+  groupCaptainThreads,
+  orderCaptainRows,
+} from "./captain.ts";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 
@@ -404,5 +411,211 @@ describe("deriveThreadSubagentsOverview", () => {
     });
     expect(overview.totalCount).toBe(5);
     expect(overview.settledCount).toBe(4);
+  });
+
+  it("nests active top-level background workflows under local and remote leads and clears them when terminal", () => {
+    const captainEnv = EnvironmentId.make("env-captain");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const captainId = ThreadId.make("captain-1");
+    const localLeadId = ThreadId.make("lead-local");
+    const remoteLeadId = ThreadId.make("lead-remote");
+
+    const wfRun = (
+      runId: string,
+      status: WorkflowRun["status"],
+      overrides: Partial<WorkflowRun> = {},
+    ): WorkflowRun => ({
+      runId,
+      workflow: "pr-lane",
+      version: 1,
+      title: `Run ${runId}`,
+      status,
+      detail: null,
+      result: null,
+      pauses: 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId: null,
+      parentStep: null,
+      startedAt: "2026-06-20T01:00:00.000Z",
+      updatedAt: "2026-06-20T01:00:05.000Z",
+      endedAt: ["running", "waiting", "paused"].includes(status)
+        ? null
+        : "2026-06-20T01:01:00.000Z",
+      ...overrides,
+    });
+
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: captainEnv,
+        snapshot: {
+          workflows: [{ name: "pr-lane", version: 1, triggers: [] }],
+          questions: [],
+          runs: [
+            wfRun("local-running", "running", {
+              subject: {
+                kind: "thread",
+                key: localLeadId,
+                address: { threadId: localLeadId },
+                title: "",
+                url: null,
+              },
+            }),
+            wfRun("local-child", "running", {
+              parentRunId: "local-running",
+              threadIds: [localLeadId],
+            }),
+            wfRun("local-completed", "completed", {
+              threadIds: [localLeadId],
+            }),
+            wfRun("local-stopped", "stopped", {
+              threadIds: [localLeadId],
+            }),
+            wfRun("local-cancelled", "cancelled", {
+              threadIds: [localLeadId],
+            }),
+            wfRun("captain-paused", "paused", {
+              subject: {
+                kind: "url",
+                key: "https://github.com/pingdotgg/t3code/pull/1",
+                address: { url: "https://github.com/pingdotgg/t3code/pull/1" },
+                title: "",
+                url: "https://github.com/pingdotgg/t3code/pull/1",
+              },
+              threadIds: [captainId],
+            }),
+          ],
+        },
+      },
+      {
+        environmentId: remoteEnv,
+        snapshot: {
+          workflows: [{ name: "pr-lane", version: 1, triggers: [] }],
+          questions: [],
+          runs: [
+            wfRun("remote-waiting", "waiting", {
+              threadIds: [remoteLeadId],
+            }),
+          ],
+        },
+      },
+    ]);
+
+    expect(
+      hasAnyThreadSubagents({
+        currentThreadId: captainId,
+        environmentId: captainEnv,
+        projection: null,
+        shells: [],
+        activeWorkflowsByThread: activeByThread,
+      }),
+    ).toBe(true);
+
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: captainEnv,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "local-lead",
+            threadId: captainId,
+            childThreadId: localLeadId,
+            status: "completed",
+            title: "Local lead",
+          }),
+          subagent({
+            id: "remote-lead",
+            threadId: captainId,
+            childThreadId: null,
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: remoteLeadId,
+              label: "Worker box",
+              title: "Remote lead",
+            },
+            status: "completed",
+            title: "Remote lead",
+          }),
+        ],
+      },
+      shells: [],
+      activeWorkflowsByThread: activeByThread,
+    });
+
+    expect(overview.backgroundWorkflowCount).toBe(3);
+    expect(overview.rows.map((row) => [row.depth, row.key])).toEqual([
+      [0, "workflow:env-captain:captain-paused"],
+      [0, `remote:${remoteEnv}:${remoteLeadId}`],
+      [1, "workflow:env-remote:remote-waiting"],
+      [0, "thread:lead-local"],
+      [1, "workflow:env-captain:local-running"],
+    ]);
+
+    const grouped = groupCaptainThreads(overview.rows, [], captainEnv);
+    expect(grouped.get("working")?.map((row) => row.key)).toEqual([
+      `remote:${remoteEnv}:${remoteLeadId}`,
+      "thread:lead-local",
+    ]);
+    expect(grouped.get("needsYou")?.map((row) => row.key)).toEqual([
+      "workflow:env-captain:captain-paused",
+    ]);
+    expect(grouped.get("done")).toEqual([]);
+    const nested = groupBackgroundWorkflowsByParent(overview.rows);
+    expect(nested.get("thread:lead-local")?.map((entry) => entry.node.run.runId)).toEqual([
+      "local-running",
+    ]);
+    expect(
+      nested.get(`remote:${remoteEnv}:${remoteLeadId}`)?.map((entry) => entry.node.run.runId),
+    ).toEqual(["remote-waiting"]);
+    expect(orderCaptainRows(overview.rows, [], captainEnv).map((row) => row.key)).toEqual([
+      "workflow:env-captain:captain-paused",
+      `remote:${remoteEnv}:${remoteLeadId}`,
+      "workflow:env-remote:remote-waiting",
+      "thread:lead-local",
+      "workflow:env-captain:local-running",
+    ]);
+
+    // Once runs become terminal they clear away and the leads settle back to Done.
+    const cleared = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: captainEnv,
+        snapshot: {
+          workflows: [{ name: "pr-lane", version: 1, triggers: [] }],
+          questions: [],
+          runs: [wfRun("local-running", "completed", { threadIds: [localLeadId] })],
+        },
+      },
+    ]);
+    const settled = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: captainEnv,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "local-lead",
+            threadId: captainId,
+            childThreadId: localLeadId,
+            status: "completed",
+            title: "Local lead",
+          }),
+        ],
+      },
+      shells: [],
+      activeWorkflowsByThread: cleared,
+    });
+    expect(settled.backgroundWorkflowCount).toBe(0);
+    expect(settled.rows.map((row) => row.key)).toEqual(["thread:lead-local"]);
+    expect(groupCaptainThreads(settled.rows, [], captainEnv).get("done")?.length).toBe(1);
+    expect(
+      hasAnyThreadSubagents({
+        currentThreadId: captainId,
+        environmentId: captainEnv,
+        projection: null,
+        shells: [],
+        activeWorkflowsByThread: cleared,
+      }),
+    ).toBe(false);
   });
 });

@@ -13363,5 +13363,7 @@
   "8f9738d294fca573": ["“", ["title"], "” irá para Configurações → Arquivados."],
   "af806590f5752d2e": "Essas threads irão para Configurações → Arquivados.",
   "806b472e3a8c9649": "Arquivar",
-  "024836ca0705c167": ["“", ["title"], "” sairá da seção de fixadas."]
+  "024836ca0705c167": ["“", ["title"], "” sairá da seção de fixadas."],
+  "4e39bc24b8d5cb2b": "Abrir execução do fluxo",
+  "8cb2eb25875eb98e": [["count", "plural", { "one": [["count"], " fluxo"], "other": [["count"], " fluxos"] }]]
 }

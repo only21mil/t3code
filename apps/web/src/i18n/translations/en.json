@@ -12861,5 +12861,7 @@
   "8f9738d294fca573": ["“", ["title"], "” will move to Settings → Archive."],
   "af806590f5752d2e": "These threads will move to Settings → Archive.",
   "806b472e3a8c9649": "Archive",
-  "024836ca0705c167": ["“", ["title"], "” will move out of your pinned section."]
+  "024836ca0705c167": ["“", ["title"], "” will move out of your pinned section."],
+  "4e39bc24b8d5cb2b": "Open workflow run",
+  "8cb2eb25875eb98e": [["count", "plural", { "one": [["count"], " workflow"], "other": [["count"], " workflows"] }]]
 }

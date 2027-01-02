@@ -33,6 +33,7 @@ import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT } from "@t3tools/contracts/settings"
 import {
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
+  WorkflowReferenceKind,
   workflowQuestionKey,
 } from "@t3tools/contracts/workflow";
 
@@ -59,7 +60,13 @@ import {
   type Woke,
   type WorkflowDefinition,
 } from "./workflow.ts";
-import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
+import {
+  issueReference,
+  noteFor,
+  stepReferences,
+  subjectSet,
+  threadReference,
+} from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
@@ -188,13 +195,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const due = DateTime.addDuration(DateTime.makeUnsafe(row.updated_at), rest);
     return Number.isNaN(DateTime.toDateUtc(due).getTime()) ? undefined : due;
   };
-  const toRun = (row: WorkflowStore.RunSummaryRow): WorkflowStore.WorkflowRun => {
+  const toRun = (
+    row: WorkflowStore.RunSummaryRow,
+    threadIds?: ReadonlyArray<string>,
+  ): WorkflowStore.WorkflowRun => {
     const resumes = resumesAt(row);
-    return toRunAt(row, resumes === undefined ? null : DateTime.formatIso(resumes));
+    return toRunAt(row, resumes === undefined ? null : DateTime.formatIso(resumes), threadIds);
   };
   const toRunAt = (
     row: WorkflowStore.RunSummaryRow,
     resumes: string | null,
+    threadIds?: ReadonlyArray<string>,
   ): WorkflowStore.WorkflowRun => ({
     runId: row.run_id,
     workflow: row.workflow,
@@ -213,9 +224,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ? {}
       : { tags: WorkflowStore.jsonValue(row.tags_json) as ReadonlyArray<string> }),
     ...(row.subject_json === null ? {} : { subject: WorkflowStore.subjectOf(row.subject_json) }),
+    ...(threadIds !== undefined && threadIds.length > 0 ? { threadIds } : {}),
     startedAt: row.started_at,
     updatedAt: row.updated_at,
     endedAt: row.ended_at,
+  });
+  const toRunsWithThreads = Effect.fnUntraced(function* (
+    rows: ReadonlyArray<WorkflowStore.RunSummaryRow>,
+  ) {
+    const threadsByRun = yield* store.threadReferences(rows.map((row) => row.run_id));
+    return rows.map((row) => toRun(row, threadsByRun.get(row.run_id)));
   });
   const requireRun = Effect.fn("WorkflowEngine.requireRun")(function* (runId: string) {
     const row = yield* store.run(runId);
@@ -415,6 +433,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         return yield* reuse(holder);
       }
       if (options.subject !== undefined) yield* subjectSet(store, runId, options.subject);
+      if (
+        options.ownerThreadId !== undefined &&
+        (options.subject?.kind !== WorkflowReferenceKind.thread ||
+          options.subject.key !== options.ownerThreadId)
+      ) {
+        yield* noteFor(store, runId, null, threadReference(options.ownerThreadId));
+      }
       yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
       return { runId };
     },
@@ -1158,10 +1183,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const changes = yield* PubSub.subscribe(store.changes);
       const dirtyRuns = new Set<string>();
       let progressByRun = new Map<string, WorkflowRunProgress | undefined>();
+      let threadIdsByRun = new Map<string, ReadonlyArray<string> | undefined>();
       const snapshot = Effect.gen(function* () {
         // The runs this watcher was last sent.
         const sent = [...progressByRun.keys()];
-        for (const runId of dirtyRuns) progressByRun.delete(runId);
+        for (const runId of dirtyRuns) {
+          progressByRun.delete(runId);
+          threadIdsByRun.delete(runId);
+        }
         dirtyRuns.clear();
         const newest = yield* store.runs(undefined, "preview");
         const listed = new Set(newest.map((row) => row.run_id));
@@ -1174,15 +1203,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const missing = rows
           .filter((row) => !progressByRun.has(row.run_id))
           .map((row) => row.run_id);
-        const fetched = missing.length > 0 ? yield* store.progress(missing) : undefined;
+        const [fetched, fetchedThreads] =
+          missing.length > 0
+            ? yield* Effect.all([store.progress(missing), store.threadReferences(missing)])
+            : [undefined, undefined];
         const next = new Map<string, WorkflowRunProgress | undefined>();
+        const nextThreads = new Map<string, ReadonlyArray<string> | undefined>();
         const runs = rows.map((row) => {
-          const run = toRun(row);
+          const threadIds = threadIdsByRun.get(row.run_id) ?? fetchedThreads?.get(row.run_id);
+          nextThreads.set(row.run_id, threadIds);
+          const run = toRun(row, threadIds);
           const progress = progressByRun.get(row.run_id) ?? fetched?.get(row.run_id);
           next.set(row.run_id, progress);
           return progress === undefined ? run : { ...run, progress };
         });
         progressByRun = next;
+        threadIdsByRun = nextThreads;
         const open = yield* questionsOf(yield* store.requestsOf(rows.map((row) => row.run_id)));
         const waiting = yield* store.waitingOnPerson;
         const asked = new Set(open.map((question) => question.runId));
@@ -1669,11 +1705,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const row = yield* requireRun(runId);
       const steps = yield* store.steps(runId);
       const children = yield* store.children(runId, "all", "preview");
+      const threadsByRun = yield* store.threadReferences([
+        runId,
+        ...children.map((child) => child.run_id),
+      ]);
       return {
-        run: toRun(row),
+        run: toRun(row, threadsByRun.get(runId)),
         references: yield* store.references(runId),
         questions: yield* questionsOf(yield* store.requestsOf([runId])),
-        ...(children.length === 0 ? {} : { children: children.map(toRun) }),
+        ...(children.length === 0
+          ? {}
+          : { children: children.map((child) => toRun(child, threadsByRun.get(child.run_id))) }),
         steps: steps.map((step) => ({
           name: step.name,
           kind: step.kind,
@@ -1707,21 +1749,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           limit: filter.limit,
           skippedTopLevel: filter.status === undefined ? false : undefined,
         });
-        return rows.map(toRun);
+        return yield* toRunsWithThreads(rows);
       }
       if (filter?.tag === undefined && filter?.subject === undefined)
-        return (yield* store.runs(filter?.status)).map(toRun);
+        return yield* toRunsWithThreads(yield* store.runs(filter?.status));
       const where = { status: filter.status, tag: filter.tag, subject: filter.subject };
-      if (filter.status !== undefined) return (yield* store.runsWhere(where)).map(toRun);
+      if (filter.status !== undefined)
+        return yield* toRunsWithThreads(yield* store.runsWhere(where));
       // Skipped runs are counted apart, as in the unfiltered list, so they cannot push out the rest.
       const rows = [
         ...(yield* store.runsWhere({ ...where, skippedTopLevel: false })),
         ...(yield* store.runsWhere({ ...where, skippedTopLevel: true })),
       ];
       // The two reads are separate, so a run that turned skipped between them can be in both.
-      return [...new Map(rows.map((row) => [row.run_id, row])).values()]
-        .toSorted((a, b) => b.started_at.localeCompare(a.started_at))
-        .map(toRun);
+      return yield* toRunsWithThreads(
+        [...new Map(rows.map((row) => [row.run_id, row])).values()].toSorted((a, b) =>
+          b.started_at.localeCompare(a.started_at),
+        ),
+      );
     }),
     about: Effect.fn("Workflows.about")(function* (item) {
       // Keyed as the subject was kept, so an item named without its address is found too.
@@ -1752,9 +1797,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
       }
       // The two lookups are separate reads, so a run that turned skipped between them can be in both.
-      const runs = [...new Map(found.map((row) => [row.run_id, row])).values()]
-        .toSorted(newestFirst)
-        .map(toRun);
+      const runs = yield* toRunsWithThreads(
+        [...new Map(found.map((row) => [row.run_id, row])).values()].toSorted(newestFirst),
+      );
       const about = new Set(runs.map((run) => run.runId));
       const open = yield* questions;
       return { runs, questions: open.filter((question) => about.has(question.runId)) };
