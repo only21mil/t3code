@@ -877,3 +877,209 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
     }).pipe(Effect.provide(layerTest));
   }),
 );
+
+it.effect(
+  "notes a shared repository baseline without waiting on another thread's slow capture lock",
+  () =>
+    Effect.gen(function* () {
+      const cwd = "/wrapper/shared";
+      const thread = { projectId: ProjectId.make("project:shared"), worktreePath: null };
+      const rootA = scopeFor("shared-a", cwd);
+      const rootB = scopeFor("shared-b", "/wrapper");
+      const headA = "a".repeat(40);
+      const headB = "b".repeat(40);
+      const heads = yield* Ref.make<ReadonlyMap<string, string | null>>(new Map([[cwd, headA]]));
+      const refs = yield* Ref.make<ReadonlySet<string>>(new Set());
+      const headSnapshots = yield* Ref.make<ReadonlyArray<string>>([]);
+      const statusCalls = yield* Ref.make(0);
+      const restoreProbeStarted = yield* Ref.make<Deferred.Deferred<void> | null>(null);
+      const activeGate = yield* Ref.make<{
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+        readonly slow: boolean;
+      } | null>(null);
+      const waitGate = Effect.gen(function* () {
+        const gate = yield* Ref.get(activeGate);
+        if (gate === null || !gate.slow) return;
+        yield* Deferred.succeed(gate.started, undefined);
+        yield* Deferred.await(gate.release);
+        yield* Effect.sleep("10 seconds");
+      });
+      const statusDuringRestore = yield* Ref.make(false);
+      const restoring = yield* Ref.make(false);
+      const layerTest = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            NodeServices.layer,
+            workspaceFoldersTestLayer({
+              forThread: () =>
+                Effect.succeed({
+                  folders: [{ name: "shared", path: cwd, isGitRepository: true }],
+                  extraRoots: [],
+                }),
+              submodules: () => Effect.succeed([]),
+            }),
+            checkpointStoreTestLayer({
+              isGitRepository: (target) =>
+                (target === rootB.cwd
+                  ? Ref.get(restoreProbeStarted).pipe(
+                      Effect.flatMap((gate) =>
+                        gate === null ? Effect.void : Deferred.succeed(gate, undefined),
+                      ),
+                    )
+                  : Effect.void
+                ).pipe(Effect.as(target === cwd)),
+              resolveCleanHead: (target) =>
+                Effect.gen(function* () {
+                  if (yield* Ref.get(restoring)) yield* Ref.set(statusDuringRestore, true);
+                  yield* Ref.update(statusCalls, (count) => count + 1);
+                  return (yield* Ref.get(heads)).get(target) ?? null;
+                }),
+              hasCheckpointRef: ({ checkpointRef }) =>
+                Ref.get(refs).pipe(Effect.map((current) => current.has(checkpointRef))),
+              captureHeadCheckpoint: ({ checkpointRef, head }) =>
+                waitGate.pipe(
+                  Effect.andThen(Ref.update(headSnapshots, (seen) => [...seen, head[0]!])),
+                  Effect.andThen(
+                    Ref.update(refs, (current) => new Set([...current, checkpointRef])),
+                  ),
+                ),
+              captureCheckpoint: () => waitGate.pipe(Effect.as(null)),
+              saveIndex: () => Effect.succeed(Effect.void),
+              prepareRestore: () => Effect.undefined,
+              restoreCheckpoint: () =>
+                Effect.gen(function* () {
+                  const gate = yield* Ref.get(activeGate);
+                  if (gate !== null) {
+                    yield* Ref.set(restoring, true);
+                    yield* Deferred.succeed(gate.started, undefined);
+                    yield* Deferred.await(gate.release);
+                    yield* Ref.set(restoring, false);
+                  }
+                  return true;
+                }),
+              deleteCheckpointRefs: () => Effect.void,
+              diffCheckpoints: () => Effect.succeed("1\t0\tfile.ts\0"),
+              listAuthoredPaths: () => Effect.succeed(null),
+            }),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        const [repoA] = yield* checkpoints.repositoryScopes({ rootScope: rootA, ...thread });
+        const [repoB] = yield* checkpoints.repositoryScopes({ rootScope: rootB, ...thread });
+
+        // Thread A's post-turn capture holds the shared workspace lock.
+        const gate1 = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: true,
+        };
+        yield* Ref.set(activeGate, gate1);
+        const captureA = yield* checkpoints
+          .captureRepository({
+            scope: repoA!,
+            runId: rootA.runId!,
+            nodeId: rootA.nodeId,
+            ordinalWithinScope: 1,
+            capturedAt: rootA.createdAt,
+            baselineCapturedAt: rootA.createdAt,
+            baselineRecorded: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(gate1.started);
+
+        // Thread B's first turn sees clean HEAD without waiting for thread A's capture lock.
+        const baselineB0 = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 0, thread })
+          .pipe(Effect.forkChild);
+        yield* Fiber.join(baselineB0);
+
+        // Wait for thread A to finish, then advance HEAD for thread B's turn.
+        yield* Deferred.succeed(gate1.release, undefined);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(captureA);
+
+        yield* Ref.set(activeGate, null);
+        yield* Ref.set(heads, new Map([[cwd, headB]]));
+        const turnB1 = yield* checkpoints.captureRepository({
+          scope: repoB!,
+          runId: rootB.runId!,
+          nodeId: rootB.nodeId,
+          ordinalWithinScope: 1,
+          capturedAt: rootB.createdAt,
+          baselineCapturedAt: rootB.createdAt,
+          baselineRecorded: false,
+        });
+        assert.isTrue(Option.isSome(turnB1));
+        assert.deepEqual(yield* Ref.get(headSnapshots), ["a", "a", "b"]);
+
+        // Thread B's next turn reuses its known ordinal state with zero extra status calls even
+        // while the shared repo is dirty and thread A holds the capture lock again.
+        const gate2 = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: true,
+        };
+        yield* Ref.set(activeGate, gate2);
+        yield* Ref.set(heads, new Map([[cwd, null]]));
+        const captureA2 = yield* checkpoints
+          .captureRepository({
+            scope: repoA!,
+            runId: rootA.runId!,
+            nodeId: rootA.nodeId,
+            ordinalWithinScope: 2,
+            capturedAt: rootA.createdAt,
+            baselineCapturedAt: rootA.createdAt,
+            baselineRecorded: false,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(gate2.started);
+        const statusesBeforeB1 = yield* Ref.get(statusCalls);
+        const baselineB1 = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* Fiber.join(baselineB1);
+        assert.strictEqual(yield* Ref.get(statusCalls), statusesBeforeB1);
+        yield* Deferred.succeed(gate2.release, undefined);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(captureA2);
+
+        // When a restore is rewriting the shared folder, thread B still waits for its lock.
+        const restoreGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: false,
+        };
+        yield* Ref.set(activeGate, restoreGate);
+        const target = yield* checkpoints.materializeBaselineCheckpoint({
+          scope: repoA!,
+          ordinalWithinScope: 1,
+          nodeId: rootA.nodeId,
+          capturedAt: rootA.createdAt,
+        });
+        yield* Ref.set(heads, new Map([[cwd, headA]]));
+        const restore = yield* checkpoints
+          .restore({ targets: [{ scope: repoA!, checkpoint: target }], scopes: [repoA!] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(restoreGate.started);
+        const probeDuringRestore = yield* Deferred.make<void>();
+        yield* Ref.set(restoreProbeStarted, probeDuringRestore);
+        const baselineDuringRestore = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 2, thread })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(probeDuringRestore);
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(baselineDuringRestore.pollUnsafe());
+        assert.isFalse(yield* Ref.get(statusDuringRestore));
+        yield* Deferred.succeed(restoreGate.release, undefined);
+        yield* Fiber.join(restore);
+        yield* Fiber.join(baselineDuringRestore);
+        assert.isFalse(yield* Ref.get(statusDuringRestore));
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
