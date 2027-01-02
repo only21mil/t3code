@@ -3232,6 +3232,62 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { mode: "partial", data: "\u001b[1;1R\u001b[6;16;8t", resent: true },
+    { mode: "full", data: "\u001b[6;16;8t", resent: false },
+  ])(
+    "leaves a missed query to resend after a $mode marked reply batch: $resent",
+    ({ data, resent }) =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(5, { historyByteLimit: 1024 });
+        const input = openInput();
+        yield* manager.open(input);
+        const process = ptyAdapter.processes[0]!;
+        const query = "\u001b[6n";
+        const cursor = "\u001b[1;1R";
+        const cell = "\u001b[6;16;8t";
+        const isOutput = (text: string) => (event: TerminalAttachStreamEvent) =>
+          event.type === "output" && event.data.includes(text);
+        const pullUntil = Effect.fnUntraced(function* <E>(
+          pull: Effect.Effect<ReadonlyArray<TerminalAttachStreamEvent>, E>,
+          done: (event: TerminalAttachStreamEvent) => boolean,
+        ) {
+          const events: TerminalAttachStreamEvent[] = [];
+          while (!events.some(done)) events.push(...(yield* pull));
+          return events;
+        });
+
+        const web = yield* Stream.toPull(manager.attachOutputStream(input, "web"));
+        const mobile = yield* Stream.toPull(manager.attachOutputStream(input, "mobile"));
+        yield* pullUntil(web, (event) => event.type === "snapshot");
+        yield* pullUntil(mobile, (event) => event.type === "snapshot");
+
+        const reply = (viewer: string, replyData: string) =>
+          manager.write(
+            {
+              threadId: input.threadId,
+              terminalId: input.terminalId,
+              data: replyData,
+              reply: true,
+            },
+            viewer,
+          );
+        yield* reply("web", cursor);
+
+        process.emitData(query);
+        yield* pullUntil(mobile, isOutput(query));
+
+        yield* reply("mobile", data);
+        expect(process.writes).toEqual([cursor, cell]);
+
+        yield* publishPastOutputBudget(manager, process);
+        const recovered = yield* pullUntil(web, (event) => event.type === "snapshot");
+        process.emitData("done");
+        recovered.push(...(yield* pullUntil(web, isOutput("done"))));
+        expect(recovered.some(isOutput(query))).toBe(resent);
+      }),
+  );
+
   it.effect("does not resend queries a viewer missed while detached", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();

@@ -4993,12 +4993,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const sessionKey = toSessionKey(input.threadId, terminalId);
     const data = input.reply ? filterQueryReplies(sessionKey, viewerId, input.data) : input.data;
     if (input.reply && !data) return;
+    // A partly rejected batch still contains another viewer's rejected reply, so keep missed queries.
+    const partialReply = input.reply === true && data !== input.data;
     // Older mobile clients send unmarked replies, so any write retires delivered queries.
     const delivered =
       viewerId === undefined
         ? undefined
         : terminalViewers.get(sessionKey)?.get(viewerId)?.delivered;
     if (
+      !partialReply &&
       delivered !== undefined &&
       session.omittedQueries.length > 0 &&
       (delivered.generation === null || delivered.generation === session.sessionGeneration)
@@ -5020,7 +5023,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           session.inputCount += 1;
           process.write(PtyAdapter.ptyInput(data, binary));
           // Without a viewer there is no delivery to compare, and a refused write must retire nothing.
-          if (viewerId === undefined) session.omittedQueries = [];
+          if (viewerId === undefined && !partialReply) session.omittedQueries = [];
         },
         catch: writeError,
       });
