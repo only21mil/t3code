@@ -103,7 +103,22 @@ function resolveStep(
   index = ordered.findIndex((row) => rowId(row) === movedId),
   section?: PendingThreadOrder["section"],
 ): { readonly movedId: string; readonly destination: ThreadMoveDestination } | null {
-  if (typeof direction !== "string") return { movedId, destination: direction };
+  if (typeof direction !== "string") {
+    if (section === "active" && index >= 0) {
+      const group = ordered[index]?.group?.id;
+      const next = ordered[index + 1];
+      if (
+        group !== undefined &&
+        next?.group?.id === group &&
+        ordered[index - 1]?.group?.id !== group
+      ) {
+        const nextIds = threadOrderAfterMove(ordered.map(rowId), movedId, direction);
+        if (nextIds !== null && nextIds[index] === rowId(next) && nextIds[index + 1] === movedId)
+          return { movedId: rowId(next), destination: "up" };
+      }
+    }
+    return { movedId, destination: direction };
+  }
   if (index < 0) return null;
   const groupAt = (at: number) => ordered[at]?.group?.id;
   const lead = (at: number) => {

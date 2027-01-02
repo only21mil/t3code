@@ -1251,6 +1251,92 @@ describe("pending mobile thread moves", () => {
     ];
     expect(layout(unpinGroupedSaved, null)).toEqual(["PG1", "G1a", "G1b", "T1", "T2"]);
   });
+
+  it("reloads a dragged Active group lead after its successor without writing an ungrouped row", () => {
+    const group = { id: "g1", name: "Group 1" };
+    const offlineEnv = EnvironmentId.make("env-offline");
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const thread = (
+      id: string,
+      createdAt: string,
+      opts?: { group?: typeof group; environmentId?: EnvironmentId },
+    ) =>
+      makeThread({
+        id: ThreadId.make(id),
+        title: id,
+        modelSelection,
+        createdAt,
+        environmentId: opts?.environmentId ?? environmentId,
+        pinnedAt: null,
+        ...(opts?.group ? { group: opts.group } : {}),
+      });
+    const rows = [
+      thread("A", "2026-06-01T09:00:00.000Z", { group }),
+      thread("B", "2026-06-01T09:01:00.000Z", { group }),
+      thread("T", "2026-06-01T10:00:00.000Z"),
+    ];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((row) => row.id)).toEqual(["A", "B", "T"]);
+
+    const writable = new Set([environmentId]);
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    for (const direction of [
+      { section: "active" as const, targetId: `${environmentId}:B`, placement: "after" as const },
+      { section: "active" as const, targetId: `${environmentId}:T`, placement: "before" as const },
+    ]) {
+      const assignments = planner(`${environmentId}:A`, direction)!;
+      expect(assignments).toHaveLength(1);
+      expect(assignments[0]!.id).toBe(`${environmentId}:B`);
+      const pending = createPendingThreadOrder({
+        section: "active",
+        ordered,
+        movedId: `${environmentId}:A`,
+        direction,
+        assignments,
+      });
+      expect(pending.orderedIds).toEqual([
+        `${environmentId}:B`,
+        `${environmentId}:A`,
+        `${environmentId}:T`,
+      ]);
+      const saved = rows.map((row) => {
+        const assignment = assignments.find(
+          (entry) => entry.id === `${row.environmentId}:${row.id}`,
+        );
+        return assignment
+          ? { ...row, activeOrderKey: assignment.orderKey, activeOrderAt: NOW }
+          : row;
+      });
+      expect(layout(saved, null)).toEqual(["B", "A", "T"]);
+      expect(reconcilePendingThreadOrder({ ...pending, commandsComplete: true }, saved)).toBeNull();
+    }
+
+    const offlineSuccessorRows = rows.map((row) =>
+      row.id === "B" ? { ...row, environmentId: offlineEnv } : row,
+    );
+    const offlineOrdered = getThreadListOrderedSection({
+      threads: offlineSuccessorRows,
+      section: "active",
+      now: NOW,
+    });
+    expect(
+      createThreadMovePlanner({
+        ordered: offlineOrdered,
+        allThreads: offlineSuccessorRows,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      })(`${environmentId}:A`, {
+        section: "active",
+        targetId: `${offlineEnv}:B`,
+        placement: "after",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("thread drag destinations", () => {
