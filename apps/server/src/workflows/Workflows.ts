@@ -2,6 +2,7 @@ import {
   type WorkflowCounts,
   type WorkflowHook,
   type WorkflowRunReference,
+  type WorkflowRunsAbout,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
@@ -211,6 +212,10 @@ export class Workflows extends Context.Service<
     readonly storeDelete: (key: string) => Effect.Effect<void, WorkflowInputError>;
     /** Recent runs and open questions now, then what changed of them after every change. */
     readonly watch: Stream.Stream<WorkflowRunsUpdate>;
+    /** Active top-level runs and open questions for these threads, independent of the global cap. */
+    readonly watchActiveForThreads: (
+      threadIds: ReadonlyArray<string>,
+    ) => Stream.Stream<WorkflowRunsAbout>;
     /** How much is going on, now and again whenever a count changes. */
     readonly counts: Stream.Stream<WorkflowCounts>;
     /**
@@ -260,6 +265,8 @@ export const disabled = Workflows.of({
   storeSet: refuse,
   storeDelete: refuse,
   watch: Stream.concat(Stream.make({ workflows: [], runs: [], questions: [] }), Stream.never),
+  watchActiveForThreads: () =>
+    Stream.concat(Stream.make({ runs: [], questions: [] }), Stream.never),
   counts: Stream.concat(Stream.make({ needsYou: 0, active: 0, total: 0 }), Stream.never),
   sweep: Effect.void,
 });

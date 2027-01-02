@@ -989,6 +989,25 @@ it.effect("a run waiting on you is listed however many runs started after it", (
         (yield* store.threadReferences(["thread-running"])).get("thread-running"),
         ["lead-1"],
       );
+      // Even when 500 newer active top-level thread-linked waiting runs push it past the
+      // server-wide cap, activeForThreads still returns lead-1's run.
+      for (let index = 0; index < 500; index++) {
+        yield* TestClock.adjust("1 second");
+        const newerId = `other-waiting-${index}`;
+        yield* start(newerId);
+        yield* store.runStatus(newerId, "waiting", "waiting on timer");
+        yield* store.referenceNoted(newerId, null, {
+          kind: "thread",
+          key: `other-thread-${index}`,
+          address: { threadId: `other-thread-${index}` },
+          title: "",
+        });
+      }
+      assert.isFalse((yield* store.runs(undefined)).some((run) => run.run_id === "thread-running"));
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-1"])).map((run) => run.run_id),
+        ["thread-running"],
+      );
     }),
   ),
 );
