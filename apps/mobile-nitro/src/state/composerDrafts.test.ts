@@ -118,6 +118,7 @@ const {
   composerDraftContext,
   flushComposerDrafts,
   keepUnsentMessage,
+  moveComposerDraft,
   readComposerDraft,
   restoreComposerDraft,
   setComposerDraftText,
@@ -189,6 +190,28 @@ it("keeps the follow-up typed while a failed send was pending", () => {
   restoreComposerDraft("pending", "Check the build", []);
 
   expect(readComposerDraft("pending").text).toBe("Check the build\n\nAlso check the logs");
+});
+
+it("merges existing destination text and records when moving a draft", () => {
+  const fromRecord = threadContextRecord({ ...ref, threadId: ThreadId.make("from") }, "From");
+  const toRecord = threadContextRecord({ ...ref, threadId: ThreadId.make("to") }, "To");
+  setComposerDraftText("move:from", "Review this");
+  addComposerDraftRecord("move:from", fromRecord);
+  setComposerDraftText("move:to", "https://example.com");
+  addComposerDraftRecord("move:to", toRecord);
+
+  moveComposerDraft("move:from", "move:to");
+
+  expect(readComposerDraft("move:from")).toEqual({ text: "", records: [] });
+  expect(readComposerDraft("move:to")).toMatchObject({
+    text: "Review this\n\nhttps://example.com",
+    records: [fromRecord, toRecord],
+  });
+
+  // A whitespace-only source must not prepend blank lines ahead of destination content.
+  setComposerDraftText("move:blank", "   ");
+  moveComposerDraft("move:blank", "move:to");
+  expect(readComposerDraft("move:to").text).toBe("Review this\n\nhttps://example.com");
 });
 
 it("returns an edit left open at quit to its thread's composer only when that is empty", async () => {

@@ -40,7 +40,10 @@ import {
   newChatDraftAtom,
   newChatDraftSourceKey,
   newChatReadyAtom,
+  pendingMoveSourceAtom,
   resetNewChat,
+  revalidateMigratedModelPick,
+  savingSecretDraftKeysAtom,
   sendNewChat,
   startNewChat,
   updateNewChat,
@@ -202,25 +205,38 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   );
   const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, navigation);
   const screenFocused = useIsFocused();
+  const needsFallbackSync =
+    fallbackProject !== null &&
+    (draft.projectId === null ||
+      (!context.hasSavedProject && draft.environmentId !== environmentId));
   // The model chip and picker read the draft's project for its default model. A pushed picker may
   // be choosing No project, so the fallback waits until this screen is focused again.
   useEffect(() => {
-    if (draft.projectId === null && fallbackProject !== null && screenFocused && !openingScratch) {
+    if (needsFallbackSync && screenFocused && !openingScratch) {
       updateNewChat({
         environmentId: fallbackProject.environmentId,
         projectId: fallbackProject.id,
+        ...(draft.environmentId !== fallbackProject.environmentId
+          ? { baseBranch: null, repositories: null }
+          : {}),
       });
     }
-  }, [draft.projectId, fallbackProject, screenFocused, openingScratch]);
+  }, [needsFallbackSync, fallbackProject, draft.environmentId, screenFocused, openingScratch]);
 
   const projectId = project?.id;
   const draftKey = `${environmentId}:${draft.threadId}`;
   const sourceKey = newChatDraftSourceKey(draft);
-  const machineLocked = useAtomValue(
+  const pendingMoveSource = useAtomValue(pendingMoveSourceAtom);
+  const hasSecretReference = useAtomValue(
     composerDraftsAtom,
     (drafts) =>
       sourceKey !== null && pastedSecretReferenceFiles(drafts[sourceKey]?.text ?? "").length > 0,
   );
+  const savingSecret = useAtomValue(
+    savingSecretDraftKeysAtom,
+    (keys) => sourceKey !== null && (keys[sourceKey] ?? 0) > 0,
+  );
+  const machineLocked = hasSecretReference || savingSecret;
   const hasText = useAtomValue(composerDraftsAtom, (drafts) =>
     Boolean(drafts[draftKey]?.text.trim()),
   );
@@ -233,7 +249,19 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const importsPending = useDraftImportsPending(draftKey);
   const hasContent = hasText || attachments.length > 0 || importsPending;
   const draftReady = useAtomValue(newChatReadyAtom(draftKey));
-  const awaitingMove = sourceKey !== null && sourceKey !== draftKey;
+  const awaitingMove =
+    pendingMoveSource !== null &&
+    pendingMoveSource.threadId === draft.threadId &&
+    pendingMoveSource.environmentId !== environmentId;
+  useEffect(() => {
+    if (shownPhase !== "connected" || environmentId === null || context.config === null) return;
+    revalidateMigratedModelPick(
+      { environmentId, threadId: draft.threadId },
+      projectId ?? null,
+      context.config,
+      true,
+    );
+  }, [shownPhase, environmentId, draft.threadId, projectId, context.config]);
   useEffect(() => {
     if (submitting || !draftReady || awaitingMove) return;
     // An emptied draft leaves Unsent, so removed attachments do not return on relaunch.

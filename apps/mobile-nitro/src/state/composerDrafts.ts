@@ -433,10 +433,27 @@ export function keepUnsentMessage(
   };
 }
 
-/** Moves `from`'s text and records over `to`'s, e.g. an edit whose queued message started. */
+/** Moves `from`'s text and records to `to`, keeping any non-empty content already on `to`. */
 export function moveComposerDraft(from: string, to: string): void {
-  const draft = readComposerDraft(from);
-  update(to, () => draft);
+  if (from === to) return;
+  const source = readComposerDraft(from);
+  update(to, (existing) => {
+    const newChatPicks = mergeNewChatPicks(source.newChatPicks, existing.newChatPicks);
+    const base = {
+      ...existing,
+      ...(source.files ? { files: source.files } : {}),
+      ...(source.newChat ? { newChat: source.newChat } : {}),
+      ...(source.newChatFromCache ? { newChatFromCache: source.newChatFromCache } : {}),
+      ...(newChatPicks ? { newChatPicks } : {}),
+    };
+    if (isEmptyComposerDraft(source) && source.records.length === 0) {
+      return base;
+    }
+    if (isEmptyComposerDraft(existing) && existing.records.length === 0) {
+      return { ...base, text: source.text, records: source.records };
+    }
+    return putAhead(base, source.text, source.records);
+  });
   clearComposerDraft(from);
 }
 

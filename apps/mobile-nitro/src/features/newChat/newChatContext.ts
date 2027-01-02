@@ -203,6 +203,7 @@ export function useNewChatContext(draft: NewChatDraft) {
     scratchOffered,
     scratchReady,
     isScratchDraft,
+    hasSavedProject,
     fallbackProject,
     project,
     projectLabel,

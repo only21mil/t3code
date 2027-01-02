@@ -1,4 +1,4 @@
-import { updateNewChat } from "../../state/newChat.ts";
+import { beginComposerSecretSave, updateNewChat } from "../../state/newChat.ts";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -1100,21 +1100,27 @@ export const Composer = memo(function Composer(props: {
         const taken = confirmed ? takePasteOut() : null;
         if (taken === null) return;
         const { text: removed, caret } = taken;
+        const endSecretSave = beginComposerSecretSave(key);
         setSavingPaste(true);
-        const references = await storePastedKeys({
-          environmentId,
-          threadId: props.threadRef.threadId,
-          paste,
-          draft: removed,
-        }).finally(() => setSavingPaste(false));
-        if (references.length === 0 || latestDraftKey.current !== key) return;
-        const current = draftRef.current;
-        const position = current === removed ? caret : current.length;
-        const text = `${leadingBoundary(current, position)}${references.join(" ")} `;
-        latestReplaceDraft.current(
-          current.slice(0, position) + text + current.slice(position),
-          position + text.length,
-        );
+        try {
+          const references = await storePastedKeys({
+            environmentId,
+            threadId: props.threadRef.threadId,
+            paste,
+            draft: removed,
+          });
+          if (references.length === 0 || latestDraftKey.current !== key) return;
+          const current = draftRef.current;
+          const position = current === removed ? caret : current.length;
+          const text = `${leadingBoundary(current, position)}${references.join(" ")} `;
+          latestReplaceDraft.current(
+            current.slice(0, position) + text + current.slice(position),
+            position + text.length,
+          );
+        } finally {
+          setSavingPaste(false);
+          endSecretSave();
+        }
       })
       .finally(() => {
         securingPaste.current = false;

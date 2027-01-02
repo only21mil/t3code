@@ -14,7 +14,13 @@ import { t3Platform } from "../../platform/native.ts";
 import { addSharedAttachmentFiles } from "../../state/composerAttachments.ts";
 import { readComposerDraft, waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
 import { environmentCatalog } from "../../state/environments.ts";
-import { beginNewChat, newChatDraftAtom, newChatSent, updateNewChat } from "../../state/newChat.ts";
+import {
+  beginNewChat,
+  newChatDraftAtom,
+  newChatDraftSourceEnvironmentId,
+  newChatSent,
+  updateNewChat,
+} from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentProjects } from "../../state/threads.ts";
 import { chooseOption, showAlert } from "../../ui/uikit.ts";
@@ -37,7 +43,10 @@ let waitingForTarget: ParsedIncomingShare | null = null;
 
 function resolveNewChatEnvironmentId(): EnvironmentId | null {
   const draft = appAtomRegistry.get(newChatDraftAtom);
-  if (draft?.environmentId) return draft.environmentId;
+  if (draft !== null) {
+    const sourceEnvironmentId = newChatDraftSourceEnvironmentId(draft);
+    if (sourceEnvironmentId !== null) return sourceEnvironmentId;
+  }
   const firstProject = appAtomRegistry.get(environmentProjects.projectsAtom)[0];
   if (firstProject) return firstProject.environmentId;
   const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);

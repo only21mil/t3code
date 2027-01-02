@@ -118,12 +118,23 @@ const freshDraft = (previous?: NewChatDraft): NewChatDraft => ({
   repositories: null,
 });
 
+function startFreshDraftOnProject(environmentId: EnvironmentId, projectId: ProjectId): void {
+  setPendingMoveSource(null);
+  appAtomRegistry.set(newChatDraftAtom, { ...freshDraft(), environmentId, projectId });
+}
+
 /** Points the draft at another project; its branch and repository picks belonged to the old one. */
 export function selectNewChatProject(environmentId: EnvironmentId, projectId: ProjectId): void {
   const draft = appAtomRegistry.get(newChatDraftAtom);
   if (draft?.environmentId === environmentId && draft.projectId === projectId) return;
-  if (draft === null) beginNewChat();
-  updateNewChat({ environmentId, projectId, baseBranch: null, repositories: null });
+  if (draft === null) {
+    startFreshDraftOnProject(environmentId, projectId);
+    return;
+  }
+  if (!updateNewChat({ environmentId, projectId, baseBranch: null, repositories: null })) {
+    // Keep a machine-bound draft in Unsent and start a fresh draft on the chosen project.
+    startFreshDraftOnProject(environmentId, projectId);
+  }
 }
 
 /** Clears a removed project from the draft, unless the draft has since moved to another one. */
@@ -144,15 +155,51 @@ export const activeVoiceDraftKeyAtom = Atom.make<string | null>(null).pipe(
   Atom.withLabel("nitro:active-voice-draft-key"),
 );
 
+/** Draft keys with an in-flight private secret save, kept on their environment until inserted. */
+export const savingSecretDraftKeysAtom = Atom.make<Readonly<Record<string, number>>>({}).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:saving-secret-draft-keys"),
+);
+
+export function beginComposerSecretSave(draftKey: string): () => void {
+  appAtomRegistry.update(savingSecretDraftKeysAtom, (current) => ({
+    ...current,
+    [draftKey]: (current[draftKey] ?? 0) + 1,
+  }));
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    appAtomRegistry.update(savingSecretDraftKeysAtom, (current) => {
+      const nextCount = (current[draftKey] ?? 0) - 1;
+      if (nextCount > 0) return { ...current, [draftKey]: nextCount };
+      const { [draftKey]: _removed, ...rest } = current;
+      return rest;
+    });
+  };
+}
+
 // When a draft switches to an environment with no project yet, its saved content stays on the
 // original key until a destination project is chosen, so leaving or relaunching keeps it in Unsent.
-let pendingMoveSource: ScopedThreadRef | null = null;
+export const pendingMoveSourceAtom = Atom.make<ScopedThreadRef | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:new-chat-pending-move-source"),
+);
+
+function setPendingMoveSource(next: ScopedThreadRef | null): void {
+  appAtomRegistry.set(pendingMoveSourceAtom, next);
+}
 
 function sourceRefOf(draft: NewChatDraft): ScopedThreadRef | null {
+  const pendingMoveSource = appAtomRegistry.get(pendingMoveSourceAtom);
   if (pendingMoveSource?.threadId === draft.threadId) return pendingMoveSource;
   return draft.environmentId === null
     ? null
     : { environmentId: draft.environmentId, threadId: draft.threadId };
+}
+
+export function newChatDraftSourceEnvironmentId(draft: NewChatDraft): EnvironmentId | null {
+  return sourceRefOf(draft)?.environmentId ?? null;
 }
 
 export function newChatDraftSourceKey(draft: NewChatDraft): string | null {
@@ -164,7 +211,9 @@ export function isNewChatDraftMachineLocked(draft: NewChatDraft | null): boolean
   if (draft === null) return false;
   const sourceKey = newChatDraftSourceKey(draft);
   return (
-    sourceKey !== null && pastedSecretReferenceFiles(readComposerDraft(sourceKey).text).length > 0
+    sourceKey !== null &&
+    (pastedSecretReferenceFiles(readComposerDraft(sourceKey).text).length > 0 ||
+      (appAtomRegistry.get(savingSecretDraftKeysAtom)[sourceKey] ?? 0) > 0)
   );
 }
 
@@ -364,7 +413,7 @@ export async function moveUnsentNewChats(
 
 /** Opens a draft: reuses the last project when `useLastProjectForNewThreads` is enabled. */
 export function beginNewChat(): void {
-  pendingMoveSource = null;
+  setPendingMoveSource(null);
   const preferences = readPreferences();
   const previous = appAtomRegistry.get(newChatDraftAtom);
   const remembered = preferences.lastThreadProject;
@@ -391,7 +440,7 @@ export function beginNewChatFromPullRequest(input: {
   readonly projectId: ProjectId;
   readonly pullRequestReference: string;
 }): NewChatDraft {
-  pendingMoveSource = null;
+  setPendingMoveSource(null);
   const draft: NewChatDraft = {
     ...freshDraft(),
     environmentId: input.environmentId,
@@ -405,13 +454,93 @@ export function beginNewChatFromPullRequest(input: {
 
 /** Opens a draft on one of a group's projects, for a thread that joins the group. */
 export function beginNewChatInGroup(projectRef: ScopedProjectRef, group: ThreadGroup): void {
-  pendingMoveSource = null;
+  setPendingMoveSource(null);
   appAtomRegistry.set(newChatDraftAtom, {
     ...freshDraft(),
     environmentId: projectRef.environmentId,
     projectId: projectRef.projectId,
     group,
   });
+}
+
+type PendingMigratedModel = {
+  readonly projectId: ProjectId;
+  readonly selection: ModelSelection;
+  readonly stop: () => void;
+};
+
+const pendingModelRevalidations = new Map<string, PendingMigratedModel>();
+
+function cancelPendingModelRevalidation(key: string): void {
+  const entry = pendingModelRevalidations.get(key);
+  if (entry === undefined) return;
+  pendingModelRevalidations.delete(key);
+  entry.stop();
+}
+
+export function revalidateMigratedModelPick(
+  ref: ScopedThreadRef,
+  projectId: ProjectId | null,
+  config: ServerConfig | null,
+  isLive: boolean,
+): void {
+  const key = `${ref.environmentId}:${ref.threadId}`;
+  const entry = pendingModelRevalidations.get(key);
+  if (entry === undefined || config === null) return;
+  const currentSettings = appAtomRegistry.get(composerSettingsAtom(ref));
+  const saved = readComposerDraft(key);
+  const activeSelection = currentSettings.modelSelection ?? saved.newChatPicks?.modelSelection;
+  if (activeSelection === undefined || !modelSelectionsEqual(activeSelection, entry.selection)) {
+    cancelPendingModelRevalidation(key);
+    return;
+  }
+  const effectiveProjectId = projectId ?? saved.newChat?.projectId ?? entry.projectId;
+  const models = buildModelOptions(config, entry.selection, effectiveProjectId);
+  if (findModelOption(config, models, entry.selection) !== null) {
+    if (isLive) cancelPendingModelRevalidation(key);
+    return;
+  }
+  cancelPendingModelRevalidation(key);
+  Atom.batch(() => {
+    if (
+      currentSettings.modelSelection !== undefined &&
+      modelSelectionsEqual(currentSettings.modelSelection, entry.selection)
+    ) {
+      const { modelSelection: _dropped, ...restSettings } = currentSettings;
+      appAtomRegistry.set(composerSettingsAtom(ref), restSettings);
+    }
+    if (
+      saved.newChat !== undefined &&
+      saved.newChatPicks?.modelSelection !== undefined &&
+      modelSelectionsEqual(saved.newChatPicks.modelSelection, entry.selection)
+    ) {
+      const { modelSelection: _savedDropped, ...restPicks } = saved.newChatPicks;
+      setNewChatTarget(saved.newChat, restPicks);
+    }
+  });
+}
+
+function scheduleMigratedModelRevalidation(
+  toRef: ScopedThreadRef,
+  projectId: ProjectId,
+  selection: ModelSelection,
+  initialConfig: ServerConfig | null,
+): void {
+  const toKey = `${toRef.environmentId}:${toRef.threadId}`;
+  cancelPendingModelRevalidation(toKey);
+  const stop = appAtomRegistry.subscribe(
+    serverEnvironment.configValueAtom(toRef.environmentId),
+    (nextConfig) => {
+      if (nextConfig === null || nextConfig === initialConfig) return;
+      const liveDraft = appAtomRegistry.get(newChatDraftAtom);
+      const liveProjectId =
+        liveDraft?.threadId === toRef.threadId && liveDraft.environmentId === toRef.environmentId
+          ? liveDraft.projectId
+          : null;
+      revalidateMigratedModelPick(toRef, liveProjectId, nextConfig, false);
+    },
+  );
+  pendingModelRevalidations.set(toKey, { projectId, selection, stop });
 }
 
 type UpdateNewChatOptions = {
@@ -463,6 +592,7 @@ function canSwitchNewChatEnvironment(
   const fromKey = `${fromRef.environmentId}:${fromRef.threadId}`;
   const text = readComposerDraft(fromKey).text;
   if (pastedSecretReferenceFiles(text).length > 0) return false;
+  if ((appAtomRegistry.get(savingSecretDraftKeysAtom)[fromKey] ?? 0) > 0) return false;
   if (appAtomRegistry.get(activeVoiceDraftKeyAtom) === fromKey) return false;
   if (isTriagePrompt(text) && options?.preparedTriagePrompt === undefined) return false;
   return true;
@@ -476,21 +606,22 @@ function moveNewChatDraftContent(
   const fromEnv = fromRef.environmentId;
   const toEnv = to.environmentId;
   if (toEnv === null) return;
+  const pendingMoveSource = appAtomRegistry.get(pendingMoveSourceAtom);
   if (fromEnv === toEnv) {
-    if (pendingMoveSource?.threadId === to.threadId) pendingMoveSource = null;
+    if (pendingMoveSource?.threadId === to.threadId) setPendingMoveSource(null);
     return;
   }
   const sourceState = readMoveSourceState(fromRef);
   if (!sourceState.hasSource) {
-    if (pendingMoveSource?.threadId === to.threadId) pendingMoveSource = null;
+    if (pendingMoveSource?.threadId === to.threadId) setPendingMoveSource(null);
     return;
   }
   // Keep the draft and its Unsent target on the original environment until a destination project is chosen.
   if (to.projectId === null) {
-    pendingMoveSource = fromRef;
+    setPendingMoveSource(fromRef);
     return;
   }
-  pendingMoveSource = null;
+  setPendingMoveSource(null);
 
   const {
     fromKey,
@@ -558,6 +689,12 @@ function moveNewChatDraftContent(
   }
   if (hasSourceSettings) {
     appAtomRegistry.set(composerSettingsAtom(fromRef), {});
+  }
+  cancelPendingModelRevalidation(fromKey);
+  if (nextSettings.modelSelection !== undefined) {
+    scheduleMigratedModelRevalidation(toRef, to.projectId, nextSettings.modelSelection, config);
+  } else {
+    cancelPendingModelRevalidation(toKey);
   }
 }
 
@@ -832,7 +969,11 @@ export async function editQueuedChat(chat: QueuedNewChat) {
 
 /** Starts the next draft once the sent one has left the screen, so it never shows blank. */
 export function resetNewChat(sent: NewChatDraft): void {
-  if (pendingMoveSource?.threadId === sent.threadId) pendingMoveSource = null;
+  const pendingMoveSource = appAtomRegistry.get(pendingMoveSourceAtom);
+  if (pendingMoveSource?.threadId === sent.threadId) setPendingMoveSource(null);
+  if (sent.environmentId !== null) {
+    cancelPendingModelRevalidation(`${sent.environmentId}:${sent.threadId}`);
+  }
   forgetNewChatTarget(`${sent.environmentId}:${sent.threadId}`);
   // The outbox already holds the chat; a kill before the delayed save would bring the draft back.
   void flushComposerDrafts();
