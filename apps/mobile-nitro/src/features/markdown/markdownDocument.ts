@@ -575,7 +575,7 @@ function refLinkDefinitionAt(
   text: string,
   lineStart: number,
   line: string,
-): { readonly label: string; readonly end: number } | null {
+): { readonly label: string; readonly open: number; readonly end: number } | null {
   const open = lineStart + CONTAINER_PREFIX.exec(line)![0].length;
   if (text[open] !== "[" || text[open + 1] === "^") return null;
   const label = refLinkLabelAt(text, open);
@@ -589,11 +589,11 @@ function refLinkDefinitionAt(
   if (eol === null) {
     const space = matchSticky(HORIZ_SPACE_ONE, text, destEnd);
     const titleEnd = space === null ? null : refLinkTitleEnd(text, destEnd + space[0].length);
-    return titleEnd === null ? null : { label: label.label, end: titleEnd };
+    return titleEnd === null ? null : { label: label.label, open, end: titleEnd };
   }
   const next = matchSticky(REF_NEXT_LINE, text, destEnd);
   const titleEnd = next === null ? null : refLinkTitleEnd(text, destEnd + next[0].length);
-  return { label: label.label, end: titleEnd ?? destEnd + eol[0].length };
+  return { label: label.label, open, end: titleEnd ?? destEnd + eol[0].length };
 }
 
 function collectDefinedRefLabels(scan: string): ReadonlySet<string> {
@@ -1033,28 +1033,33 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
 /** Collects Markdown link reference definitions outside fenced code blocks without pulling remark into Nitro. */
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
+  const source = markdown.includes("\r") ? markdown.replace(/\r\n?/g, "\n") : markdown;
   const definitions: string[] = [];
-  let fence: string | null = null;
-  for (const line of markdown.split(/\r?\n/u)) {
-    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!;
-      if (fence === null) fence = marker;
-      else if (
-        marker[0] === fence[0] &&
-        marker.length >= fence.length &&
-        line.slice(fenceMatch[0].length).trim() === ""
-      ) {
-        fence = null;
+  let skipUntil = 0;
+  let afterRefDef = false;
+  visitMarkdownLines(
+    source,
+    (line, start, code, boundary) => {
+      if (code) {
+        afterRefDef = false;
+        return;
       }
-      continue;
-    }
-    if (fence !== null) continue;
-    const stripped = line.replace(/^(?:[ \t]*>)+/u, "");
-    if (/^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S+/u.test(stripped)) {
-      definitions.push(stripped.trim());
-    }
-  }
+      if (skipUntil >= start + line.length) return;
+      if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
+        const def = refLinkDefinitionAt(source, start, line);
+        if (def !== null) {
+          const quotes = (line.slice(0, def.open - start).match(/>/g) ?? []).length;
+          const wrap = new RegExp(`\\n(?:[ \\t]*>){0,${quotes}}[ \\t]*`, "g");
+          definitions.push(source.slice(def.open, def.end).replace(wrap, " ").trimEnd());
+          skipUntil = def.end;
+          afterRefDef = true;
+          return;
+        }
+      }
+      afterRefDef = false;
+    },
+    true,
+  );
   return definitions;
 }
 

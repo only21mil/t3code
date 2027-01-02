@@ -1,3 +1,4 @@
+import { splitPullRequestBody } from "@t3tools/client-runtime/pull-request-markdown";
 import {
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
@@ -17,6 +18,7 @@ import {
   markdownParts,
   markdownPartsWithTemplates,
   markdownCitationRange,
+  markdownReferenceDefinitions,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
   markdownWithoutFileLinks,
@@ -61,6 +63,64 @@ it("keeps artifact tasks read-only without changing links or code examples", () 
   expect(
     markdownWithReadOnlyTasks("- [ ] [Plan](https://example.com)\n  - [X] Done" + example),
   ).toBe("- ☐ [Plan](https://example.com)\n  - ☑ Done" + example);
+});
+
+describe("markdownReferenceDefinitions", () => {
+  it("collects wrapped definitions and prepends them to split PR body segments", () => {
+    const body =
+      "Compare ![before][shot] with the live page.\n\nhttps://example.org/demo.mp4\n\n[shot]:\n  https://example.org/before.png";
+    expect(markdownReferenceDefinitions(body)).toEqual(["[shot]: https://example.org/before.png"]);
+    const segments = splitPullRequestBody(body, markdownReferenceDefinitions);
+    expect(segments[0]).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: https://example.org/before.png\n\nCompare ![before][shot] with the live page.",
+    });
+  });
+
+  it("flattens wrapped labels, destinations, titles, blockquotes, and CRLF while skipping non-definitions", () => {
+    const markdown = [
+      "[wrapped",
+      "label]:",
+      "  <https://example.org/wrapped>",
+      '  "Wrapped title"',
+      "[after]: https://example.org/after",
+      "> [quoted]:",
+      ">   https://example.org/quoted",
+      '>   "a',
+      '>   x > b"',
+      "> [lazy]:",
+      "  https://example.org/lazy",
+      "- [list]:",
+      "  https://example.org/list",
+      "[^fn]: https://example.org/footnote",
+      "Paragraph",
+      "[notdef]:",
+      "  https://example.org/no",
+      "[blank]:",
+      "",
+      "https://example.org/blank",
+      "```",
+      "[fenced]:",
+      "  https://example.org/fenced",
+      "```",
+      "    [indented]:",
+      "    https://example.org/indented",
+      "<!--",
+      "[commented]:",
+      "  https://example.org/commented",
+      "-->",
+    ].join("\r\n");
+    expect(markdownReferenceDefinitions(markdown)).toEqual([
+      '[wrapped label]: <https://example.org/wrapped> "Wrapped title"',
+      "[after]: https://example.org/after",
+      '[quoted]: https://example.org/quoted "a x > b"',
+      "[lazy]: https://example.org/lazy",
+      "[list]: https://example.org/list",
+    ]);
+    expect(
+      markdownReferenceDefinitions("[a]:\r  https://example.org/a\r[b]: https://example.org/b"),
+    ).toEqual(["[a]: https://example.org/a", "[b]: https://example.org/b"]);
+  });
 });
 
 describe("markdownWithHtmlScriptNumbers", () => {
