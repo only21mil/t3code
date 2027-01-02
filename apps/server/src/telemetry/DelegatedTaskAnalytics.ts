@@ -35,6 +35,7 @@ const make = Effect.gen(function* () {
   // Runs for every subagent update; most return early, so avoid a span per event.
   const onSubagent = Effect.fnUntraced(
     function* (event: SubagentEvent) {
+      if (event.cleanup === true) return;
       const task = event.payload;
       if (task.origin !== "app_owned" || !FINAL_STATUSES.has(task.status)) return;
       if (reported.has(task.id)) return;

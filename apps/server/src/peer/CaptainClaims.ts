@@ -861,6 +861,44 @@ const make = Effect.gen(function* () {
             }
           });
 
+          const trackDelegatedBatch = (
+            children: ReadonlyArray<{
+              readonly captainThreadId: ThreadId;
+              readonly taskId: NodeId;
+              readonly remoteChild: OrchestrationV2RemoteTaskChild;
+            }>,
+            skipClearedBeforeHydration: boolean,
+          ): Set<EnvironmentId> => {
+            const affected = new Set<EnvironmentId>();
+            for (const child of children) {
+              if (skipClearedBeforeHydration && clearedBeforeHydration.has(child.captainThreadId)) {
+                continue;
+              }
+              knownCaptains.add(child.captainThreadId);
+              let tasks = trackedDelegated.get(child.captainThreadId);
+              if (tasks === undefined) {
+                tasks = new Map();
+                trackedDelegated.set(child.captainThreadId, tasks);
+              }
+              if (tasks.has(child.taskId)) continue;
+              tasks.set(child.taskId, child.remoteChild);
+              affected.add(child.remoteChild.environmentId);
+            }
+            return affected;
+          };
+
+          const loadCaptainRemoteChildren = Effect.fnUntraced(function* (
+            captainThreadId: ThreadId,
+          ) {
+            knownCaptains.add(captainThreadId);
+            return trackDelegatedBatch(
+              yield* projections
+                .listCaptainsWithRemoteChildren(captainThreadId)
+                .pipe(Effect.orElseSucceed(() => [])),
+              false,
+            );
+          });
+
           const handleThread = Effect.fnUntraced(function* (
             threadId: ThreadId,
             payload: OrchestrationV2AppThread,
@@ -889,10 +927,16 @@ const make = Effect.gen(function* () {
               }
               return;
             }
-            knownCaptains.add(threadId);
+            const affectedEnvs = knownCaptains.has(threadId)
+              ? new Set<EnvironmentId>()
+              : yield* loadCaptainRemoteChildren(threadId);
             const nextClaims = payload.linkedThreads ?? [];
-            if (nextClaims.length === 0 && !trackedClaims.has(threadId)) return;
-            yield* setTrackedClaims(threadId, nextClaims);
+            if (nextClaims.length > 0 || trackedClaims.has(threadId)) {
+              yield* setTrackedClaims(threadId, nextClaims);
+            }
+            for (const environmentId of affectedEnvs) {
+              yield* syncEnvironment(environmentId);
+            }
           });
 
           const handleSubagent = Effect.fnUntraced(function* (
@@ -912,7 +956,10 @@ const make = Effect.gen(function* () {
                 .getThreadShell(threadId)
                 .pipe(Effect.orElseSucceed(() => null));
               if (shell === null || shell.deletedAt !== null || !isCaptainHere(shell)) return;
-              knownCaptains.add(threadId);
+              const affectedEnvs = yield* loadCaptainRemoteChildren(threadId);
+              for (const environmentId of affectedEnvs) {
+                yield* syncEnvironment(environmentId);
+              }
             }
             yield* setTrackedDelegated(threadId, payload.id, payload.remoteChild);
           });
@@ -946,7 +993,7 @@ const make = Effect.gen(function* () {
           const [initialClaims, initialDelegated] = yield* Effect.all(
             [
               projections.listCaptainsWithLinkedThreads.pipe(Effect.orElseSucceed(() => [])),
-              projections.listCaptainsWithRemoteChildren.pipe(Effect.orElseSucceed(() => [])),
+              projections.listCaptainsWithRemoteChildren().pipe(Effect.orElseSucceed(() => [])),
             ],
             { concurrency: "unbounded" },
           );
@@ -958,17 +1005,8 @@ const make = Effect.gen(function* () {
             trackedClaims.set(captain.threadId, captain.linkedThreads);
             for (const claim of captain.linkedThreads) initialEnvs.add(claim.environmentId);
           }
-          for (const child of initialDelegated) {
-            if (clearedBeforeHydration.has(child.captainThreadId)) continue;
-            knownCaptains.add(child.captainThreadId);
-            let tasks = trackedDelegated.get(child.captainThreadId);
-            if (tasks === undefined) {
-              tasks = new Map();
-              trackedDelegated.set(child.captainThreadId, tasks);
-            }
-            if (tasks.has(child.taskId)) continue;
-            tasks.set(child.taskId, child.remoteChild);
-            initialEnvs.add(child.remoteChild.environmentId);
+          for (const environmentId of trackDelegatedBatch(initialDelegated, true)) {
+            initialEnvs.add(environmentId);
           }
           hydrated = true;
           clearedBeforeHydration.clear();

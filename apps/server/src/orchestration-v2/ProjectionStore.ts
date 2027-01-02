@@ -1239,7 +1239,7 @@ export interface ProjectionStoreV2Shape {
     ProjectionStoreV2Error
   >;
   /** Ordinary remote delegated task rows (no takeover claim) owned by undeleted captain threads. */
-  readonly listCaptainsWithRemoteChildren: Effect.Effect<
+  readonly listCaptainsWithRemoteChildren: (captainThreadId?: ThreadId) => Effect.Effect<
     ReadonlyArray<{
       readonly captainThreadId: ThreadId;
       readonly taskId: NodeId;
@@ -16103,24 +16103,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }).pipe(Effect.mapError(shellSnapshotReadError));
 
     const listCaptainsWithRemoteChildren: ProjectionStoreV2Shape["listCaptainsWithRemoteChildren"] =
-      Effect.gen(function* () {
+      Effect.fn("ProjectionStore.listCaptainsWithRemoteChildren")(function* (captainThreadId) {
         const rows = yield* sql<{
           readonly thread_id: string;
           readonly subagent_id: string;
           readonly remote_child: string | null;
         }>`
-          SELECT s.thread_id, s.subagent_id, json_extract(s.payload_json, '$.remoteChild') AS remote_child
-          FROM orchestration_v2_projection_subagents s
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
-          WHERE t.deleted_at IS NULL
-            AND json_type(t.payload_json, '$.captain') = 'object'
-            AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
-            AND s.origin = 'app_owned'
-            AND s.child_thread_id IS NULL
-            AND json_valid(s.payload_json)
-            AND json_type(s.payload_json, '$.remoteChild') = 'object'
-            AND json_type(s.payload_json, '$.remoteChild.claimId') IS NULL
-        `;
+            SELECT s.thread_id, s.subagent_id, json_extract(s.payload_json, '$.remoteChild') AS remote_child
+            FROM orchestration_v2_projection_subagents s
+            JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+            WHERE t.deleted_at IS NULL
+              ${captainThreadId === undefined ? sql`` : sql`AND s.thread_id = ${captainThreadId}`}
+              AND json_type(t.payload_json, '$.captain') = 'object'
+              AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
+              AND s.origin = 'app_owned'
+              AND s.child_thread_id IS NULL
+              AND json_valid(s.payload_json)
+              AND json_type(s.payload_json, '$.remoteChild') = 'object'
+              AND json_type(s.payload_json, '$.remoteChild.claimId') IS NULL
+          `;
         const children: Array<{
           readonly captainThreadId: ThreadId;
           readonly taskId: NodeId;
@@ -16136,7 +16137,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
         return children;
-      }).pipe(Effect.mapError(shellSnapshotReadError));
+      }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
       "ProjectionStore.listActiveThreadPage",
@@ -16682,9 +16683,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       listThreadsDelegatedFrom: independent(listThreadsDelegatedFrom),
       listCaptainsWithLinkedThreads: listCaptainsWithLinkedThreads.pipe(NodeSqliteClient.readOnly),
-      listCaptainsWithRemoteChildren: listCaptainsWithRemoteChildren.pipe(
-        NodeSqliteClient.readOnly,
-      ),
+      listCaptainsWithRemoteChildren: (captainThreadId) =>
+        listCaptainsWithRemoteChildren(captainThreadId).pipe(NodeSqliteClient.readOnly),
       findRecordedRemoteChildren: independent(findRecordedRemoteChildren),
       hasRecoveredDelegationClaims: independent(hasRecoveredDelegationClaims),
       markDelegationClaimsRecovered,
