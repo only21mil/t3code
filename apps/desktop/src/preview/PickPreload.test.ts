@@ -456,3 +456,28 @@ it("erases a region under a selected element that is scrolled out of view", () =
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("creates a region instead of selecting the PDF embed when dragging across the viewport center", () => {
+  using _contentType = vi.spyOn(document, "contentType", "get").mockReturnValue("application/pdf");
+  const embed = document.body.appendChild(document.createElement("embed"));
+  embed.type = "application/pdf";
+  embed.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+  const shadowRoot = startAnnotation();
+  const inputLayer = document.querySelector("[data-t3code-annotation-input]");
+  if (!inputLayer) throw new Error("PDF input layer not found");
+
+  inputLayer.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+  );
+  window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: 700, clientY: 500 }));
+
+  const outlines = Array.from(shadowRoot.querySelectorAll<HTMLElement>("div")).filter(
+    (box) => box.style.display === "block" && box.style.transform.startsWith("translate("),
+  );
+  expect(shadowRoot.querySelector("[data-region-id]")).not.toBeNull();
+  expect(outlines.map((box) => [box.style.transform, box.style.width, box.style.height])).toEqual([
+    ["translate(100px, 100px)", "600px", "400px"],
+  ]);
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  embed.remove();
+});
