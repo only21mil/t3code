@@ -426,11 +426,27 @@ describe("document preview contents", () => {
     ).toBe("<p data-rtf-whitespace>Paid ☒, sent ☐, default ☒☐<br></p>");
     const styledField = openRtf(
       bytes(
-        String.raw`{\rtf1\ansi{\stylesheet{\*\cs1\v Hidden;}{\*\cs2\deleted Deleted;}}${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs1 hidden}`)} ${field(String.raw`\ffres0{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs2 removed}`)}\par}`,
+        String.raw`{\rtf1\ansi{\stylesheet{\*\cs1\v Hidden;}{\*\cs2\deleted Deleted;}}${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs1 hidden}`)} ${field(String.raw`\ffres0{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs2 removed}`)} \v secret\v0 ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs1 Red}`)} ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\plain\cs1 Red}`)} ${box(String.raw`\ffres1`, String.raw`{\cs1 x}`)} \deleted secret\deleted0 ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs2 Red}`)}\par}`,
       ),
     );
     if (styledField.type !== "document") throw new Error("Expected document");
-    expect(styledField.pages[0]!.html).toBe("<p data-rtf-whitespace>Green Red<br></p>");
+    expect(styledField.pages[0]!.html).toBe(
+      "<p data-rtf-whitespace>Green Red Red Green x Red<br></p>",
+    );
+    expect(
+      html(
+        [
+          String.raw`deleted-box {\field{\*\fldinst {\deleted FORMCHECKBOX }{\deleted {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\deleted x}}}`,
+          String.raw`hidden-box {\field{\*\fldinst {\v FORMCHECKBOX }{\v {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\v x}}}`,
+          String.raw`deleted-drop {\field{\*\fldinst {\deleted FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\deleted Red}}}`,
+          String.raw`hidden-drop {\field{\*\fldinst {\v FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\v Red}}}`,
+          `unicode ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\deleted Red}{\upr{}{\*\ud \u9733?}}`)}`,
+          `unicode-hidden ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\upr{ANSI}{\*\ud \v Hidden}}`)}`,
+        ].join(", "),
+      ),
+    ).toBe(
+      "<p data-rtf-whitespace>deleted-box , hidden-box , deleted-drop , hidden-drop , unicode ★, unicode-hidden Green<br></p>",
+    );
     // A damaged length in the cached result is reported, as it is outside a drop-down field.
     expect(() => html(field(String.raw`\ffres0{\*\ffl Red}`, String.raw`\bin-6 `))).toThrow(
       expect.objectContaining({ code: "rtf-binary-data" }),

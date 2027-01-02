@@ -1403,7 +1403,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           state.skip = false;
           i += button[0].length;
         } else if (field && !hidden(field)) {
-          shownChoice = formFieldChoice(i);
+          shownChoice = formFieldChoice(i, field, state);
           const glyph = typeof shownChoice === "string" ? shownChoice : rtfSymbolField(source, i);
           if (glyph) {
             // A SYMBOL field's glyph is in the Symbol font, whatever font surrounds the field.
