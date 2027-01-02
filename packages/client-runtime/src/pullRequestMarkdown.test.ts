@@ -204,6 +204,55 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps escaped and multiline-code video examples in the caption between same-line clips", () => {
+    const first = '<video src="https://example.com/a.mp4"></video>';
+    const second = '<video src="https://example.com/b.mp4"></video>';
+    const example = '<video src="https://example.com/example.mp4"></video>';
+
+    const escaped = `${first} \\${example} ${second}`;
+    expect(split(escaped)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \\${example}`, sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    const unescaped = `${first} \\\\${second}`;
+    expect(split(unescaped)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    const multilineCode = `${first} \`${example}\ncontinued\``;
+    expect(split(multilineCode)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` \`${example}\ncontinued\``,
+        sourceOffset: first.length,
+      },
+    ]);
+
+    const unclosedAcrossBlank = `${first} \`${example}\n\ncontinued\``;
+    expect(split(unclosedAcrossBlank)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " `", sourceOffset: first.length },
+      {
+        id: "attachment:2",
+        kind: "attachment",
+        url: "https://example.com/example.mp4",
+        media: "video",
+      },
+      {
+        id: "markdown:3",
+        kind: "markdown",
+        text: "continued`",
+        sourceOffset: `${first} \`${example}\n\n`.length,
+      },
+    ]);
+  });
+
   it("leaves the img tag GitHub writes for a dropped image as markdown", () => {
     const body =
       '<img width="1414" alt="image" src="https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422" />';
