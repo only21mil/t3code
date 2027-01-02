@@ -695,14 +695,15 @@ function visitLineCodeSpans(
       backslashes += 1;
     }
     // An escaped backtick is literal outside code spans; only closers keep backslashes literal.
-    const length = run[0].length - (backslashes % 2);
+    const escaped = backslashes % 2;
+    const length = run[0].length - escaped;
     const candidates = runsByLength.get(length) ?? [];
     let cursor = cursorByLength.get(length) ?? 0;
     while (cursor < candidates.length && candidates[cursor]! <= i) cursor += 1;
     cursorByLength.set(length, cursor);
     const close = candidates[cursor];
     if (length === 0 || close === undefined) continue;
-    visit(run.index, runs[close]!.index, run[0].length);
+    visit(run.index + escaped, runs[close]!.index, length);
     i = close;
     textStart = runs[close]!.index + runs[close]![0].length;
   }
