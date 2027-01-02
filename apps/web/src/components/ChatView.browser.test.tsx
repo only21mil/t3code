@@ -2552,3 +2552,110 @@ it("the move card refreshes choices when a stale suggested project is removed be
   await move.click();
   await vi.waitFor(() => expect(startedProjectId).toBe(projectY));
 });
+
+it("the move card omits an automatic replacement so start revalidates if it disappears", async () => {
+  const history = threadWithHistory("move-card-removed-replacement-project", 1);
+  const answer = history.items.at(-1)!;
+  const linkedEnvironmentId = EnvironmentId.make("linked-environment");
+  const removedProjectId = ProjectId.make("project-x");
+  const replacementProjectId = ProjectId.make("project-y");
+  const missingMessage =
+    "No project there has this repository (github.com/acme/handoff-app). Add it there first.";
+  const thread = {
+    ...history,
+    items: [
+      ...history.items,
+      {
+        id: TurnItemId.make("move-request-removed-replacement-project"),
+        threadId: answer.threadId,
+        runId: answer.runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed" as const,
+        title: null,
+        startedAt: answer.startedAt,
+        completedAt: answer.completedAt,
+        updatedAt: answer.updatedAt,
+        type: "handoff_request" as const,
+        environmentId: linkedEnvironmentId,
+        projectId: removedProjectId,
+        handoffStatus: "pending" as const,
+      },
+    ],
+  };
+  let replacementRemoved = false;
+  let optionsCalls = 0;
+  const startPayloads: Array<{
+    readonly hasProjectId: boolean;
+    readonly projectId: ProjectId | undefined;
+  }> = [];
+  using _environment = installFakeEnvironment([thread], { peerLinks: true });
+  using _links = answerRpc(WS_METHODS.peerLinksList, () => Effect.succeed({ links: [] }));
+  using _options = answerRpc(WS_METHODS.threadHandoffOptions, () =>
+    Effect.sync(() => {
+      optionsCalls += 1;
+      return {
+        options: [
+          replacementRemoved
+            ? {
+                environmentId: linkedEnvironmentId,
+                label: "Desktop",
+                projectId: null,
+                reason: missingMessage,
+                projectSelectionRequired: true,
+                missingSuggestedProjectId: removedProjectId,
+              }
+            : {
+                environmentId: linkedEnvironmentId,
+                label: "Desktop",
+                projectId: replacementProjectId,
+                reason: null,
+                missingSuggestedProjectId: removedProjectId,
+              },
+        ],
+      };
+    }),
+  );
+  using _start = answerRpc(
+    WS_METHODS.threadHandoffStart,
+    (payload: { readonly projectId?: ProjectId }) => {
+      startPayloads.push({
+        hasProjectId: "projectId" in payload && payload.projectId !== undefined,
+        projectId: payload.projectId,
+      });
+      if (replacementRemoved && payload.projectId === undefined) {
+        return Effect.fail(
+          new ThreadHandoffError({
+            reason: "project_required",
+            message: missingMessage,
+          }),
+        );
+      }
+      return Effect.fail(
+        new ThreadHandoffError({
+          reason: "failed",
+          message: "The project was not found.",
+        }),
+      );
+    },
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const move = page.getByRole("button", { name: "Move", exact: true, includeHidden: true });
+  await expect.element(move).toBeEnabled();
+  await expect
+    .element(page.getByRole("combobox", { name: "Choose a project" }))
+    .not.toBeInTheDocument();
+  const initialOptionsCalls = optionsCalls;
+  replacementRemoved = true;
+  await move.click();
+  await vi.waitFor(() => {
+    expect(startPayloads).toEqual([{ hasProjectId: false, projectId: undefined }]);
+    expect(optionsCalls).toBeGreaterThan(initialOptionsCalls);
+  });
+  await expect.element(page.getByRole("alert")).toHaveTextContent(missingMessage);
+  await expect.element(move).toBeDisabled();
+});

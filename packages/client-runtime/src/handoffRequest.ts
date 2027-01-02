@@ -89,9 +89,9 @@ export const isHandoffProjectRequiredError = (error: unknown): boolean =>
 
 /**
  * The suggested project from a move request and whether the user must pick one instead.
- * Only when the server confirms this request's suggested project is missing from the
- * destination is it replaced by the destination's single repository match (if any) or cleared
- * to prompt selection.
+ * When the server confirms this request's suggested project is missing from the destination,
+ * omit it so start resolves any single match again instead of pinning a cached replacement
+ * as an explicit choice, and require selection when no single match exists.
  */
 export const handoffRequestProjectSelection = (params: {
   readonly item: Pick<HandoffRequestItem, "environmentId" | "projectId">;
@@ -99,7 +99,6 @@ export const handoffRequestProjectSelection = (params: {
   readonly chosen:
     | {
         readonly environmentId: EnvironmentId;
-        readonly projectId?: ProjectId | null;
         readonly projectSelectionRequired?: boolean;
         readonly missingSuggestedProjectId?: ProjectId;
       }
@@ -113,10 +112,10 @@ export const handoffRequestProjectSelection = (params: {
     item.projectId !== undefined &&
     chosen?.missingSuggestedProjectId === item.projectId;
   const suggestedProject =
-    target?.environmentId === item.environmentId && item.projectId !== undefined
-      ? suggestedMissing
-        ? (chosen?.projectId ?? undefined)
-        : item.projectId
+    target?.environmentId === item.environmentId &&
+    item.projectId !== undefined &&
+    !suggestedMissing
+      ? item.projectId
       : undefined;
   const needsProject =
     suggestedProject === undefined &&

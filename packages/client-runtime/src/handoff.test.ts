@@ -166,7 +166,6 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envB,
-          projectId: null,
           projectSelectionRequired: true,
           missingSuggestedProjectId: projectX,
         },
@@ -179,7 +178,6 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envB,
-          projectId: null,
           projectSelectionRequired: true,
         },
         scratch: undefined,
@@ -187,28 +185,25 @@ describe("handoffRequestProjectSelection", () => {
     ).toEqual({ suggestedProject: projectX, needsProject: false });
   });
 
-  it("switches to the single remaining match only when the same suggested project is missing", () => {
+  it("omits a missing suggestion for a single match so start resolves it again", () => {
+    const singleMatch = {
+      environmentId: envB,
+      projectId: projectY,
+      missingSuggestedProjectId: projectX,
+    };
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectX },
         toLink: undefined,
-        chosen: {
-          environmentId: envB,
-          projectId: projectY,
-          missingSuggestedProjectId: projectX,
-        },
+        chosen: singleMatch,
         scratch: undefined,
       }),
-    ).toEqual({ suggestedProject: projectY, needsProject: false });
+    ).toEqual({ suggestedProject: undefined, needsProject: false });
     expect(
       handoffRequestProjectSelection({
         item: { environmentId: envB, projectId: projectZ },
         toLink: undefined,
-        chosen: {
-          environmentId: envB,
-          projectId: projectY,
-          missingSuggestedProjectId: projectX,
-        },
+        chosen: singleMatch,
         scratch: undefined,
       }),
     ).toEqual({ suggestedProject: projectZ, needsProject: false });
@@ -221,7 +216,6 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envB,
-          projectId: null,
           projectSelectionRequired: true,
         },
         scratch: undefined,
@@ -233,7 +227,6 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envB,
-          projectId: projectY,
         },
         scratch: undefined,
       }),
@@ -255,7 +248,6 @@ describe("handoffRequestProjectSelection", () => {
         toLink: undefined,
         chosen: {
           environmentId: envC,
-          projectId: null,
           projectSelectionRequired: true,
         },
         scratch: undefined,
