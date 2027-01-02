@@ -23,7 +23,7 @@ import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { VcsListRefsResult } from "@t3tools/contracts/git";
-import { ServerProviders } from "@t3tools/contracts/server";
+import { ServerConfig, ServerProviders } from "@t3tools/contracts/server";
 import { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -63,6 +63,7 @@ const ListSettings = Schema.Struct({
   hiddenThreadTags,
   threadGroupsEnabled,
   snoozePresets,
+  scratchWorkspaceRoot: ServerConfig.fields.scratchWorkspaceRoot,
 });
 type ListSettings = typeof ListSettings.Type;
 const decodeListSettings = Schema.decodeUnknownSync(ListSettings);
@@ -120,8 +121,8 @@ export type HomeShells = ReadonlyMap<EnvironmentId, HomeShell | null>;
 
 /**
  * The list rows each environment's shell had when it was last saved, with the settings that say
- * which of them to hide. Blocks the JS thread for one small query, so that the first screen can
- * draw them without waiting for the full shells.
+ * which of them to hide and which project is No project. Blocks the JS thread for one small query,
+ * so that the first screen can draw them without waiting for the full shells.
  */
 export function readHomeShells(
   environmentIds: ReadonlyArray<EnvironmentId>,
@@ -135,8 +136,13 @@ export function readHomeShells(
   const shells = new Map<EnvironmentId, HomeShell | null>(withoutShell.map((id) => [id, null]));
   for (const { environmentId, payload, listSettings, configDigest } of rows) {
     try {
-      const [hideTaggedThreads, hiddenThreadTags, threadGroupsEnabled, snoozePresets] =
-        JSON.parse(listSettings);
+      const [
+        hideTaggedThreads,
+        hiddenThreadTags,
+        threadGroupsEnabled,
+        snoozePresets,
+        scratchWorkspaceRoot,
+      ] = JSON.parse(listSettings);
       shells.set(environmentId, {
         snapshot: readHomeShell(payload),
         settings: decodeListSettings({
@@ -144,6 +150,7 @@ export function readHomeShells(
           hiddenThreadTags: hiddenThreadTags ?? undefined,
           threadGroupsEnabled: threadGroupsEnabled ?? undefined,
           snoozePresets: snoozePresets ?? undefined,
+          ...(scratchWorkspaceRoot === null ? {} : { scratchWorkspaceRoot }),
         }),
         configDigest: isServerConfigDigest(configDigest) ? configDigest : null,
       });

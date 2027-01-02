@@ -40,6 +40,11 @@ export function createEnvironmentProjectAtoms(input: {
   readonly serverConfigValueAtom?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<Pick<ServerConfig, "scratchWorkspaceRoot"> | null>;
+  /**
+   * For a host that shows projects before it reads any config: the scratch folders it knows by
+   * then. Used only while an environment's config is not read.
+   */
+  readonly startupScratchRootsAtom?: Atom.Atom<ReadonlyMap<EnvironmentId, string>>;
   readonly connectionStateAtom?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
@@ -88,6 +93,16 @@ export function createEnvironmentProjectAtoms(input: {
     }).pipe(Atom.withLabel(`environment-project-refs:${environmentId}`));
   });
 
+  const scratchRoot = (get: Atom.AtomContext, environmentId: EnvironmentId) => {
+    const config = input.serverConfigValueAtom
+      ? get(input.serverConfigValueAtom(environmentId))
+      : null;
+    if (config !== null) return config.scratchWorkspaceRoot;
+    return input.startupScratchRootsAtom
+      ? get(input.startupScratchRootsAtom).get(environmentId)
+      : undefined;
+  };
+
   const projectAtomFamily = Atom.family((key: string) => {
     const ref = parseProjectKey(key);
     let previousSource: OrchestrationProjectShell | null = null;
@@ -96,13 +111,7 @@ export function createEnvironmentProjectAtoms(input: {
     return Atom.make((get) => {
       const source = get(environmentProjectIndexAtom(ref.environmentId)).get(ref.projectId) ?? null;
       const scratch =
-        source !== null &&
-        isScratchProject(
-          source,
-          input.serverConfigValueAtom
-            ? get(input.serverConfigValueAtom(ref.environmentId))?.scratchWorkspaceRoot
-            : null,
-        );
+        source !== null && isScratchProject(source, scratchRoot(get, ref.environmentId));
       const offline = source !== null && get(environmentOfflineAtom(ref.environmentId));
       if (
         source === previousSource &&
