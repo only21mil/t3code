@@ -346,6 +346,48 @@ describe("pull request body segmentation", () => {
     }
   });
 
+  it("hides a commented-out media table inside a list item while keeping live media", () => {
+    const old = "https://example.org/old.mp4";
+    const fresh = "https://example.org/new.mp4";
+    const comment = `- <!--\n  <table><tr><td>${old}</td></tr></table>\n  -->`;
+    const liveTable = `<table><tr><td>${fresh}</td></tr></table>`;
+    const attachmentUrls = (segments: ReadonlyArray<PullRequestBodySegment>): string[] =>
+      segments.flatMap((segment) =>
+        segment.kind === "attachment"
+          ? [segment.url]
+          : segment.kind === "table"
+            ? segment.rows.flat().flatMap((cell) => attachmentUrls(cell.segments))
+            : [],
+      );
+
+    expect(split(`${comment}\n\n${fresh}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: comment, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: fresh, media: "video" },
+    ]);
+    expect(attachmentUrls(split(`${comment}\n\n${fresh}`))).toEqual([fresh]);
+
+    const withLiveTable = split(`${comment}\n\n${liveTable}`);
+    expect(withLiveTable.map((segment) => segment.kind)).toEqual(["markdown", "table"]);
+    expect(withLiveTable[0]).toEqual({
+      id: "markdown:0",
+      kind: "markdown",
+      text: comment,
+      sourceOffset: 0,
+    });
+    expect(attachmentUrls(withLiveTable)).toEqual([fresh]);
+
+    const multiLine = `- <!--\n  <table>\n  <tr><td>${old}</td></tr>\n  </table>\n  -->`;
+    expect(split(`${multiLine}\n${liveTable}`).map((segment) => segment.kind)).toEqual([
+      "markdown",
+      "table",
+    ]);
+    expect(attachmentUrls(split(`${multiLine}\n${liveTable}`))).toEqual([fresh]);
+
+    // Past the declaration scan budget, no parse runs to hide the table either.
+    const overBudget = `Preview ${"<!-- ".repeat(3000)}\n# Heading -->\n\n${comment}`;
+    expect(attachmentUrls(split(overBudget))).toEqual([old]);
+  });
+
   it("asks for no parse of a body whose unclosed openers would make it slow", () => {
     const old = "https://example.org/old.mp4";
     const run = `Preview ${"<!-- ".repeat(3000)}`;

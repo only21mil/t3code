@@ -541,6 +541,9 @@ function splitBodyAt(
   let flowLine: ReturnType<typeof markdownFlowLineLookup> | undefined;
   // A lookup of its own, so settling a comment never spends the parse budget of the checks above.
   let commentLine: ReturnType<typeof markdownFlowLineLookup> | undefined;
+  const isInComment = (lineIndex: number) =>
+    (commentParseBounded ??= declarationScanFits(body)) &&
+    (commentLine ??= markdownFlowLineLookup(body))(lineIndex + 1) === "comment";
   let tableScannedThrough = -1;
   let lineStart = baseOffset;
   for (let index = 0; index < lines.length; lineStart += lines[index]!.length + 1, index += 1) {
@@ -652,6 +655,10 @@ function splitBodyAt(
     }
 
     if (index > tableScannedThrough && TABLE_START_PATTERN.test(line)) {
+      if (afterCommentOpener && isInComment(index)) {
+        markdown.push(line);
+        continue;
+      }
       const table = mediaTableAt(lines, index, lineStart, mediaHost, resolveUrl);
       tableScannedThrough = table.end;
       if (table.rows !== null) {
@@ -675,12 +682,7 @@ function splitBodyAt(
       continue;
     }
     // Media in a comment that opened after prose on an earlier line is hidden with it.
-    if (
-      (bareAttachment !== null || isVideoTag) &&
-      afterCommentOpener &&
-      (commentParseBounded ??= declarationScanFits(body)) &&
-      (commentLine ??= markdownFlowLineLookup(body))(index + 1) === "comment"
-    ) {
+    if ((bareAttachment !== null || isVideoTag) && afterCommentOpener && isInComment(index)) {
       markdown.push(line);
       continue;
     }
