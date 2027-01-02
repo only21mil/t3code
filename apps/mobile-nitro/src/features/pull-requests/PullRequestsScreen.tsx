@@ -188,10 +188,6 @@ export function PullRequestsScreen() {
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
-  const selectedPrKey =
-    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
-      ? selectedPullRequestKey(selectedSplitDetail.params, allProjects)
-      : null;
   const listControls = usePullRequestListControls();
   const [query, setQuery] = useAtom(pullRequestListQueryAtom);
   const searchField = useSearchField();
@@ -257,6 +253,10 @@ export function PullRequestsScreen() {
           ),
     [connectedIds, controls, coveredRepositories, listing, query],
   );
+  const selectedPrKey =
+    splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
+      ? selectedPullRequestKey(selectedSplitDetail.params, allProjects, listing?.entries ?? [])
+      : null;
 
   // Labels and authors seen in this environment scope stay offered after the rows that carried
   // them filter away, like apps/mobile's known facets.

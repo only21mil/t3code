@@ -433,6 +433,91 @@ describe("pull request row selection", () => {
     expect(key).not.toBe(scopedPullRequestListKey(gheRow));
   });
 
+  it("matches a tracked folder repository without borrowing the root project's host", () => {
+    const trackedProjects = [
+      {
+        id: githubProjectId,
+        environmentId: env,
+        repositoryIdentity: {
+          provider: SourceControlProviderKind.make("github"),
+          canonicalKey: "github.com/acme/tools",
+          displayName: "acme/tools",
+        },
+      },
+      {
+        id: gheProjectId,
+        environmentId: env,
+        repositoryIdentity: {
+          provider: SourceControlProviderKind.make("github"),
+          canonicalKey: "github.com/acme/app",
+          displayName: "acme/app",
+        },
+      },
+    ];
+    const trackedGheRow = {
+      ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
+      environmentId: env,
+      projectId: githubProjectId,
+      host: "ghe.example.com",
+    };
+    const otherGithubRow = {
+      ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
+      environmentId: env,
+      projectId: gheProjectId,
+      host: "github.com",
+    };
+    const route = {
+      environmentId: env,
+      projectId: githubProjectId,
+      repository: "Acme/App",
+      number: 42,
+    };
+
+    const key = selectedPullRequestKey(route, trackedProjects, [trackedGheRow, otherGithubRow]);
+    expect(key).toBe(scopedPullRequestListKey(trackedGheRow));
+    expect(key).not.toBe(scopedPullRequestListKey(otherGithubRow));
+
+    expect(selectedPullRequestKey(route, trackedProjects, [otherGithubRow])).toBeNull();
+    expect(
+      selectedPullRequestKey(route, trackedProjects, [
+        trackedGheRow,
+        { ...trackedGheRow, host: "gitlab.example.com" },
+        otherGithubRow,
+      ]),
+    ).toBeNull();
+  });
+
+  it("preserves nondefault provider ports when resolving a missing route host", () => {
+    const forgejoRow = {
+      ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
+      provider: SourceControlProviderKind.make("forgejo"),
+      environmentId: env,
+      projectId: githubProjectId,
+      host: "forgejo.example.test:3000",
+    };
+    const key = selectedPullRequestKey(
+      {
+        environmentId: env,
+        projectId: githubProjectId,
+        repository: "acme/app",
+        number: 42,
+      },
+      [
+        {
+          id: githubProjectId,
+          environmentId: env,
+          repositoryIdentity: {
+            provider: SourceControlProviderKind.make("forgejo"),
+            canonicalKey: "forgejo.example.test/acme/app",
+            displayName: "acme/app",
+            locator: { remoteUrl: "https://forgejo.example.test:3000/acme/app.git" },
+          },
+        },
+      ],
+    );
+    expect(key).toBe(scopedPullRequestListKey(forgejoRow));
+  });
+
   it("leaves rows unselected when a missing host cannot be resolved unambiguously", () => {
     expect(
       selectedPullRequestKey(

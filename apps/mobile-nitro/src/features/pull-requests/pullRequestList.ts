@@ -34,13 +34,76 @@ export type EnvironmentPullRequestListEntry = PullRequestListEntry & {
 export const scopedPullRequestListKey = (entry: EnvironmentPullRequestListEntry) =>
   `${entry.environmentId}:${pullRequestListKey(entry)}`;
 
+type SelectedPullRequestProject = {
+  readonly id: string;
+  readonly environmentId: string;
+  readonly repositoryIdentity?:
+    | (Parameters<typeof sourceControlClients.changeRequestHost>[0] &
+        Parameters<typeof sourceControlClients.repositorySelector>[0])
+    | null
+    | undefined;
+};
+
+type SelectedPullRequestEntry = Pick<
+  EnvironmentPullRequestListEntry,
+  "environmentId" | "projectId" | "host" | "repository"
+>;
+
+function projectRepository(
+  identity: NonNullable<SelectedPullRequestProject["repositoryIdentity"]>,
+): string | null {
+  const selected = sourceControlClients.repositorySelector(identity);
+  if (selected !== null && selected.trim().length > 0) return selected.trim();
+  const key = identity.canonicalKey?.trim();
+  if (!key) return null;
+  const slash = key.indexOf("/");
+  if (slash < 0) return null;
+  const path = key.slice(slash + 1).trim();
+  return path.length > 0 ? path : null;
+}
+
+function projectRootHost(
+  identity: SelectedPullRequestProject["repositoryIdentity"],
+  repository: string,
+): string | undefined {
+  if (!identity) return undefined;
+  const ownRepository = projectRepository(identity);
+  if (ownRepository === null || ownRepository.toLowerCase() !== repository.toLowerCase()) {
+    return undefined;
+  }
+  // Passing undefined first prevents empty canonical keys from falling back to the provider kind.
+  if (!sourceControlClients.changeRequestHost(identity, undefined)) return undefined;
+  return sourceControlClients.changeRequestHost(identity, identity.provider);
+}
+
+function uniqueProjectEntryHost(
+  entries: ReadonlyArray<SelectedPullRequestEntry>,
+  environmentId: string,
+  projectId: string,
+  repository: string,
+): string | undefined {
+  const lowerRepository = repository.toLowerCase();
+  let matchedHost: string | undefined;
+  for (const entry of entries) {
+    if (
+      entry.environmentId !== environmentId ||
+      entry.projectId !== projectId ||
+      entry.repository.toLowerCase() !== lowerRepository
+    ) {
+      continue;
+    }
+    const host = entry.host.trim().toLowerCase();
+    if (host.length === 0) continue;
+    if (matchedHost !== undefined && matchedHost !== host) return undefined;
+    matchedHost = host;
+  }
+  return matchedHost;
+}
+
 export function selectedPullRequestKey(
   params: object | undefined,
-  projects: ReadonlyArray<{
-    readonly id: string;
-    readonly environmentId: string;
-    readonly repositoryIdentity?: Parameters<typeof sourceControlClients.changeRequestHost>[0];
-  }> = [],
+  projects: ReadonlyArray<SelectedPullRequestProject> = [],
+  entries: ReadonlyArray<SelectedPullRequestEntry> = [],
 ): string | null {
   if (
     !params ||
@@ -65,9 +128,10 @@ export function selectedPullRequestKey(
       : undefined;
   const host =
     explicitHost ||
-    (projectIdentity
-      ? sourceControlClients.changeRequestHost(projectIdentity, undefined)
-      : undefined);
+    projectRootHost(projectIdentity, params.repository) ||
+    (projectId === undefined
+      ? undefined
+      : uniqueProjectEntryHost(entries, params.environmentId, projectId, params.repository));
   if (!host) return null;
   return `${params.environmentId}:${pullRequestListKey({
     host,
