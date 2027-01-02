@@ -17,9 +17,13 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  deriveSubagentParentFoldState,
   deriveThreadSubagentsOverview,
+  filterVisibleSubagentOverviewRows,
   hasAnyThreadSubagents,
+  isSubagentParentExpanded,
   subagentThreadTarget,
+  type SubagentRowFoldInfo,
   type SubagentThreadTarget,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -410,6 +414,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const [selectedPhaseByWorkflow, setSelectedPhaseByWorkflow] = useState<
     Readonly<Record<string, string | null>>
   >({});
+  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
 
   const canMoveThreads = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const sharedModel = captain
@@ -423,6 +430,15 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         ),
       )
     : null;
+  const orderedRows = captain
+    ? orderCaptainRows(overview.rows, requestThreads, target.environmentId)
+    : overview.rows;
+  const parentFoldState = deriveSubagentParentFoldState(orderedRows);
+  const visibleRows = filterVisibleSubagentOverviewRows(
+    orderedRows,
+    parentExpandedChoices,
+    parentFoldState,
+  );
   const tree: AgentTreeContext = {
     environmentId: target.environmentId,
     reach,
@@ -432,8 +448,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     shellsById,
     projectsById,
     requestByThread,
+    parentFoldState,
+    parentExpandedChoices,
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
+    onToggleParentExpanded: (rowKey, expanded) =>
+      setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
     onOpen: openChildThread,
     onOpenPullRequest: (url, projectId) => {
       const open = () =>
@@ -453,10 +473,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     onDelete: (child) => confirmDeleteThread(scopeThreadShell(target.environmentId, child)),
   };
 
-  const listItems: AgentsListItem[] = flattenOverviewToListItems(
-    captain ? orderCaptainRows(overview.rows, requestThreads, target.environmentId) : overview.rows,
-    false,
-  );
+  const listItems: AgentsListItem[] = flattenOverviewToListItems(visibleRows, false);
 
   const content = (
     <LegendList
@@ -493,9 +510,21 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
                   setSelectedPhaseByWorkflow((current) => ({ ...current, [item.key]: phase }))
                 }
                 memberDescendants={overview.workflowMemberDescendants}
-                renderDescendants={(rows) => (
-                  <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
-                )}
+                renderDescendants={(rows) => {
+                  const descendantsFoldState = deriveSubagentParentFoldState(rows);
+                  const visibleDescendants = filterVisibleSubagentOverviewRows(
+                    rows,
+                    parentExpandedChoices,
+                    descendantsFoldState,
+                  );
+                  return (
+                    <AgentBranches
+                      nodes={nestAgentRows(visibleDescendants)}
+                      level={1}
+                      tree={{ ...tree, parentFoldState: descendantsFoldState }}
+                    />
+                  );
+                }}
                 onOpen={(threadId) =>
                   openChildThread({ environmentId: target.environmentId, threadId })
                 }
@@ -572,6 +601,9 @@ type AgentTreeContext = {
   readonly projectsById: ReadonlyMap<ProjectId, OrchestrationProjectShell>;
   /** What a captain's threads need from the user. */
   readonly requestByThread: ReadonlyMap<string, CaptainRequest>;
+  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
+  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
+  readonly onToggleParentExpanded: (rowKey: string, expanded: boolean) => void;
   readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
   readonly onShowRequest: (request: CaptainRequest) => void;
   readonly onOpenPullRequest: (url: string, projectId: ProjectId) => void;
@@ -715,6 +747,11 @@ function AgentRowBody(props: {
     ? presentThreadLinkedPullRequests(row.childShell?.pullRequests ?? [], messages)
     : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
+  const foldInfo = tree.parentFoldState.get(row.key) ?? null;
+  const parentExpanded =
+    foldInfo !== null
+      ? isSubagentParentExpanded(row.key, foldInfo, tree.parentExpandedChoices)
+      : false;
   const presentation =
     request === undefined
       ? tree.parentShell?.captain && own.tone !== "failed"
@@ -821,6 +858,17 @@ function AgentRowBody(props: {
               : gt`Opens a read-only view of this agent's thread on ${{ label: target.linked.label }}`
       }
       stop={props.stop}
+      toggle={
+        foldInfo === null
+          ? null
+          : {
+              expanded: parentExpanded,
+              accessibilityLabel: parentExpanded
+                ? gt`Collapse ${{ label: presentation.title }}`
+                : gt`Expand ${{ label: presentation.title }}`,
+              onPress: () => tree.onToggleParentExpanded(row.key, !parentExpanded),
+            }
+      }
       menuActions={[
         ...(removable !== null
           ? [

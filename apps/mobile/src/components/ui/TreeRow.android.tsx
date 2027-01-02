@@ -13,23 +13,22 @@ import {
   TreeRowDisclosure,
   TreeRowMenu,
 } from "./TreeRow.shared";
-import type { TreeRowProps, TreeRowStop } from "./TreeRow.types";
+import type { TreeRowProps, TreeRowStop, TreeRowToggle } from "./TreeRow.types";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
 
 export { TREE_TEXT_INSET, TreeBranch } from "./TreeRow.shared";
 
 /**
- * Matches iOS's compact 28dp Stop circle left of the flush-right disclosure (`[●] [>]`).
- * `TreeRowBody` reserves the stop slot inside `RowPressable` so the disclosure chevron stays part
- * of the row target and `footer` keeps full width; the 48dp Material stop button renders as a
- * sibling over that slot so TalkBack gets its own focus stop without nesting Pressables.
+ * Reserves stop/toggle slots inside `RowPressable` and overlays 48dp sibling buttons so TalkBack
+ * gets separate focus stops without nesting Pressables while `footer` keeps full width.
  */
 export function TreeRow(props: TreeRowProps) {
-  const { onPress, stop, menuActions = [] } = props;
+  const { onPress, stop, toggle, menuActions = [] } = props;
   const { buttonSize } = useAndroidControlSizing();
   const { fontScale } = useWindowDimensions();
   const [headerBandHeight, setHeaderBandHeight] = useState<number | null>(null);
-  const needsMeasuredTop = stop != null && props.footer != null;
+  const hasOverlayControls = stop != null || toggle != null;
+  const needsMeasuredTop = hasOverlayControls && props.footer != null;
 
   const handleHeaderBandLayout = (event: LayoutChangeEvent) => {
     const nextHeight = event.nativeEvent.layout.height;
@@ -41,22 +40,30 @@ export function TreeRow(props: TreeRowProps) {
       {...props}
       onHeaderBandLayout={needsMeasuredTop ? handleHeaderBandLayout : undefined}
       controls={
-        stop || onPress ? (
+        hasOverlayControls || onPress ? (
           <TreeRowControls>
             {stop ? <View style={{ width: buttonSize }} /> : null}
-            {onPress ? <TreeRowDisclosure disclosure={props.disclosure} /> : null}
+            {toggle ? (
+              <View style={{ width: Math.max(0, buttonSize - TREE_PAD_X) }} />
+            ) : onPress ? (
+              <TreeRowDisclosure disclosure={props.disclosure} />
+            ) : null}
           </TreeRowControls>
         ) : null
       }
     />
   );
 
+  const accessibilityState =
+    toggle && props.accessibilityState?.expanded === undefined
+      ? { ...props.accessibilityState, expanded: toggle.expanded }
+      : props.accessibilityState;
   const mainRow = onPress ? (
     <RowPressable
       accessibilityRole={props.accessibilityRole ?? "link"}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
-      accessibilityState={props.accessibilityState}
+      accessibilityState={accessibilityState}
       accessibilityActions={menuActions.map(({ id, label }) => ({ name: id, label }))}
       onAccessibilityAction={(event) => {
         menuActions.find((action) => action.id === event.nativeEvent.actionName)?.onPress();
@@ -71,6 +78,7 @@ export function TreeRow(props: TreeRowProps) {
       accessible
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
+      accessibilityState={accessibilityState}
     >
       {body}
     </View>
@@ -84,9 +92,9 @@ export function TreeRow(props: TreeRowProps) {
     ) : (
       mainRow
     );
-  if (!stop) return row;
+  if (!hasOverlayControls) return row;
 
-  const endOffset = TREE_PAD_X + (onPress ? TREE_DISCLOSURE_SIZE : 0);
+  const endOffset = toggle ? buttonSize : TREE_PAD_X + (onPress ? TREE_DISCLOSURE_SIZE : 0);
   // Before the first layout pass, estimate from footnote (19) + gap (2) + caption1 (17);
   // `onHeaderBandLayout` replaces this with the exact wrapped/scaled header band height.
   const effectiveHeaderHeight = headerBandHeight ?? 19 * fontScale + 2 + 17 * fontScale;
@@ -94,21 +102,66 @@ export function TreeRow(props: TreeRowProps) {
     0,
     Math.round(TREE_PAD_Y + effectiveHeaderHeight / 2 - buttonSize / 2),
   );
+  const overlayVerticalStyle = props.footer ? { top: footerAlignedTop } : { top: 0, bottom: 0 };
 
   return (
     <View className="relative">
       {row}
-      <View
-        pointerEvents="box-none"
-        className="absolute justify-center"
-        style={{
-          end: endOffset,
-          ...(props.footer ? { top: footerAlignedTop } : { top: 0, bottom: 0 }),
-        }}
-      >
-        <AndroidCompactStopButton stop={stop} buttonSize={buttonSize} />
-      </View>
+      {stop ? (
+        <View
+          pointerEvents="box-none"
+          className="absolute justify-center"
+          style={{
+            end: endOffset,
+            ...overlayVerticalStyle,
+          }}
+        >
+          <AndroidCompactStopButton stop={stop} buttonSize={buttonSize} />
+        </View>
+      ) : null}
+      {toggle ? (
+        <View
+          pointerEvents="box-none"
+          className="absolute justify-center"
+          style={{
+            end: 0,
+            ...overlayVerticalStyle,
+          }}
+        >
+          <AndroidToggleChildrenButton toggle={toggle} buttonSize={buttonSize} />
+        </View>
+      ) : null}
     </View>
+  );
+}
+
+function AndroidToggleChildrenButton(props: {
+  readonly toggle: TreeRowToggle;
+  readonly buttonSize: number;
+}) {
+  const { buttonSize, toggle } = props;
+  return (
+    <Pressable
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={toggle.accessibilityLabel}
+      accessibilityState={{ expanded: toggle.expanded }}
+      onPress={toggle.onPress}
+      android_ripple={{
+        borderless: true,
+        radius: Math.round(buttonSize / 2),
+      }}
+      className="items-center justify-center active:opacity-70"
+      style={{ width: buttonSize, height: buttonSize }}
+    >
+      <SymbolView
+        name={toggle.expanded ? "chevron.up" : "chevron.down"}
+        size={TREE_DISCLOSURE_SIZE}
+        tintColorClassName="accent-chevron"
+        type="monochrome"
+        weight="semibold"
+      />
+    </Pressable>
   );
 }
 

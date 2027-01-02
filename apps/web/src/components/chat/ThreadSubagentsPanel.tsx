@@ -21,7 +21,11 @@ import {
   type RuntimeSubagent,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  deriveSubagentParentFoldState,
   deriveThreadSubagentsOverview,
+  filterVisibleSubagentOverviewRows,
+  isSubagentParentExpanded,
+  type SubagentRowFoldInfo,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -121,8 +125,11 @@ interface PanelCtxValue {
   >;
   readonly stoppingId: string | null;
   readonly expandedWorkflows: ReadonlyMap<string, boolean>;
+  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
+  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
   readonly openPhases: ReadonlyMap<string, ReadonlyMap<number, boolean>>;
   readonly setWorkflowExpanded: (rowKey: string, expanded: boolean) => void;
+  readonly setParentExpanded: (rowKey: string, expanded: boolean) => void;
   readonly setPhaseOpen: (rowKey: string, phaseIndex: number, open: boolean) => void;
   readonly canOperate: boolean;
   readonly canOperateWorkflow: boolean;
@@ -450,6 +457,7 @@ function RemoteSubagentRow(props: {
 function SubagentRowItem(props: {
   readonly row: ThreadSubagentOverviewRow;
   readonly depthOverride?: number;
+  readonly foldInfoOverride?: SubagentRowFoldInfo | null;
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
@@ -460,6 +468,26 @@ function SubagentRowItem(props: {
   const depth = props.depthOverride ?? row.depth;
   const workflowExpanded =
     ctx.expandedWorkflows.get(row.key) ?? (workflowGroup !== null && row.subtreeActive);
+  const parentFoldInfo =
+    props.foldInfoOverride !== undefined
+      ? props.foldInfoOverride
+      : (ctx.parentFoldState.get(row.key) ?? null);
+  const parentExpanded =
+    parentFoldInfo !== null
+      ? isSubagentParentExpanded(row.key, parentFoldInfo, ctx.parentExpandedChoices)
+      : false;
+  const toggle =
+    workflowGroup !== null
+      ? {
+          expanded: workflowExpanded,
+          onToggle: () => ctx.setWorkflowExpanded(row.key, !workflowExpanded),
+        }
+      : parentFoldInfo !== null
+        ? {
+            expanded: parentExpanded,
+            onToggle: () => ctx.setParentExpanded(row.key, !parentExpanded),
+          }
+        : null;
   const phaseOpen = ctx.openPhases.get(row.key);
 
   if (subagent?.remoteChild !== undefined) {
@@ -552,6 +580,16 @@ function SubagentRowItem(props: {
         );
         const descendants =
           memberThreadId !== null ? (ctx.workflowMemberDescendants.get(memberThreadId) ?? []) : [];
+        const descendantsFoldState =
+          descendants.length > 0 ? deriveSubagentParentFoldState(descendants) : null;
+        const visibleDescendants =
+          descendantsFoldState !== null
+            ? filterVisibleSubagentOverviewRows(
+                descendants,
+                ctx.parentExpandedChoices,
+                descendantsFoldState,
+              )
+            : descendants;
         return (
           <Fragment key={member.id}>
             <div role="listitem">
@@ -629,11 +667,12 @@ function SubagentRowItem(props: {
                 }
               />
             </div>
-            {descendants.map((descendant) => (
+            {visibleDescendants.map((descendant) => (
               <SubagentRowItem
                 key={descendant.key}
                 row={descendant}
                 depthOverride={depth + 1 + descendant.depth}
+                foldInfoOverride={descendantsFoldState?.get(descendant.key) ?? null}
               />
             ))}
           </Fragment>
@@ -750,22 +789,22 @@ function SubagentRowItem(props: {
           )
         }
         endAccessory={
-          workflowGroup !== null ? (
+          toggle !== null ? (
             <Button
               variant="ghost"
               size="icon-micro"
-              aria-expanded={workflowExpanded}
+              aria-expanded={toggle.expanded}
               aria-label={
-                workflowExpanded ? gt`Collapse ${{ label: title }}` : gt`Expand ${{ label: title }}`
+                toggle.expanded ? gt`Collapse ${{ label: title }}` : gt`Expand ${{ label: title }}`
               }
               onClick={(event) => {
                 event.stopPropagation();
-                ctx.setWorkflowExpanded(row.key, !workflowExpanded);
+                toggle.onToggle();
               }}
             >
               <ChevronDownIcon
                 aria-hidden
-                className={cn("size-3.5 transition-transform", workflowExpanded && "rotate-180")}
+                className={cn("size-3.5 transition-transform", toggle.expanded && "rotate-180")}
               />
             </Button>
           ) : null
@@ -886,6 +925,9 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const [expandedWorkflows, setExpandedWorkflows] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
+  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
   const [openPhases, setOpenPhases] = useState<ReadonlyMap<string, ReadonlyMap<number, boolean>>>(
     () => new Map(),
   );
@@ -901,6 +943,12 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
+  const parentFoldState = deriveSubagentParentFoldState(overview.rows);
+  const visibleRows = filterVisibleSubagentOverviewRows(
+    overview.rows,
+    parentExpandedChoices,
+    parentFoldState,
+  );
 
   // A workflow starts expanded when it is active as its row first appears, and stays as it is
   // from then on, whether or not its row has been scrolled into view yet.
@@ -1006,9 +1054,13 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           workflowMemberDescendants: overview.workflowMemberDescendants,
           stoppingId,
           expandedWorkflows,
+          parentFoldState,
+          parentExpandedChoices,
           openPhases,
           setWorkflowExpanded: (rowKey, expanded) =>
             setExpandedWorkflows((current) => new Map(current).set(rowKey, expanded)),
+          setParentExpanded: (rowKey, expanded) =>
+            setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
           setPhaseOpen: (rowKey, phaseIndex, open) =>
             setOpenPhases((current) =>
               new Map(current).set(rowKey, new Map(current.get(rowKey)).set(phaseIndex, open)),
@@ -1048,7 +1100,7 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                 role="list"
                 aria-label={gt`Subagents`}
                 scrollElement={scrollElement}
-                data={overview.rows}
+                data={visibleRows}
                 keyExtractor={(row) => row.key}
                 renderItem={({ item: row }) => <SubagentRowItem row={row} />}
                 estimatedItemSize={48}

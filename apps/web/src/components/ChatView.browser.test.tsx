@@ -2595,3 +2595,66 @@ it("a captain's thread search can still be closed once a nested thread ends and 
   await find.click();
   await expect.element(list.getByRole("searchbox")).not.toBeInTheDocument();
 });
+
+it("collapses and expands parent rows in the Subagents panel while keeping manual toggles", async () => {
+  const root = threadWithHistory("parent-fold-root", 1);
+  const activeParent = { ...threadWithHistory("lead-active", 1), providerSubagentOf: root.id };
+  const liveChild = {
+    ...threadWithHistory("worker-live", 1),
+    providerSubagentOf: activeParent.id,
+    working: true as const,
+  };
+  const idleParent = { ...threadWithHistory("lead-idle", 1), providerSubagentOf: root.id };
+  const doneChild = {
+    ...threadWithHistory("worker-done", 1),
+    providerSubagentOf: idleParent.id,
+  };
+  using _environment = installFakeEnvironment([
+    root,
+    activeParent,
+    liveChild,
+    idleParent,
+    doneChild,
+  ]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${root.id}`);
+  act(() =>
+    useRightPanelStore.getState().open(scopeThreadRef(ENVIRONMENT_ID, root.id), "subagents"),
+  );
+
+  const panel = page.getByTestId("thread-subagents-panel");
+  const activeToggle = panel.getByRole("button", { name: "Collapse Thread lead-active" });
+  const idleToggle = panel.getByRole("button", { name: "Expand Thread lead-idle" });
+  await expect.element(activeToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread worker-live")).toBeVisible();
+  await expect.element(idleToggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread worker-done")).not.toBeInTheDocument();
+
+  await activeToggle.click();
+  const collapsedActiveToggle = panel.getByRole("button", { name: "Expand Thread lead-active" });
+  await expect.element(collapsedActiveToggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread worker-live")).not.toBeInTheDocument();
+  expect(
+    useRightPanelStore
+      .getState()
+      .byThreadKey[scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, root.id))]?.surfaces.some(
+        (surface) => surface.id === `thread:${activeParent.id}`,
+      ),
+  ).toBe(false);
+
+  finishThread(liveChild.id);
+  await expect.element(collapsedActiveToggle).toHaveAttribute("aria-expanded", "false");
+  startThread(liveChild.id);
+  await expect.element(collapsedActiveToggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread worker-live")).not.toBeInTheDocument();
+
+  await idleToggle.click();
+  const expandedIdleToggle = panel.getByRole("button", { name: "Collapse Thread lead-idle" });
+  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
+  startThread(doneChild.id);
+  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
+  finishThread(doneChild.id);
+  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
+});

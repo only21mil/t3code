@@ -4,8 +4,14 @@ import { Pressable, View } from "react-native";
 import { cn } from "../../lib/cn";
 import { SymbolView } from "./AppSymbol";
 import { RowPressable } from "./RowPressable";
-import { TreeRowBody, TreeRowControls, TreeRowDisclosure, TreeRowMenu } from "./TreeRow.shared";
-import type { TreeRowProps, TreeRowStop } from "./TreeRow.types";
+import {
+  TREE_DISCLOSURE_SIZE,
+  TreeRowBody,
+  TreeRowControls,
+  TreeRowDisclosure,
+  TreeRowMenu,
+} from "./TreeRow.shared";
+import type { TreeRowProps, TreeRowStop, TreeRowToggle } from "./TreeRow.types";
 
 export { TREE_TEXT_INSET, TreeBranch } from "./TreeRow.shared";
 
@@ -14,33 +20,43 @@ export { TREE_TEXT_INSET, TreeBranch } from "./TreeRow.shared";
  * action. Its 44pt box is a real layout box, so a touch anywhere in it never reaches the row.
  */
 export function TreeRow(props: TreeRowProps) {
-  const { onPress, stop, menuActions = [] } = props;
+  const { onPress, stop, toggle, menuActions = [] } = props;
   const body = (
     <TreeRowBody
       {...props}
       controls={
-        stop || onPress ? (
+        stop || toggle || onPress ? (
           <TreeRowControls>
             {stop ? <CompactStopButton stop={stop} /> : null}
-            {onPress ? <TreeRowDisclosure disclosure={props.disclosure} /> : null}
+            {toggle ? (
+              <ToggleChildrenButton toggle={toggle} />
+            ) : onPress ? (
+              <TreeRowDisclosure disclosure={props.disclosure} />
+            ) : null}
           </TreeRowControls>
         ) : null
       }
     />
   );
+  const accessibilityState =
+    toggle && props.accessibilityState?.expanded === undefined
+      ? { ...props.accessibilityState, expanded: toggle.expanded }
+      : props.accessibilityState;
   const accessibility = {
     accessible: true,
     accessibilityLabel: props.accessibilityLabel,
     accessibilityRole: onPress ? (props.accessibilityRole ?? "link") : undefined,
     accessibilityHint: props.accessibilityHint,
-    accessibilityState: props.accessibilityState,
+    accessibilityState,
     accessibilityActions: [
       ...(onPress ? [{ name: "activate" }] : []),
+      ...(toggle ? [{ name: "toggle", label: toggle.accessibilityLabel }] : []),
       ...(stop && !stop.disabled ? [{ name: "stop", label: stop.accessibilityLabel }] : []),
       ...menuActions.map((action) => ({ name: action.id, label: action.label })),
     ],
     onAccessibilityAction: (event: AccessibilityActionEvent) => {
       if (event.nativeEvent.actionName === "activate") onPress?.();
+      if (event.nativeEvent.actionName === "toggle") toggle?.onPress();
       if (event.nativeEvent.actionName === "stop" && stop && !stop.disabled) stop.onPress();
       menuActions.find((action) => action.id === event.nativeEvent.actionName)?.onPress();
     },
@@ -58,6 +74,24 @@ export function TreeRow(props: TreeRowProps) {
     </TreeRowMenu>
   ) : (
     row
+  );
+}
+
+function ToggleChildrenButton(props: { readonly toggle: TreeRowToggle }) {
+  return (
+    <Pressable
+      accessible={false}
+      onPress={props.toggle.onPress}
+      className="-mr-3 size-11 items-center justify-center active:opacity-60"
+    >
+      <SymbolView
+        name={props.toggle.expanded ? "chevron.up" : "chevron.down"}
+        size={TREE_DISCLOSURE_SIZE}
+        tintColorClassName="accent-chevron"
+        type="monochrome"
+        weight="semibold"
+      />
+    </Pressable>
   );
 }
 

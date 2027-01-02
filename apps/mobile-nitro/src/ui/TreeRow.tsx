@@ -36,6 +36,12 @@ export interface TreeRowStop {
   readonly onPress: () => void;
 }
 
+export interface TreeRowToggle {
+  readonly expanded: boolean;
+  readonly accessibilityTitle: string;
+  readonly onPress: () => void;
+}
+
 export interface TreeRowProps {
   /** Depth in the tree. Each level indents one step; steps past the fourth are narrower. */
   readonly level: number;
@@ -54,6 +60,7 @@ export interface TreeRowProps {
   readonly onPress?: (() => void) | undefined;
   readonly disclosure?: string;
   readonly stop?: TreeRowStop | null;
+  readonly toggle?: TreeRowToggle | null;
   /** The menu a long press opens. */
   readonly menuActions?: ReadonlyArray<MenuEntry & { readonly onPress: () => void }>;
 }
@@ -88,6 +95,15 @@ const STOP_HIT_LAYOUT = {
   alignItems: "center",
   justifyContent: "center",
 } as const;
+const TOGGLE_HIT_LAYOUT = {
+  width: STOP_HIT,
+  height: STOP_HIT,
+  marginTop: -PAD_Y,
+  marginBottom: -PAD_Y,
+  marginRight: -12,
+  alignItems: "center",
+  justifyContent: "center",
+} as const;
 const STOP_CIRCLE_LAYOUT = {
   width: 28,
   height: 28,
@@ -111,7 +127,7 @@ const ELBOW_LAYOUT = {
 export function TreeRow(props: TreeRowProps) {
   const theme = useTheme();
   const m = useMessages();
-  const { level, onPress, stop, branch, stem, menuActions = [] } = props;
+  const { level, onPress, stop, toggle, branch, stem, menuActions = [] } = props;
   const indent = indentOf(level);
   const step = indent - indentOf(level - 1);
   const lead = (
@@ -129,6 +145,7 @@ export function TreeRow(props: TreeRowProps) {
     onPress === undefined ? null : (
       <Icon name={props.disclosure ?? "chevron.right"} size={14} color={theme.chevron} />
     );
+  const hasSeparateControls = stop != null || toggle != null;
   const footer = props.footer == null ? null : <View layout={FOOTER_LAYOUT}>{props.footer}</View>;
   const padding = {
     paddingLeft: indent,
@@ -136,26 +153,26 @@ export function TreeRow(props: TreeRowProps) {
     paddingTop: PAD_Y,
     paddingBottom: PAD_Y,
   };
-  const body =
-    stop == null ? (
-      <View layout={padding}>
-        <View layout={BAND_LAYOUT}>
-          <View layout={FILL}>{lead}</View>
-          {disclosure}
-        </View>
-        {footer}
+  const body = !hasSeparateControls ? (
+    <View layout={padding}>
+      <View layout={BAND_LAYOUT}>
+        <View layout={FILL}>{lead}</View>
+        {disclosure}
       </View>
-    ) : (
-      <View layout={padding}>
-        <View layout={BAND_LAYOUT}>
-          {onPress === undefined ? (
-            <View layout={FILL}>{lead}</View>
-          ) : (
-            <Pressable onPress={onPress} layout={FILL}>
-              {lead}
-            </Pressable>
-          )}
-          <View layout={CONTROLS_LAYOUT}>
+      {footer}
+    </View>
+  ) : (
+    <View layout={padding}>
+      <View layout={BAND_LAYOUT}>
+        {onPress === undefined ? (
+          <View layout={FILL}>{lead}</View>
+        ) : (
+          <Pressable onPress={onPress} layout={FILL}>
+            {lead}
+          </Pressable>
+        )}
+        <View layout={CONTROLS_LAYOUT}>
+          {stop == null ? null : (
             <Pressable
               onPress={() => {
                 if (!stop.disabled) stop.onPress();
@@ -177,30 +194,47 @@ export function TreeRow(props: TreeRowProps) {
                 />
               </View>
             </Pressable>
-            {onPress === undefined ? null : (
-              <Pressable
-                onPress={onPress}
-                accessibilityTitle={
-                  props.disclosure === "chevron.up"
-                    ? m(msg`Close ${{ title: props.title }}`)
-                    : m(msg`Open ${{ title: props.title }}`)
-                }
-                layout={DISCLOSURE_HIT_LAYOUT}
-              >
-                {disclosure}
-              </Pressable>
-            )}
-          </View>
+          )}
+          {toggle != null ? (
+            <Pressable
+              onPress={toggle.onPress}
+              accessibilityTitle={toggle.accessibilityTitle}
+              layout={TOGGLE_HIT_LAYOUT}
+            >
+              <Icon
+                name={toggle.expanded ? "chevron.up" : "chevron.down"}
+                size={14}
+                color={theme.chevron}
+              />
+            </Pressable>
+          ) : onPress === undefined ? null : (
+            <Pressable
+              onPress={onPress}
+              accessibilityTitle={
+                props.disclosure === "chevron.up"
+                  ? m(msg`Close ${{ title: props.title }}`)
+                  : m(msg`Open ${{ title: props.title }}`)
+              }
+              layout={DISCLOSURE_HIT_LAYOUT}
+            >
+              {disclosure}
+            </Pressable>
+          )}
         </View>
-        {footer === null || onPress === undefined ? (
-          footer
-        ) : (
-          <Pressable onPress={onPress}>{footer}</Pressable>
-        )}
       </View>
-    );
+      {footer === null || onPress === undefined ? (
+        footer
+      ) : (
+        <Pressable onPress={onPress}>{footer}</Pressable>
+      )}
+    </View>
+  );
   const row =
-    stop == null && onPress !== undefined ? <Pressable onPress={onPress}>{body}</Pressable> : body;
+    !hasSeparateControls && onPress !== undefined ? (
+      <Pressable onPress={onPress}>{body}</Pressable>
+    ) : (
+      body
+    );
   return (
     <View>
       {level > 0 && branch ? (

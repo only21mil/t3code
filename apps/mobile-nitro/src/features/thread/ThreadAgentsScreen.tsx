@@ -16,8 +16,12 @@ import {
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  deriveSubagentParentFoldState,
   deriveThreadSubagentsOverview,
+  filterVisibleSubagentOverviewRows,
   hasAnyThreadSubagents,
+  isSubagentParentExpanded,
+  type SubagentRowFoldInfo,
   type SubagentThreadTarget,
   subagentThreadTarget,
   type ThreadSubagentOverviewRow,
@@ -248,6 +252,9 @@ type AgentTreeContext = {
   readonly projectsById: ReadonlyMap<ProjectId, OrchestrationProjectShell>;
   /** What a captain's threads need from the user. */
   readonly requestByThread: ReadonlyMap<string, CaptainRequest>;
+  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
+  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
+  readonly onToggleParentExpanded: (rowKey: string, expanded: boolean) => void;
   readonly canMoveThreads: boolean;
   readonly modelNamedOnce: boolean;
   readonly onOpen: (target: SubagentThreadTarget, title: string) => void;
@@ -386,6 +393,11 @@ function AgentRowBody(props: {
       ? threadPrBadge({ environmentId, pullRequests: row.childShell.pullRequests ?? [] })
       : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, m);
+  const foldInfo = tree.parentFoldState.get(row.key) ?? null;
+  const parentExpanded =
+    foldInfo !== null
+      ? isSubagentParentExpanded(row.key, foldInfo, tree.parentExpandedChoices)
+      : false;
   const presentation =
     request === undefined
       ? tree.parentShell?.captain && own.tone !== "failed"
@@ -478,6 +490,17 @@ function AgentRowBody(props: {
             : () => tree.onOpen(target, presentation.title)
       }
       stop={props.stop}
+      toggle={
+        foldInfo === null
+          ? null
+          : {
+              expanded: parentExpanded,
+              accessibilityTitle: parentExpanded
+                ? m(msg`Collapse ${{ label: presentation.title }}`)
+                : m(msg`Expand ${{ label: presentation.title }}`),
+              onPress: () => tree.onToggleParentExpanded(row.key, !parentExpanded),
+            }
+      }
       menuActions={[
         ...(removable === null
           ? []
@@ -575,15 +598,22 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     isCaptain ? captainRequestThreadsAtom(threadRef) : NO_REQUEST_THREADS_ATOM,
   );
   const requestByThread = useMemo(() => captainRequestsByThread(requests), [requests]);
-  const sections = useMemo(
+  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
+  const orderedRows = useMemo(
     () =>
-      agentSections(
-        isCaptain
-          ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
-          : overview.rows,
-      ),
+      isCaptain
+        ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
+        : overview.rows,
     [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
   );
+  const parentFoldState = useMemo(() => deriveSubagentParentFoldState(orderedRows), [orderedRows]);
+  const visibleRows = useMemo(
+    () => filterVisibleSubagentOverviewRows(orderedRows, parentExpandedChoices, parentFoldState),
+    [orderedRows, parentExpandedChoices, parentFoldState],
+  );
+  const sections = useMemo(() => agentSections(visibleRows), [visibleRows]);
   const reachSubagents = useMemo(
     () => [
       ...overview.rows.flatMap((row) => (row.subagent === null ? [] : [row.subagent])),
@@ -674,6 +704,10 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     shellsById,
     projectsById,
     requestByThread,
+    parentFoldState,
+    parentExpandedChoices,
+    onToggleParentExpanded: (rowKey, expanded) =>
+      setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
     onOpen: open,
@@ -753,9 +787,21 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
                       }))
                     }
                     memberDescendants={overview.workflowMemberDescendants}
-                    renderDescendants={(rows) => (
-                      <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
-                    )}
+                    renderDescendants={(rows) => {
+                      const descendantsFoldState = deriveSubagentParentFoldState(rows);
+                      const visibleDescendants = filterVisibleSubagentOverviewRows(
+                        rows,
+                        parentExpandedChoices,
+                        descendantsFoldState,
+                      );
+                      return (
+                        <AgentBranches
+                          nodes={nestAgentRows(visibleDescendants)}
+                          level={1}
+                          tree={{ ...tree, parentFoldState: descendantsFoldState }}
+                        />
+                      );
+                    }}
                     onOpen={(childThreadId: ThreadId, title: string) =>
                       open(
                         { environmentId: threadRef.environmentId, threadId: childThreadId },
