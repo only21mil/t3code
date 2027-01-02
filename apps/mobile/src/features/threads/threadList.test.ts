@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  computeThreadMoveAvailability,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -1028,6 +1029,227 @@ describe("pending mobile thread moves", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps Active moves and drags inside their groupsFirst tier", () => {
+    const group = { id: "g1", name: "Group 1" };
+    const offlineEnv = EnvironmentId.make("env-offline");
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const thread = (
+      id: string,
+      createdAt: string,
+      opts?: { group?: typeof group; environmentId?: EnvironmentId; pinnedAt?: string | null },
+    ) =>
+      makeThread({
+        id: ThreadId.make(id),
+        title: id,
+        modelSelection,
+        createdAt,
+        environmentId: opts?.environmentId ?? environmentId,
+        pinnedAt: opts?.pinnedAt ?? null,
+        ...(opts?.group ? { group: opts.group } : {}),
+      });
+    // T1 is newer than G1, so its implied key sorts ahead of G1 even though groupsFirst lists G1 first.
+    const rows = [
+      thread("G1a", "2026-06-01T09:00:00.000Z", { group }),
+      thread("G1b", "2026-06-01T09:01:00.000Z", { group }),
+      thread("T1", "2026-06-01T10:00:00.000Z"),
+      thread("T2", "2026-06-01T08:00:00.000Z"),
+    ];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((row) => row.id)).toEqual(["G1a", "G1b", "T1", "T2"]);
+
+    const writable = new Set([environmentId]);
+    const availability = computeThreadMoveAvailability({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(availability.get(`${environmentId}:G1a`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: true,
+    });
+    expect(availability.get(`${environmentId}:G1b`)).toEqual({
+      canMoveUp: true,
+      canMoveDown: false,
+    });
+    expect(availability.get(`${environmentId}:T1`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: true,
+    });
+    expect(availability.get(`${environmentId}:T2`)).toEqual({
+      canMoveUp: true,
+      canMoveDown: false,
+    });
+
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(planner(`${environmentId}:T1`, "up")).toBeNull();
+    expect(planner(`${environmentId}:G1b`, "down")).toBeNull();
+    expect(
+      planner(`${environmentId}:T1`, {
+        section: "active",
+        targetId: `${environmentId}:G1a`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    expect(
+      planner(`${environmentId}:T1`, {
+        section: "active",
+        targetId: `${environmentId}:G1a`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      planner(`${environmentId}:G1a`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      planner(`${environmentId}:T1`, {
+        section: "active",
+        targetId: null,
+        placement: "before",
+      }),
+    ).toBeNull();
+    expect(() =>
+      createPendingThreadOrder({
+        section: "active",
+        ordered,
+        movedId: `${environmentId}:T1`,
+        direction: "up",
+        assignments: [{ id: `${environmentId}:T1`, orderKey: "aa" }],
+      }),
+    ).toThrow("Cannot begin an invalid thread move");
+
+    // Same-tier moves write only the moved row and stay unblocked even if the other tier is offline.
+    const moveT2Up = planner(`${environmentId}:T2`, "up")!;
+    expect(moveT2Up).toHaveLength(1);
+    expect(moveT2Up[0]!.id).toBe(`${environmentId}:T2`);
+    const savedT2Up = rows.map((row) =>
+      row.id === "T2" ? { ...row, activeOrderKey: moveT2Up[0]!.orderKey, activeOrderAt: NOW } : row,
+    );
+    expect(layout(savedT2Up, null)).toEqual(["G1a", "G1b", "T2", "T1"]);
+    const dragT2ToTierTop = planner(`${environmentId}:T2`, {
+      section: "active",
+      targetId: `${environmentId}:G1b`,
+      placement: "after",
+    })!;
+    expect(dragT2ToTierTop).toHaveLength(1);
+    expect(dragT2ToTierTop[0]!.id).toBe(`${environmentId}:T2`);
+
+    const offlineGroupRows = rows.map((row) =>
+      row.group ? { ...row, environmentId: offlineEnv } : row,
+    );
+    const offlineOrdered = getThreadListOrderedSection({
+      threads: offlineGroupRows,
+      section: "active",
+      now: NOW,
+    });
+    expect(
+      createThreadMovePlanner({
+        ordered: offlineOrdered,
+        allThreads: offlineGroupRows,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      })(`${environmentId}:T2`, "up"),
+    ).toHaveLength(1);
+    expect(
+      computeThreadMoveAvailability({
+        ordered: offlineOrdered,
+        allThreads: offlineGroupRows,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      }).get(`${environmentId}:T2`),
+    ).toEqual({ canMoveUp: true, canMoveDown: false });
+
+    // Single-member group and single ungrouped row cannot cross each other.
+    const pair = [
+      thread("SoloG", "2026-06-01T09:00:00.000Z", { group }),
+      thread("SoloT", "2026-06-01T10:00:00.000Z"),
+    ];
+    const pairOrdered = getThreadListOrderedSection({ threads: pair, section: "active", now: NOW });
+    const pairAvail = computeThreadMoveAvailability({
+      ordered: pairOrdered,
+      allThreads: pair,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(pairAvail.get(`${environmentId}:SoloG`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: false,
+    });
+    expect(pairAvail.get(`${environmentId}:SoloT`)).toEqual({
+      canMoveUp: false,
+      canMoveDown: false,
+    });
+
+    // Cross-section moves onto the Active header still work inside the incoming thread's own tier.
+    const pinnedLoose = thread("P1", "2026-06-01T11:00:00.000Z", { pinnedAt: NOW });
+    const pinnedGrouped = thread("PG1", "2026-06-01T11:01:00.000Z", {
+      group: { id: "g2", name: "Group 2" },
+      pinnedAt: NOW,
+    });
+    const crossPlanner = createThreadMovePlanner({
+      ordered,
+      allThreads: [...rows, pinnedLoose, pinnedGrouped],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const unpinLoose = crossPlanner(`${environmentId}:P1`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    })!;
+    expect(unpinLoose).toHaveLength(1);
+    expect(
+      crossPlanner(`${environmentId}:P1`, {
+        section: "active",
+        targetId: `${environmentId}:G1a`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    const unpinLooseSaved = [
+      ...rows,
+      {
+        ...pinnedLoose,
+        pinnedAt: null,
+        activeOrderKey: unpinLoose[0]!.orderKey,
+        activeOrderAt: NOW,
+      },
+    ];
+    expect(layout(unpinLooseSaved, null)).toEqual(["G1a", "G1b", "P1", "T1", "T2"]);
+
+    const unpinGrouped = crossPlanner(`${environmentId}:PG1`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    })!;
+    expect(unpinGrouped).toHaveLength(1);
+    expect(
+      crossPlanner(`${environmentId}:PG1`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    const unpinGroupedSaved = [
+      ...rows,
+      {
+        ...pinnedGrouped,
+        pinnedAt: null,
+        activeOrderKey: unpinGrouped[0]!.orderKey,
+        activeOrderAt: NOW,
+      },
+    ];
+    expect(layout(unpinGroupedSaved, null)).toEqual(["PG1", "G1a", "G1b", "T1", "T2"]);
   });
 });
 

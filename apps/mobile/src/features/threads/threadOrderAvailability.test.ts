@@ -67,11 +67,12 @@ function referenceAvailability(
   ordered: readonly OrderRow[],
   allThreads: readonly OrderRow[],
   writable: ReadonlySet<EnvironmentId>,
+  section: "pinned" | "active" = "pinned",
 ) {
   const planner = createThreadMovePlanner({
     ordered,
     allThreads,
-    section: "pinned",
+    section,
     reorderableEnvironmentIds: writable,
   });
   const answers = new Map<string, { canMoveUp: boolean; canMoveDown: boolean }>();
@@ -85,7 +86,7 @@ function referenceAvailability(
   return answers;
 }
 
-function randomCase(rng: () => number) {
+function randomCase(rng: () => number, section: "pinned" | "active" = "pinned") {
   const rowCount = 1 + Math.floor(rng() * 9);
   const rows: OrderRow[] = [];
   let group: OrderRow["group"];
@@ -97,43 +98,53 @@ function randomCase(rng: () => number) {
     const roll = rng();
     if (roll < 0.3) group = { id: `g${index}`, name: `Group ${index}` };
     else if (roll < 0.6) group = undefined;
-    const row = makeRow(id, environment, key, true);
+    const row = makeRow(id, environment, key, section === "pinned");
     rows.push(group ? { ...row, group } : row);
   }
+  const ordered =
+    section === "active"
+      ? [...rows.filter((row) => row.group != null), ...rows.filter((row) => row.group == null)]
+      : rows;
   const hidden: OrderRow[] = [];
   const hiddenCount = Math.floor(rng() * 4);
   for (let index = 0; index < hiddenCount; index += 1) {
     const key = KEY_POOL[Math.floor(rng() * KEY_POOL.length)] ?? null;
     const id = rng() < 0.4 ? `h:${index}` : `h${index}`;
-    hidden.push(makeRow(id, rng() < 0.75 ? "env-w" : "env-x", key, true));
+    hidden.push(makeRow(id, rng() < 0.75 ? "env-w" : "env-x", key, section === "pinned"));
   }
-  return { ordered: rows, allThreads: [...rows, ...hidden] };
+  return { ordered, allThreads: [...ordered, ...hidden] };
 }
 
 const WRITABLE = new Set<EnvironmentId>(["env-w" as EnvironmentId]);
 
 describe("computeThreadMoveAvailability matches the reference planner", () => {
-  it("agrees across randomized sections (keys, holes, non-writable rows, hidden keys, groups)", () => {
-    for (let seed = 1; seed <= 4_000; seed += 1) {
-      const rng = makeRng(seed);
-      const { ordered, allThreads } = randomCase(rng);
-      const batch = computeThreadMoveAvailability({
-        ordered,
-        allThreads,
-        section: "pinned",
-        reorderableEnvironmentIds: WRITABLE,
-      });
-      const reference = referenceAvailability(ordered, allThreads, WRITABLE);
-      for (const [id, answer] of reference) {
-        expect(
-          batch.get(id) ?? { canMoveUp: false, canMoveDown: false },
-          `seed ${seed} row ${id} ordered=${ordered
-            .map((row) => `${row.id}:${row.pinOrderKey ?? "-"}:${row.environmentId}`)
-            .join(",")}`,
-        ).toEqual(answer);
+  it.each(["pinned", "active"] as const)(
+    "agrees across randomized %s sections (keys, holes, non-writable rows, hidden keys, groups)",
+    (section) => {
+      for (let seed = 1; seed <= 4_000; seed += 1) {
+        const rng = makeRng(seed);
+        const { ordered, allThreads } = randomCase(rng, section);
+        const batch = computeThreadMoveAvailability({
+          ordered,
+          allThreads,
+          section,
+          reorderableEnvironmentIds: WRITABLE,
+        });
+        const reference = referenceAvailability(ordered, allThreads, WRITABLE, section);
+        for (const [id, answer] of reference) {
+          expect(
+            batch.get(id) ?? { canMoveUp: false, canMoveDown: false },
+            `section ${section} seed ${seed} row ${id} ordered=${ordered
+              .map(
+                (row) =>
+                  `${row.id}:${(section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? "-"}:${row.group?.id ?? "ungrouped"}:${row.environmentId}`,
+              )
+              .join(",")}`,
+          ).toEqual(answer);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("locks every row while a pending reorder is in flight", () => {
     const rows = [makeRow("t0", "env-w", "a", true), makeRow("t1", "env-w", "c", true)];
