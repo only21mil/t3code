@@ -890,7 +890,7 @@ it.effect.each([
         threadId: child.id,
         projectId: child.projectId,
         timeoutMs: 45_000,
-        giveUp: threads.awaitUserSteer(caller.id),
+        giveUp: threads.awaitUserSteer(caller.id, child.id),
       })
       .pipe(
         Effect.zipWith(
@@ -918,6 +918,44 @@ it.effect.each([
       if (scenario.gaveUpAt === 45_000) yield* TestClock.adjust(44_000);
     }
     expect(yield* Fiber.join(waiter)).toEqual({ timedOut: true, after: scenario.gaveUpAt });
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+// A script gets the wait's answer, not the agent, so the message is still unread when it waits again.
+it.effect("a wait after one the same unread steer ended holds", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const caller = makeThread(ThreadId.make("thread:steered-script"), now);
+    const child = makeThread(ThreadId.make("thread:waited-on-by-script"), now);
+    const run = makeRun(caller.id, RunId.make("caller-run"), now, { status: "running" });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("caller", caller),
+        threadCreatedEvent("child", child),
+        runEvent("caller-run", "run.created", run),
+        runEvent(
+          "child-run",
+          "run.created",
+          makeRun(child.id, RunId.make("child-run"), now, { status: "running" }),
+        ),
+        turnItemUpdatedEvent("user-steer", makeUserSteer(caller.id, run.id, now)),
+      ],
+    });
+    const wait = threads.waitForThread({
+      threadId: child.id,
+      projectId: child.projectId,
+      timeoutMs: 45_000,
+      giveUp: threads.awaitUserSteer(caller.id, child.id),
+    });
+    expect((yield* wait).timedOut).toBe(true);
+    // The agent may have asked for these before it could read the message.
+    yield* threads.awaitUserSteer(caller.id, "thread:another-child");
+    yield* threads.awaitUserSteer(caller.id, null);
+    const again = yield* wait.pipe(Effect.forkChild);
+    yield* TestClock.adjust(44_000);
+    expect(again.pollUnsafe()).toBeUndefined();
   }).pipe(Effect.provide(makeLayer())),
 );
 
@@ -1388,6 +1426,208 @@ it.effect(
     }).pipe(Effect.provide(makeLayer())),
 );
 
+it.effect.each([
+  { label: "follow-up opened", waitsFor: "second" },
+  { label: "first turn opened before somebody else wrote", waitsFor: "first" },
+])("a linked wait holds for the pull request its $label", ({ waitsFor }) =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
+    const watch = {
+      startedAt: at,
+      headSha: "abc123",
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      remarksThrough: at,
+      remarkIds: [],
+      conflicting: false,
+      wakes: 0,
+      checksPending: true,
+    };
+    const link = {
+      host: "github.com",
+      repository: "acme/app",
+      number: 7,
+      url: "https://github.com/acme/app/pull/7",
+      source: "agent" as const,
+      linkedAt: at,
+      snapshot: null,
+      stack: null,
+      watch,
+    };
+    const thread = {
+      ...makeThread(ThreadId.make("thread:linked-watch"), now),
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("environment:laptop"),
+        threadId: ThreadId.make("thread:laptop-parent"),
+        title: "Parent",
+      },
+      pullRequests: [link],
+    };
+    const runs = ["first", "second"].map((id, index) =>
+      makeRun(thread.id, RunId.make(id), now, { ordinal: index + 1 }),
+    );
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", thread),
+        ...runs.flatMap((run) => [
+          runEvent(`run:${run.id}`, "run.created", run),
+          messageUpdatedEvent(
+            `message:${run.id}`,
+            makeMessage(thread.id, run.userMessageId, now, { role: "user", runId: run.id }),
+          ),
+        ]),
+      ],
+    });
+    const wait = Effect.gen(function* () {
+      const waiter = yield* threads
+        .waitForThread({
+          threadId: thread.id,
+          projectId: thread.projectId,
+          runId: RunId.make(waitsFor),
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 15_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust(15_000);
+      return yield* Fiber.join(waiter);
+    });
+    const watching = yield* wait;
+    expect([watching.resultRun?.id, watching.timedOut]).toEqual([undefined, true]);
+
+    const wake = makeRun(thread.id, RunId.make("wake"), now, { ordinal: 3 });
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("checks-finished"),
+          type: "thread.pull-request-synced",
+          threadId: thread.id,
+          occurredAt: now,
+          payload: {
+            ...thread,
+            pullRequests: [{ ...link, watch: { ...watch, passed: true, checksPending: false } }],
+          },
+        },
+        runEvent("run:wake", "run.created", wake),
+        messageUpdatedEvent(
+          "message:wake",
+          makeMessage(thread.id, wake.userMessageId, now, {
+            role: "user",
+            runId: wake.id,
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "completed",
+              summary: "#7: checks passed",
+            },
+          }),
+        ),
+        turnItemUpdatedEvent(
+          "reply:wake",
+          makeTurnItem(thread.id, TurnItemId.make("reply:wake"), now, {
+            type: "assistant_message",
+            messageId: MessageId.make("answer:wake"),
+            runId: wake.id,
+            text: "#7 is ready to merge.",
+            streaming: false,
+          }),
+        ),
+      ],
+    });
+    expect((yield* wait).resultRun?.id).toBe(wake.id);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect.each([
+  { label: "the first turn started", startedAt: 1, waitsFor: "second", held: false },
+  { label: "the second turn started", startedAt: 11, waitsFor: "second", held: true },
+  { label: "a person started between turns", startedAt: 5, waitsFor: "second", held: false },
+  {
+    label: "the first turn started and the second asked for again",
+    startedAt: 1,
+    requestedAt: 11,
+    waitsFor: "first",
+    held: true,
+  },
+])(
+  "a linked wait on the $waitsFor turn holds for a watch $label: $held",
+  ({ startedAt, requestedAt, waitsFor, held }) =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const after = (seconds: number) => DateTime.add(now, { seconds });
+      const watch = (startedAt: DateTime.Utc) => ({
+        startedAt: DateTime.formatIso(startedAt),
+        ...(requestedAt !== undefined && { requestedAt: DateTime.formatIso(after(requestedAt)) }),
+        headSha: "abc123",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: DateTime.formatIso(startedAt),
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: true,
+      });
+      const link = (number: number, askedAt: DateTime.Utc) => ({
+        host: "github.com",
+        repository: "acme/app",
+        number,
+        url: `https://github.com/acme/app/pull/${number}`,
+        source: "agent" as const,
+        linkedAt: DateTime.formatIso(askedAt),
+        snapshot: null,
+        stack: null,
+        watch: watch(askedAt),
+      });
+      const thread = {
+        ...makeThread(ThreadId.make("thread:linked-watches"), now),
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment:laptop"),
+          threadId: ThreadId.make("thread:laptop-parent"),
+          title: "Parent",
+        },
+        pullRequests: [link(7, after(startedAt))],
+      };
+      const runs = ["first", "second"].map((id, index) =>
+        makeRun(thread.id, RunId.make(id), now, {
+          ordinal: index + 1,
+          startedAt: after(index * 10),
+          completedAt: after(index * 10 + 2),
+        }),
+      );
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("thread", thread),
+          ...runs.flatMap((run) => [
+            runEvent(`run:${run.id}`, "run.created", run),
+            messageUpdatedEvent(
+              `message:${run.id}`,
+              makeMessage(thread.id, run.userMessageId, now, { role: "user", runId: run.id }),
+            ),
+          ]),
+        ],
+      });
+      const waiter = yield* threads
+        .waitForThread({
+          threadId: thread.id,
+          projectId: thread.projectId,
+          runId: RunId.make(waitsFor),
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 15_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust(15_000);
+      const result = yield* Fiber.join(waiter);
+      expect([result.resultRun?.id, result.timedOut]).toEqual(
+        held ? [undefined, true] : [waitsFor, false],
+      );
+    }).pipe(Effect.provide(makeLayer())),
+);
+
 it.effect(
   "waitForThread names the reporting run when a delegated completion wake says nothing",
   () =>
@@ -1443,6 +1683,70 @@ it.effect(
           .pipe(Effect.map(({ resultRun }) => resultRun?.id));
       expect([yield* wait(parent.id), yield* wait()]).toEqual([parent.id, parent.id]);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("waitForThread keeps following a task's background wake after a message steers it", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:steered-wake"), now);
+    const first = makeRun(thread.id, RunId.make("first"), now);
+    const wake = makeRun(thread.id, RunId.make("wake"), now, {
+      ordinal: 2,
+      status: "running",
+      completedAt: null,
+    });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", thread),
+        runEvent("run:first", "run.created", first),
+        messageUpdatedEvent(
+          "message:first",
+          makeMessage(thread.id, first.userMessageId, now, { role: "user", runId: first.id }),
+        ),
+        runEvent("run:wake", "run.created", wake),
+        messageUpdatedEvent(
+          "message:wake",
+          makeMessage(thread.id, wake.userMessageId, now, {
+            role: "user",
+            runId: wake.id,
+            notification: {
+              source: { kind: "command" },
+              outcome: "completed",
+              summary: "Background command completed",
+            },
+          }),
+        ),
+        messageUpdatedEvent(
+          "message:steer",
+          makeMessage(thread.id, MessageId.make("steer"), now, { role: "user", runId: wake.id }),
+        ),
+      ],
+    });
+    const wait = threads.waitForThread({
+      threadId: thread.id,
+      projectId: thread.projectId,
+      runId: first.id,
+      untilDelegatedWorkSettled: true,
+      timeoutMs: 1000,
+    });
+    const waiter = yield* wait.pipe(Effect.forkChild);
+    yield* TestClock.adjust(1000);
+    const whileWakeRuns = yield* Fiber.join(waiter);
+    expect(whileWakeRuns.resultRun?.id).toBeUndefined();
+
+    yield* sink.write({
+      events: [
+        runEvent("run:wake-done", "run.updated", {
+          ...wake,
+          status: "completed",
+          completedAt: now,
+        }),
+      ],
+    });
+    expect((yield* wait).resultRun?.id).toBe(wake.id);
+  }).pipe(Effect.provide(makeLayer())),
 );
 
 it.effect(
