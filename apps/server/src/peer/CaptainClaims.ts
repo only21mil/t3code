@@ -128,31 +128,46 @@ type TrackedWatchEntry =
   | { readonly kind: "claim"; readonly entry: TrackedClaimEntry }
   | { readonly kind: "delegated"; readonly entry: TrackedDelegatedEntry };
 
-const delegatedPinKey = (captainThreadId: ThreadId, threadId: ThreadId): string =>
-  `${captainThreadId}:${threadId}`;
+type WatchBatchGroup =
+  | {
+      readonly kind: "claim";
+      readonly claimId: string;
+      readonly entries: ReadonlyArray<TrackedClaimEntry>;
+      readonly initialPinned: boolean | undefined;
+    }
+  | {
+      readonly kind: "delegated";
+      readonly key: string;
+      readonly entries: ReadonlyArray<TrackedDelegatedEntry>;
+      readonly initialPinned: boolean | undefined;
+    };
 
-const claimWatchKey = (
+const delegatedPinKey = (captainThreadId: ThreadId, threadId: ThreadId): string =>
+  JSON.stringify([captainThreadId, threadId]);
+
+const foldKnownPin = (pins: ReadonlyArray<boolean | undefined>): boolean | undefined => {
+  if (pins.length === 0) return undefined;
+  const first = pins[0];
+  if (first === undefined) return undefined;
+  return pins.every((pin) => pin === first) ? first : undefined;
+};
+
+const watchEntryId = (item: TrackedWatchEntry): string =>
+  item.kind === "claim"
+    ? `c:${item.entry.captainThreadId}:${item.entry.claim.claimId}:${item.entry.claim.threadId}`
+    : `d:${item.entry.captainThreadId}:${item.entry.taskId}:${item.entry.remoteChild.threadId}`;
+
+const formatWatchKey = (
   entries: ReadonlyArray<TrackedWatchEntry>,
-  claimPins?: ReadonlyMap<string, boolean | undefined>,
-  delegatedPins?: ReadonlyMap<string, boolean | undefined>,
+  rowPins?: ReadonlyMap<string, boolean | undefined>,
 ): string =>
   entries
     .map((item) => {
-      if (item.kind === "claim") {
-        const { captainThreadId, claim } = item.entry;
-        const pinned =
-          claimPins !== undefined && claimPins.has(claim.claimId)
-            ? claimPins.get(claim.claimId)
-            : claim.pinned;
-        return `c:${captainThreadId}:${claim.claimId}:${claim.threadId}:${pinned === undefined ? "u" : pinned ? "1" : "0"}`;
-      }
-      const { captainThreadId, taskId, remoteChild } = item.entry;
-      const key = delegatedPinKey(captainThreadId, remoteChild.threadId);
-      const pinned =
-        delegatedPins !== undefined && delegatedPins.has(key)
-          ? delegatedPins.get(key)
-          : remoteChild.pinned;
-      return `d:${captainThreadId}:${taskId}:${remoteChild.threadId}:${pinned === undefined ? "u" : pinned ? "1" : "0"}`;
+      const id = watchEntryId(item);
+      const fallback =
+        item.kind === "claim" ? item.entry.claim.pinned : item.entry.remoteChild.pinned;
+      const pinned = rowPins !== undefined && rowPins.has(id) ? rowPins.get(id) : fallback;
+      return `${id}:${pinned === undefined ? "u" : pinned ? "1" : "0"}`;
     })
     .toSorted()
     .join("|");
@@ -471,8 +486,11 @@ const make = Effect.gen(function* () {
       if (watchedClaims.length === 0 && watchedDelegated.length === 0) {
         return { updates: [], timedOut: false };
       }
+      const watchedClaimThreadIds = new Set<ThreadId>(
+        watchedClaims.map((candidate) => candidate.threadId),
+      );
       const watchedThreadIds = new Set<ThreadId>([
-        ...watchedClaims.map((candidate) => candidate.threadId),
+        ...watchedClaimThreadIds,
         ...watchedDelegated.map((candidate) => candidate.threadId),
       ]);
 
@@ -490,13 +508,22 @@ const make = Effect.gen(function* () {
         const delegatedUpdates: Array<
           NonNullable<OrchestratorMcpCaptainClaimPinsResult["delegatedUpdates"]>[number]
         > = [];
+        const lostClaims: Array<
+          NonNullable<OrchestratorMcpCaptainClaimPinsResult["lostClaims"]>[number]
+        > = [];
         for (const candidate of watchedClaims) {
           const shell = yield* threads
             .getThreadShell(candidate.threadId)
             .pipe(Effect.mapError(unavailable));
           if (shell === null || shell.deletedAt !== null) continue;
-          if (shell.delegatedFrom?.claimId !== candidate.claimId) continue;
           if (!(yield* canReadShell(shell))) continue;
+          if (shell.delegatedFrom?.claimId !== candidate.claimId) {
+            lostClaims.push({
+              threadId: candidate.threadId,
+              claimId: candidate.claimId,
+            });
+            continue;
+          }
           const livePinned = shell.pinnedAt != null;
           if (livePinned !== candidate.pinned) {
             updates.push({
@@ -528,7 +555,7 @@ const make = Effect.gen(function* () {
             });
           }
         }
-        return { updates, delegatedUpdates };
+        return { updates, delegatedUpdates, lostClaims };
       });
 
       const formatResult = (result: {
@@ -536,11 +563,15 @@ const make = Effect.gen(function* () {
         readonly delegatedUpdates: ReadonlyArray<
           NonNullable<OrchestratorMcpCaptainClaimPinsResult["delegatedUpdates"]>[number]
         >;
+        readonly lostClaims: ReadonlyArray<
+          NonNullable<OrchestratorMcpCaptainClaimPinsResult["lostClaims"]>[number]
+        >;
       }): OrchestratorMcpCaptainClaimPinsResult => ({
         updates: result.updates,
         ...(result.delegatedUpdates.length === 0
           ? {}
           : { delegatedUpdates: result.delegatedUpdates }),
+        ...(result.lostClaims.length === 0 ? {} : { lostClaims: result.lostClaims }),
         timedOut: false,
       });
 
@@ -556,15 +587,17 @@ const make = Effect.gen(function* () {
             pinEvents.pipe(
               Stream.filter(
                 ({ event }) =>
-                  (event.type === "thread.pinned" ||
+                  ((event.type === "thread.pinned" ||
                     event.type === "thread.unpinned" ||
                     event.type === "thread.settled") &&
-                  watchedThreadIds.has(event.threadId),
+                    watchedThreadIds.has(event.threadId)) ||
+                  (event.type === "thread.metadata-updated" &&
+                    watchedClaimThreadIds.has(event.threadId)),
               ),
               Stream.mapEffect(() => readUpdates),
               Stream.filter(
-                ({ updates, delegatedUpdates }) =>
-                  updates.length > 0 || delegatedUpdates.length > 0,
+                ({ updates, delegatedUpdates, lostClaims }) =>
+                  updates.length > 0 || delegatedUpdates.length > 0 || lostClaims.length > 0,
               ),
               Stream.runHead,
               Effect.map(Option.getOrUndefined),
@@ -573,7 +606,11 @@ const make = Effect.gen(function* () {
           );
           yield* Deferred.await(ready);
           const initial = yield* readUpdates;
-          if (initial.updates.length > 0 || initial.delegatedUpdates.length > 0) {
+          if (
+            initial.updates.length > 0 ||
+            initial.delegatedUpdates.length > 0 ||
+            initial.lostClaims.length > 0
+          ) {
             return formatResult(initial);
           }
           const timeoutMs = Math.min(
@@ -608,6 +645,7 @@ const make = Effect.gen(function* () {
           const knownCaptains = new Set<ThreadId>();
           const clearedBeforeHydration = new Set<ThreadId>();
           const watchKeys = new Map<EnvironmentId, string>();
+          const watchGenerations = new Map<EnvironmentId, number>();
           let hydrated = false;
 
           const entriesFor = (environmentId: EnvironmentId): ReadonlyArray<TrackedWatchEntry> => {
@@ -634,34 +672,30 @@ const make = Effect.gen(function* () {
 
           const watchBatch = Effect.fn("CaptainClaims.watchBatch")(function* (
             environmentId: EnvironmentId,
+            generation: number,
             allEntries: ReadonlyArray<TrackedWatchEntry>,
-            batch: ReadonlyArray<TrackedWatchEntry>,
-            currentClaimPins: Map<string, boolean | undefined>,
-            currentDelegatedPins: Map<string, boolean | undefined>,
+            batch: ReadonlyArray<WatchBatchGroup>,
+            expectedRowPins: Map<string, boolean | undefined>,
           ) {
             let backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
             const sleepBackoff = Effect.gen(function* () {
               yield* Effect.sleep(Duration.millis(backoffMs));
               backoffMs = Math.min(backoffMs * 2, PIN_WATCH_RETRY_MAX_MS);
             });
-            const byClaim = new Map<string, TrackedClaimEntry[]>();
-            const byDelegated = new Map<string, TrackedDelegatedEntry[]>();
-            for (const item of batch) {
-              if (item.kind === "claim") {
-                const list = byClaim.get(item.entry.claim.claimId) ?? [];
-                list.push(item.entry);
-                byClaim.set(item.entry.claim.claimId, list);
+            const byClaim = new Map<string, ReadonlyArray<TrackedClaimEntry>>();
+            const byDelegated = new Map<string, ReadonlyArray<TrackedDelegatedEntry>>();
+            const batchClaimPins = new Map<string, boolean | undefined>();
+            const batchDelegatedPins = new Map<string, boolean | undefined>();
+            for (const group of batch) {
+              if (group.kind === "claim") {
+                byClaim.set(group.claimId, group.entries);
+                batchClaimPins.set(group.claimId, group.initialPinned);
               } else {
-                const key = delegatedPinKey(
-                  item.entry.captainThreadId,
-                  item.entry.remoteChild.threadId,
-                );
-                const list = byDelegated.get(key) ?? [];
-                list.push(item.entry);
-                byDelegated.set(key, list);
+                byDelegated.set(group.key, group.entries);
+                batchDelegatedPins.set(group.key, group.initialPinned);
               }
             }
-            while (true) {
+            while (byClaim.size > 0 || byDelegated.size > 0) {
               const resolved = yield* Effect.result(links.resolve(environmentId));
               if (
                 Result.isFailure(resolved) ||
@@ -673,7 +707,7 @@ const make = Effect.gen(function* () {
               }
 
               const claims = [...byClaim.values()].map(([first]) => {
-                const pinned = currentClaimPins.get(first!.claim.claimId);
+                const pinned = batchClaimPins.get(first!.claim.claimId);
                 return {
                   threadId: first!.claim.threadId,
                   claimId: first!.claim.claimId,
@@ -682,7 +716,7 @@ const make = Effect.gen(function* () {
               });
               const delegated = [...byDelegated.values()].map(([first]) => {
                 const key = delegatedPinKey(first!.captainThreadId, first!.remoteChild.threadId);
-                const pinned = currentDelegatedPins.get(key);
+                const pinned = batchDelegatedPins.get(key);
                 return {
                   threadId: first!.remoteChild.threadId,
                   captainEnvironmentId: hereId,
@@ -704,7 +738,12 @@ const make = Effect.gen(function* () {
                 continue;
               }
               const delegatedUpdates = answer.success.delegatedUpdates ?? [];
-              if (answer.success.updates.length === 0 && delegatedUpdates.length === 0) {
+              const lostClaims = answer.success.lostClaims ?? [];
+              if (
+                answer.success.updates.length === 0 &&
+                delegatedUpdates.length === 0 &&
+                lostClaims.length === 0
+              ) {
                 if (answer.success.timedOut) {
                   backoffMs = PIN_WATCH_RETRY_INITIAL_MS;
                 } else {
@@ -716,12 +755,7 @@ const make = Effect.gen(function* () {
               let anyFailed = false;
               yield* Effect.uninterruptible(
                 Effect.gen(function* () {
-                  const beforeKey = claimWatchKey(
-                    allEntries,
-                    currentClaimPins,
-                    currentDelegatedPins,
-                  );
-                  let anyApplied = false;
+                  const appliedRows: Array<readonly [string, boolean]> = [];
                   for (const update of answer.success.updates) {
                     const targets = byClaim.get(update.claimId) ?? [];
                     let appliedAll = targets.length > 0;
@@ -738,11 +772,14 @@ const make = Effect.gen(function* () {
                         appliedAll = false;
                         anyFailed = true;
                       } else {
-                        anyApplied = true;
+                        appliedRows.push([
+                          watchEntryId({ kind: "claim", entry: target }),
+                          update.pinned,
+                        ]);
                       }
                     }
                     if (appliedAll) {
-                      currentClaimPins.set(update.claimId, update.pinned);
+                      batchClaimPins.set(update.claimId, update.pinned);
                     }
                   }
                   for (const update of delegatedUpdates) {
@@ -757,18 +794,51 @@ const make = Effect.gen(function* () {
                         appliedAll = false;
                         anyFailed = true;
                       } else {
-                        anyApplied = true;
+                        appliedRows.push([
+                          watchEntryId({ kind: "delegated", entry: target }),
+                          update.pinned,
+                        ]);
                       }
                     }
                     if (appliedAll) {
-                      currentDelegatedPins.set(key, update.pinned);
+                      batchDelegatedPins.set(key, update.pinned);
                     }
                   }
-                  if (anyApplied && watchKeys.get(environmentId) === beforeKey) {
-                    watchKeys.set(
-                      environmentId,
-                      claimWatchKey(allEntries, currentClaimPins, currentDelegatedPins),
-                    );
+                  for (const lostClaim of lostClaims) {
+                    const targets = byClaim.get(lostClaim.claimId) ?? [];
+                    if (targets.length === 0) continue;
+                    const remaining: TrackedClaimEntry[] = [];
+                    for (const target of targets) {
+                      if (target.claim.threadId !== lostClaim.threadId) {
+                        remaining.push(target);
+                        continue;
+                      }
+                      const saved = yield* Effect.result(
+                        record(target.captainThreadId, {
+                          type: "remove",
+                          claimId: lostClaim.claimId,
+                        }),
+                      );
+                      if (Result.isFailure(saved)) {
+                        anyFailed = true;
+                        remaining.push(target);
+                      }
+                    }
+                    if (remaining.length === 0) {
+                      byClaim.delete(lostClaim.claimId);
+                      batchClaimPins.delete(lostClaim.claimId);
+                    } else {
+                      byClaim.set(lostClaim.claimId, remaining);
+                    }
+                  }
+                  if (
+                    appliedRows.length > 0 &&
+                    watchGenerations.get(environmentId) === generation
+                  ) {
+                    for (const [id, pinned] of appliedRows) {
+                      expectedRowPins.set(id, pinned);
+                    }
+                    watchKeys.set(environmentId, formatWatchKey(allEntries, expectedRowPins));
                   }
                 }),
               );
@@ -784,32 +854,58 @@ const make = Effect.gen(function* () {
             const entries = entriesFor(environmentId);
             if (entries.length === 0) {
               watchKeys.delete(environmentId);
+              watchGenerations.delete(environmentId);
               yield* FiberMap.remove(watchers, environmentId);
               return;
             }
-            const nextKey = claimWatchKey(entries);
+            const nextKey = formatWatchKey(entries);
             if (watchKeys.get(environmentId) === nextKey) return;
             watchKeys.set(environmentId, nextKey);
-            const currentClaimPins = new Map<string, boolean | undefined>();
-            const currentDelegatedPins = new Map<string, boolean | undefined>();
+            const generation = (watchGenerations.get(environmentId) ?? 0) + 1;
+            watchGenerations.set(environmentId, generation);
+            const expectedRowPins = new Map<string, boolean | undefined>();
+            const claimGroups = new Map<string, TrackedClaimEntry[]>();
+            const delegatedGroups = new Map<string, TrackedDelegatedEntry[]>();
             for (const item of entries) {
+              expectedRowPins.set(
+                watchEntryId(item),
+                item.kind === "claim" ? item.entry.claim.pinned : item.entry.remoteChild.pinned,
+              );
               if (item.kind === "claim") {
-                currentClaimPins.set(item.entry.claim.claimId, item.entry.claim.pinned);
+                const list = claimGroups.get(item.entry.claim.claimId) ?? [];
+                list.push(item.entry);
+                claimGroups.set(item.entry.claim.claimId, list);
               } else {
-                currentDelegatedPins.set(
-                  delegatedPinKey(item.entry.captainThreadId, item.entry.remoteChild.threadId),
-                  item.entry.remoteChild.pinned,
+                const key = delegatedPinKey(
+                  item.entry.captainThreadId,
+                  item.entry.remoteChild.threadId,
                 );
+                const list = delegatedGroups.get(key) ?? [];
+                list.push(item.entry);
+                delegatedGroups.set(key, list);
               }
             }
-            const batches = Arr.chunksOf(entries, MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS);
+            const groups: WatchBatchGroup[] = [
+              ...[...claimGroups.entries()].map(([claimId, groupEntries]) => ({
+                kind: "claim" as const,
+                claimId,
+                entries: groupEntries,
+                initialPinned: foldKnownPin(groupEntries.map((item) => item.claim.pinned)),
+              })),
+              ...[...delegatedGroups.entries()].map(([key, groupEntries]) => ({
+                kind: "delegated" as const,
+                key,
+                entries: groupEntries,
+                initialPinned: foldKnownPin(groupEntries.map((item) => item.remoteChild.pinned)),
+              })),
+            ];
+            const batches = Arr.chunksOf(groups, MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS);
             yield* FiberMap.run(
               watchers,
               environmentId,
               Effect.forEach(
                 batches,
-                (batch) =>
-                  watchBatch(environmentId, entries, batch, currentClaimPins, currentDelegatedPins),
+                (batch) => watchBatch(environmentId, generation, entries, batch, expectedRowPins),
                 { concurrency: "unbounded", discard: true },
               ).pipe(Effect.ignoreCause({ log: true })),
             );
@@ -861,6 +957,24 @@ const make = Effect.gen(function* () {
             }
           });
 
+          const hydrateDelegated = Effect.fnUntraced(function* (captainThreadId: ThreadId) {
+            const children = yield* projections
+              .listCaptainRemoteChildren(captainThreadId)
+              .pipe(Effect.orElseSucceed(() => []));
+            const affected = new Set<EnvironmentId>();
+            for (const child of children) {
+              let tasks = trackedDelegated.get(captainThreadId);
+              if (tasks === undefined) {
+                tasks = new Map();
+                trackedDelegated.set(captainThreadId, tasks);
+              }
+              if (tasks.has(child.taskId)) continue;
+              tasks.set(child.taskId, child.remoteChild);
+              affected.add(child.remoteChild.environmentId);
+            }
+            return affected;
+          });
+
           const handleThread = Effect.fnUntraced(function* (
             threadId: ThreadId,
             payload: OrchestrationV2AppThread,
@@ -889,10 +1003,19 @@ const make = Effect.gen(function* () {
               }
               return;
             }
+            const becameCaptain = !knownCaptains.has(threadId);
             knownCaptains.add(threadId);
+            if (becameCaptain && !hydrated) clearedBeforeHydration.delete(threadId);
+            const affected = becameCaptain
+              ? yield* hydrateDelegated(threadId)
+              : new Set<EnvironmentId>();
             const nextClaims = payload.linkedThreads ?? [];
-            if (nextClaims.length === 0 && !trackedClaims.has(threadId)) return;
-            yield* setTrackedClaims(threadId, nextClaims);
+            if (nextClaims.length > 0 || trackedClaims.has(threadId)) {
+              yield* setTrackedClaims(threadId, nextClaims);
+            }
+            for (const environmentId of affected) {
+              yield* syncEnvironment(environmentId);
+            }
           });
 
           const handleSubagent = Effect.fnUntraced(function* (
