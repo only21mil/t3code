@@ -88,9 +88,10 @@ export function mergePullRequestLists(
     for (const provider of answer.providers) {
       for (const id of provider.projectIds ?? [])
         refinedProjectKeys.add(pullRequestProjectRefKey(environmentId, id));
-      const held = providers.get(provider.host);
+      const key = provider.host.toLowerCase();
+      const held = providers.get(key);
       providers.set(
-        provider.host,
+        key,
         held === undefined
           ? provider
           : {
