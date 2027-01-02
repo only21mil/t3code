@@ -1271,7 +1271,9 @@ private constructor(
         if (
           trimmed.contains("|") &&
             i + 1 < lines.size &&
-            TABLE_SEP_RE.matches(lines[i + 1].trim())
+            TABLE_SEP_RE.matches(lines[i + 1].trim()) &&
+            !UL_RE.matches(line) &&
+            !OL_RE.matches(line)
         ) {
           val tableStart = i
           val header = splitTableRow(trimmed)
