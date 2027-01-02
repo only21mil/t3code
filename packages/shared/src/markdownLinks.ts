@@ -702,7 +702,7 @@ function visitLineCodeSpans(
     cursorByLength.set(length, cursor);
     const close = candidates[cursor];
     if (length === 0 || close === undefined) continue;
-    visit(run.index, runs[close]!.index, run[0].length);
+    visit(run.index + (backslashes % 2), runs[close]!.index, length);
     i = close;
     textStart = runs[close]!.index + runs[close]![0].length;
   }

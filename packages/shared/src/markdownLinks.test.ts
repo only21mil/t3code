@@ -3,6 +3,7 @@ import { serializeComposerFileLink } from "./composerTrigger.ts";
 import {
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
+  markdownCodeRanges,
   resolveMarkdownFileLinkTarget,
 } from "./markdownLinks.ts";
 
@@ -201,6 +202,21 @@ describe("extractInlineCodeSpans", () => {
     ["![[`./a/shared.ts`](y) `./c.ts`](i.png) `./b/shared.ts`", ["./b/shared.ts"]],
   ])("skips code spans inside link and image labels in %j", (markdown, spans) => {
     expect(extractInlineCodeSpans(markdown)).toEqual(spans);
+  });
+
+  it("extracts the span content after an escaped opening backtick", () => {
+    expect(extractInlineCodeSpans("\\``foo`$review")).toEqual(["foo"]);
+  });
+});
+
+describe("markdownCodeRanges", () => {
+  it.each([
+    ["\\``foo`$review", [{ start: 2, end: 7 }]],
+    ["\\```foo``$review", [{ start: 2, end: 9 }]],
+    ["\\\\``foo``$review", [{ start: 2, end: 9 }]],
+    ["\\\\\\``foo`$review", [{ start: 4, end: 9 }]],
+  ])("bounds inline code spans accurately after backslashes in %j", (markdown, ranges) => {
+    expect(markdownCodeRanges(markdown)).toEqual(ranges);
   });
 });
 
