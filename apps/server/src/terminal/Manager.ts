@@ -4993,12 +4993,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const sessionKey = toSessionKey(input.threadId, terminalId);
     const data = input.reply ? filterQueryReplies(sessionKey, viewerId, input.data) : input.data;
     if (input.reply && !data) return;
-    // Older mobile clients send unmarked replies, so any write retires delivered queries.
+    // Older mobile clients send unmarked replies, so any write retires delivered queries,
+    // unless a marked reply batch was only partially accepted.
     const delivered =
       viewerId === undefined
         ? undefined
         : terminalViewers.get(sessionKey)?.get(viewerId)?.delivered;
     if (
+      (!input.reply || data === input.data) &&
       delivered !== undefined &&
       session.omittedQueries.length > 0 &&
       (delivered.generation === null || delivered.generation === session.sessionGeneration)

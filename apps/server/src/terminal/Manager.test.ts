@@ -3232,6 +3232,47 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { label: "partly accepted", replies: "\x1b[1;1R\x1b[8;25;81t", resent: true },
+    { label: "fully accepted", replies: "\x1b[8;25;81t", resent: false },
+  ])("resends missed queries after a $label marked reply batch: $resent", ({ replies, resent }) =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, { historyByteLimit: 1024 });
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const query = "\u001b[6n";
+      const isOutput = (text: string) => (event: TerminalAttachStreamEvent) =>
+        event.type === "output" && event.data.includes(text);
+      const pullUntil = Effect.fnUntraced(function* <E>(
+        pull: Effect.Effect<ReadonlyArray<TerminalAttachStreamEvent>, E>,
+        done: (event: TerminalAttachStreamEvent) => boolean,
+      ) {
+        const events: TerminalAttachStreamEvent[] = [];
+        while (!events.some(done)) events.push(...(yield* pull));
+        return events;
+      });
+
+      const web = yield* Stream.toPull(manager.attachOutputStream(input, "web"));
+      const mobile = yield* Stream.toPull(manager.attachOutputStream(input, "mobile"));
+      yield* pullUntil(web, (event) => event.type === "snapshot");
+      yield* pullUntil(mobile, (event) => event.type === "snapshot");
+      yield* manager.write({ ...input, data: "\x1b[1;1R", reply: true }, "web");
+
+      process.emitData(query);
+      yield* pullUntil(mobile, isOutput(query));
+      yield* manager.write({ ...input, data: replies, reply: true }, "mobile");
+      expect(ptyAdapter.processes[0]!.writes).toEqual(["\x1b[1;1R", "\x1b[8;25;81t"]);
+
+      // Overflow the owning viewer before it pulls the query so it must resync.
+      yield* publishPastOutputBudget(manager, process);
+      const recovered = yield* pullUntil(web, (event) => event.type === "snapshot");
+      process.emitData("done");
+      recovered.push(...(yield* pullUntil(web, isOutput("done"))));
+      expect(recovered.some(isOutput(query))).toBe(resent);
+    }),
+  );
+
   it.effect("does not resend queries a viewer missed while detached", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
