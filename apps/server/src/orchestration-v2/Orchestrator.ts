@@ -15174,6 +15174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(task.runId === null ? {} : { runId: task.runId }),
       nodeId: task.id,
       driver: task.driver,
+      cleanup: true,
       occurredAt: now,
       payload: {
         ...task,

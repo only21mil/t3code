@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -659,6 +660,29 @@ live(
     const [initialTask] = yield* tasks(here);
     assert.isUndefined(initialTask?.remoteChild?.pinned);
     const initialUpdatedAt = initialTask!.updatedAt;
+    const projections = Context.get(here.context, ProjectionStore.ProjectionStoreV2);
+    const sql = Context.get(here.kept.database, SqlClient.SqlClient);
+    const newerId = ThreadId.make("thread:newer-active");
+    yield* here.addThread(newerId);
+    const olderUpdatedAt = "2026-01-01T00:00:00.000Z";
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET updated_at = ${olderUpdatedAt},
+          payload_json = json_set(payload_json, '$.updatedAt', ${olderUpdatedAt})
+      WHERE thread_id = ${captainId}
+    `;
+    const captainUpdatedAt = (yield* here.read(captainId)).updatedAt;
+    const newestInProject = () =>
+      projections
+        .listActiveThreadPage({
+          projectId: ProjectId.make(`project:${laptop.label}`),
+          archived: false,
+          cursor: 0,
+          limit: 1,
+          excludeLocalSubagents: true,
+        })
+        .pipe(Effect.map((page) => page.threads[0]?.id));
+    assert.strictEqual(yield* newestInProject(), newerId);
     yield* here.claims.start();
     const [syncedFalseTask] = yield* until(
       here,
@@ -667,6 +691,8 @@ live(
       ([task]) => task?.remoteChild?.pinned === false,
     );
     assert.deepEqual(syncedFalseTask?.updatedAt, initialUpdatedAt);
+    assert.deepEqual((yield* here.read(captainId)).updatedAt, captainUpdatedAt);
+    assert.strictEqual(yield* newestInProject(), newerId);
     yield* there.threads.dispatch({
       type: "thread.pin",
       commandId: CommandId.make("command:pin:remote-helper"),
@@ -681,6 +707,8 @@ live(
     );
     assert.strictEqual(pinnedTask?.remoteChild?.threadId, childId);
     assert.deepEqual(pinnedTask?.updatedAt, initialUpdatedAt);
+    assert.deepEqual((yield* here.read(captainId)).updatedAt, captainUpdatedAt);
+    assert.strictEqual(yield* newestInProject(), newerId);
     yield* there.threads.dispatch({
       type: "thread.unpin",
       commandId: CommandId.make("command:unpin:remote-helper"),
@@ -694,6 +722,8 @@ live(
     );
     assert.strictEqual(unpinnedTask?.remoteChild?.threadId, childId);
     assert.deepEqual(unpinnedTask?.updatedAt, initialUpdatedAt);
+    assert.deepEqual((yield* here.read(captainId)).updatedAt, captainUpdatedAt);
+    assert.strictEqual(yield* newestInProject(), newerId);
   }),
 );
 
@@ -883,6 +913,356 @@ live(
       targetRows.map((task) => task.id).toSorted(),
       [firstTask!.id, secondTask!.id].toSorted(),
     );
+  }),
+);
+
+live(
+  "a subagent event processed before a queued promotion still hydrates all remote children",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const parentId = ThreadId.make("thread:race-parent");
+    const childAId = ThreadId.make("thread:race-child-a");
+    const childBId = ThreadId.make("thread:race-child-b");
+    yield* here.addThread(parentId);
+    // Take over loginId under the other captain so demoting it blocks the single event consumer.
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+
+    const createChild = (childId: ThreadId, title: string) =>
+      there.threads.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make(`command:create:${childId}`),
+        threadId: childId,
+        projectId: ProjectId.make(`project:${box.label}`),
+        title,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        linkOrigin: {
+          sessionId: "peer-session",
+          label: laptop.label,
+          access: "full-access",
+        },
+        delegatedFrom: {
+          environmentId: laptop.environmentId,
+          threadId: parentId,
+          title: "race-parent",
+        },
+      });
+    yield* createChild(childAId, "child-a");
+    yield* createChild(childBId, "child-b");
+
+    const parentRun = yield* here.setRun(parentId, "running");
+    const delegateChild = (childId: ThreadId, title: string) =>
+      here.threads.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`command:delegate:${childId}`),
+        parentThreadId: parentId,
+        parentRunId: parentRun,
+        parentNodeId: NodeId.make(`node:${parentId}`),
+        task: title,
+        title,
+        driver,
+        modelSelection,
+        remoteChild: {
+          environmentId: box.environmentId,
+          threadId: childId,
+          label: box.label,
+          title,
+        },
+      });
+    yield* delegateChild(childAId, "child-a");
+    yield* delegateChild(childBId, "child-b");
+
+    const readParentTasks = () =>
+      here.threads
+        .getThreadRecords(parentId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents));
+    const initialTasks = yield* readParentTasks();
+    const taskA = initialTasks.find((task) => task.remoteChild?.threadId === childAId)!;
+    const taskB = initialTasks.find((task) => task.remoteChild?.threadId === childBId)!;
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete:race-child-a"),
+      parentThreadId: parentId,
+      taskId: taskA.id,
+      status: "completed",
+      result: "done-a",
+      remoteResultRunId: RunId.make(`run:${childAId}`),
+    });
+
+    const startedWatching = yield* Deferred.make<void>();
+    const releaseEntered = Promise.withResolvers<void>();
+    const releaseProceed = Promise.withResolvers<void>();
+    const realResolve = here.links.resolve;
+    const realFetch = yield* FetchHttpClient.Fetch;
+    const readyLinks: PeerLinks.PeerLinks["Service"] = {
+      ...here.links,
+      resolve: (environmentId) =>
+        realResolve(environmentId).pipe(
+          Effect.tap(() => Deferred.succeed(startedWatching, undefined)),
+        ),
+    };
+    const controlledHere = yield* makeMachine(laptop, {
+      database: here.kept.database,
+      linking: Context.add(here.kept.linking, PeerLinks.PeerLinks, readyLinks),
+    });
+    yield* controlledHere.claims.start().pipe(
+      Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+        if (body.includes('"t3_thread_captain_claim"')) {
+          releaseEntered.resolve();
+          await releaseProceed.promise;
+        }
+        return realFetch(input, init);
+      }),
+    );
+    yield* Deferred.await(startedWatching);
+
+    // Pause the event consumer on the other captain's remote release.
+    yield* controlledHere.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:demote-blocker"),
+      threadId: captainId,
+      captain: false,
+    });
+    yield* Effect.promise(() => releaseEntered.promise);
+
+    // Queue B's completion before parent's promotion so B runs first while shell already shows promotion.
+    yield* controlledHere.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete:race-child-b"),
+      parentThreadId: parentId,
+      taskId: taskB.id,
+      status: "completed",
+      result: "done-b",
+      remoteResultRunId: RunId.make(`run:${childBId}`),
+    });
+    yield* controlledHere.setRun(parentId, "completed", "done");
+    yield* controlledHere.threads.dispatch({
+      type: "thread.captain.set",
+      commandId: CommandId.make("command:promote-race-parent"),
+      threadId: parentId,
+      captain: true,
+    });
+    releaseProceed.resolve();
+
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:race-child-a"),
+      threadId: childAId,
+      orderKey: "gm",
+    });
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:race-child-b"),
+      threadId: childBId,
+      orderKey: "gn",
+    });
+    const afterPin = yield* until(controlledHere, parentId, readParentTasks(), (all) => {
+      const a = all.find((task) => task.remoteChild?.threadId === childAId);
+      const b = all.find((task) => task.remoteChild?.threadId === childBId);
+      return a?.remoteChild?.pinned === true && b?.remoteChild?.pinned === true;
+    });
+    assert.strictEqual(
+      afterPin.find((task) => task.remoteChild?.threadId === childAId)?.remoteChild?.pinned,
+      true,
+    );
+    assert.strictEqual(
+      afterPin.find((task) => task.remoteChild?.threadId === childBId)?.remoteChild?.pinned,
+      true,
+    );
+  }),
+);
+
+live(
+  "giving back and deleting a pinned remote thread while offline clears the stale claim on reconnect",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:before-offline-delete"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.include(claim, { pinned: true });
+
+    yield* there.threads.dispatch({
+      type: "thread.captain.assign",
+      commandId: CommandId.make("command:offline-release-before-delete"),
+      threadId: loginId,
+      captainThreadId: null,
+    });
+    yield* there.threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:offline-delete"),
+      threadId: loginId,
+    });
+
+    const callWatch = (
+      threadId: ThreadId,
+      claimId: string,
+      access: "full-access" | "auto",
+      sessionId: string,
+    ) =>
+      there.claims
+        .watchPins({
+          claims: [{ threadId, claimId, pinned: true }],
+          timeoutMs: 25,
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: box.environmentId,
+            requestNamespace: "test",
+            thread: undefined,
+            client: {
+              sessionId,
+              label: "Laptop",
+              access,
+              linked: true,
+            },
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+          Effect.provideService(ThreadManagement.ThreadManagementService, there.threads),
+        );
+
+    // Denied access and unknown IDs must not report a claim as confirmed deleted.
+    assert.deepEqual(yield* callWatch(loginId, claim!.claimId, "auto", "other-session"), {
+      updates: [],
+      timedOut: true,
+    });
+    assert.deepEqual(
+      yield* callWatch(
+        ThreadId.make("thread:never-existed"),
+        claim!.claimId,
+        "full-access",
+        "peer",
+      ),
+      { updates: [], timedOut: true },
+    );
+
+    // Reconnecting with full access clears the claim for the confirmed deleted thread.
+    const restarted = yield* makeMachine(laptop, here.kept);
+    yield* restarted.claims.start();
+    const afterReconnect = yield* until(
+      restarted,
+      captainId,
+      restarted.read(captainId),
+      (captain) => captain.linkedThreads?.length === 0,
+    );
+    assert.deepEqual(afterReconnect.linkedThreads, []);
+  }),
+);
+
+live(
+  "a live thread deletion wakes watchPins and reports the claim lost",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.claims.start();
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    assert.lengthOf((yield* here.read(captainId)).linkedThreads!, 1);
+
+    yield* there.threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:live-delete-claimed"),
+      threadId: loginId,
+    });
+    const afterDelete = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.length === 0,
+    );
+    assert.deepEqual(afterDelete.linkedThreads, []);
+  }),
+);
+
+live(
+  "a watch lostClaims event arriving before a captain give_back reply preserves byCaptain attribution",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    assert.deepEqual(yield* move(here, "take", true), { settled: true });
+    const realFetch = yield* FetchHttpClient.Fetch;
+    const lostSawWatcher = Promise.withResolvers<void>();
+    const releaseReply = Promise.withResolvers<void>();
+
+    const watchFetch: typeof realFetch = async (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      const response = await realFetch(input, init);
+      if (body.includes('"t3_thread_captain_claim_pins"')) {
+        const cloned = await response.clone().text();
+        if (cloned.includes("lostClaims")) {
+          lostSawWatcher.resolve();
+        }
+      }
+      return response;
+    };
+    const giveBackFetch: typeof realFetch = async (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      const response = await realFetch(input, init);
+      if (body.includes('"t3_thread_captain_claim"')) {
+        await lostSawWatcher.promise;
+        await releaseReply.promise;
+      }
+      return response;
+    };
+
+    yield* here.claims.start().pipe(Effect.provideService(FetchHttpClient.Fetch, watchFetch));
+    // Ensure the watch is open before issuing give_back.
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:ensure-watch-open"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+    yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.[0]?.pinned === true,
+    );
+
+    const givingBack = yield* Effect.forkScoped(
+      move(here, "give_back", true).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, giveBackFetch),
+      ),
+    );
+    yield* Effect.promise(() => lostSawWatcher.promise);
+    // While give_back is still awaiting its reply, the watcher must NOT have removed the claim.
+    assert.lengthOf((yield* here.read(captainId)).linkedThreads!, 1);
+    releaseReply.resolve();
+
+    assert.deepEqual(yield* Fiber.join(givingBack), { settled: true });
+    assert.deepEqual((yield* here.read(captainId)).linkedThreads, []);
+    assert.deepEqual(yield* notices(here), [
+      { taken: true, told: true },
+      { taken: false, told: true },
+    ]);
+  }),
+);
+
+live(
+  "a failed captain give_back whose peer already released still lets the watcher clear the claim",
+  Effect.gen(function* () {
+    const { here } = yield* setup();
+    assert.deepEqual(yield* move(here, "take", true), { settled: true });
+    yield* here.claims.start();
+
+    const failed = yield* move(here, "give_back", true).pipe(yield* losingReplies, Effect.flip);
+    assert.strictEqual(failed.reason, "unreachable");
+    const afterCleared = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (captain) => captain.linkedThreads?.length === 0,
+    );
+    assert.deepEqual(afterCleared.linkedThreads, []);
   }),
 );
 
