@@ -7,6 +7,8 @@ import {
   pullRequestListRowsAreEqual,
   pullRequestProjectChoices,
   pullRequestViewMatches,
+  resolveSelectedPullRequestListKey,
+  selectedPullRequestListKey,
   withoutScratchProjectScope,
 } from "@t3tools/client-runtime/pull-request-list";
 import {
@@ -185,13 +187,25 @@ export function PullRequestsScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
-  const selectedPrKey =
+  const selectedPullRequest =
     splitRole === "sidebar" &&
     selectedSplitDetail?.name === "PullRequest" &&
     typeof selectedSplitDetail.params.environmentId === "string" &&
     typeof selectedSplitDetail.params.repository === "string" &&
     typeof selectedSplitDetail.params.number === "number"
-      ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.repository}:${selectedSplitDetail.params.number}`
+      ? {
+          environmentId: selectedSplitDetail.params.environmentId,
+          projectId:
+            typeof selectedSplitDetail.params.projectId === "string"
+              ? selectedSplitDetail.params.projectId
+              : undefined,
+          host:
+            typeof selectedSplitDetail.params.host === "string"
+              ? selectedSplitDetail.params.host
+              : undefined,
+          repository: selectedSplitDetail.params.repository,
+          number: selectedSplitDetail.params.number,
+        }
       : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -260,6 +274,13 @@ export function PullRequestsScreen() {
           ),
     [connectedIds, controls, coveredRepositories, listing, query],
   );
+
+  const selectedPrKey =
+    selectedPullRequest === null
+      ? null
+      : selectedPullRequest.host !== undefined
+        ? selectedPullRequestListKey(selectedPullRequest)
+        : resolveSelectedPullRequestListKey(listing?.entries ?? entries, selectedPullRequest);
 
   // Labels and authors seen in this environment scope stay offered after the rows that carried
   // them filter away, like apps/mobile's known facets.
@@ -408,15 +429,17 @@ export function PullRequestsScreen() {
           : readFailed
             ? []
             : [{ type: "message" as const, key: "message", data: emptyMessage }]
-        : entries.map((entry) => ({
-            type: "pullRequest" as const,
-            key: `${entry.environmentId}:${pullRequestListKey(entry)}`,
-            data: {
-              entry,
-              selected:
-                selectedPrKey === `${entry.environmentId}:${entry.repository}:${entry.number}`,
-            },
-          }))),
+        : entries.map((entry) => {
+            const key = `${entry.environmentId}:${pullRequestListKey(entry)}`;
+            return {
+              type: "pullRequest" as const,
+              key,
+              data: {
+                entry,
+                selected: selectedPrKey === key,
+              },
+            };
+          })),
       // Filters can hide every row of a loaded page, so the footer follows the unfiltered listing.
       ...((list.hasMore || list.loadMoreError !== null) && listing !== null
         ? [

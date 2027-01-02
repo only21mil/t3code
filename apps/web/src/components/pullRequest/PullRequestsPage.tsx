@@ -1,4 +1,5 @@
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
+import { resolveSelectedPullRequestHost } from "@t3tools/client-runtime/pull-request-list";
 import {
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
@@ -261,6 +262,8 @@ export function PullRequestsPage() {
   const selectedPullRequestSurface =
     selectedRightPanelSurface?.kind === "pull-request" ? selectedRightPanelSurface : null;
   const activePullRequestSurface = rightPanelState.isOpen ? selectedPullRequestSurface : null;
+  const activePullRequestTarget =
+    activePullRequestSurface === null ? null : withPullRequestUrlHost(activePullRequestSurface);
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const rightPanelPresenceValue = {
@@ -276,18 +279,20 @@ export function PullRequestsPage() {
   );
   const rightPanelPresent = rightPanelPresence.present;
   const renderedPullRequestSurface = rightPanelPresence.value?.activeSurface ?? null;
+  const renderedPullRequestTarget =
+    renderedPullRequestSurface === null ? null : withPullRequestUrlHost(renderedPullRequestSurface);
   const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
   const panelEnvironmentId =
-    (renderedPullRequestSurface?.environmentId as EnvironmentId | undefined) ??
+    (renderedPullRequestTarget?.environmentId as EnvironmentId | undefined) ??
     selectedProject?.environmentId ??
     null;
   const panelSummary = useSharedPullRequestSummary(
     panelEnvironmentId,
-    renderedPullRequestSurface === null
+    renderedPullRequestTarget === null
       ? null
       : {
-          ...renderedPullRequestSurface,
-          projectId: renderedPullRequestSurface.projectId as ProjectId,
+          ...renderedPullRequestTarget,
+          projectId: renderedPullRequestTarget.projectId as ProjectId,
         },
   );
   const updateSearch = (patch: {
@@ -850,13 +855,13 @@ export function PullRequestsPage() {
   // A panel without a host could be showing the same repository on another host.
   if (
     panelEnvironmentId !== null &&
-    renderedPullRequestSurface?.host !== undefined &&
+    renderedPullRequestTarget?.host !== undefined &&
     panelSummary?.additions !== undefined &&
     panelSummary.deletions !== undefined
   ) {
     const stat = {
       ...panelSummary,
-      host: renderedPullRequestSurface?.host,
+      host: renderedPullRequestTarget.host,
       environmentId: panelEnvironmentId,
       additions: panelSummary.additions,
       deletions: panelSummary.deletions,
@@ -1203,23 +1208,63 @@ export function PullRequestsPage() {
     if (linkedSelection.revealUrl !== undefined) consumeLinkedUrl();
   }, [linkedSelection, pullRequestsSupported, rightPanelRef]);
 
-  const selected =
-    rightPanelState.isOpen && activePullRequestSurface !== null
+  const activeEnvironmentId =
+    (activePullRequestTarget?.environmentId as EnvironmentId | undefined) ??
+    selectedProject?.environmentId ??
+    null;
+  const activeSurfaceProject =
+    activePullRequestTarget === null
+      ? undefined
+      : projects.find(
+          (project) =>
+            project.id === activePullRequestTarget.projectId &&
+            project.environmentId === activeEnvironmentId,
+        );
+  const activePanelSummary =
+    activePullRequestTarget !== null &&
+    renderedPullRequestTarget !== null &&
+    renderedPullRequestTarget.id === activePullRequestTarget.id &&
+    panelEnvironmentId === activeEnvironmentId &&
+    panelSummary !== null &&
+    panelSummary.projectId === activePullRequestTarget.projectId &&
+    panelSummary.repository.toLowerCase() === activePullRequestTarget.repository.toLowerCase() &&
+    panelSummary.number === activePullRequestTarget.number
+      ? panelSummary
+      : null;
+  const activePanelHost =
+    activePanelSummary === null || activePullRequestTarget === null
+      ? undefined
+      : withPullRequestUrlHost({ ...activePullRequestTarget, url: activePanelSummary.url }).host;
+  const selectedBase =
+    rightPanelState.isOpen && activePullRequestTarget !== null
       ? {
-          environmentId: activePullRequestSurface.environmentId,
-          repository: activePullRequestSurface.repository,
-          number: activePullRequestSurface.number,
-          projectId: activePullRequestSurface.projectId as ProjectId,
+          environmentId: activePullRequestTarget.environmentId,
+          repository: activePullRequestTarget.repository,
+          number: activePullRequestTarget.number,
+          projectId: activePullRequestTarget.projectId as ProjectId,
           host:
-            withPullRequestUrlHost(activePullRequestSurface).host ??
-            (selectedProject?.repositoryIdentity
+            activePullRequestTarget.host ??
+            activePanelHost ??
+            (activeSurfaceProject?.repositoryIdentity
               ? sourceControlClients.changeRequestHost(
-                  selectedProject.repositoryIdentity,
-                  selectedProject.repositoryIdentity.provider,
+                  activeSurfaceProject.repositoryIdentity,
+                  activeSurfaceProject.repositoryIdentity.provider,
                 )
               : undefined),
         }
       : null;
+  const resolvedSelectedHost =
+    selectedBase === null
+      ? null
+      : selectedBase.host !== undefined
+        ? selectedBase.host.trim().toLowerCase() || null
+        : baselineQuery.data !== null
+          ? resolveSelectedPullRequestHost(baselineQuery.data.entries, selectedBase)
+          : null;
+  const selected =
+    selectedBase === null || resolvedSelectedHost === null
+      ? null
+      : { ...selectedBase, host: resolvedSelectedHost };
 
   const selectSurfaceInUrl = (surface: PullRequestSurface | null) =>
     updateSearch(
@@ -1774,12 +1819,12 @@ export function PullRequestsPage() {
                 });
               }}
               reference={pullRequestPanelReference({
-                ...renderedPullRequestSurface,
+                ...(renderedPullRequestTarget ?? renderedPullRequestSurface),
                 projectId: renderedPullRequestSurface.projectId as ProjectId,
               })}
               listEntry={
                 listedPullRequestsBySurface.get(
-                  pullRequestListEntryId(renderedPullRequestSurface),
+                  pullRequestListEntryId(renderedPullRequestTarget ?? renderedPullRequestSurface),
                 ) ?? null
               }
               refreshToken={detailRefreshToken}
@@ -1788,7 +1833,7 @@ export function PullRequestsPage() {
                 // From every row held, not the ones on screen: a pull request closed from an open
                 // list has left the screen, and reopening it has to find it anyway.
                 const acted = heldPullRequestsBySurface.get(
-                  pullRequestListEntryId(renderedPullRequestSurface),
+                  pullRequestListEntryId(renderedPullRequestTarget ?? renderedPullRequestSurface),
                 );
                 if (reply !== undefined) {
                   if (acted !== undefined) {

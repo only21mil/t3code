@@ -32,6 +32,7 @@ import { Split, Stack, type SplitHostCommands } from "react-native-screens";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { selectedPullRequestListKey } from "@t3tools/client-runtime/pull-request-list";
 import { INSPECTOR_MIN_MAIN_WIDTH, nativeSidebarColumnWidth } from "../../lib/layout";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "./workspace/WorkspaceTabsContext";
@@ -329,7 +330,12 @@ function WorkspaceColumns(
     typeof pullRequestParams.host === "string" &&
     typeof pullRequestParams.repository === "string" &&
     typeof pullRequestParams.number === "number"
-      ? `${pullRequestParams.environmentId}:${pullRequestParams.host}:${pullRequestParams.repository}:${pullRequestParams.number}`
+      ? selectedPullRequestListKey({
+          environmentId: pullRequestParams.environmentId,
+          host: pullRequestParams.host,
+          repository: pullRequestParams.repository,
+          number: pullRequestParams.number,
+        })
       : null;
   const selectedIssueKey = selectedIssueKeyOf(props.detail.findLast(isIssueRoute)?.params);
   const selectedThreadKey =

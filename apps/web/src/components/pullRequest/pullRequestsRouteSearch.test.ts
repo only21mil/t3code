@@ -6,7 +6,9 @@ import {
 } from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { Route as PullRequestsRoute } from "../../routes/_chat.pull-requests";
+import { resolvePullRequestLinkedSelection } from "./usePullRequestListView";
 
 function matchedSearch(url: string) {
   const root = createRootRoute();
@@ -48,6 +50,49 @@ describe("pull requests route search", () => {
       environmentId: "env-1",
       selectedProjectId: "proj-2",
       selectedEnvironmentId: "env-2",
+    });
+  });
+
+  it("resolves host from selectedUrl when selectedHost is absent and drops mismatched URLs", () => {
+    const project = {
+      id: ProjectId.make("proj-1"),
+      environmentId: EnvironmentId.make("env-1"),
+    };
+    const gitlabUrl = "https://gitlab.com/org/repo/-/merge_requests/42";
+    expect(
+      resolvePullRequestLinkedSelection(
+        {
+          repository: "org/repo",
+          number: 42,
+          selectedUrl: gitlabUrl,
+        },
+        project,
+      ),
+    ).toEqual({
+      environmentId: "env-1",
+      projectId: "proj-1",
+      repository: "org/repo",
+      number: 42,
+      host: "gitlab.com",
+      url: gitlabUrl,
+      revealUrl: gitlabUrl,
+    });
+    expect(
+      resolvePullRequestLinkedSelection(
+        {
+          repository: "org/repo",
+          number: 42,
+          selectedHost: "github.com",
+          selectedUrl: gitlabUrl,
+        },
+        project,
+      ),
+    ).toEqual({
+      environmentId: "env-1",
+      projectId: "proj-1",
+      repository: "org/repo",
+      number: 42,
+      host: "github.com",
     });
   });
 });

@@ -1,5 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import {
+  resolveSelectedPullRequestListKey,
+  selectedPullRequestListKey,
+  type PullRequestListSelection,
+} from "@t3tools/client-runtime/pull-request-list";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { EyeIcon, LayersIcon, PenLineIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { useMessages } from "gt-react";
@@ -12,7 +17,6 @@ import {
   scorePullRequestMatch,
   type PullRequestGroup,
 } from "./pullRequestList.logic";
-import { resolveSelectedPullRequestHost } from "./pullRequestListGroups.logic";
 import { PullRequestRow, type PullRequestRowTarget } from "./PullRequestRow";
 import {
   PullRequestSpeedModeProvider,
@@ -77,7 +81,7 @@ export function PullRequestListGroups({
   /** Only when rows come from more than one server, so each says which. */
   environmentLabels: ReadonlyMap<EnvironmentId, string> | null;
   query: string;
-  selected: Parameters<typeof resolveSelectedPullRequestHost>[1];
+  selected: PullRequestListSelection | null;
   showProvider: boolean;
   statsRef: RefCallback<HTMLDivElement>;
   onSelect: (entry: PullRequestRowTarget) => void;
@@ -92,7 +96,15 @@ export function PullRequestListGroups({
   // opening the page from blocking on the whole list.
   const shownGroups = useDeferredValue(groups, firstPaintGroups(groups));
   const counts = new Map(groups.map((group) => [group.key, group.entries.length]));
-  const selectedHost = resolveSelectedPullRequestHost(groups, selected);
+  const selectedKey =
+    selected === null
+      ? null
+      : selected.host !== undefined
+        ? selectedPullRequestListKey(selected)
+        : resolveSelectedPullRequestListKey(
+            groups.flatMap((group) => group.entries),
+            selected,
+          );
   return (
     <PullRequestSpeedModeProvider>
       <div className={cn("space-y-3", sweepingKeys.size > 0 && "**:pointer-events-none")}>
@@ -121,12 +133,7 @@ export function PullRequestListGroups({
                       query.length > 0 &&
                       scorePullRequestMatch(entry, query) <= MATCHED_ELSEWHERE_SCORE
                     }
-                    selected={
-                      selected?.environmentId === entry.environmentId &&
-                      selected.repository === entry.repository &&
-                      selectedHost === entry.host.toLowerCase() &&
-                      selected.number === entry.number
-                    }
+                    selected={selectedKey === selectedPullRequestListKey(entry)}
                     onSelect={onSelect}
                     onIntent={onIntent}
                     hostActions={hostActionsOf(entry)}

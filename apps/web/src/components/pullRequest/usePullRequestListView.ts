@@ -44,6 +44,7 @@ import {
 } from "./pullRequestList.logic";
 import type { PullRequestExpectedHost } from "./PullRequestListFilters";
 import type { PullRequestListPreferences, PullRequestListSort } from "./pullRequestListPreferences";
+import { withPullRequestUrlHost } from "~/rightPanelStore";
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
 import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
 
@@ -66,6 +67,45 @@ const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
   "error",
   "unsupported",
 ]);
+
+/**
+ * Resolves the panel selection opened from `/pull-requests` query params so list highlighting and
+ * detail loading share one host when `selectedUrl` names it without `selectedHost`.
+ */
+export function resolvePullRequestLinkedSelection(
+  search: Pick<
+    PullRequestsSearch,
+    "repository" | "number" | "selectedHost" | "host" | "selectedUrl"
+  >,
+  selectedProject: { readonly id: ProjectId; readonly environmentId: EnvironmentId } | undefined,
+) {
+  const selectedHost = search.selectedHost ?? search.host;
+  // The URL is user-controlled and stands in for the PR link until detail loads.
+  const selectedLink = search.selectedUrl
+    ? sourceControlClients.parseChangeRequestUrl(search.selectedUrl)?.link
+    : undefined;
+  const selectedLinkHost =
+    selectedLink === undefined
+      ? undefined
+      : (selectedLink.authority ?? selectedLink.host).toLowerCase();
+  const selectedUrl =
+    selectedLink !== undefined &&
+    selectedLink.number === search.number &&
+    selectedLink.repository.toLowerCase() === search.repository?.toLowerCase() &&
+    (selectedHost === undefined || selectedLinkHost === selectedHost.toLowerCase())
+      ? search.selectedUrl
+      : undefined;
+  return search.repository && search.number && selectedProject
+    ? withPullRequestUrlHost({
+        environmentId: selectedProject.environmentId,
+        repository: search.repository,
+        number: search.number,
+        projectId: selectedProject.id,
+        ...(selectedUrl ? { url: selectedUrl, revealUrl: selectedUrl } : {}),
+        ...(selectedHost ? { host: selectedHost } : {}),
+      })
+    : null;
+}
 
 /** Which servers and projects the page reads, from the URL and what this client knows. */
 export function usePullRequestScope(
@@ -153,27 +193,7 @@ export function usePullRequestScope(
   const assignmentKey = environmentQueries
     .map(({ environmentId, projectIds }) => `${environmentId}#${projectIds?.join("+") ?? "*"}`)
     .join("|");
-  // The URL is user-controlled and stands in for the PR link until detail loads.
-  const selectedLink = search.selectedUrl
-    ? sourceControlClients.parseChangeRequestUrl(search.selectedUrl)?.link
-    : undefined;
-  const selectedUrl =
-    selectedLink !== undefined &&
-    selectedLink.number === search.number &&
-    selectedLink.repository.toLowerCase() === search.repository?.toLowerCase()
-      ? search.selectedUrl
-      : undefined;
-  const linkedSelection =
-    search.repository && search.number && selectedProject
-      ? {
-          environmentId: selectedProject.environmentId,
-          repository: search.repository,
-          number: search.number,
-          projectId: selectedProject.id,
-          ...(selectedUrl ? { url: selectedUrl, revealUrl: selectedUrl } : {}),
-          ...(selectedHost ? { host: selectedHost } : {}),
-        }
-      : null;
+  const linkedSelection = resolvePullRequestLinkedSelection(search, selectedProject);
   const expectedHosts = (() => {
     const byHost = new Map<string, PullRequestExpectedHost & { projectKeys: string[] }>();
     for (const project of scopedProject ? [scopedProject] : scopedProjectId ? [] : projects) {

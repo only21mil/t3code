@@ -114,6 +114,80 @@ export function pullRequestListKey(
   return `${item.host.toLowerCase()}:${item.repository.toLowerCase()}:${item.number}`;
 }
 
+export interface PullRequestListSelection {
+  readonly environmentId: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly repository: string;
+  readonly host: string | undefined;
+  readonly number: number;
+}
+
+/**
+ * The scoped row key for a selected pull request, matching `pullRequestListKey` casing, or null
+ * when its environment or host is unknown.
+ */
+export function selectedPullRequestListKey(
+  selection:
+    | Pick<PullRequestListSelection, "environmentId" | "host" | "repository" | "number">
+    | null
+    | undefined,
+): string | null {
+  const host = selection?.host?.trim();
+  if (!selection || typeof selection.environmentId !== "string" || !host) return null;
+  return `${selection.environmentId}:${pullRequestListKey({
+    host,
+    repository: selection.repository,
+    number: selection.number,
+  })}`;
+}
+
+/**
+ * Resolves the host for a list selection: an explicit host wins; otherwise only rows owned by
+ * the same environment and project are authoritative, and unknown or conflicting ownership leaves
+ * the selection unset.
+ */
+export function resolveSelectedPullRequestHost(
+  entries: ReadonlyArray<
+    Pick<PullRequestListEntry, "projectId" | "host" | "repository" | "number"> & {
+      readonly environmentId: string;
+    }
+  >,
+  selected: PullRequestListSelection | null | undefined,
+): string | null {
+  if (!selected) return null;
+  const explicit = selected.host?.trim().toLowerCase();
+  if (explicit) return explicit;
+  if (selected.environmentId === undefined || selected.projectId === undefined) return null;
+  const repository = selected.repository.toLowerCase();
+  const hosts = new Set<string>();
+  for (const entry of entries) {
+    if (
+      entry.environmentId === selected.environmentId &&
+      entry.projectId === selected.projectId &&
+      entry.repository.toLowerCase() === repository &&
+      entry.number === selected.number
+    ) {
+      hosts.add(entry.host.toLowerCase());
+    }
+  }
+  return hosts.size === 1 ? (hosts.values().next().value ?? null) : null;
+}
+
+/** The scoped row key for `selected`, resolving a missing host only from authoritative rows. */
+export function resolveSelectedPullRequestListKey(
+  entries: ReadonlyArray<
+    Pick<PullRequestListEntry, "projectId" | "host" | "repository" | "number"> & {
+      readonly environmentId: string;
+    }
+  >,
+  selected: PullRequestListSelection | null | undefined,
+): string | null {
+  const host = resolveSelectedPullRequestHost(entries, selected);
+  return host === null || selected === null || selected === undefined
+    ? null
+    : selectedPullRequestListKey({ ...selected, host });
+}
+
 const FILTER_CHOICE_LIMIT = 100;
 
 /**

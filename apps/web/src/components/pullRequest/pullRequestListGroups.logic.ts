@@ -19,31 +19,8 @@ import {
   pullRequestEntryKey,
   pullRequestEntryViewer,
   rankPullRequestMatches,
-  type PullRequestGroup,
   type PullRequestPartitionsSnapshot,
 } from "./pullRequestList.logic";
-
-export function resolveSelectedPullRequestHost(
-  groups: ReadonlyArray<PullRequestGroup<EnvironmentPullRequestEntry>>,
-  selected: {
-    readonly environmentId: string | undefined;
-    readonly repository: string;
-    readonly host: string | undefined;
-    readonly number: number;
-  } | null,
-): string | null {
-  if (!selected || selected.host !== undefined) return selected?.host?.toLowerCase() ?? null;
-  const hosts = new Set<string>();
-  for (const group of groups)
-    for (const entry of group.entries)
-      if (
-        entry.environmentId === selected.environmentId &&
-        entry.repository === selected.repository &&
-        entry.number === selected.number
-      )
-        hosts.add(entry.host.toLowerCase());
-  return hosts.size === 1 ? (hosts.values().next().value ?? null) : null;
-}
 
 export const pullRequestListEntryId = (target: Parameters<typeof pullRequestSurfaceId>[0]) =>
   pullRequestSurfaceId({ ...target, repository: target.repository.toLowerCase() });
