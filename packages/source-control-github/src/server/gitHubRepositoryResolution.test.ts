@@ -110,6 +110,10 @@ describe("github.com-<name> SSH aliases", () => {
     for (const [url, host] of [
       ["git@github.com-evil.example:acme/web.git", "github.com-evil.example"],
       ["ssh://git@github.com-evil.example/acme/web.git", "github.com-evil.example"],
+      ["git+ssh://git@github.com-evil.example:2222/acme/web.git", "github.com-evil.example"],
+      ["ssh+git://git@github.com-evil.example:2222/acme/web.git", "github.com-evil.example"],
+      ["git+ssh://git@github.com-work:2222/acme/web.git", "github.com"],
+      ["ssh+git://git@github.com-work:2222/acme/web.git", "github.com"],
       ["git@github.com.evil.example:acme/web.git", "github.com.evil.example"],
       ["git@evil-github.com:acme/web.git", null],
       ["https://github.com-scale/acme/web.git", "github.com-scale"],
@@ -119,19 +123,23 @@ describe("github.com-<name> SSH aliases", () => {
   });
 
   it("resolves the API host and repository from an alias remote and its host hint", () => {
-    const remotes = [
-      "origin\tgit@github.com-scale:scalable-so/scalablev2.git (fetch)",
-      "origin\tgit@github.com-scale:scalable-so/scalablev2.git (push)",
-    ].join("\n");
     const expected = {
       host: "github.com",
       locator: { host: "github.com", owner: "scalable-so", name: "scalablev2" },
     };
-    for (const hostHint of ["github.com-scale", undefined]) {
-      assert.deepStrictEqual(
-        resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
-        expected,
-      );
+    for (const remoteUrl of [
+      "git@github.com-scale:scalable-so/scalablev2.git",
+      "git+ssh://git@github.com-scale:2222/scalable-so/scalablev2.git",
+      "ssh+git://git@github.com-scale:2222/scalable-so/scalablev2.git",
+    ]) {
+      const remotes = [`origin\t${remoteUrl} (fetch)`, `origin\t${remoteUrl} (push)`].join("\n");
+      for (const hostHint of ["github.com-scale", undefined]) {
+        assert.deepStrictEqual(
+          resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
+          expected,
+          `${remoteUrl} (${String(hostHint)})`,
+        );
+      }
     }
   });
 });
