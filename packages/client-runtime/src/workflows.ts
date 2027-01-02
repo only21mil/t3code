@@ -90,12 +90,14 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
 }
 
 export interface WorkflowLiveChanges {
-  /** Bumped on every whole snapshot (initial load or reconnect). */
+  /** Bumped on subscription restart, delta-to-whole resets, or tracking-cap rollovers. */
   readonly whole: number;
   /** Per-run revision counters bumped when delta frames report `changedRuns`. */
   readonly runs: ReadonlyMap<string, number>;
   /** True once a delta frame has carried `changedRuns` from the server. */
   readonly tracked: boolean;
+  /** True when the last frame was a whole snapshot, so consecutive whole lists keep `whole`. */
+  readonly fromWhole: boolean;
 }
 
 const MAX_TRACKED_WORKFLOW_RUN_CHANGES = 512;
@@ -109,19 +111,27 @@ export function applyWorkflowLiveChanges(
   update: WorkflowRunsUpdate,
 ): WorkflowLiveChanges {
   if (!("_tag" in update)) {
+    if (state?.fromWhole === true) return state;
     return {
       whole: (state?.whole ?? 0) + 1,
       runs: new Map(),
       tracked: false,
+      fromWhole: true,
     };
   }
   if (update.changedRuns === undefined) {
-    return state ?? { whole: 0, runs: new Map(), tracked: false };
+    if (state === undefined) return { whole: 0, runs: new Map(), tracked: false, fromWhole: false };
+    return state.fromWhole ? { ...state, fromWhole: false } : state;
   }
   if (update.changedRuns.length === 0) {
-    return state?.tracked === true
+    return state?.tracked === true && !state.fromWhole
       ? state
-      : { whole: state?.whole ?? 0, runs: state?.runs ?? new Map(), tracked: true };
+      : {
+          whole: state?.whole ?? 0,
+          runs: state?.runs ?? new Map(),
+          tracked: true,
+          fromWhole: false,
+        };
   }
   const next = new Map(state?.runs);
   let whole = state?.whole ?? 0;
@@ -132,7 +142,7 @@ export function applyWorkflowLiveChanges(
     whole += 1;
     next.clear();
   }
-  return { whole, runs: next, tracked: true };
+  return { whole, runs: next, tracked: true, fromWhole: false };
 }
 
 export interface WorkflowRunRefreshOptions {
@@ -160,11 +170,15 @@ export function workflowRunRefreshKey(
 
   if (run === undefined) {
     const held = options?.heldDetail;
-    // Older servers omit `changedRuns`: keep watching while the run is active or still has a
-    // running step, otherwise hold a stable key so unrelated list updates do not storm `workflows.get`.
-    if (!tracked && held !== undefined) {
+    if (held !== undefined) {
       if (held.run.endedAt === null) return snapshot;
-      if (held.run.status === "cancelled" && held.steps.some((step) => step.status === "running")) {
+      // Older servers omit `changedRuns`: keep watching while a cancelled run still has a
+      // running step, otherwise hold a stable key so unrelated list updates do not storm `workflows.get`.
+      if (
+        !tracked &&
+        held.run.status === "cancelled" &&
+        held.steps.some((step) => step.status === "running")
+      ) {
         return snapshot;
       }
     }

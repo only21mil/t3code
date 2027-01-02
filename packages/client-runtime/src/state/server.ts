@@ -92,6 +92,7 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  subscribeDynamicWithInput,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
@@ -1550,22 +1551,30 @@ export function createServerEnvironmentAtoms<R, E>(
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>, environmentId) =>
-      subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
+      subscribeDynamicWithInput(WS_METHODS.workflowsSubscribe, () =>
+        Effect.succeed({ ...input, changes: true }),
+      ).pipe(
         Stream.mapAccum(
           (): {
+            readonly attempt: object | undefined;
             readonly snapshot: WorkflowRunsSnapshot | undefined;
             readonly changes: WorkflowLiveChanges | undefined;
-          } => ({ snapshot: undefined, changes: undefined }),
-          (state, update) => {
-            const snapshot = applyWorkflowRunsUpdate(state.snapshot, update);
-            const seed = state.changes ?? {
+          } => ({ attempt: undefined, snapshot: undefined, changes: undefined }),
+          (state, [attempt, update]) => {
+            const prior = state.attempt === attempt ? state.changes : undefined;
+            const snapshot = applyWorkflowRunsUpdate(
+              prior === undefined ? undefined : state.snapshot,
+              update,
+            );
+            const seed: WorkflowLiveChanges = prior ?? {
               whole: workflowLiveWhole.get(environmentId) ?? 0,
               runs: new Map(),
               tracked: false,
+              fromWhole: false,
             };
             const changes = applyWorkflowLiveChanges(seed, update);
             workflowLiveWhole.set(environmentId, changes.whole);
-            const next = { snapshot, changes };
+            const next = { attempt, snapshot, changes };
             return [next, [next]] as const;
           },
         ),

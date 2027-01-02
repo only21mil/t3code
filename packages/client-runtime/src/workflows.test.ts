@@ -375,16 +375,40 @@ describe("workflowRunRefreshKey", () => {
         }),
       }),
     );
+
+    // Unlisted active runs still refresh on snapshot updates even when `changedRuns` is tracked.
+    const unlistedActive = {
+      run: run("old-queued", { status: "waiting", detail: "queue builders", endedAt: null }),
+      steps: [step("builders", "queue", at(1), null, { ahead: 1 })],
+      references: [],
+    };
+    expect(
+      workflowRunRefreshKey(before, "old-queued", {
+        heldDetail: unlistedActive,
+        changes: trackedUnrelated,
+      }),
+    ).toBe(before);
+    expect(
+      workflowRunRefreshKey(before, "old-queued", {
+        heldDetail: unlistedActive,
+        changes: trackedInitial,
+      }),
+    ).toBe(before);
   });
 });
 
 describe("applyWorkflowLiveChanges", () => {
-  it("resets on whole snapshots, ignores omitted changedRuns, and rolls over past the cap", () => {
+  it("resets on restarts and delta-to-whole snapshots, holds consecutive whole lists, and rolls over past the cap", () => {
     const empty = { workflows: [], runs: [], questions: [] };
     const initial = applyWorkflowLiveChanges(undefined, empty);
     expect(initial.whole).toBe(1);
     expect(initial.tracked).toBe(false);
+    expect(initial.fromWhole).toBe(true);
 
+    // Consecutive whole snapshots from a legacy server do not bump `whole`.
+    expect(applyWorkflowLiveChanges(initial, empty)).toBe(initial);
+
+    // First delta without `changedRuns` clears `fromWhole`; a second returns the same object.
     const legacy = applyWorkflowLiveChanges(initial, {
       _tag: "changed",
       runs: [],
@@ -392,7 +416,24 @@ describe("applyWorkflowLiveChanges", () => {
       questions: [],
       closed: [],
     });
-    expect(legacy).toBe(initial);
+    expect(legacy.whole).toBe(1);
+    expect(legacy.tracked).toBe(false);
+    expect(legacy.fromWhole).toBe(false);
+    expect(
+      applyWorkflowLiveChanges(legacy, {
+        _tag: "changed",
+        runs: [],
+        removed: [],
+        questions: [],
+        closed: [],
+      }),
+    ).toBe(legacy);
+
+    // A whole snapshot after an untracked delta is a mid-stream reset.
+    const resetAfterLegacy = applyWorkflowLiveChanges(legacy, empty);
+    expect(resetAfterLegacy.whole).toBe(2);
+    expect(resetAfterLegacy.fromWhole).toBe(true);
+    expect(applyWorkflowLiveChanges(resetAfterLegacy, empty)).toBe(resetAfterLegacy);
 
     const tracked = applyWorkflowLiveChanges(initial, {
       _tag: "changed",
@@ -403,12 +444,23 @@ describe("applyWorkflowLiveChanges", () => {
       changedRuns: ["r1"],
     });
     expect(tracked.tracked).toBe(true);
+    expect(tracked.fromWhole).toBe(false);
     expect(tracked.runs.get("r1")).toBe(1);
 
     const reconnected = applyWorkflowLiveChanges(tracked, empty);
     expect(reconnected.whole).toBe(2);
     expect(reconnected.runs.size).toBe(0);
     expect(reconnected.tracked).toBe(false);
+    expect(reconnected.fromWhole).toBe(true);
+    expect(applyWorkflowLiveChanges(reconnected, empty)).toBe(reconnected);
+
+    // A restart seed (`fromWhole: false`) bumps `whole` even after a whole snapshot.
+    const restarted = applyWorkflowLiveChanges(
+      { whole: reconnected.whole, runs: new Map(), tracked: false, fromWhole: false },
+      empty,
+    );
+    expect(restarted.whole).toBe(3);
+    expect(restarted.fromWhole).toBe(true);
 
     const overflow = applyWorkflowLiveChanges(tracked, {
       _tag: "changed",
@@ -421,6 +473,7 @@ describe("applyWorkflowLiveChanges", () => {
     expect(overflow.whole).toBe(2);
     expect(overflow.runs.size).toBe(0);
     expect(overflow.tracked).toBe(true);
+    expect(overflow.fromWhole).toBe(false);
   });
 });
 

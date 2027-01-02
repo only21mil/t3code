@@ -811,19 +811,21 @@ describe("workflowRun live updates after cancellation", () => {
     initialDetail: WorkflowRunDetail,
   ) {
     const updates = yield* Queue.unbounded<WorkflowRunsUpdate>();
+    const currentSnapshot = yield* Ref.make(initialSnapshot);
     const currentDetail = yield* Ref.make(initialDetail);
     const getCalls = yield* Ref.make(0);
-    const session = {
+    const makeSession = () => ({
       initialConfig: Effect.succeed(CONFIG),
       client: {
         [WS_METHODS.workflowsSubscribe]: () =>
-          Stream.concat(Stream.succeed(initialSnapshot), Stream.fromQueue(updates)),
+          Stream.concat(Stream.fromEffect(Ref.get(currentSnapshot)), Stream.fromQueue(updates)),
         [WS_METHODS.workflowsGet]: () =>
           Ref.updateAndGet(getCalls, (count) => count + 1).pipe(
             Effect.andThen(Ref.get(currentDetail)),
           ),
       },
-    };
+    });
+    const session = makeSession();
     const supervisorState = yield* SubscriptionRef.make({
       desired: true,
       network: "online",
@@ -909,6 +911,10 @@ describe("workflowRun live updates after cancellation", () => {
       registry,
       queryAtom,
       waitForDetail,
+      restart: (nextInitial: WorkflowRunsSnapshot) =>
+        Ref.set(currentSnapshot, nextInitial).pipe(
+          Effect.andThen(SubscriptionRef.set(supervisorSession, Option.some(makeSession()))),
+        ),
       settleAndRead: settle.pipe(
         Effect.map(() => Option.getOrUndefined(AsyncResult.value(registry.get(queryAtom)))),
       ),
@@ -1300,6 +1306,120 @@ describe("workflowRun live updates after cancellation", () => {
         });
         const updated = yield* harness.settleAndRead;
         expect(updated?.steps.find((s) => s.name === "work")?.detail).toBe("real error");
+      }),
+  );
+
+  it.effect(
+    "does not refetch a listed or unlisted cancelled run on repeated legacy whole snapshots, but resyncs on restart",
+    () =>
+      Effect.gen(function* () {
+        for (const listed of [true, false]) {
+          const cancelled = makeRun(`r-legacy-${listed ? "listed" : "unlisted"}`);
+          const otherRun = makeRun("other", {
+            status: "running",
+            endedAt: null,
+            updatedAt: at(2),
+          });
+          const harness = yield* makeHarness(
+            { workflows: [], runs: listed ? [cancelled, otherRun] : [otherRun], questions: [] },
+            makeDetail(cancelled, [makeStep("work", "step", "failed", { detail: "cancelled" })]),
+          );
+
+          yield* harness.waitForDetail((d) => d.run.runId === cancelled.runId);
+          const callsBefore = yield* Ref.get(harness.getCalls);
+
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed
+              ? [cancelled, { ...otherRun, updatedAt: at(3) }]
+              : [{ ...otherRun, updatedAt: at(3) }],
+            questions: [],
+          });
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed
+              ? [cancelled, { ...otherRun, updatedAt: at(4) }]
+              : [{ ...otherRun, updatedAt: at(4) }],
+            questions: [],
+          });
+          yield* settle;
+          expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
+
+          // A subscription restart still resyncs once, then holds steady on further whole frames.
+          yield* Ref.set(
+            harness.currentDetail,
+            makeDetail(cancelled, [
+              makeStep("work", "step", "failed", { detail: "after restart" }),
+            ]),
+          );
+          yield* harness.restart({
+            workflows: [],
+            runs: listed
+              ? [cancelled, { ...otherRun, updatedAt: at(5) }]
+              : [{ ...otherRun, updatedAt: at(5) }],
+            questions: [],
+          });
+          const restarted = yield* harness.waitForDetail((d) =>
+            d.steps.some((s) => s.name === "work" && s.detail === "after restart"),
+          );
+          expect(restarted.run.runId).toBe(cancelled.runId);
+          // Let both the session change and the restarted live snapshot finish settling.
+          yield* settle;
+          const callsAfterRestart = yield* Ref.get(harness.getCalls);
+
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed
+              ? [cancelled, { ...otherRun, updatedAt: at(6) }]
+              : [{ ...otherRun, updatedAt: at(6) }],
+            questions: [],
+          });
+          yield* settle;
+          expect(yield* Ref.get(harness.getCalls)).toBe(callsAfterRestart);
+        }
+      }),
+  );
+
+  it.effect(
+    "refreshes an unlisted active run on unrelated changedRuns deltas so queue ahead stays live",
+    () =>
+      Effect.gen(function* () {
+        const queued = makeRun("r-unlisted-queued", {
+          status: "waiting",
+          detail: "queue builders",
+          endedAt: null,
+        });
+        const runA = makeRun("r-a", {
+          status: "waiting",
+          detail: "queue builders",
+          endedAt: null,
+          updatedAt: at(2),
+        });
+        const harness = yield* makeHarness(
+          { workflows: [], runs: [runA], questions: [] },
+          makeDetail(queued, [makeStep("builders", "queue", "running", { ahead: 1 })]),
+        );
+
+        yield* harness.waitForDetail((d) =>
+          d.steps.some((s) => s.name === "builders" && s.ahead === 1),
+        );
+
+        // Move subscription into tracked mode and cancel runA without listing queued in changedRuns.
+        yield* Ref.set(
+          harness.currentDetail,
+          makeDetail(queued, [makeStep("builders", "queue", "running", { ahead: 0 })]),
+        );
+        yield* Queue.offer(harness.updates, {
+          _tag: "changed",
+          runs: [{ ...runA, status: "cancelled", endedAt: at(3), updatedAt: at(3) }],
+          removed: [],
+          questions: [],
+          closed: [],
+          changedRuns: ["r-a"],
+        });
+
+        const updated = yield* harness.settleAndRead;
+        expect(updated?.steps.find((s) => s.name === "builders")?.ahead).toBe(0);
       }),
   );
 });
