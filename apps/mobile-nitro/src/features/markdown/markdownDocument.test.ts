@@ -493,6 +493,78 @@ describe("markdownParts", () => {
       "[my quoted]: https://example.org/quoted.png",
       "[listed]: https://example.org/listed.png",
     ]);
+
+    const uuid1 = "https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000011";
+    const uuid2 = "https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000012";
+    const crlfConsecutive = `![x][a]\r\n\r\n![y][b]\r\n\r\n[a]:\r\n  ${uuid1}\r\n[b]:\r\n  ${uuid2}`;
+    expect(markdownReferenceDefinitions(crlfConsecutive)).toEqual([
+      `[a]: ${uuid1}`,
+      `[b]: ${uuid2}`,
+    ]);
+    expect(
+      markdownParts(crlfConsecutive)
+        .filter((part) => part.kind === "image")
+        .map((part) => part.image.url),
+    ).toEqual([uuid1, uuid2]);
+    expect(extractInlineMarkdownImageUrls(crlfConsecutive, { includeLinked: true })).toEqual([
+      uuid1,
+      uuid2,
+    ]);
+
+    const crlfSplit =
+      "![x][a] and ![y][b] here.\r\n\r\nhttps://example.org/v.mp4\r\n\r\n[a]:\r\n  https://example.org/a.png\r\n[b]:\r\n  https://example.org/b.png";
+    const crlfSplitSegments = splitPullRequestBody(crlfSplit, markdownReferenceDefinitions);
+    if (crlfSplitSegments[0]?.kind !== "markdown") throw new Error("expected a markdown segment");
+    expect(
+      extractInlineMarkdownImageUrls(crlfSplitSegments[0].text, { includeLinked: true }),
+    ).toEqual(["https://example.org/a.png", "https://example.org/b.png"]);
+
+    const crlfWrappedTitle =
+      '![x][a] and ![y][b] here.\r\n\r\n[a]: https://example.org/a.png\r\n  "T"\r\n[b]: https://example.org/b.png';
+    expect(markdownReferenceDefinitions(crlfWrappedTitle)).toEqual([
+      '[a]: https://example.org/a.png "T"',
+      "[b]: https://example.org/b.png",
+    ]);
+
+    const splitAroundImage = `Compare ![before][shot] here.\n\n![after](https://example.org/after.png)\n\n[shot]:\n  ${privateAssetUrl}`;
+    const splitAroundSegments = splitPullRequestBody(
+      splitAroundImage,
+      markdownReferenceDefinitions,
+    );
+    expect(splitAroundSegments.map((segment) => segment.kind)).toEqual(["markdown"]);
+    if (splitAroundSegments[0]?.kind !== "markdown") {
+      throw new Error("expected a markdown segment");
+    }
+    const splitAroundParts = markdownParts(splitAroundSegments[0].text);
+    expect(splitAroundParts.map((part) => part.kind)).toEqual(["markdown", "image", "markdown"]);
+    expect(
+      splitAroundParts.flatMap((part) =>
+        part.kind === "markdown"
+          ? extractInlineMarkdownImageUrls(part.text, { includeLinked: true })
+          : [],
+      ),
+    ).toEqual([privateAssetUrl]);
+
+    const afterNewQuote =
+      "![before][shot]\n\n[shot]:\n> https://example.org/quoted.png\n\n[shot]: https://example.org/correct.png";
+    expect(markdownReferenceDefinitions(afterNewQuote)).toEqual([
+      "[shot]: https://example.org/correct.png",
+    ]);
+    expect(
+      markdownParts(afterNewQuote)
+        .filter((part) => part.kind === "image")
+        .map((part) => part.image.url),
+    ).toEqual(["https://example.org/correct.png"]);
+    expect(markdownReferenceDefinitions("[shot]:\n> https://example.org/quoted.png")).toEqual([]);
+    expect(markdownReferenceDefinitions("> [shot]:\n> > https://example.org/nested.png")).toEqual(
+      [],
+    );
+    expect(markdownReferenceDefinitions('[shot]: https://example.org/a.png\n> "title"')).toEqual([
+      "[shot]: https://example.org/a.png",
+    ]);
+    expect(markdownReferenceDefinitions('> [shot]: https://example.org/a.png\n> "title"')).toEqual([
+      '[shot]: https://example.org/a.png "title"',
+    ]);
   });
 });
 

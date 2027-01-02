@@ -544,14 +544,37 @@ const CONTAINER_PREFIX = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \
 const LINK_LABEL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/y;
 const ANGLE_DEST = /<(?:\\[^\r\n]|[^<>\\\r\n])*>/y;
 const LINK_TITLE = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)/y;
-const REF_GAP = /[ \t]*(?:(?:\r?\n|\r)(?: {0,3}>[ \t]?)*[ \t]*)?/y;
-const REF_NEXT_LINE = /[ \t]*(?:\r?\n|\r)(?: {0,3}>[ \t]?)*[ \t]*/y;
+const QUOTE_MARKER = / {0,3}>[ \t]?/y;
+const BLOCKQUOTE_START = / {0,3}>/y;
+const LINK_LABEL_GLOBAL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/g;
 const HORIZ_SPACE_ONE = /[ \t]+/y;
 const HORIZ_EOL = /[ \t]*(?=\r|\n|$)/y;
 
 function matchSticky(pattern: RegExp, text: string, index: number): RegExpExecArray | null {
   pattern.lastIndex = index;
   return pattern.exec(text);
+}
+
+function refGapEnd(
+  text: string,
+  start: number,
+  quoteDepth: number,
+  requireNewline: boolean,
+): number | null {
+  let pos = start;
+  while (text[pos] === " " || text[pos] === "\t") pos += 1;
+  const ch = text[pos];
+  if (ch === "\r" && text[pos + 1] === "\n") pos += 2;
+  else if (ch === "\n" || ch === "\r") pos += 1;
+  else return requireNewline ? null : pos;
+  for (let quotes = 0; quotes < quoteDepth; quotes += 1) {
+    const marker = matchSticky(QUOTE_MARKER, text, pos);
+    if (marker === null) break;
+    pos += marker[0].length;
+  }
+  if (matchSticky(BLOCKQUOTE_START, text, pos) !== null) return null;
+  while (text[pos] === " " || text[pos] === "\t") pos += 1;
+  return pos;
 }
 
 function refLinkLabelAt(
@@ -589,11 +612,17 @@ function refLinkDefinitionAt(
   lineStart: number,
   line: string,
 ): RefLinkDefinition | null {
-  const open = lineStart + CONTAINER_PREFIX.exec(line)![0].length;
+  const prefix = CONTAINER_PREFIX.exec(line)![0];
+  const open = lineStart + prefix.length;
   if (text[open] !== "[" || text[open + 1] === "^") return null;
   const label = refLinkLabelAt(text, open);
   if (label === null || text[label.end] !== ":") return null;
-  const pos = label.end + 1 + matchSticky(REF_GAP, text, label.end + 1)![0].length;
+  let quoteDepth = 0;
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (prefix[i] === ">") quoteDepth += 1;
+  }
+  const pos = refGapEnd(text, label.end + 1, quoteDepth, false);
+  if (pos === null) return null;
   const angle = text[pos] === "<" ? matchSticky(ANGLE_DEST, text, pos) : null;
   const destEnd =
     angle !== null ? pos + angle[0].length : bareMarkdownLinkDestinationEnd(text, pos);
@@ -611,12 +640,20 @@ function refLinkDefinitionAt(
     const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
     return titleEnd === null ? null : { ...base, titleStart, titleEnd, end: titleEnd };
   }
-  const next = matchSticky(REF_NEXT_LINE, text, destEnd);
-  const titleStart = next === null ? undefined : destEnd + next[0].length;
+  const titleStart = refGapEnd(text, destEnd, quoteDepth, true) ?? undefined;
   const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
   return titleEnd !== null
     ? { ...base, titleStart, titleEnd, end: titleEnd }
     : { ...base, end: destEnd + eol[0].length };
+}
+
+function formatRefLinkDefinition(markdown: string, def: RefLinkDefinition): string {
+  const destination = markdown.slice(def.destStart, def.destEnd);
+  const title =
+    def.titleStart !== undefined && def.titleEnd !== undefined
+      ? ` ${collapseRefLineBreaks(markdown.slice(def.titleStart, def.titleEnd).trimEnd())}`
+      : "";
+  return `[${def.label}]: ${destination}${title}`;
 }
 
 function visitRefLinkDefinitions(
@@ -632,7 +669,9 @@ function visitRefLinkDefinitions(
         afterRefDef = false;
         return;
       }
-      if (skipUntil >= start + line.length) return;
+      // `def.end` stops before `\r`, while `visitMarkdownLines` splits on `\n` only.
+      const lineEnd = line.endsWith("\r") ? start + line.length - 1 : start + line.length;
+      if (skipUntil >= lineEnd) return;
       if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
         const def = refLinkDefinitionAt(scan, start, line);
         if (def !== null) {
@@ -987,13 +1026,17 @@ export function markdownWithReadOnlyTasks(markdown: string): string {
   return result + markdown.slice(cursor);
 }
 
-/**
- * The document split around block & trailing images outside code, the ones apps/mobile draws
- * with its own image renderer (left aligned, at most 480 pt, tappable). One part when none.
- */
-export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
+function rawMarkdownParts(markdown: string): {
+  readonly parts: ReadonlyArray<MarkdownPart>;
+  readonly scan: string;
+  readonly definitions: ReadonlyMap<string, string>;
+} {
   if (!markdown.includes("![") && !/<img\b/i.test(markdown)) {
-    return [{ kind: "markdown", line: 0, text: markdown }];
+    return {
+      parts: [{ kind: "markdown", line: 0, text: markdown }],
+      scan: markdown,
+      definitions: new Map<string, string>(),
+    };
   }
   const rawLines = markdown.split(/\r?\n/);
   const scan = mediaScanSource(markdown);
@@ -1049,20 +1092,63 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
     lines.push(line);
   }
   flush();
-  return parts;
+  return { parts, scan, definitions };
+}
+
+/**
+ * The document split around block & trailing images outside code, the ones apps/mobile draws
+ * with its own image renderer (left aligned, at most 480 pt, tappable). One part when none.
+ */
+export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPart> => {
+  const { parts, scan, definitions } = rawMarkdownParts(markdown);
+  return withMissingReferenceDefinitions(parts, markdown, scan, definitions);
 });
+
+function withMissingReferenceDefinitions(
+  parts: ReadonlyArray<MarkdownPart>,
+  markdown: string,
+  scan: string,
+  definitions: ReadonlyMap<string, string>,
+): ReadonlyArray<MarkdownPart> {
+  if (definitions.size === 0 || !parts.some((part) => part.kind === "image")) return parts;
+  let formatted: Map<string, string> | undefined;
+  return parts.map((part) => {
+    if (part.kind !== "markdown" || !part.text.includes("[")) return part;
+    const partDefs = part.text.includes("]:")
+      ? collectReferenceDefinitions(mediaScanSource(part.text))
+      : undefined;
+    let prose = "";
+    visitMarkdownLines(part.text, (line, _start, code) => {
+      if (!code) prose += `${line}\n`;
+    });
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const match of prose.matchAll(LINK_LABEL_GLOBAL)) {
+      const label = normalizeRefLabel(match[1]!);
+      if (seen.has(label) || !definitions.has(label)) continue;
+      if (prose[match.index + match[0].length] === "(") continue;
+      if (partDefs?.get(label) === definitions.get(label)) continue;
+      seen.add(label);
+      if (formatted === undefined) {
+        formatted = new Map<string, string>();
+        visitRefLinkDefinitions(scan, (def) => {
+          const key = normalizeRefLabel(def.label);
+          if (!formatted!.has(key)) formatted!.set(key, formatRefLinkDefinition(markdown, def));
+        });
+      }
+      const line = formatted.get(label);
+      if (line !== undefined) missing.push(line);
+    }
+    return missing.length === 0 ? part : { ...part, text: `${missing.join("\n")}\n\n${part.text}` };
+  });
+}
 
 /** Collects Markdown link reference definitions outside fenced code blocks without pulling remark into Nitro. */
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
   const definitions: string[] = [];
   visitRefLinkDefinitions(markdown, (def) => {
-    const destination = markdown.slice(def.destStart, def.destEnd);
-    const title =
-      def.titleStart !== undefined && def.titleEnd !== undefined
-        ? ` ${collapseRefLineBreaks(markdown.slice(def.titleStart, def.titleEnd).trimEnd())}`
-        : "";
-    definitions.push(`[${def.label}]: ${destination}${title}`);
+    definitions.push(formatRefLinkDefinition(markdown, def));
   });
   return definitions;
 }
@@ -1117,9 +1203,11 @@ function splitTemplates(
 }
 
 const templateParts = cached((markdown): ReadonlyArray<MarkdownPart> => {
-  const whole = markdownParts(markdown);
+  const { parts: whole, scan, definitions: docDefs } = rawMarkdownParts(markdown);
   const parts = whole.flatMap((part) => (part.kind === "markdown" ? splitTemplates(part) : [part]));
-  if (!parts.some((part) => part.kind === "template")) return whole;
+  if (!parts.some((part) => part.kind === "template")) {
+    return withMissingReferenceDefinitions(whole, markdown, scan, docDefs);
+  }
   // Each piece renders as its own document, so it carries the reply's link definitions.
   const definitions = markdownReferenceDefinitions(markdown);
   if (definitions.length === 0) return parts;
