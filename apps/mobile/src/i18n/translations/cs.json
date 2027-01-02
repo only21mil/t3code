@@ -1988,6 +1988,7 @@
   "f3c2b23c360a24a1": "Výrazně vyšší limit počtu volání API než při použití osobního tokenu nebo přihlášení přes CLI.",
   "9a280fc1cc1ce461": "Nebo použijte vlastní přihlašovací údaje",
   "6659637c81a4ae2f": ["Na hostingu ", ["host"], " zadejte tento kód a pak schvalte aplikaci ", ["app"], ". Kód je zkopírovaný. Server přihlášení dokončí, i když aplikaci opustíte."],
+  "37fa5416fdee8b9e": ["Na hostingu ", ["host"], " zadejte tento kód a pak schvalte aplikaci ", ["app"], ". Server přihlášení dokončí, i když aplikaci opustíte."],
   "68cefbce5ffdea09": ["Otevřít: ", ["host"]],
   "b7dba7405298738a": "Přihlášení se nepodařilo zahájit",
   "7eb1224f0e21c438": "Přihlášení se nedokončilo",
