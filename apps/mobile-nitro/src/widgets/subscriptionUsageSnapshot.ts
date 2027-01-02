@@ -1,3 +1,7 @@
+import {
+  createZonedClockFormatter,
+  type ZonedClockFormatter,
+} from "@t3tools/client-runtime/clock-format";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   collectLimitAccounts,
@@ -105,41 +109,11 @@ function accountName(account: LimitAccount, resolve: MessageResolver): string {
   return `${local[0] ?? ""}${domain[0] ?? ""}`.toUpperCase();
 }
 
-// toLocaleString builds a new ICU NSDateFormatter per call, which costs milliseconds on Hermes.
-// Formatters pin their zone, and Hermes keeps Date's cold-start offset (react/react-native#59131).
-let cachedZone: string | undefined;
-const formatters = new Map<string, Intl.DateTimeFormat>();
-
-function getFormatter(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
-  if (timeZone !== cachedZone) {
-    cachedZone = timeZone;
-    formatters.clear();
-  }
-  let formatter = formatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone });
-    formatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-function clockLabel(at: number, from: number): string {
-  const day = getFormatter("day", { year: "numeric", month: "numeric", day: "numeric" });
-  if (day.format(at) === day.format(from)) {
-    return getFormatter("time", { hour: "numeric", minute: "2-digit" }).format(at);
-  }
-  if (at - from < 6 * 86_400_000) {
-    return getFormatter("weekdayTime", {
-      weekday: "short",
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(at);
-  }
-  return getFormatter("monthDay", { month: "short", day: "numeric" }).format(at);
-}
-
-function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): WidgetLimitAccount[] {
+function widgetAccounts(
+  window: LimitPoolWindow,
+  resolve: MessageResolver,
+  format: ZonedClockFormatter,
+): WidgetLimitAccount[] {
   const bases = window.columns.map((column) => accountName(column.account, resolve));
   const taken = new Set(bases);
   const used = new Set<string>();
@@ -166,7 +140,7 @@ function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): Widg
       ...(reset
         ? {
             resetsAt,
-            reset: clockLabel(resetsAt, checkedAt),
+            reset: format.clockLabel(resetsAt, checkedAt),
           }
         : {}),
       ...(column.window.windowDurationMins
@@ -178,14 +152,6 @@ function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): Widg
 
 const isUpcoming = (reset: LimitPoolWindow["resets"][number]) =>
   reset.at > Date.parse(reset.member.account.limits.checkedAt);
-
-const resetTime = (at: number) =>
-  getFormatter("resetTime", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(at);
 
 function subscriptionUsageText(
   resolve: MessageResolver,
@@ -238,6 +204,7 @@ function subscriptionUsageProps(
   maxWindowsPerProvider: number,
   resolve: MessageResolver,
 ): SubscriptionUsageSnapshot {
+  const format = createZonedClockFormatter();
   const pools = collectLimitPools(accounts, now);
   const checked = accounts
     .filter((account) => account.driver === "codex" || account.driver === "claudeAgent")
@@ -310,10 +277,10 @@ function subscriptionUsageProps(
                 remaining: Math.round(window.remainingPercent),
                 reset: window.resets[0]
                   ? isUpcoming(window.resets[0])
-                    ? resolve(msg`Next reset ${{ time: resetTime(window.resets[0].at) }}`)
-                    : resolve(msg`Reset ${{ time: resetTime(window.resets[0].at) }}`)
+                    ? resolve(msg`Next reset ${{ time: format.dateTime(window.resets[0].at) }}`)
+                    : resolve(msg`Reset ${{ time: format.dateTime(window.resets[0].at) }}`)
                   : resolve(msg("Reset time unavailable")),
-                accounts: widgetAccounts(window, resolve),
+                accounts: widgetAccounts(window, resolve, format),
               }))
             : [],
         };

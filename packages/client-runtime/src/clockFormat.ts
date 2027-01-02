@@ -79,3 +79,58 @@ export const formatShortDateAndTime = (
   iso: string,
   format: TimestampFormat = clockFormat,
 ): string => formatWithClock(iso, undefined, format);
+
+export interface ZonedClockFormatter {
+  readonly clockLabel: (at: number, from: number) => string;
+  readonly dateTime: (at: number) => string;
+}
+
+let zonedFormattersZone = "";
+let zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Cached Intl formatters pinned to the currently reported time zone.
+ * Call once per snapshot rebuild so the zone is resolved once instead of per label.
+ * Hermes keeps Date's cold-start offset (react/react-native#59131), so day checks
+ * and formatting both pass `timeZone` explicitly.
+ */
+export function createZonedClockFormatter(): ZonedClockFormatter {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  if (timeZone !== zonedFormattersZone) {
+    zonedFormattersZone = timeZone;
+    zonedFormatters = new Map();
+  }
+  const cache = zonedFormatters;
+  const get = (key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat => {
+    let formatter = cache.get(key);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone });
+      cache.set(key, formatter);
+    }
+    return formatter;
+  };
+  return {
+    clockLabel(at, from) {
+      const day = get("day", { year: "numeric", month: "numeric", day: "numeric" });
+      if (day.format(at) === day.format(from)) {
+        return get("time", { hour: "numeric", minute: "2-digit" }).format(at);
+      }
+      if (at - from < 6 * 86_400_000) {
+        return get("weekdayTime", {
+          weekday: "short",
+          hour: "numeric",
+          minute: "2-digit",
+        }).format(at);
+      }
+      return get("monthDay", { month: "short", day: "numeric" }).format(at);
+    },
+    dateTime(at) {
+      return get("dateTime", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(at);
+    },
+  };
+}

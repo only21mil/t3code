@@ -1,3 +1,7 @@
+import {
+  createZonedClockFormatter,
+  type ZonedClockFormatter,
+} from "@t3tools/client-runtime/clock-format";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   collectLimitAccounts,
@@ -107,17 +111,11 @@ function accountName(account: LimitAccount, resolve: MessageResolver) {
   return `${local[0] ?? ""}${domain[0] ?? ""}`.toUpperCase();
 }
 
-function clockLabel(at: number, from: number) {
-  const time = { hour: "numeric", minute: "2-digit" } as const;
-  if (new Date(at).toDateString() === new Date(from).toDateString())
-    return new Date(at).toLocaleTimeString(undefined, time);
-  return new Date(at).toLocaleString(
-    undefined,
-    at - from < 6 * 86_400_000 ? { weekday: "short", ...time } : { month: "short", day: "numeric" },
-  );
-}
-
-function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): WidgetLimitAccount[] {
+function widgetAccounts(
+  window: LimitPoolWindow,
+  resolve: MessageResolver,
+  format: ZonedClockFormatter,
+): WidgetLimitAccount[] {
   const bases = window.columns.map((column) => accountName(column.account, resolve));
   // Redacted initials can collide, and the widget keys segments by name.
   const taken = new Set(bases);
@@ -146,7 +144,7 @@ function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): Widg
       refill: reset ? column.refillPercent : 0,
       ...(reset && {
         resetsAt,
-        reset: clockLabel(resetsAt, checkedAt),
+        reset: format.clockLabel(resetsAt, checkedAt),
       }),
       ...(column.window.windowDurationMins && {
         durationMs: column.window.windowDurationMins * 60_000,
@@ -158,14 +156,6 @@ function widgetAccounts(window: LimitPoolWindow, resolve: MessageResolver): Widg
 // A reset at or before its account's observation already happened, so it cannot expire the snapshot.
 const isUpcoming = (reset: LimitPoolWindow["resets"][number]) =>
   reset.at > Date.parse(reset.member.account.limits.checkedAt);
-
-const resetTime = (at: number) =>
-  new Date(at).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 function subscriptionUsageText(
   resolve: MessageResolver,
@@ -218,6 +208,7 @@ function subscriptionUsageProps(
   maxWindowsPerProvider: number,
   resolve: MessageResolver,
 ): SubscriptionUsageSnapshot {
+  const format = createZonedClockFormatter();
   const pools = collectLimitPools(accounts, now);
   const checked = accounts
     .filter((account) => account.driver === "codex" || account.driver === "claudeAgent")
@@ -289,10 +280,10 @@ function subscriptionUsageProps(
                 remaining: Math.round(window.remainingPercent),
                 reset: window.resets[0]
                   ? isUpcoming(window.resets[0])
-                    ? resolve(msg`Next reset ${{ time: resetTime(window.resets[0].at) }}`)
-                    : resolve(msg`Reset ${{ time: resetTime(window.resets[0].at) }}`)
+                    ? resolve(msg`Next reset ${{ time: format.dateTime(window.resets[0].at) }}`)
+                    : resolve(msg`Reset ${{ time: format.dateTime(window.resets[0].at) }}`)
                   : resolve(msg("Reset time unavailable")),
-                accounts: widgetAccounts(window, resolve),
+                accounts: widgetAccounts(window, resolve, format),
               }))
             : [],
         };

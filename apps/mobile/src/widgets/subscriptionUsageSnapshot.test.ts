@@ -9,7 +9,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 
 const checkedAt = "2026-09-05T12:00:00.000Z";
@@ -177,5 +177,113 @@ describe("subscription widget snapshots", () => {
       tenMinutesLaterMs + 15 * 60_000,
       tenMinutesLaterMs + 15 * 60_000,
     ]);
+  });
+
+  it("formats reset labels in the live Intl time zone even when Date keeps a stale offset", () => {
+    const previous = process.env.TZ;
+    const originalZone = previous ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const snapshotFor = (resetsAt: string, at = "2026-12-01T10:00:00.000Z") =>
+      buildSubscriptionUsageSnapshot(
+        presentations([
+          provider({
+            usageLimits: {
+              checkedAt: at,
+              windows: [{ ...window, resetsAt }],
+            },
+          }),
+        ]),
+        deepLink,
+      ).providers[0]!.windows[0]!;
+    const format = (iso: string, timeZone: string, options: Intl.DateTimeFormatOptions) =>
+      new Intl.DateTimeFormat(undefined, { ...options, timeZone }).format(Date.parse(iso));
+    const staleDate = new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "America/Chicago",
+    });
+    const staleFormat = (
+      date: Date,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) => new Intl.DateTimeFormat(locales, { ...options, timeZone: "America/Chicago" }).format(date);
+    const sameDayReset = "2026-12-01T15:00:00.000Z";
+    const weekdayReset = "2026-12-03T15:00:00.000Z";
+    const monthDayReset = "2026-12-20T06:30:00.000Z";
+    const boundaryCheckedAt = "2026-12-01T05:00:00.000Z";
+    const boundaryReset = "2026-12-01T07:00:00.000Z";
+    try {
+      process.env.TZ = "America/Chicago";
+      expect(snapshotFor(sameDayReset).reset).toBe(
+        `Next reset ${format(sameDayReset, "America/Chicago", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`,
+      );
+      expect(snapshotFor(sameDayReset).accounts?.[0]?.reset).toBe(
+        format(sameDayReset, "America/Chicago", { hour: "numeric", minute: "2-digit" }),
+      );
+      expect(snapshotFor(boundaryReset, boundaryCheckedAt).accounts?.[0]?.reset).toBe(
+        format(boundaryReset, "America/Chicago", {
+          weekday: "short",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+      );
+
+      // Simulate Hermes keeping its cold-start Chicago offset after Intl moves to Los Angeles.
+      process.env.TZ = "America/Los_Angeles";
+      const toDateStringSpy = vi.spyOn(Date.prototype, "toDateString").mockImplementation(function (
+        this: Date,
+      ) {
+        return staleDate.format(this);
+      });
+      const toLocaleTimeStringSpy = vi
+        .spyOn(Date.prototype, "toLocaleTimeString")
+        .mockImplementation(function (this: Date, locales, options) {
+          return staleFormat(this, locales, options);
+        });
+      const toLocaleStringSpy = vi
+        .spyOn(Date.prototype, "toLocaleString")
+        .mockImplementation(function (this: Date, locales, options) {
+          return staleFormat(this, locales, options);
+        });
+      const offsetSpy = vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(360);
+      let laSameDay;
+      let laWeekday;
+      let laMonthDay;
+      let laBoundary;
+      try {
+        laSameDay = snapshotFor(sameDayReset);
+        laWeekday = snapshotFor(weekdayReset);
+        laMonthDay = snapshotFor(monthDayReset);
+        laBoundary = snapshotFor(boundaryReset, boundaryCheckedAt);
+      } finally {
+        toDateStringSpy.mockRestore();
+        toLocaleTimeStringSpy.mockRestore();
+        toLocaleStringSpy.mockRestore();
+        offsetSpy.mockRestore();
+      }
+      expect(laSameDay.reset).toBe(
+        `Next reset ${format(sameDayReset, "America/Los_Angeles", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`,
+      );
+      expect(laSameDay.accounts?.[0]?.reset).toBe(
+        format(sameDayReset, "America/Los_Angeles", { hour: "numeric", minute: "2-digit" }),
+      );
+      expect(laWeekday.accounts?.[0]?.reset).toBe(
+        format(weekdayReset, "America/Los_Angeles", {
+          weekday: "short",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+      );
+      expect(laMonthDay.accounts?.[0]?.reset).toBe(
+        format(monthDayReset, "America/Los_Angeles", { month: "short", day: "numeric" }),
+      );
+      expect(laBoundary.accounts?.[0]?.reset).toBe(
+        format(boundaryReset, "America/Los_Angeles", { hour: "numeric", minute: "2-digit" }),
+      );
+    } finally {
+      process.env.TZ = originalZone;
+      if (previous === undefined) delete process.env.TZ;
+    }
   });
 });
