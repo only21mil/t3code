@@ -420,7 +420,7 @@ it.live("gives the next turn a whole checkout after a worktree removal is stoppe
     const driver = yield* GitVcsDriver.GitVcsDriver;
     const watching = yield* Deferred.make<void>();
     const moving = yield* fs
-      .watch(path.join(worktreePath, "src"), {
+      .watch(path.dirname(worktreePath), {
         onReady: () => Deferred.doneUnsafe(watching, Effect.void),
       })
       .pipe(Stream.runHead, Effect.forkScoped);

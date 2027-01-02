@@ -10860,6 +10860,49 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "removes a worktree with an empty read-only Btrfs snapshot when lsattr is unavailable",
+      () =>
+        Effect.gen(function* () {
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const { root, worktreePath, mark, fs } = yield* subvolumeWorktree([]);
+          const emptySnapshot = `${worktreePath}/empty-snapshot`;
+          fs.mkdirSync(emptySnapshot);
+          const { spawnSync } = childProcess;
+          const { chmodSync } = fs;
+          const spawn = vi
+            .spyOn(childProcess, "spawnSync")
+            .mockImplementation((cmd, args, opts) => {
+              if (cmd === "lsattr") {
+                return {
+                  pid: 0,
+                  output: [],
+                  stdout: "",
+                  stderr: "",
+                  status: null,
+                  signal: null,
+                  error: Object.assign(new Error("spawnSync lsattr ENOENT"), { code: "ENOENT" }),
+                } as ReturnType<typeof spawnSync>;
+              }
+              return spawnSync(cmd, args, opts);
+            });
+          const chmod = vi.spyOn(fs, "chmodSync").mockImplementation((path, mode) => {
+            if (path === emptySnapshot)
+              throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+            chmodSync(path, mode);
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spawn.mockRestore();
+              chmod.mockRestore();
+            }),
+          );
+          removeWorktreeContents(worktreePath, mark, process.pid);
+          assert.isFalse(chmod.mock.calls.some(([path]) => path === emptySnapshot));
+          assert.deepEqual(fs.readdirSync(root), []);
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       "keeps a worktree whole when something is mounted inside its Btrfs subvolume",
       () =>
         Effect.gen(function* () {
@@ -11370,6 +11413,58 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "removes a worktree when an idle process holds an open writable log or database inside it",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "idle-writable-fd");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "dev.log", "started\n");
+          const logPath = pathService.join(worktreePath, "dev.log");
+          const dbPath = pathService.join(worktreePath, "dev.db");
+          const holder = childProcess.spawn(
+            process.execPath,
+            [
+              "-e",
+              [
+                "const fs = require('node:fs');",
+                "const { DatabaseSync } = require('node:sqlite');",
+                "const fd = fs.openSync(process.argv[1], 'a');",
+                "const db = new DatabaseSync(process.argv[2]);",
+                "db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)');",
+                "console.log('ready');",
+                "setInterval(() => { void fd; void db; }, 10_000);",
+              ].join(" "),
+              logPath,
+              dbPath,
+            ],
+            { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              holder.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                holder.stdout.once("data", () => resolve());
+                holder.once("error", reject);
+                holder.once("exit", () => reject(new Error("holder exited early")));
+              }),
+          );
+
+          removeWorktreeContents(worktreePath, mark, process.pid);
+          assert.deepEqual(fs.readdirSync(root), []);
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
     it.effect("writes the removal mark before locking HEAD on the whole-rename path", () =>
       Effect.gen(function* () {
         const pathService = yield* Path.Path;
@@ -11553,6 +11648,65 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(fs.readlinkSync(secondLink), "../target.txt");
         assert.isFalse(fs.existsSync(mark));
       }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "preserves raw non-UTF-8 symlink target bytes when rolling back link cleanup",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "raw-link-restore");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "target.txt", "keep\n");
+          const firstLink = pathService.join(worktreePath, "a-link");
+          const secondLink = pathService.join(worktreePath, "z/too-long-link");
+          const rawTarget = Buffer.from([0x2e, 0x2e, 0x2f, 0xff]);
+          fs.symlinkSync(rawTarget, firstLink);
+          fs.mkdirSync(pathService.dirname(secondLink), { recursive: true });
+          fs.symlinkSync("../target.txt", secondLink);
+          const { renameSync, lstatSync } = fs;
+          let aside = "";
+          let firstLinkUnlinked = false;
+          const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (from === worktreePath) aside = String(to);
+            renameSync(from, to);
+          });
+          const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
+            path: string,
+            options?: object,
+          ) => {
+            if (aside !== "" && path === pathService.join(aside, "z/too-long-link")) {
+              firstLinkUnlinked =
+                lstatSync(pathService.join(aside, "a-link"), { throwIfNoEntry: false }) ===
+                undefined;
+              throw Object.assign(new Error(`ENAMETOOLONG: name too long, lstat '${path}'`), {
+                code: "ENAMETOOLONG",
+              });
+            }
+            return lstatSync(path, options);
+          }) as typeof fs.lstatSync);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              rename.mockRestore();
+              lstat.mockRestore();
+            }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /ENAMETOOLONG: name too long/,
+          );
+          assert.isTrue(firstLinkUnlinked);
+          assert.deepEqual(fs.readdirSync(root), ["raw-link-restore"]);
+          assert.isTrue(lstatSync(firstLink).isSymbolicLink());
+          assert.deepEqual(fs.readlinkSync(firstLink, { encoding: "buffer" }), rawTarget);
+          assert.isTrue(lstatSync(secondLink).isSymbolicLink());
+          assert.equal(fs.readlinkSync(secondLink), "../target.txt");
+          assert.isFalse(fs.existsSync(mark));
+        }),
     );
 
     it.effect("restores a missing worktree and keeps its admin marker until undone", () =>
