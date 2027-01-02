@@ -81,6 +81,11 @@ private constructor(
     }
 
   override var appearance: String = "light"
+    set(value) {
+      if (field == value) return
+      field = value
+      styleDirty = true
+    }
 
   private var labelsDirty = false
   private var selectionDirty = false
