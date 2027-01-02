@@ -443,18 +443,28 @@ export const layer: Layer.Layer<
       refusedStartRef(scopeId, turnOrdinal).pipe(Effect.provideService(Digest.Digest, crypto));
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const workspaceLocks = yield* KeyedLock.make<string>();
+    const pendingOrActiveRestores = new Map<string, number>();
     const restoreVersions = new Map<string, number>();
+    const bumpRestoreVersion = (cwd: string) => {
+      restoreVersions.set(cwd, (restoreVersions.get(cwd) ?? 0) + 1);
+    };
     const withWorkspaceLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
       workspaceLocks.withLock(cwd, effect);
-    const withRestoreLock = <A, E, R>(cwd: string, run: Effect.Effect<A, E, R>) => {
-      const tick = Effect.sync(() => restoreVersions.set(cwd, (restoreVersions.get(cwd) ?? 0) + 1));
-      return withWorkspaceLock(
-        cwd,
-        Effect.uninterruptibleMask((restore) =>
-          tick.pipe(Effect.andThen(restore(run)), Effect.ensuring(tick)),
-        ),
+    const withRestoreLock = <A, E, R>(cwd: string, run: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          pendingOrActiveRestores.set(cwd, (pendingOrActiveRestores.get(cwd) ?? 0) + 1);
+          bumpRestoreVersion(cwd);
+        }),
+        () => withWorkspaceLock(cwd, run),
+        () =>
+          Effect.sync(() => {
+            const remaining = (pendingOrActiveRestores.get(cwd) ?? 1) - 1;
+            if (remaining <= 0) pendingOrActiveRestores.delete(cwd);
+            else pendingOrActiveRestores.set(cwd, remaining);
+            bumpRestoreVersion(cwd);
+          }),
       );
-    };
 
     const captureTimeouts = yield* Cache.make<string, number>({
       capacity: 128,
@@ -771,12 +781,20 @@ export const layer: Layer.Layer<
     }) {
       const { cwd, id } = input.scope;
       const version = restoreVersions.get(cwd) ?? 0;
-      if ((version & 1) === 0) {
+      if ((pendingOrActiveRestores.get(cwd) ?? 0) === 0) {
         if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
-        if ((yield* workspaceLocks.activeKeys).includes(cwd)) {
+        if (
+          (yield* workspaceLocks.activeKeys).includes(cwd) &&
+          (pendingOrActiveRestores.get(cwd) ?? 0) === 0 &&
+          (restoreVersions.get(cwd) ?? 0) === version
+        ) {
           const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
           const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-          if (cleanHead !== null && (restoreVersions.get(cwd) ?? 0) === version) {
+          if (
+            cleanHead !== null &&
+            (pendingOrActiveRestores.get(cwd) ?? 0) === 0 &&
+            (restoreVersions.get(cwd) ?? 0) === version
+          ) {
             repositoryStates.set(id, { ordinal: input.ordinalWithinScope, cleanHead, seenAt });
             return;
           }
