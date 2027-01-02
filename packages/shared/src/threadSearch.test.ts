@@ -73,3 +73,48 @@ it("finds both spellings of Hindi nukta letters", () => {
   const words = `${text} `.repeat(30);
   expect(findThreadSearchOccurrences(`${words}11`, `${words}10`)).toEqual([]);
 });
+
+it("finds both spellings of all Unicode NFC composition exclusions", () => {
+  // Every multi-code-point character that NFC leaves decomposed (including non-BMP musical symbols).
+  const exclusions: string[] = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const ch = String.fromCodePoint(cp);
+    const nfd = ch.normalize("NFD");
+    if ([...nfd].length > 1 && nfd.normalize("NFC") === nfd && nfd !== ch) exclusions.push(ch);
+  }
+  expect(exclusions.length).toBe(85);
+  for (const precomposed of exclusions) {
+    const decomposed = precomposed.normalize("NFD");
+    const text = `${precomposed} ${decomposed}`;
+    for (const query of [precomposed, decomposed]) {
+      const lengths: number[] = [];
+      expect(findThreadSearchOccurrences(text, query, lengths)).toEqual([
+        0,
+        precomposed.length + 1,
+      ]);
+      expect(lengths).toEqual([precomposed.length, decomposed.length]);
+    }
+    const base = [...decomposed][0]!;
+    expect(findThreadSearchOccurrences(`${decomposed} ${base}`, base)).toEqual([
+      decomposed.length + 1,
+    ]);
+  }
+  // Partially composed 3-part exclusions match symmetrically and reject shorter prefixes.
+  const shinDageshDot = "\ufb2c \ufb49\u05c1 \ufb2a\u05bc \u05e9\u05bc\u05c1";
+  for (const query of shinDageshDot.split(" ")) {
+    const lengths: number[] = [];
+    expect(findThreadSearchOccurrences(shinDageshDot, query, lengths)).toEqual([0, 2, 5, 8]);
+    expect(lengths).toEqual([1, 2, 2, 3]);
+  }
+  for (const prefix of ["\ufb49", "\u05e9\u05bc", "\ufb2a"]) {
+    expect(findThreadSearchOccurrences(shinDageshDot, prefix)).toEqual([]);
+  }
+  const note = "\u{1d160} \u{1d15f}\u{1d16e} \u{1d158}\u{1d165}\u{1d16e}";
+  for (const query of note.split(" ")) {
+    const lengths: number[] = [];
+    expect(findThreadSearchOccurrences(note, query, lengths)).toEqual([0, 3, 8]);
+    expect(lengths).toEqual([2, 4, 6]);
+  }
+  expect(findThreadSearchOccurrences(note, "\u{1d15f}")).toEqual([]);
+});

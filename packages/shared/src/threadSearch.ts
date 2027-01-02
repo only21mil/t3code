@@ -30,22 +30,82 @@ const wholeCharacterEndFor = (text: string) =>
       : /\p{M}$/u.test(text)
         ? "(?!\\p{M})"
         : "";
-// Unicode never composes these Hindi letters (क़ to य़), so NFC keeps the letter and its nukta apart.
-const NUKTA_LETTERS = new Map(
-  Array.from("\u0958\u0959\u095a\u095b\u095c\u095d\u095e\u095f", (letter) => [
-    letter.normalize("NFD"),
-    letter,
-  ]),
+// Unicode NFC keeps these composition exclusions decomposed, so match both spellings.
+const NFC_EXCLUSION_CHARS =
+  "\u0344" +
+  "\u0958\u0959\u095a\u095b\u095c\u095d\u095e\u095f" +
+  "\u09dc\u09dd\u09df" +
+  "\u0a33\u0a36\u0a59\u0a5a\u0a5b\u0a5e" +
+  "\u0b5c\u0b5d" +
+  "\u0f43\u0f4d\u0f52\u0f57\u0f5c\u0f69\u0f73\u0f75\u0f76\u0f78\u0f81\u0f93\u0f9d\u0fa2\u0fa7\u0fac\u0fb9" +
+  "\u2adc" +
+  "\ufb1d\ufb1f\ufb2a\ufb2b\ufb2c\ufb2d\ufb2e\ufb2f\ufb30\ufb31\ufb32\ufb33\ufb34\ufb35\ufb36\ufb38\ufb39\ufb3a\ufb3b\ufb3c\ufb3e\ufb40\ufb41\ufb43\ufb44\ufb46\ufb47\ufb48\ufb49\ufb4a\ufb4b\ufb4c\ufb4d\ufb4e" +
+  "\u{1d15e}\u{1d15f}\u{1d160}\u{1d161}\u{1d162}\u{1d163}\u{1d164}\u{1d1bb}\u{1d1bc}\u{1d1bd}\u{1d1be}\u{1d1bf}\u{1d1c0}";
+const NFC_EXCLUSIONS = new Map(
+  Array.from(NFC_EXCLUSION_CHARS, (letter) => [letter.normalize("NFD"), letter]),
 );
-const SPELLED_CHARACTER = new RegExp(`${[...NUKTA_LETTERS.keys()].join("|")}|\\P{ASCII}`, "gu");
+const SPLIT_EXCLUSIONS = new Set(NFC_EXCLUSIONS.keys());
+const NFC_EXCLUSION_PATTERNS = new Map(
+  [...NFC_EXCLUSIONS].map(([nfd, letter]) => {
+    const parts = [...nfd];
+    const spellings = [letter];
+    if (parts.length === 3) {
+      const prefix = NFC_EXCLUSIONS.get(parts[0]! + parts[1]!);
+      if (prefix !== undefined) {
+        const partial = prefix + parts[2]!;
+        spellings.push(partial);
+        SPLIT_EXCLUSIONS.add(partial);
+      }
+      const reordered = NFC_EXCLUSIONS.get(parts[0]! + parts[2]!);
+      if (reordered !== undefined && (parts[0]! + parts[2]! + parts[1]!).normalize("NFD") === nfd) {
+        const partial = reordered + parts[1]!;
+        spellings.push(partial);
+        SPLIT_EXCLUSIONS.add(partial);
+      }
+    }
+    spellings.push(nfd);
+    return [nfd, `(?:${spellings.join("|")})`];
+  }),
+);
+const NFC_EXCLUSION_NFD = new RegExp(
+  [...NFC_EXCLUSIONS.keys()].sort((a, b) => b.length - a.length).join("|"),
+  "u",
+);
+const NFC_EXCLUSION_TAIL_UNITS = new Set(
+  [...SPLIT_EXCLUSIONS].map((form) => {
+    const parts = [...form];
+    return parts[parts.length - 1]!.charCodeAt(0);
+  }),
+);
+const SPELLED_CHARACTER = new RegExp(`${NFC_EXCLUSION_NFD.source}|\\P{ASCII}`, "gu");
+
+const splitsExclusion = (text: string, end: number, next: number) => {
+  if (next === 0xd834) {
+    if (end + 2 > text.length) return false;
+    const tail = text.slice(end, end + 2);
+    return (
+      (end >= 2 && SPLIT_EXCLUSIONS.has(text.slice(end - 2, end) + tail)) ||
+      (end >= 4 && SPLIT_EXCLUSIONS.has(text.slice(end - 4, end) + tail))
+    );
+  }
+  const tail = text[end]!;
+  return (
+    SPLIT_EXCLUSIONS.has(text.slice(end - 1, end) + tail) ||
+    ((next === 0x5c1 || next === 0x5c2) &&
+      end >= 2 &&
+      SPLIT_EXCLUSIONS.has(text.slice(end - 2, end) + tail))
+  );
+};
 
 // As in composed text, a match never ends on a letter that the next mark (U+0300 and up) composes with.
 // On unfolded text, ASCII and the 6 non-ASCII characters folding to ASCII only compose with U+0300..U+036F.
 const splitsCharacter = (text: string, end: number, unfolded = false) => {
   const next = text.charCodeAt(end);
   if (!(next >= 0x300) || (unfolded && next > 0x36f)) return false;
+  if (!unfolded && NFC_EXCLUSION_TAIL_UNITS.has(next) && splitsExclusion(text, end, next)) {
+    return true;
+  }
   const pair = text.slice(end - 1, end + 1);
-  if (NUKTA_LETTERS.has(pair)) return true;
   return (unfolded ? foldThreadSearchCase(pair) : pair).normalize("NFC").length === 1;
 };
 
@@ -53,8 +113,8 @@ const splitsCharacter = (text: string, end: number, unfolded = false) => {
 // the pattern grows linearly and match offsets still refer to the source text.
 function matchMixedForms(pattern: string): string {
   return pattern.replace(SPELLED_CHARACTER, (character: string, offset: number) => {
-    const nuktaLetter = NUKTA_LETTERS.get(character);
-    if (nuktaLetter !== undefined) return `(?:${nuktaLetter}|${character})`;
+    const exclusionPattern = NFC_EXCLUSION_PATTERNS.get(character);
+    if (exclusionPattern !== undefined) return exclusionPattern;
     const parts = [...character.normalize("NFD")];
     if (parts.length === 1) return character;
     const end = offset + character.length === pattern.length ? WHOLE_CHARACTER_END : "";
@@ -96,15 +156,17 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
   let pattern: RegExp | null = null;
   if (unfolded) {
     pattern = new RegExp(`${anchor}${words.map(directAsciiPattern).join("\\s+")}`, "gi");
-  } else if (words.length > 1 || forms.length > 1 || composed.includes("\u093c")) {
+  } else if (words.length > 1 || forms.length > 1 || NFC_EXCLUSION_NFD.test(composed)) {
     const alternatives = forms.map((form) => form.split(/\s+/).map(foldedPattern).join("\\s+"));
     const literal = alternatives[forms.indexOf(composed)]!;
     const mixed = matchMixedForms(literal);
     if (forms.length > 1) {
       alternatives[forms.indexOf(decomposed)] += WHOLE_CHARACTER_END;
       if (forms.length > 2) alternatives[forms.indexOf(folded)] += wholeCharacterEndFor(folded);
+      if (mixed !== literal) alternatives.push(mixed);
+    } else if (mixed !== literal) {
+      alternatives[0] = mixed;
     }
-    if (mixed !== literal) alternatives.push(mixed);
     pattern = new RegExp(`${anchor}(?:${alternatives.join("|")})`, "gu");
   }
   const dotted =
