@@ -1,3 +1,7 @@
+import {
+  type NavigationEntry,
+  supportsDetailScreens as entrySupportsDetailScreens,
+} from "@t3tools/client-runtime/navigation-entries";
 import { msg, type Msg } from "gt-i18n";
 
 import type { TabRoutes } from "../routes.ts";
@@ -82,6 +86,14 @@ export function overflowNavigationTabs(
   return enabledNavigationTabs(saved, hidden).slice(capacity);
 }
 
+const NAVIGATION_ENTRY_FOR_TAB: Readonly<Record<keyof TabRoutes, NavigationEntry>> = {
+  Chats: "threads",
+  PullRequests: "pullRequests",
+  IssuesTab: "issues",
+  UsageTab: "usage",
+  SettingsTab: "settings",
+};
+
 export function supportsDetailScreens(tab: keyof TabRoutes | undefined): tab is keyof TabRoutes {
-  return tab !== undefined && tab !== "UsageTab";
+  return tab !== undefined && entrySupportsDetailScreens(NAVIGATION_ENTRY_FOR_TAB[tab]);
 }
