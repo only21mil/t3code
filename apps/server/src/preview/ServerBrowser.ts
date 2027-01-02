@@ -20,6 +20,7 @@ import {
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PreviewClearProfileError,
   PREVIEW_TITLE_MAX_LENGTH,
+  PREVIEW_URL_MAX_LENGTH,
   truncatePreviewTitle,
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
@@ -2064,6 +2065,15 @@ const make = Effect.gen(function* () {
       return;
     }
     const url = popup.url();
+    let initialUrl: string | undefined;
+    if (/^https?:/i.test(url)) {
+      try {
+        const normalized = normalizePreviewUrl(url);
+        if (normalized.length <= PREVIEW_URL_MAX_LENGTH) initialUrl = normalized;
+      } catch {
+        // Leave the tab Idle so reportLoaded records the committed URL instead of closing the popup.
+      }
+    }
 
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
@@ -2071,7 +2081,7 @@ const make = Effect.gen(function* () {
     await runPromise(
       openTab({
         threadId: opener.threadId,
-        ...(/^https?:/i.test(url) ? { url } : {}),
+        ...(initialUrl === undefined ? {} : { url: initialUrl }),
         runtime: "server",
         ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
         colorScheme: opener.colorScheme,

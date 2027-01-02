@@ -8,7 +8,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PreviewTabId } from "@t3tools/contracts/preview";
+import { PREVIEW_URL_MAX_LENGTH, PreviewTabId } from "@t3tools/contracts/preview";
+import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import type {
   PreviewAutomationResizeResult,
   PreviewAutomationSnapshot,
@@ -5024,6 +5025,49 @@ it.effect("a popup that loaded before it was adopted reports success", () =>
       expect(event.snapshot.navStatus).toMatchObject({ url: "http://localhost:5173/popup" });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a popup whose initial or normalized URL exceeds the limit is adopted instead of closed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        yield* Effect.yieldNow;
+        const opened = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+        yield* browser.attachViewer(viewerInput(opened.tabId, true));
+        const events = yield* manager.subscribeEvents;
+        const directOverlong = `https://example.com/oauth?state=${"a".repeat(PREVIEW_URL_MAX_LENGTH)}`;
+        const normalizedOverlong = `https://example.com/?q=${"界".repeat(240)}`;
+        expect(directOverlong.length).toBeGreaterThan(PREVIEW_URL_MAX_LENGTH);
+        expect(normalizedOverlong.length).toBeLessThan(PREVIEW_URL_MAX_LENGTH);
+        expect(normalizePreviewUrl(normalizedOverlong).length).toBeGreaterThan(
+          PREVIEW_URL_MAX_LENGTH,
+        );
+
+        for (const popupUrl of [directOverlong, normalizedOverlong]) {
+          const popup = makeContext().page;
+          popup.commit(popupUrl);
+          contexts[0]!.page.emit("popup", popup);
+          let event = yield* PubSub.take(events);
+          while (event.type !== "opened") event = yield* PubSub.take(events);
+          expect(event.snapshot.openerTabId).toBe(opened.tabId);
+          expect(event.snapshot.navStatus).toEqual({ _tag: "Idle" });
+          const popupTabId = event.tabId;
+          while (
+            event.type !== "navigated" ||
+            event.tabId !== popupTabId ||
+            event.snapshot.navStatus._tag !== "Success"
+          )
+            event = yield* PubSub.take(events);
+          expect(event.snapshot.navStatus).toMatchObject({
+            url: popupUrl.slice(0, PREVIEW_URL_MAX_LENGTH),
+          });
+          expect(popup.close).not.toHaveBeenCalled();
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
