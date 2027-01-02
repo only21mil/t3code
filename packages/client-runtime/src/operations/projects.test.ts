@@ -372,9 +372,14 @@ describe("add project shared logic", () => {
     expect(pick("/")).toBe("/repo");
   });
 
-  it.each(["..", "Repo"])("rejects an escaped final space after %s in a pasted folder", (name) => {
-    const rawPath = resolvePastedPath("/work/team/", `/work/team/${name}\\ `, "linux");
-    expect(resolveAddProjectPath({ rawPath, platform: "Linux" }).ok).toBe(false);
+  it.each([
+    ["escaped", "/work/team/", "/work/team/..\\ "],
+    ["escaped", "/work/team/", "/work/team/Repo\\ "],
+    ["quoted", "", "'/work/team/.. '"],
+    ["quoted", "", "'/work/team/Repo '"],
+  ])("rejects a %s final space in a pasted folder (%s -> %s)", (_kind, previous, next) => {
+    const rawPath = resolvePastedPath(previous, next, "linux");
+    expect(resolveAddProjectPath({ rawPath: rawPath.trim(), platform: "Linux" }).ok).toBe(false);
   });
 
   it("ignores a stray space after a typed path but not one inside its last folder name", () => {

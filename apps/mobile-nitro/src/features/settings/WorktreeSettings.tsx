@@ -29,8 +29,8 @@ export function WorktreeLocationRow(props: {
 }) {
   const m = useMessages();
   const { field } = props;
-  const { targets, disabled, note } = props.page.availability(["worktreesDirectory"]);
-  const environments = targets.map(({ environment }) => environment);
+  const { disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const environments = props.page.targets.map(({ environment }) => environment);
   return (
     <FieldRow
       key={field.fieldKey}

@@ -79,6 +79,25 @@ describe("resolvePastedPath", () => {
     expect(resolvePastedPath("", "/tmp/My\\ Repo", "unknown")).toBe("/tmp/My\\ Repo");
   });
 
+  it("preserves backslashes in double-quoted paths on Windows or unknown hosts", () => {
+    expect(resolvePastedPath("", '"~/work\\$cache"', "linux")).toBe("~/work$cache");
+    expect(resolvePastedPath("", '"~/work\\$cache"', "darwin")).toBe("~/work$cache");
+    expect(resolvePastedPath("", '"~/work\\$cache"', "windows")).toBe("~/work\\$cache");
+    expect(resolvePastedPath("", '"~/work\\$cache"', "unknown")).toBe("~/work\\$cache");
+    expect(resolvePastedPath("", '"~/work\\$cache"')).toBe("~/work\\$cache");
+    expect(resolvePastedPath("", '"/work/team\\$cache"', "windows")).toBe("/work/team\\$cache");
+    expect(resolvePastedPath("", '"/work/team\\$cache"', "unknown")).toBe("/work/team\\$cache");
+  });
+
+  it("keeps trailing whitespace inside quoted pasted paths through trimming", () => {
+    expect(resolvePastedPath("", "'/work/team/.. '", "linux")).toBe("/work/team/.. /");
+    expect(resolvePastedPath("", '"/work/team/.. "', "linux")).toBe("/work/team/.. /");
+    expect(resolvePastedPath("", "'/work/team/.. '", "unknown")).toBe("/work/team/.. /");
+    expect(resolvePastedPath("", "'/work/team/.. '")).toBe("/work/team/.. /");
+    expect(resolvePastedPath("", "'/work/team/Repo' ", "linux")).toBe("/work/team/Repo");
+    expect(resolvePastedPath("", '"C:\\work\\team\\.. "', "windows")).toBe("C:\\work\\team\\.. \\");
+  });
+
   it.each([
     ["typing a separator", "/Users/me", "/Users/me/"],
     ["deleting", "/Users/me/", "/Users/me"],

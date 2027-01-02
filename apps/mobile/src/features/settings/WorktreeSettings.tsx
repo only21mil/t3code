@@ -30,8 +30,8 @@ export function WorktreeLocationRow(props: {
   readonly page: ScopedSettings;
 }) {
   const gt = useGT();
-  const { targets, disabled, note } = props.page.availability(["worktreesDirectory"]);
-  const environments = targets.map(({ environment }) => environment);
+  const { disabled, note } = props.page.availability(["worktreesDirectory"]);
+  const environments = props.page.targets.map(({ environment }) => environment);
   return (
     <ListInputRow
       label={gt({ context: "folder new worktrees go in" })`Location`}

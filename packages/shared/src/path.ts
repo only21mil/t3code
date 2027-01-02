@@ -242,6 +242,13 @@ function isPastedFolderPath(value: string): boolean {
   return isAbsolutePath(value) || value.startsWith("~/");
 }
 
+function keepsBackslashes(path: string, hostOs: string | undefined): boolean {
+  const posixHost = hostOs === "linux" || hostOs === "darwin";
+  return (
+    isWindowsAbsolutePath(path) || (!posixHost && (hostOs !== undefined || path.startsWith("~/")))
+  );
+}
+
 /**
  * What a folder box holds after a change. A full path pasted into it replaces the box, even after
  * the text already there, because `~/'/a b'` would create that nested folder.
@@ -252,21 +259,27 @@ export function resolvePastedPath(previous: string, next: string, hostOs?: strin
     : previous.startsWith(next);
   if (isTyping) return next;
 
+  const posixHost = hostOs === "linux" || hostOs === "darwin";
   const match = QUOTED_PATH_AT_END.exec(next);
   // Text before the quote that wasn't in the box is a search, not a folder to paste after.
   if (match && previous.startsWith(next.slice(0, match.index).trimEnd())) {
     const quoted =
       match[1]?.replaceAll("'\\''", "'") ??
       match[2] ??
-      match[3]?.replace(DOUBLE_QUOTED_ESCAPE, "$1") ??
-      "";
-    if (isPastedFolderPath(quoted)) return quoted;
+      (match[3] !== undefined
+        ? keepsBackslashes(match[3], hostOs)
+          ? match[3]
+          : match[3].replace(DOUBLE_QUOTED_ESCAPE, "$1")
+        : "");
+    if (isPastedFolderPath(quoted)) {
+      // Keep whitespace inside quotes through input trimming, as for an escaped final space.
+      return /\s$/.test(quoted) ? `${quoted}${isWindowsAbsolutePath(quoted) ? "\\" : "/"}` : quoted;
+    }
   }
 
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
   const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
   const path = afterFolder ? next.slice(previous.length) : next;
-  const posixHost = hostOs === "linux" || hostOs === "darwin";
   const replaceFolder = isPastedFolderPath(path);
   if (!replaceFolder) {
     // A paste over its parent looks like an append. Even after ~/ a backslash can separate folders.
@@ -274,10 +287,7 @@ export function resolvePastedPath(previous: string, next: string, hostOs?: strin
     if (!isPosixAbsolutePath(previous) && !previous.startsWith("~/")) return next;
   }
   // `\` separates folders in Windows paths, so it only escapes in `/` and `~/` paths on POSIX hosts.
-  if (
-    isWindowsAbsolutePath(path) ||
-    (!posixHost && (hostOs !== undefined || path.startsWith("~/")))
-  ) {
+  if (keepsBackslashes(path, hostOs)) {
     return path;
   }
   // A //host/share (or /\host/share, as Windows reads either separator) is ambiguous without the

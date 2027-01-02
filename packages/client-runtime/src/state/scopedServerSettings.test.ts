@@ -692,5 +692,12 @@ describe("resolveScopedPastedPath", () => {
     expect(resolveScopedPastedPath("", "/tmp/My\\ Repo", [host("linux"), host("windows")])).toBe(
       "/tmp/My\\ Repo",
     );
+    expect(resolveScopedPastedPath("", '"~/work\\$cache"', [host("windows")])).toBe(
+      "~/work\\$cache",
+    );
+    expect(resolveScopedPastedPath("", '"~/work\\$cache"', [host("linux"), host("windows")])).toBe(
+      "~/work\\$cache",
+    );
+    expect(resolveScopedPastedPath("", '"~/work\\$cache"', [host("linux")])).toBe("~/work$cache");
   });
 });
