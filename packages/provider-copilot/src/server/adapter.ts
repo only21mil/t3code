@@ -3214,7 +3214,12 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 if (!pending.request.answer(response)) {
                   return yield* protocolError(`Request ${response.requestId} needs a decision`);
                 }
-                yield* resolveRequest(pending, "resolved");
+                yield* resolveRequest(
+                  pending,
+                  response.decision === "decline" || response.decision === "cancel"
+                    ? "cancelled"
+                    : "resolved",
+                );
                 if (response.decision !== "cancel") return;
                 const state = [...threads.values()].find(({ turn }) => turn?.lane === pending.lane);
                 const session = state?.session;

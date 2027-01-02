@@ -812,6 +812,76 @@ const layerBase: Layer.Layer<
       return event;
     });
 
+    // Orchestrator settles declined/cancelled approvals as cancelled before dispatching to
+    // the adapter. A later adapter echo settling the same approval as completed must not
+    // overwrite that terminal cancelled status.
+    const keepCancelledApproval = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        event.type === "node.updated" &&
+        event.payload.kind === "approval_request" &&
+        event.payload.status === "completed" &&
+        event.payload.runtimeRequestId !== null
+      ) {
+        const rows = yield* sql<{
+          readonly status: string;
+          readonly completed_at: string | null;
+          readonly runtime_request_id: string | null;
+        }>`
+          SELECT
+            status,
+            completed_at,
+            json_extract(payload_json, '$.runtimeRequestId') AS runtime_request_id
+          FROM orchestration_v2_projection_nodes
+          WHERE thread_id = ${event.threadId} AND node_id = ${event.payload.id}
+          LIMIT 1
+        `;
+        const stored = rows[0];
+        if (
+          stored?.status === "cancelled" &&
+          stored.runtime_request_id === event.payload.runtimeRequestId
+        ) {
+          return {
+            ...event,
+            payload: {
+              ...event.payload,
+              status: "cancelled",
+              ...(stored.completed_at === null
+                ? {}
+                : { completedAt: DateTime.makeUnsafe(stored.completed_at) }),
+            },
+          };
+        }
+      }
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "approval_request" &&
+        event.payload.status === "completed"
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
+        if (
+          current?.type === "approval_request" &&
+          current.status === "cancelled" &&
+          current.requestId === event.payload.requestId
+        ) {
+          return {
+            ...event,
+            payload: {
+              ...event.payload,
+              status: "cancelled",
+              ...(current.completedAt === null ? {} : { completedAt: current.completedAt }),
+              updatedAt: current.updatedAt,
+            },
+          };
+        }
+      }
+      return event;
+    });
+
     // Some agents report usage after their turn settles. The adapter publishes that report
     // session-scoped, so it is stored while the run's own older snapshots of the thread are
     // still queued. A run's snapshot never replaces usage stored from a newer report.
@@ -975,7 +1045,7 @@ const layerBase: Layer.Layer<
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(input),
+              yield* keepCancelledApproval(yield* keepRecordedAnswer(input)),
               keepStoredContextUsage,
             );
             if (event.type !== "turn-item.updated") return event;
@@ -1001,7 +1071,7 @@ const layerBase: Layer.Layer<
         return yield* runOutcomes.prepare(storedEvents);
       });
 
-    // The events for which keepRecordedAnswer or keepNewerContextUsage reads a stored row.
+    // The events for which keepRecordedAnswer, keepCancelledApproval, or keepNewerContextUsage reads a stored row.
     const normalizationReadsStoredRow = (
       event: OrchestrationV2DomainEvent,
       keepStoredContextUsage = false,
@@ -1011,9 +1081,14 @@ const layerBase: Layer.Layer<
       (event.type === "runtime-request.updated" &&
         event.payload.kind === "user_input" &&
         event.payload.answers === undefined) ||
+      (event.type === "node.updated" &&
+        event.payload.kind === "approval_request" &&
+        event.payload.status === "completed" &&
+        event.payload.runtimeRequestId !== null) ||
       (event.type === "turn-item.updated" &&
-        event.payload.type === "user_input_request" &&
-        event.payload.questionAnswer === undefined);
+        ((event.payload.type === "user_input_request" &&
+          event.payload.questionAnswer === undefined) ||
+          (event.payload.type === "approval_request" && event.payload.status === "completed")));
 
     // Prepare ordinary writes without a round trip. At submission the lane rechecks
     // both the predicted first sequence and whether the thread acquired pending work.

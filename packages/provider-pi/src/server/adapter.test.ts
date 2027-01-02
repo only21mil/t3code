@@ -3125,6 +3125,47 @@ describe("PiAdapter", () => {
     }),
   );
 
+  for (const scenario of [
+    { decision: "decline", requestStatus: "cancelled", settledStatus: "cancelled" },
+    { decision: "cancel", requestStatus: "cancelled", settledStatus: "cancelled" },
+    { decision: "accept", requestStatus: "resolved", settledStatus: "completed" },
+  ] as const) {
+    piTest(
+      `settles a confirm dialog answered with ${scenario.decision} as ${scenario.settledStatus}`,
+      Effect.gen(function* () {
+        const { fake, harness } = yield* openPi();
+        const requestId = `ui-${scenario.decision}`;
+        yield* fake.emit(pi.confirm(requestId, "Trust workspace?", "Workspace .pi config."));
+        const pending = yield* harness.awaitRequest(
+          (r) => r.nativeRequestRef?.nativeId === requestId,
+        );
+        yield* harness.session.respondToRuntimeRequest({
+          requestId: pending.id,
+          decision: scenario.decision,
+        });
+        yield* fake.takeRequest("extension_ui_response");
+        assert.equal(
+          harness
+            .eventsOf("runtime_request.updated")
+            .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
+          scenario.requestStatus,
+        );
+        assert.equal(
+          harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
+            ?.node.status,
+          scenario.settledStatus,
+        );
+        assert.equal(
+          harness
+            .turnItems()
+            .find((item) => item.type === "approval_request" && item.requestId === pending.id)
+            ?.status,
+          scenario.settledStatus,
+        );
+      }),
+    );
+  }
+
   piTest(
     "renders an ask_user_question select from the tool call's structured question",
     Effect.gen(function* () {

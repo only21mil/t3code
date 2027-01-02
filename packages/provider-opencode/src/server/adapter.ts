@@ -3691,6 +3691,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               });
               return;
             case "permission.replied":
+              rememberSettledRequest(event.properties.requestID);
+              yield* resolveRuntimeRequest(
+                event.properties.requestID,
+                event.properties.reply === "reject" ? "cancelled" : "resolved",
+              );
+              return;
             case "question.replied":
               rememberSettledRequest(event.properties.requestID);
               yield* resolveRuntimeRequest(event.properties.requestID, "resolved");

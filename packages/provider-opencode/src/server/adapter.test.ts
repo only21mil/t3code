@@ -1723,6 +1723,61 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
   );
 
+  it.effect.each([
+    { reply: "reject", requestStatus: "cancelled", itemStatus: "cancelled" },
+    { reply: "once", requestStatus: "resolved", itemStatus: "completed" },
+  ] as const)(
+    "settles a permission.replied with reply=$reply as $itemStatus",
+    ({ reply, requestStatus, itemStatus }) =>
+      Effect.gen(function* () {
+        const { harness, thread, push, promptIds } = yield* openHarness({
+          suffix: `permission-replied-${reply}`,
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(
+          ev.user(promptIds[0]!),
+          ev.status("busy"),
+          ev.tool(
+            "call-read",
+            "read",
+            {
+              status: "running",
+              input: { filePath: "/outside/file" },
+              time: { start: 1 },
+            },
+            "root",
+            "asst",
+          ),
+          ev.perm("read-permission", "root", { messageID: "asst", callID: "call-read" }),
+        );
+        const pending = yield* turn.awaitRequest();
+        yield* push({
+          type: "permission.replied",
+          properties: { sessionID: "root", requestID: "read-permission", reply },
+        });
+        yield* push(ev.status("idle"), ev.idle());
+        yield* turn.awaitTerminal();
+        assert.equal(
+          harness
+            .eventsOf("runtime_request.updated")
+            .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
+          requestStatus,
+        );
+        assert.equal(
+          harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
+            ?.node.status,
+          itemStatus,
+        );
+        assert.equal(
+          harness
+            .turnItems()
+            .find((item) => item.type === "approval_request" && item.requestId === pending.id)
+            ?.status,
+          itemStatus,
+        );
+      }),
+  );
+
   describe("root background wake routing (OpenCode 1.19.5)", () => {
     it.effect(
       "keeps active wakes quiet, ignores pre-busy terminals, handles retry and cancelled wakes",

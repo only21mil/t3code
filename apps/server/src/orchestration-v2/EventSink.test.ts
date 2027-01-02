@@ -3083,4 +3083,221 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
       assert.equal(projection.runs[0]?.status, "completed");
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
+
+  it.effect(
+    "keeps a cancelled approval_request node and turn item cancelled when a late completed update arrives",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const eventStore = yield* EventStore.EventStoreV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const later = DateTime.add(now, { seconds: 5 });
+        const threadId = ThreadId.make("thread:approval-cancelled-race");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const providerThreadId = ProviderThreadId.make("provider-thread:approval-cancelled-race");
+        const providerTurnId = ProviderTurnId.make("provider-turn:approval-cancelled-race");
+        const requestId = RuntimeRequestId.make("request:approval-cancelled-race");
+        const otherRequestId = RuntimeRequestId.make("request:approval-cancelled-other");
+        const nodeId = NodeId.make("node:approval-cancelled-race");
+        const itemId = TurnItemId.make("item:approval-cancelled-race");
+        const node = makeNode(threadId, nodeId, now, {
+          kind: "approval_request",
+          status: "waiting",
+          providerThreadId,
+          providerTurnId,
+          runtimeRequestId: requestId,
+          completedAt: null,
+        });
+        const item = makeTurnItem(threadId, itemId, now, {
+          type: "approval_request",
+          nodeId,
+          providerThreadId,
+          providerTurnId,
+          status: "waiting",
+          title: "Read file",
+          completedAt: null,
+          requestId,
+          requestKind: "file-read",
+          prompt: "Allow reading /outside/file?",
+        });
+
+        yield* sink.write({
+          events: [
+            threadCreatedEvent(
+              "approval-cancelled-race:thread",
+              makeThread(threadId, now, {
+                projectId: ProjectId.make("project"),
+                title: "Approval race",
+                modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+              }),
+            ),
+            {
+              id: EventId.make("approval-cancelled-race:node-waiting"),
+              type: "node.updated",
+              threadId,
+              occurredAt: now,
+              payload: node,
+            },
+            {
+              id: EventId.make("approval-cancelled-race:item-waiting"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: item,
+            },
+          ],
+        });
+
+        // Orchestrator writes declined approval_request node and item as cancelled.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("approval-cancelled-race:node-cancelled"),
+              type: "node.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...node, status: "cancelled", completedAt: now },
+            },
+            {
+              id: EventId.make("approval-cancelled-race:item-cancelled"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+            },
+          ],
+        });
+
+        // Late standalone node.updated (must not bypass keepCancelledApproval via prepareWrite) must not overwrite cancelled.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("approval-cancelled-race:node-late-single"),
+              type: "node.updated",
+              threadId,
+              occurredAt: later,
+              payload: { ...node, status: "completed", completedAt: later },
+            },
+          ],
+        });
+
+        // Late standalone turn-item.updated must not overwrite cancelled.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("approval-cancelled-race:item-late-single"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: later,
+              payload: { ...item, status: "completed", completedAt: later, updatedAt: later },
+            },
+          ],
+        });
+
+        // Late batched update for the same request must not overwrite cancelled.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("approval-cancelled-race:node-late-batch"),
+              type: "node.updated",
+              threadId,
+              occurredAt: later,
+              payload: { ...node, status: "completed", completedAt: later },
+            },
+            {
+              id: EventId.make("approval-cancelled-race:item-late-batch"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: later,
+              payload: { ...item, status: "completed", completedAt: later, updatedAt: later },
+            },
+          ],
+        });
+
+        const afterSameRequest = yield* projections.getThreadProjection(threadId);
+        const storedNode = afterSameRequest.nodes.find((entry) => entry.id === nodeId);
+        const storedItem = afterSameRequest.turnItems.find((entry) => entry.id === itemId);
+        assert.equal(storedNode?.status, "cancelled");
+        assert.deepEqual(storedNode?.completedAt, now);
+        assert.equal(storedItem?.status, "cancelled");
+        assert.deepEqual(storedItem?.completedAt, now);
+        assert.deepEqual(storedItem?.updatedAt, now);
+        const persisted = Array.from(
+          yield* eventStore.read({ threadId }).pipe(Stream.runCollect),
+          (stored) => stored.event,
+        );
+        const lastCancelledNodeEvent = persisted.findLast(
+          (event) => event.type === "node.updated" && event.payload.id === nodeId,
+        );
+        const lastCancelledItemEvent = persisted.findLast(
+          (event) => event.type === "turn-item.updated" && event.payload.id === itemId,
+        );
+        assert.equal(
+          lastCancelledNodeEvent?.type === "node.updated"
+            ? lastCancelledNodeEvent.payload.status
+            : undefined,
+          "cancelled",
+        );
+        assert.deepEqual(
+          lastCancelledNodeEvent?.type === "node.updated"
+            ? lastCancelledNodeEvent.payload.completedAt
+            : undefined,
+          now,
+        );
+        assert.equal(
+          lastCancelledItemEvent?.type === "turn-item.updated"
+            ? lastCancelledItemEvent.payload.status
+            : undefined,
+          "cancelled",
+        );
+        assert.deepEqual(
+          lastCancelledItemEvent?.type === "turn-item.updated"
+            ? lastCancelledItemEvent.payload.completedAt
+            : undefined,
+          now,
+        );
+
+        // A different request reusing the same ids is allowed to complete.
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("approval-cancelled-race:node-other-request"),
+              type: "node.updated",
+              threadId,
+              occurredAt: later,
+              payload: {
+                ...node,
+                runtimeRequestId: otherRequestId,
+                status: "completed",
+                completedAt: later,
+              },
+            },
+            {
+              id: EventId.make("approval-cancelled-race:item-other-request"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: later,
+              payload: {
+                ...item,
+                requestId: otherRequestId,
+                status: "completed",
+                completedAt: later,
+                updatedAt: later,
+              },
+            },
+          ],
+        });
+
+        const afterOtherRequest = yield* projections.getThreadProjection(threadId);
+        assert.equal(
+          afterOtherRequest.nodes.find((entry) => entry.id === nodeId)?.status,
+          "completed",
+        );
+        assert.equal(
+          afterOtherRequest.turnItems.find((entry) => entry.id === itemId)?.status,
+          "completed",
+        );
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
 });

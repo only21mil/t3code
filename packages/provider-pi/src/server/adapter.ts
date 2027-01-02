@@ -4903,9 +4903,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               sessionApprovals.add(pending.approvalKey);
             }
             const resolvedAt = yield* DateTime.now;
+            const cancelled = pending.method === "confirm" && response["confirmed"] !== true;
+            const settledStatus = cancelled ? "cancelled" : "completed";
             pending.runtimeRequest = {
               ...pending.runtimeRequest,
-              status: "resolved",
+              status: cancelled ? "cancelled" : "resolved",
               resolvedAt,
             };
             yield* emit({
@@ -4917,14 +4919,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             yield* emit({
               type: "node.updated",
               driver: PI_PROVIDER,
-              node: { ...pending.node, status: "completed", completedAt: resolvedAt },
+              node: { ...pending.node, status: settledStatus, completedAt: resolvedAt },
             });
             yield* emit({
               type: "turn_item.updated",
               driver: PI_PROVIDER,
               turnItem: {
                 ...pending.turnItem,
-                status: "completed",
+                status: settledStatus,
                 completedAt: resolvedAt,
                 updatedAt: resolvedAt,
               },

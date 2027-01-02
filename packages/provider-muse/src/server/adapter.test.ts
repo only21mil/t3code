@@ -836,8 +836,80 @@ describe("MuseAdapter", () => {
           .eventsOf("runtime_request.updated")
           .some((event) => event.runtimeRequest.status !== "pending"),
       );
+      const seenNodes = new Set(harness.eventsOf("node.updated"));
+      const seenItems = new Set(harness.eventsOf("turn_item.updated"));
       yield* turn.respond({ requestId: asked.id, decision: "decline" });
       assert.strictEqual((yield* fake.takeCall("approval/decide")).params.choiceId, "deny");
+      yield* fake.emit("approval/resolved", {
+        approvalId: "approval-1",
+        subagentOrigin: { subagentId: "a7" },
+        decision: "denied",
+      });
+      const resolved = yield* harness.awaitEventOf(
+        "runtime_request.updated",
+        (event) =>
+          event.runtimeRequest.id === asked.id && event.runtimeRequest.status !== "pending",
+      );
+      assert.strictEqual(resolved.runtimeRequest.status, "cancelled");
+      assert.strictEqual(resolved.runtimeRequest.decision, "decline");
+      assert.strictEqual(
+        (yield* awaitNext(
+          harness,
+          "node.updated",
+          seenNodes,
+          (event) => event.node.id === asked.nodeId && event.node.status !== "waiting",
+        )).node.status,
+        "cancelled",
+      );
+      assert.strictEqual(
+        (yield* awaitNext(
+          harness,
+          "turn_item.updated",
+          seenItems,
+          (event) => event.turnItem.nodeId === asked.nodeId && event.turnItem.status !== "waiting",
+        )).turnItem.status,
+        "cancelled",
+      );
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("settles an externally aborted approval as cancelled", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake, {
+        runtimePolicy: { runtimeMode: "approval-required" },
+      });
+      const { turn, nativeId } = yield* startTurn(thread, fake);
+      yield* fake.emit("approval/requested", approval(nativeId, "abort-1"));
+      const asked = yield* turn.awaitRequest();
+      const seenNodes = new Set(harness.eventsOf("node.updated"));
+      const seenItems = new Set(harness.eventsOf("turn_item.updated"));
+      yield* fake.emit("approval/resolved", { approvalId: "abort-1", decision: "abort" });
+      const resolved = yield* harness.awaitEventOf(
+        "runtime_request.updated",
+        (event) =>
+          event.runtimeRequest.id === asked.id && event.runtimeRequest.status !== "pending",
+      );
+      assert.strictEqual(resolved.runtimeRequest.status, "cancelled");
+      assert.strictEqual(resolved.runtimeRequest.decision, "cancel");
+      assert.strictEqual(
+        (yield* awaitNext(
+          harness,
+          "node.updated",
+          seenNodes,
+          (event) => event.node.id === asked.nodeId && event.node.status !== "waiting",
+        )).node.status,
+        "cancelled",
+      );
+      assert.strictEqual(
+        (yield* awaitNext(
+          harness,
+          "turn_item.updated",
+          seenItems,
+          (event) => event.turnItem.nodeId === asked.nodeId && event.turnItem.status !== "waiting",
+        )).turnItem.status,
+        "cancelled",
+      );
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 

@@ -941,11 +941,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const resolvePending = Effect.fnUntraced(function* (
         entry: PendingRequest,
         status: "resolved" | "cancelled",
+        response: PendingRequest["response"] = status === "resolved" ? entry.response : undefined,
       ) {
         const time = yield* DateTime.now;
         entry.request = {
           ...entry.request,
-          ...(status === "resolved" ? entry.response : undefined),
+          ...(response === undefined ? {} : response),
           status,
           resolvedAt: time,
           responseCapability: { type: "not_resumable", reason: "This Muse request has ended." },
@@ -1332,7 +1333,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   ? museApprovalDecision({ decision: params.decision, scope: "once" })
                   : undefined;
               if (!entry.response && native) entry.response = { decision: native };
-              yield* resolvePending(entry, "resolved");
+              const decision = entry.response?.decision;
+              yield* resolvePending(
+                entry,
+                decision === "decline" || decision === "cancel" ? "cancelled" : "resolved",
+                entry.response,
+              );
             }
             if (![...pending.values()].some((candidate) => candidate.shown))
               yield* updateSession(active ? "running" : "ready");

@@ -606,7 +606,7 @@ describe("CopilotAdapter", () => {
       Effect.scoped(
         Effect.gen(function* () {
           let result: string | undefined;
-          const { thread } = yield* open({
+          const { harness, thread } = yield* open({
             runtimeMode: mode,
             onSend: (session, message) => {
               session.readPrompt(message);
@@ -622,6 +622,24 @@ describe("CopilotAdapter", () => {
           yield* turn.respond({ requestId: pending.id, decision: "decline" });
           yield* turn.awaitTerminal();
           assert.equal(result, "refused");
+          assert.equal(
+            harness
+              .eventsOf("runtime_request.updated")
+              .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
+            "cancelled",
+          );
+          assert.equal(
+            harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
+              ?.node.status,
+            "cancelled",
+          );
+          assert.equal(
+            harness
+              .turnItems(turn)
+              .findLast((item) => item.type === "approval_request" && item.requestId === pending.id)
+              ?.status,
+            "cancelled",
+          );
         }),
       ),
     );
@@ -662,7 +680,7 @@ describe("CopilotAdapter", () => {
       Effect.scoped(
         Effect.gen(function* () {
           let action: string | undefined;
-          const { thread } = yield* open({
+          const { harness, thread } = yield* open({
             runtimeMode: "approval-required",
             onSend: (session, message) => {
               session.readPrompt(message);
@@ -684,6 +702,24 @@ describe("CopilotAdapter", () => {
           yield* turn.respond({ requestId: pending.id, decision: "decline" });
           yield* turn.awaitTerminal();
           assert.equal(action, "decline");
+          assert.equal(
+            harness
+              .eventsOf("runtime_request.updated")
+              .findLast((event) => event.runtimeRequest.id === pending.id)?.runtimeRequest.status,
+            "cancelled",
+          );
+          assert.equal(
+            harness.eventsOf("node.updated").findLast((event) => event.node.id === pending.nodeId)
+              ?.node.status,
+            "cancelled",
+          );
+          assert.equal(
+            harness
+              .turnItems(turn)
+              .findLast((item) => item.type === "approval_request" && item.requestId === pending.id)
+              ?.status,
+            "cancelled",
+          );
         }),
       ),
     );
