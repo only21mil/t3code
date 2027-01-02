@@ -20535,23 +20535,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               live.pendingSelection = undefined;
               return;
             }
+            const isIdle = (yield* Ref.get(activeTurn)) === null;
             // A model change waits for the running turn to settle, so its run keeps one model.
             if (live.selection.apiModelId !== selection.apiModelId) {
               if (live.openedPermissionMode !== live.queryPolicy.permissionMode) {
                 live.pendingSelection = undefined;
                 return;
               }
-              if ((yield* Ref.get(activeTurn)) !== null) {
+              if (!isIdle) {
                 live.pendingSelection = selection;
                 return;
               }
             }
+            // An unanswered idle update must not hold the lock or block a wake or next send.
             // A failed update clears the live identity, so the next turn applies the selection again.
-            yield* applySelectionLive(live, selection).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
-              ),
-            );
+            yield* isIdle
+              ? applySelectionBeforeWake(live, selection)
+              : applySelectionLive(live, selection).pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
+                  ),
+                );
           }),
           applyThreadTitle: Effect.fn("ClaudeAdapter.applyThreadTitle")(function* ({
             providerThread,

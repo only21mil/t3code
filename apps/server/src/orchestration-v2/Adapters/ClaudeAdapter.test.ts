@@ -6104,6 +6104,79 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    { name: "setModel", flagOnly: false },
+    { name: "applyFlagSettings", flagOnly: true },
+  ])("bounds an unanswered idle $name update so wakes and retries proceed", ({ flagOnly }) =>
+    Effect.gen(function* () {
+      const opus: ModelSelection = {
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        model: "claude-opus-5-5",
+      };
+      const nextSelection: ModelSelection = flagOnly
+        ? { ...opus, options: [{ id: "fastMode", value: true }] }
+        : { ...opus, model: "claude-sonnet-4-6" };
+      const started = yield* Deferred.make<void>();
+      let withhold = true;
+      const blockFirst = () =>
+        withhold
+          ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+          : Effect.void;
+      const h = yield* makeClaudeHarness({
+        modelSelection: opus,
+        query: flagOnly ? { onApplyFlagSettings: blockFirst } : { onSetModel: blockFirst },
+      });
+      yield* h.startTurn("Kick off.");
+      yield* h.claude.emitAll([
+        wakeTaskStarted,
+        wakeNotification,
+        F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+
+      const pending = yield* h.runtime.applyModelSelection!({
+        providerThread: h.providerThread,
+        modelSelection: nextSelection,
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      assert.isUndefined(pending.pollUnsafe());
+
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(pending);
+
+      const expectedFlags = flagOnly
+        ? ({ effortLevel: "medium", fastMode: true, ultracode: null } as const)
+        : ({ effortLevel: "high", fastMode: null, ultracode: null } as const);
+      assert.deepEqual(
+        h.claude.selectionWrites(),
+        flagOnly ? [expectedFlags] : [{ model: nextSelection.model }],
+      );
+
+      // Clearing the live identity leaves the selection retryable and releases the lock for wakes.
+      withhold = false;
+      yield* h.runtime.applyModelSelection!({
+        providerThread: h.providerThread,
+        modelSelection: nextSelection,
+      });
+      assert.deepEqual(h.claude.selectionWrites(), [
+        ...(flagOnly ? [expectedFlags] : [{ model: nextSelection.model }]),
+        { model: nextSelection.model },
+        expectedFlags,
+      ]);
+
+      yield* h.claude.emitAndWait(wakeTurnInit);
+      yield* h.claude.emitAndWait(
+        F.assistantText(WAKE_ASSISTANT_TEXT, { model: nextSelection.model }),
+      );
+      yield* h.awaitContinuation(1);
+      yield* h.startWakeTurn("Background task completed.", { modelSelection: nextSelection });
+      yield* h.claude.emitAndWait(wakeResult);
+      yield* h.awaitTerminal(2);
+      assert.equal(h.lastProviderTurn().model, nextSelection.model);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
