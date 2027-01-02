@@ -550,10 +550,30 @@ describe("server browser element refs", () => {
       '<option value="a" label="Room 1">A</option><option value="b" label="Room  1">B</option>',
       "Room  1",
     ],
+    [
+      '<option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option>',
+      "Room  1",
+    ],
+    [
+      '<option value="eu" label="Room 1">A</option><option value="eu" label="Ro\u200bom 1">B</option>',
+      "Ro\u200bom 1",
+    ],
   ])("selects the named option, not an earlier look-alike (%s)", async (options, name) => {
     await page.setContent(`<select>${options}</select>`);
     await ServerBrowserPage.select(page, { selector: "select", values: [name] });
     expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
+
+  it("selects only the named option in a multi-select when another shares value and normalized label", async () => {
+    await page.setContent(
+      '<select multiple><option value="eu" label="Room 1">A</option><option value="eu" label="Room  1">B</option></select>',
+    );
+    await ServerBrowserPage.select(page, { selector: "select", values: ["Room  1"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.index)",
+      ),
+    ).toEqual([1]);
   });
 
   it("keeps a resolved option exact while waiting for another that loads later", async () => {

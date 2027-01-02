@@ -1589,6 +1589,13 @@ export const hover = async (
   }
 };
 
+// Mirrors Playwright's normalizeWhiteSpace so index is added only when value+label would collide.
+const normalizeSelectLabel = (label: string) =>
+  label
+    .replace(/[\u200b\u00ad]/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+
 export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
@@ -1613,14 +1620,22 @@ export const select = async (
       tag: "PreviewAutomationTargetNotEditableError",
       message: "This element is not a <select>. Click a custom dropdown, then click its option.",
     });
-  // A label match passes value and label: options can share a value, and Playwright matches labels
-  // whitespace-normalized, so either alone can pick an earlier option.
+  // A label match adds index when another option shares the value and normalized label, because
+  // Playwright matches labels whitespace-normalized and can pick an earlier option (or both).
   const choices = input.values.map((entry) => {
     if (options.some((option) => option.value === entry)) return { value: entry };
-    const option =
-      options.find((option) => option.label === entry) ??
-      options.find((option) => option.label.trim() === entry.trim());
-    return option && { value: option.value, label: option.label };
+    let index = options.findIndex((option) => option.label === entry);
+    if (index === -1) index = options.findIndex((option) => option.label.trim() === entry.trim());
+    const option = options[index];
+    if (!option) return undefined;
+    const normalized = normalizeSelectLabel(option.label);
+    const collides = options.some(
+      (other) =>
+        other.value === option.value &&
+        other.label !== option.label &&
+        normalizeSelectLabel(other.label) === normalized,
+    );
+    return { value: option.value, label: option.label, ...(collides ? { index } : {}) };
   });
   const resolved = choices.filter((choice) => choice !== undefined);
   // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
