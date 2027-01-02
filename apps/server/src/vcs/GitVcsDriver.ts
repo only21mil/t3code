@@ -654,6 +654,7 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<void, GitCommandError>;
     readonly removeWorktree: (
       input: VcsRemoveWorktreeInput & {
+        readonly discard?: boolean;
         readonly allowUntracked?: boolean;
         readonly headState?: string | undefined;
       },

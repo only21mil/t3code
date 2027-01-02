@@ -1885,6 +1885,8 @@ const make = Effect.gen(function* () {
         return {
           keep: force ? yield* localChangesReason(checkoutPath, rules, nestedCheckouts) : null,
           force,
+          // Cleanup forces Git only for submodules or nested checkouts, never to discard writes.
+          discard: false,
           allowUntracked: rules.worktreeKeepWhen === "tracked-changes",
           bytes,
         };
@@ -2906,6 +2908,8 @@ const make = Effect.gen(function* () {
                 worktreePath,
                 // Git requires force for submodules; recursive checks above cannot make removal atomic.
                 force: submodules.force,
+                // Cleanup never discards concurrent writes; keep the worker's live-writer checks.
+                discard: false,
                 allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
                 headState,
                 execute: git.execute,

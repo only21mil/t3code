@@ -693,7 +693,7 @@ export function removeWorktreeContents(
     }
     return changed.length > 0 && filterNonIgnored(baseDir, changed).length > 0;
   };
-  const moveWhole = (from: string, to: string, beforeLock?: () => void) => {
+  const moveWhole = (from: string, to: string, beforeLock?: () => void, enospcFallback = false) => {
     const isRootMove = from === worktreePath;
     refuseMountPoints(fs, from);
     const links: string[] = [];
@@ -737,14 +737,21 @@ export function removeWorktreeContents(
     };
     inspect(from);
     const onChmod = isRootMove ? refreshCtimeAfterChmod : undefined;
-    const flagCheck = refuseImmutableFlags(fs, [from], knownLinks, [], isRootMove, onChmod);
+    const flagCheck = refuseImmutableFlags(
+      fs,
+      [from],
+      knownLinks,
+      [],
+      isRootMove && !enospcFallback,
+      onChmod,
+    );
     if (flagCheck === "fallback-move-tree") {
       wholeFallbackMoveTree = true;
       throw fallbackMoveTreeSentinel;
     }
     if (
       flagCheck === "fallback-chmod" &&
-      !chmodFallback(fs, from, isRootMove, undefined, onChmod)
+      !chmodFallback(fs, from, isRootMove && !enospcFallback, undefined, onChmod)
     ) {
       wholeFallbackMoveTree = true;
       throw fallbackMoveTreeSentinel;
@@ -756,7 +763,7 @@ export function removeWorktreeContents(
       // Without /proc, non-Windows OSes (e.g. macOS) cannot detect processes holding cwd or a
       // directory descriptor inside the worktree; fall back to moveTree so rmdir refuses new
       // entries and later relative writes fail visibly with ENOENT instead of being deleted.
-      if (!live.available && !isWindowsOs()) {
+      if (!live.available && !isWindowsOs() && !enospcFallback) {
         wholeFallbackMoveTree = true;
         throw fallbackMoveTreeSentinel;
       }
@@ -789,7 +796,7 @@ export function removeWorktreeContents(
       }
       // A process holding cwd or a directory fd stays on the renamed inode, so fall back to
       // moveTree where rmdir refuses new entries and later writes fail visibly with ENOENT.
-      if ((!live.available && !isWindowsOs()) || live.hasCwdOrDirFd) {
+      if (!enospcFallback && ((!live.available && !isWindowsOs()) || live.hasCwdOrDirFd)) {
         wholeFallbackMoveTree = true;
         throw fallbackMoveTreeSentinel;
       }
@@ -803,7 +810,11 @@ export function removeWorktreeContents(
     try {
       fs.renameSync(from, to);
     } catch (cause) {
-      if (isRootMove && isRootRenameFallbackError((cause as NodeJS.ErrnoException).code)) {
+      if (
+        isRootMove &&
+        !enospcFallback &&
+        isRootRenameFallbackError((cause as NodeJS.ErrnoException).code)
+      ) {
         wholeFallbackMoveTree = true;
       }
       throw cause;
@@ -813,24 +824,25 @@ export function removeWorktreeContents(
   // Beside the worktree, so the rename stays on its filesystem.
   const prefix = `${worktreePath}.removing-`;
   const asides: string[] = [];
-  const unlinkedLinks: UnlinkedLink[] = [];
+  const unlinkedLinks: Array<UnlinkedLink & { readonly ownerAside: string }> = [];
   let markWritten = false;
   let movedWhole = false;
+  const tryWriteMark = (asidePath: string) => {
+    // Record the aside before locking HEAD or renaming so undoStoppedRemoval can release
+    // the worker's lock if killed before the rename completes. Skip only when full.
+    try {
+      fs.writeFileSync(mark, asidePath, { flush: true });
+      markWritten = true;
+    } catch (markCause) {
+      if ((markCause as NodeJS.ErrnoException).code !== "ENOSPC") throw markCause;
+    }
+  };
   try {
     // Rename the worktree in one atomic syscall to avoid O(N) mkdir/rename/chmod/rmdir writes on
     // CoW filesystems like Btrfs, and to avoid needing free blocks when the disk is full.
     const wholeAside = pickAsidePath(fs, prefix);
     try {
-      moveWhole(worktreePath, wholeAside, () => {
-        // Record the aside before locking HEAD or renaming so undoStoppedRemoval can release
-        // the worker's lock if killed before the rename completes. Skip only when full.
-        try {
-          fs.writeFileSync(mark, wholeAside, { flush: true });
-          markWritten = true;
-        } catch (markCause) {
-          if ((markCause as NodeJS.ErrnoException).code !== "ENOSPC") throw markCause;
-        }
-      });
+      moveWhole(worktreePath, wholeAside, () => tryWriteMark(wholeAside));
       asides.push(wholeAside);
       movedWhole = true;
       // Refuse before deleting anything if a writer recreated the path, changed a non-ignored
@@ -857,18 +869,54 @@ export function removeWorktreeContents(
         markWritten = false;
       }
       wholeFallbackMoveTree = false;
-      asides.push(fs.mkdtempSync(prefix));
-      // Record the aside before moving entries so undoStoppedRemoval can finish if killed.
-      fs.writeFileSync(mark, asides[0]!, { flush: true });
-      markWritten = true;
-      moveTree(worktreePath, asides[0]!);
-      // Each renameSync in moveTree updates the moved file's ctime, so compare identity, mtime, and size.
-      if (
-        !force &&
-        fileStats !== undefined &&
-        hasNonIgnoredFileChanged(asides[0]!, fileStats.keys(), true)
-      ) {
-        throw ebusyError(worktreePath);
+      try {
+        const treeAside = fs.mkdtempSync(prefix);
+        asides.push(treeAside);
+        // Record the aside before moving entries so undoStoppedRemoval can finish if killed.
+        fs.writeFileSync(mark, treeAside, { flush: true });
+        markWritten = true;
+        moveTree(worktreePath, treeAside);
+        // Each renameSync in moveTree updates the moved file's ctime, so compare identity, mtime, and size.
+        if (
+          !force &&
+          fileStats !== undefined &&
+          hasNonIgnoredFileChanged(treeAside, fileStats.keys(), true)
+        ) {
+          throw ebusyError(worktreePath);
+        }
+      } catch (fallbackCause) {
+        if ((fallbackCause as NodeJS.ErrnoException).code !== "ENOSPC") throw fallbackCause;
+        // Drop an empty staged folder when mkdtemp succeeded but mark or first mkdir hit ENOSPC.
+        if (asides.length === 1 && fs.readdirSync(asides[0]!).length === 0) {
+          fs.rmdirSync(asides[0]!);
+          asides.length = 0;
+          if (markWritten) {
+            fs.rmSync(mark, { force: true });
+            markWritten = false;
+          }
+        }
+        // A full disk has no room for new folders, so rename what is left as one piece.
+        const rest = pickAsidePath(fs, prefix);
+        dirMtimes.clear();
+        fileStats?.clear();
+        seenWritableRels.clear();
+        chmodCtimes.clear();
+        moveWhole(
+          worktreePath,
+          rest,
+          asides.length === 0 ? () => tryWriteMark(rest) : undefined,
+          true,
+        );
+        asides.push(rest);
+        movedWhole = true;
+        if (
+          fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
+          (!force &&
+            ((fileStats !== undefined && hasNonIgnoredFileChanged(rest, fileStats.keys())) ||
+              hasDirMtimeChanged(rest)))
+        ) {
+          throw ebusyError(worktreePath);
+        }
       }
     }
     // Clear only the mark before the first unlink so a killed worker never leaves recovery
@@ -881,32 +929,35 @@ export function removeWorktreeContents(
     }
     // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
     // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
-    const aside = asides[0]!;
     for (const link of movedLinks) {
+      const ownerAside = asides.find((candidate) => isInsidePath(link, candidate)) ?? asides[0]!;
       const removed = unlinkSymlinkIfPresent(fs, link);
       if (removed !== undefined) {
-        unlinkedLinks.push({ rel: NodePath.relative(aside, link), ...removed });
+        unlinkedLinks.push({ ownerAside, rel: NodePath.relative(ownerAside, link), ...removed });
       }
     }
   } catch (cause) {
     if (headLock !== undefined) fs.rmSync(headLock, { force: true });
-    const aside = asides[0];
-    if (aside === undefined) {
+    if (asides.length === 0) {
       if (markWritten) fs.rmSync(mark, { force: true });
       throw cause;
     }
+    const wholeAside = movedWhole ? asides.at(-1) : undefined;
+    const partialAside = movedWhole ? (asides.length > 1 ? asides[0] : undefined) : asides[0];
+    const restoreAside = wholeAside ?? partialAside!;
     movingBack = true;
     try {
       const rootStat = fs.lstatSync(worktreePath, { throwIfNoEntry: false });
-      if (movedWhole && rootStat === undefined) {
+      if (wholeAside !== undefined && rootStat === undefined) {
         // Put the whole tree back in one rename when nothing appeared at the original path.
-        fs.renameSync(aside, worktreePath);
+        fs.renameSync(wholeAside, worktreePath);
+        if (partialAside !== undefined) moveTree(partialAside, worktreePath);
       } else {
         if (
           rootStat !== undefined &&
           (!rootStat.isDirectory() ||
             (hasGitEntry(fs, worktreePath) &&
-              (movedWhole ||
+              (wholeAside !== undefined ||
                 (movedGit && !isSameAdminDir(fs, worktreePath, NodePath.dirname(mark))))))
         ) {
           throw Object.assign(
@@ -915,21 +966,25 @@ export function removeWorktreeContents(
           );
         }
         // First, because the mark is only found through it.
-        const gitFile = NodePath.join(aside, ".git");
         const gitTarget = NodePath.join(worktreePath, ".git");
-        if (fs.existsSync(gitFile) && !fs.lstatSync(gitTarget, { throwIfNoEntry: false })) {
-          fs.mkdirSync(worktreePath, { recursive: true });
-          fs.renameSync(gitFile, gitTarget);
+        if (!fs.lstatSync(gitTarget, { throwIfNoEntry: false })) {
+          const gitSource = asides
+            .map((candidate) => NodePath.join(candidate, ".git"))
+            .find((candidate) => fs.existsSync(candidate));
+          if (gitSource !== undefined) {
+            fs.mkdirSync(worktreePath, { recursive: true });
+            fs.renameSync(gitSource, gitTarget);
+          }
         }
-        moveTree(aside, worktreePath);
+        for (const candidate of asides.toReversed()) moveTree(candidate, worktreePath);
       }
-      for (const { rel, target, type } of unlinkedLinks.toReversed()) {
+      for (const { ownerAside, rel, target, type } of unlinkedLinks.toReversed()) {
         const restored = NodePath.join(worktreePath, rel);
         const targetPath =
           fs.lstatSync(restored, { throwIfNoEntry: false }) === undefined &&
           fs.lstatSync(NodePath.dirname(restored), { throwIfNoEntry: false })?.isDirectory()
             ? restored
-            : NodePath.join(aside, rel);
+            : NodePath.join(ownerAside, rel);
         if (
           fs.lstatSync(targetPath, { throwIfNoEntry: false }) === undefined &&
           fs.lstatSync(NodePath.dirname(targetPath), { throwIfNoEntry: false })?.isDirectory()
@@ -941,13 +996,13 @@ export function removeWorktreeContents(
       if (markWritten) fs.rmSync(mark, { force: true });
     } catch (restoreCause) {
       // oxlint-disable-next-line eslint/preserve-caught-error -- the AggregateError below carries both this error and the original
-      throw new Error(`could not put back the files moved to '${aside}'`, {
+      throw new Error(`could not put back the files moved to '${restoreAside}'`, {
         cause: new AggregateError([cause, restoreCause]),
       });
     }
     if (leftAside > 0) {
       throw new Error(
-        `kept what was written to '${worktreePath}' during the removal; the older copies are in '${aside}'`,
+        `kept what was written to '${worktreePath}' during the removal; the older copies are in '${restoreAside}'`,
         { cause },
       );
     }

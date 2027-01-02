@@ -825,6 +825,69 @@ it.effect("reads settings once and skips symlink lstat on a normal scratch-folde
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("skips realPath on scratch root for a healthy existing worktree with no branch", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, workspaceRoot, worktreePath, git, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const scratchRoot = path.resolve(scratchFolderRoot(baseDir, path));
+    let scratchRootLookups = 0;
+    const countingFs: FileSystem.FileSystem = {
+      ...fs,
+      realPath: (target) => {
+        if (path.resolve(target) === scratchRoot) scratchRootLookups++;
+        return fs.realPath(target);
+      },
+    };
+    const restore = yield* WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void).pipe(
+      Effect.provideService(FileSystem.FileSystem, countingFs),
+    );
+    yield* restore({ ...thread, worktreePath, branch: null });
+    assert.equal(scratchRootLookups, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!symlinksSupported)(
+  "recovers a dangling symlink alias after interrupted whole-directory removal and preserves the link",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      const managedRepoDir = path.dirname(worktreePath);
+      const aliasPath = path.join(managedRepoDir, "alias");
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      yield* fs.symlink(worktreePath, aliasPath);
+
+      const aside = `${worktreePath}.removing-abc123`;
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+
+      // Alias now dangles; restore must follow its verified destination and keep the symlink.
+      yield* restore.restore({ ...thread, worktreePath: aliasPath });
+      assert.equal((yield* fs.lstat(aliasPath)).type, "SymbolicLink");
+      assert.isTrue(yield* fs.exists(path.join(aliasPath, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+      assert.isFalse(yield* fs.exists(aside));
+      assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+
+      // An alias pointing at an unrelated outside directory must not be recovered.
+      const outsideTarget = path.join(baseDir, "outside", "topic");
+      const outsideAside = `${outsideTarget}.removing-xyz789`;
+      const outsideAlias = path.join(managedRepoDir, "outside-alias");
+      yield* fs.makeDirectory(outsideAside, { recursive: true });
+      yield* fs.writeFileString(path.join(outsideAside, ".git"), `gitdir: ${adminDir}\n`);
+      yield* fs.writeFileString(path.join(outsideAside, ".env"), "OUTSIDE=1\n");
+      yield* fs.writeFileString(path.join(adminDir, "gitdir"), `${outsideTarget}/.git\n`);
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), outsideAside);
+      yield* fs.symlink(outsideTarget, outsideAlias);
+      yield* restore.restore({ ...thread, worktreePath: outsideAlias }).pipe(Effect.ignore);
+      assert.isTrue(yield* fs.exists(path.join(outsideAside, ".env")));
+      assert.isFalse(yield* fs.exists(outsideTarget));
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;

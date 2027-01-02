@@ -254,6 +254,7 @@ export class TaskFolders extends Context.Service<
       ) => Effect.Effect<{
         readonly keep: string | null;
         readonly force: boolean;
+        readonly discard?: boolean;
         readonly allowUntracked?: boolean;
       }>;
     }) => Effect.Effect<TaskFolderRemoval, TaskFolderError>;
@@ -1084,11 +1085,13 @@ const make = Effect.gen(function* () {
     deleteBranch: string | undefined,
     allowUntracked = false,
     headState?: string,
+    discard?: boolean,
   ) {
     yield* git.removeWorktree({
       cwd: checkout.repositoryPath,
       path: checkout.worktreePath,
       force,
+      ...(discard === undefined ? {} : { discard }),
       allowUntracked,
       headState,
     });
@@ -1130,7 +1133,12 @@ const make = Effect.gen(function* () {
     ) {
       const inspection = yield* (
         input.inspect?.(checkout, phase, resumeBranch !== undefined) ??
-        Effect.succeed({ keep: null, force: input.force, allowUntracked: false })
+        Effect.succeed({
+          keep: null,
+          force: input.force,
+          discard: input.force,
+          allowUntracked: false,
+        })
       );
       if (inspection.keep !== null || !usesLayout || !input.resumeBranch) return inspection;
       const holder = yield* gitDriver
@@ -1196,7 +1204,7 @@ const make = Effect.gen(function* () {
         }
         return true;
       }
-      const { keep, force, allowUntracked } = yield* inspect(checkout, "remove");
+      const { keep, force, discard, allowUntracked } = yield* inspect(checkout, "remove");
       if (keep !== null) {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
@@ -1211,6 +1219,7 @@ const make = Effect.gen(function* () {
             : input.deleteBranch,
           allowUntracked,
           headState,
+          discard,
         );
       return yield* (
         resumeBranch === undefined
