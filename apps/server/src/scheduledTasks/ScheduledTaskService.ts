@@ -1553,9 +1553,10 @@ export const layer = Layer.effect(
       if (task.threadId !== null && thread === null) {
         return "Could not find the thread for the gate script.";
       }
+      const gateProjectId = thread?.projectId ?? task.projectId;
       const [project] = yield* sql<{ readonly workspace_root: string }>`
         SELECT workspace_root FROM projection_projects
-        WHERE project_id = ${thread?.projectId ?? task.projectId} AND deleted_at IS NULL
+        WHERE project_id = ${gateProjectId} AND deleted_at IS NULL
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.orElseSucceed(() => []),
@@ -1591,9 +1592,18 @@ export const layer = Layer.effect(
         }),
         Effect.result,
       );
+      if (thread !== null) {
+        const current = yield* threadManagement
+          .getThreadShell(thread.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (current === null) return "Could not find the thread for the gate script.";
+        if (current.projectId !== gateProjectId) return "moved" as const;
+      }
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      return result.success.code === 0
+        ? ({ passed: true, projectId: gateProjectId } as const)
+        : "skipped";
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1794,9 +1804,13 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        let gateProjectId: ProjectId | null = null;
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
-          if (gate !== "passed") {
+          if (gate === "moved") {
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+          if (typeof gate === "string") {
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
@@ -1806,6 +1820,7 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
+          gateProjectId = gate.projectId;
         }
         // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
         if (
@@ -1896,7 +1911,9 @@ export const layer = Layer.effect(
                     : threadManagement.getThreadShell(threadId).pipe(
                         Effect.orElseSucceed(() => null),
                         Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
+                          shell === null ||
+                          shell.projectId === projectId ||
+                          (gateProjectId !== null && shell.projectId !== gateProjectId)
                             ? Effect.fail(error)
                             : sendBound(threadId, shell.projectId, retries - 1),
                         ),
