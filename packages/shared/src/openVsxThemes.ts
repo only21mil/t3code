@@ -25,7 +25,6 @@ const MAX_SEARCH_BYTES = 512 * 1024;
 const MAX_DETAIL_BYTES = 256 * 1024;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
-const PACKAGE_MAX_TIMEOUT_MS = 60_000;
 const MAX_THEME_BYTES = 256 * 1024;
 const MAX_ZIP_ENTRIES = 5_000;
 const MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
@@ -262,11 +261,8 @@ async function withRequestTimeout<T>(
   operation: (signal: AbortSignal, onProgress: () => void) => Promise<T>,
   resolve: M,
   parentSignal?: AbortSignal,
-  options?: { readonly timeoutMs?: number; readonly maxDurationMs?: number },
 ): Promise<T> {
   parentSignal?.throwIfAborted();
-  const timeoutMs = options?.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const maxDurationMs = options?.maxDurationMs ?? timeoutMs;
   const controller = new AbortController();
   const onParentAbort = () => controller.abort(parentSignal?.reason);
   const onTimeout = () => controller.abort();
@@ -276,16 +272,15 @@ async function withRequestTimeout<T>(
   const scheduleIdleTimeout = () => {
     if (idleTimeout !== null) clearTimeout(idleTimeout);
     if (!controller.signal.aborted && !settled) {
-      idleTimeout = setTimeout(onTimeout, timeoutMs);
+      idleTimeout = setTimeout(onTimeout, REQUEST_TIMEOUT_MS);
     }
   };
-  const maxTimeout = maxDurationMs > timeoutMs ? setTimeout(onTimeout, maxDurationMs) : null;
   scheduleIdleTimeout();
-  const onProgress = () => {
-    if (maxTimeout !== null) scheduleIdleTimeout();
-  };
   try {
-    return await raceWithAbort(operation(controller.signal, onProgress), controller.signal);
+    return await raceWithAbort(
+      operation(controller.signal, scheduleIdleTimeout),
+      controller.signal,
+    );
   } catch (cause) {
     if (controller.signal.aborted && !parentSignal?.aborted) {
       throw localizedError(resolve, msg("Open VSX took too long to respond."), { cause });
@@ -294,7 +289,6 @@ async function withRequestTimeout<T>(
   } finally {
     settled = true;
     if (idleTimeout !== null) clearTimeout(idleTimeout);
-    if (maxTimeout !== null) clearTimeout(maxTimeout);
     parentSignal?.removeEventListener("abort", onParentAbort);
   }
 }
@@ -864,7 +858,6 @@ async function fetchPackage(url: string, resolve: M, signal?: AbortSignal) {
     },
     resolve,
     signal,
-    { maxDurationMs: PACKAGE_MAX_TIMEOUT_MS },
   );
 }
 

@@ -517,9 +517,41 @@ describe("Open VSX themes", () => {
     },
   );
 
-  it("resets the package idle deadline on non-empty chunks and enforces the overall cap", async () => {
-    vi.useFakeTimers();
+  it("resets the package idle deadline on non-empty chunks and completes past 60 s", async () => {
     const extension = makeExtension();
+    const manifest = {
+      publisher: "demo",
+      name: "theme",
+      version: "1.0.0",
+      license: "MIT",
+      contributes: {
+        themes: [{ label: "Slow Demo", uiTheme: "vs-dark", path: "./themes/demo.json" }],
+      },
+    };
+    const zip = new JSZip();
+    zip.file("extension/package.json", JSON.stringify(manifest));
+    zip.file(
+      "extension/themes/demo.json",
+      JSON.stringify({
+        colors: {
+          "editor.background": "#181818",
+          "editor.foreground": "#eeeeee",
+        },
+      }),
+    );
+    const packageBytes = await zip.generateAsync({ type: "uint8array" });
+    const checksum = [...sha256(packageBytes)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    const stepCount = 12;
+    const chunkSize = Math.ceil(packageBytes.byteLength / stepCount);
+    const chunks: Uint8Array[] = [];
+    for (let offset = 0; offset < packageBytes.byteLength; offset += chunkSize) {
+      chunks.push(packageBytes.slice(offset, offset + chunkSize));
+    }
+    expect(chunks.length).toBeGreaterThan(10);
+
+    vi.useFakeTimers();
     const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
     let cancelled = false;
     vi.stubGlobal(
@@ -527,16 +559,13 @@ describe("Open VSX themes", () => {
       vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         if (url === extension.manifestUrl) {
-          return new Response(
-            JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
-          );
+          return new Response(JSON.stringify(manifest));
         }
         if (url === extension.vsixUrl) {
           return new Response(
             new ReadableStream<Uint8Array>({
               start(controller) {
                 stream.controller = controller;
-                controller.enqueue(new Uint8Array([1]));
               },
               cancel() {
                 cancelled = true;
@@ -544,19 +573,22 @@ describe("Open VSX themes", () => {
             }),
           );
         }
-        return new Response("0".repeat(64));
+        return new Response(checksum);
       }),
     );
 
     const pending = importOpenVsxThemeExtension(extension);
-    const assertion = expect(pending).rejects.toThrow("Open VSX took too long to respond.");
-    for (let step = 0; step < 9; step += 1) {
+    for (const chunk of chunks) {
       await vi.advanceTimersByTimeAsync(6_000);
-      stream.controller?.enqueue(new Uint8Array([step]));
+      stream.controller?.enqueue(chunk);
     }
-    await vi.advanceTimersByTimeAsync(6_000);
-    await assertion;
-    expect(cancelled).toBe(true);
+    stream.controller?.close();
+    vi.useRealTimers();
+
+    const themes = await pending;
+    expect(themes).toHaveLength(1);
+    expect(themes[0]?.label).toBe("Slow Demo");
+    expect(cancelled).toBe(false);
   });
 
   it("does not let zero-byte chunks defeat the package stall timeout", async () => {
