@@ -27,6 +27,8 @@ it.each([
   ["ssh+git://git@github.com/Owner/Repo.git", "Owner/Repo"],
   ["git+ssh://git@git.example.test/team#1/spec#2026.git?ref=main", "team#1/spec#2026"],
   ["ssh+git://git@git.example.test/Team Repos/My App.git?ref=main", "Team Repos/My App"],
+  ["git+ssh://git@git.example.test/Team%2FDocs/Repo.git", "Team/Docs/Repo"],
+  ["ssh+git://git@git.example.test/Team%2fDocs%2F/Repo.git", "Team/Docs/Repo"],
   ["git+ssh://git@[2001:db8::1]/Team/Repo.git", "Team/Repo"],
   ["git://git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["git://git.example.test/Team%2fDocs%2F/Repo.git", "Team/Docs/Repo"],
