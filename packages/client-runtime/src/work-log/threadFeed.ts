@@ -395,7 +395,7 @@ function compactPreservedWorkEntryLabel(value: string): string {
 
 function readOrSearchWorkEntryLabel(
   entry: WorkLogPresentationEntry,
-  expanded: boolean,
+  allowGenericReadFallback: boolean,
   resolve: M,
 ): string | undefined {
   const action = toolGroupAction(entry);
@@ -424,7 +424,7 @@ function readOrSearchWorkEntryLabel(
         resolve,
       );
     }
-    if (!expanded) return resolve(msg("Read file"));
+    if (allowGenericReadFallback) return resolve(msg("Read file"));
   }
   return undefined;
 }
@@ -467,7 +467,7 @@ export function workEntryRowLabel(
   if (commandless) return commandless;
   const fileLabel = workEntryFileLabel(entry, resolve);
   if (fileLabel) return compactWorkEntryText(fileLabel);
-  const readOrSearchLabel = readOrSearchWorkEntryLabel(entry, expanded, resolve);
+  const readOrSearchLabel = readOrSearchWorkEntryLabel(entry, !expanded, resolve);
   if (readOrSearchLabel !== undefined) return compactPreservedWorkEntryLabel(readOrSearchLabel);
   const action = toolGroupAction(entry);
   const isToolRead = action === "read" && entry.itemType === "dynamic_tool";
@@ -3635,7 +3635,10 @@ function liveToolActivitySummary(
   if (commandless) return commandless;
   const readOrSearchLabel = readOrSearchWorkEntryLabel(activity.workEntry, false, resolve);
   if (readOrSearchLabel !== undefined) return compactPreservedWorkEntryLabel(readOrSearchLabel);
-  return compactWorkEntryText(activity.detail ?? activity.summary);
+  const fallback = activity.detail ?? activity.summary;
+  return workEntryPreservesLabelWhitespace(activity.workEntry)
+    ? compactPreservedWorkEntryLabel(fallback)
+    : compactWorkEntryText(fallback);
 }
 
 interface ThreadFeedBuild {

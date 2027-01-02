@@ -1434,6 +1434,60 @@ describe("buildThreadFeed", () => {
       activities: [{ groupStandIn: { label: "Read two  spaces.ts" } }],
     });
 
+    const liveOpenCodeRead = presentLive([
+      {
+        ...base("live-opencode-read", "2026-06-20T00:00:02.000Z", 1),
+        type: "dynamic_tool",
+        status: "running",
+        toolName: "read",
+        title: "Read two  spaces.ts",
+        input: { file: "two  spaces.ts" },
+      },
+    ]);
+    expect(liveOpenCodeRead.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "Read two  spaces.ts" } }],
+    });
+
+    const liveOpenCodeLongRead = presentLive([
+      {
+        ...base("live-opencode-read-long", "2026-06-20T00:00:02.000Z", 1),
+        type: "dynamic_tool",
+        status: "running",
+        toolName: "read",
+        title: `Read foo\nbar  ${"x".repeat(220)}`,
+        input: { file: `foo\nbar  ${"x".repeat(220)}` },
+      },
+    ]);
+    expect(liveOpenCodeLongRead.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: `Read foo bar  ${"x".repeat(186)}...` } }],
+    });
+
+    const liveCopilotWebSearch = presentLive([
+      {
+        ...base("live-copilot-web-search", "2026-06-20T00:00:02.000Z", 1),
+        type: "web_search",
+        status: "running",
+        patterns: ["foo  bar"],
+      },
+    ]);
+    expect(liveCopilotWebSearch.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "foo  bar" } }],
+    });
+
+    const liveCopilotLongWebSearch = presentLive([
+      {
+        ...base("live-copilot-web-search-long", "2026-06-20T00:00:02.000Z", 1),
+        type: "web_search",
+        status: "running",
+        patterns: [`foo\nbar  ${"x".repeat(220)}`],
+      },
+    ]);
+    expect(liveCopilotLongWebSearch.find((entry) => entry.type === "activity-group")).toMatchObject(
+      {
+        activities: [{ groupStandIn: { label: `foo bar  ${"x".repeat(191)}...` } }],
+      },
+    );
+
     const liveSearchWithPattern = presentLive([
       {
         ...base("live-search-pattern", "2026-06-20T00:00:02.000Z", 1),
