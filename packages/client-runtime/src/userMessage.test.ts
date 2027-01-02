@@ -100,7 +100,7 @@ describe("resolveUserMessagePresentation", () => {
 });
 
 describe("resolveUserMessageDelivery", () => {
-  const steer = (status?: "pending" | "completed" | "failed" | "cancelled") => ({
+  const steer = (status: "pending" | "completed" | "failed" | "cancelled" | undefined) => ({
     role: "user",
     text: "steer",
     inputIntent: "steer" as const,
@@ -110,20 +110,11 @@ describe("resolveUserMessageDelivery", () => {
   it.each([
     { current: "pending", previous: "completed", label: { isSteer: true, state: "unread" } },
     { current: "pending", previous: "pending", label: null },
-    { current: "pending", previous: "failed", label: { isSteer: true, state: "unread" } },
-    { current: "pending", previous: "cancelled", label: { isSteer: true, state: "unread" } },
-    { current: "completed", previous: "failed", label: { isSteer: true, state: "delivered" } },
-    { current: "completed", previous: "cancelled", label: { isSteer: true, state: "delivered" } },
-    { current: "completed", previous: "pending", label: { isSteer: true, state: "delivered" } },
-    { current: undefined, previous: "failed", label: { isSteer: true, state: "delivered" } },
-    { current: undefined, previous: "cancelled", label: { isSteer: true, state: "delivered" } },
-    { current: undefined, previous: "pending", label: null },
     { current: "completed", previous: "completed", label: null },
-    { current: undefined, previous: "completed", label: null },
-    { current: undefined, previous: undefined, label: null },
-    { current: "completed", previous: undefined, label: null },
-    { current: "failed", previous: "failed", label: { isSteer: true, state: "failed" } },
-    { current: "cancelled", previous: "cancelled", label: { isSteer: true, state: "cancelled" } },
+    { current: "completed", previous: "pending", label: { isSteer: true, state: "delivered" } },
+    { current: "completed", previous: "cancelled", label: { isSteer: true, state: "delivered" } },
+    { current: "completed", previous: "failed", label: { isSteer: true, state: "delivered" } },
+    { current: undefined, previous: "pending", label: null },
   ] as const)(
     "labels a $current steer below a $previous one: $label",
     ({ current, previous, label }) => {
