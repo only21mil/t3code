@@ -16,6 +16,8 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import * as DateTime from "effect/DateTime";
+import { mSource } from "gt-react";
+import type { MessageResolver } from "../../i18n/messages";
 import {
   deriveTimelineEntriesFromVisibleTurnItems,
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
@@ -1493,6 +1495,20 @@ describe("deriveMessagesTimelineRows", () => {
     expect(readTitleOnly.label).toBe("Read  trailing.ts ");
     expect(readTitleOnly.toolTitle).toBe("Read  trailing.ts ");
     expect(workEntryDisplayLabel(readTitleOnly, undefined)).toBe("Read  trailing.ts ");
+
+    const german: MessageResolver = (encodedMsg, options) => {
+      const english = mSource(encodedMsg, options);
+      return (english === "Read file" ? "Datei gelesen" : english) as typeof english;
+    };
+    for (const title of ["Read file", "read file", "Read", "read", "   "]) {
+      const readGeneric = dynamicEntry(
+        `read-generic-${title.trim() || "blank"}`,
+        "Read",
+        title,
+        {},
+      );
+      expect(workEntryDisplayLabel(readGeneric, undefined, german)).toBe("Datei gelesen");
+    }
 
     const searchDynamic = dynamicEntry("search-dynamic", "grep", "Searched foo in dir ", {
       pattern: "foo",

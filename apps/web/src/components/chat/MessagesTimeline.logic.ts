@@ -243,7 +243,8 @@ export function workEntryDisplayLabel(
         );
   }
   if (action === "read" && !entry.viewedImagePath) {
-    return entry.label.trim().toLowerCase() === "read" || entry.label.trim().length === 0
+    const label = entry.label.trim();
+    return label.length === 0 || /^read(?: file)?$/i.test(label)
       ? resolve(msg("Read file"))
       : entry.label;
   }

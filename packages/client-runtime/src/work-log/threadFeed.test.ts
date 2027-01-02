@@ -25,7 +25,7 @@ import { summarizeToolGroup } from "./presentation.ts";
 import { threadMessageJumpStep } from "../threadMessageJump.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
-import { mSource } from "gt-i18n";
+import { mSource, type M } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -1406,6 +1406,40 @@ describe("buildThreadFeed", () => {
 
     const readBlank = dynamicActivity("item-read-blank", "Read", "   ", {});
     expect(readBlank.summary).toBe("Read file");
+
+    const german: M = (encodedMsg, options) => {
+      const english = mSource(encodedMsg, options);
+      return (english === "Read file" ? "Datei gelesen" : english) as typeof english;
+    };
+    for (const title of ["Read file", "read file", "Read", "read", "   "]) {
+      const readGeneric = dynamicActivity(
+        `item-read-generic-${title.trim() || "blank"}`,
+        "Read",
+        title,
+        {},
+      );
+      expect(workEntryRowLabel(readGeneric.workEntry, false, german)).toBe("Datei gelesen");
+    }
+    const readGenericLocalizedFeed = buildThreadFeed(
+      [
+        projected(
+          {
+            ...base("item-read-generic-de", "2026-06-20T00:00:03.000Z", 2),
+            type: "dynamic_tool",
+            status: "completed",
+            toolName: "Read",
+            title: "Read file",
+            input: {},
+          },
+          0,
+        ),
+      ],
+      { resolve: german, locale: "de" },
+    ).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))[0]!;
+    expect(readGenericLocalizedFeed.summary).toBe("Datei gelesen");
+    expect(workEntryRowLabel(readGenericLocalizedFeed.workEntry, false, german)).toBe(
+      "Datei gelesen",
+    );
 
     const searchDynamic = dynamicActivity("item-search-dynamic", "grep", "Searched foo in dir ", {
       pattern: "foo",

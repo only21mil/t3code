@@ -434,9 +434,7 @@ export function workEntryRowLabel(
       );
     }
     if (!expanded) {
-      return entry.label.trim().toLowerCase() === "read" || entry.label.trim().length === 0
-        ? resolve(msg("Read file"))
-        : entry.label;
+      return isGenericReadLabel(entry.label) ? resolve(msg("Read file")) : entry.label;
     }
   }
   const preview =
@@ -451,6 +449,11 @@ export function workEntryRowLabel(
       : null);
   if (expanded) return preview?.trim() ? truncate(preview, WORK_LOG_LABEL_MAX_LENGTH) : entry.label;
   return preview ? compactWorkEntryText(preview) || entry.label : entry.label;
+}
+
+function isGenericReadLabel(label: string): boolean {
+  const trimmed = label.trim();
+  return trimmed.length === 0 || /^read(?: file)?$/i.test(trimmed);
 }
 
 type ThreadFeedActivityGroup = Extract<ThreadFeedEntry, { readonly type: "activity-group" }>;
@@ -787,10 +790,9 @@ function itemSummary(
       if (path) {
         return formatReadToolLabel(path, 0, resolve);
       }
-      return (
-        (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
-        formatReadToolLabel("", 0, resolve)
-      );
+      return item.title && !isGenericReadLabel(item.title)
+        ? item.title
+        : formatReadToolLabel("", 0, resolve);
     }
     if (classified === "search") {
       return (
