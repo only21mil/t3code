@@ -20536,11 +20536,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // A model change waits for the running turn to settle, so its run keeps one model.
             if (live.selection.apiModelId !== selection.apiModelId) {
-              live.pendingSelection =
-                live.openedPermissionMode === live.queryPolicy.permissionMode
-                  ? selection
-                  : undefined;
-              return;
+              if (live.openedPermissionMode !== live.queryPolicy.permissionMode) {
+                live.pendingSelection = undefined;
+                return;
+              }
+              if ((yield* Ref.get(activeTurn)) !== null) {
+                live.pendingSelection = selection;
+                return;
+              }
             }
             // A failed update clears the live identity, so the next turn applies the selection again.
             yield* applySelectionLive(live, selection).pipe(

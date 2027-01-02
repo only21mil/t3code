@@ -6043,6 +6043,67 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "applies a model change immediately when no turn is active unless permission mode needs recycle",
+    () =>
+      Effect.gen(function* () {
+        const opus: ModelSelection = {
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        };
+        const sonnet: ModelSelection = { ...opus, model: "claude-sonnet-4-6" };
+
+        const hIdle = yield* makeClaudeHarness({ modelSelection: opus });
+        yield* hIdle.startTurn("Kick off.");
+        yield* hIdle.claude.emitAll([
+          wakeTaskStarted,
+          wakeNotification,
+          F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+          turnOneResult,
+        ]);
+        yield* hIdle.awaitTerminal(1);
+        yield* hIdle.runtime.applyModelSelection!({
+          providerThread: hIdle.providerThread,
+          modelSelection: sonnet,
+        });
+        assert.deepEqual(hIdle.claude.selectionWrites(), [
+          { model: "claude-sonnet-4-6" },
+          { effortLevel: "high", fastMode: null, ultracode: null },
+        ]);
+        assert.isNull(
+          yield* hIdle.runtime.prepareCompaction!({
+            providerThread: hIdle.providerThread,
+            modelSelection: sonnet,
+          }),
+        );
+
+        const hRecycle = yield* makeClaudeHarness({
+          modelSelection: opus,
+          runtimePolicy: { runtimeMode: "auto" },
+        });
+        yield* hRecycle.startTurn("Kick off.");
+        yield* hRecycle.claude.emitAndWait(F.init({ permissionMode: "default" }));
+        yield* hRecycle.claude.emitAll([
+          wakeTaskStarted,
+          wakeNotification,
+          F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+          turnOneResult,
+        ]);
+        yield* hRecycle.awaitTerminal(1);
+        yield* hRecycle.runtime.applyModelSelection!({
+          providerThread: hRecycle.providerThread,
+          modelSelection: sonnet,
+        });
+        assert.deepEqual(hRecycle.claude.selectionWrites(), []);
+        assert.isNull(
+          yield* hRecycle.runtime.prepareCompaction!({
+            providerThread: hRecycle.providerThread,
+            modelSelection: opus,
+          }),
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
