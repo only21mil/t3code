@@ -404,23 +404,33 @@ describe("document preview contents", () => {
           `Colour ${field(String.raw`\ffhaslistbox1\ffres1{\*\ffl Red}{\*\ffl Gr\'fcn}`, "{}")}`,
           `size ${field(String.raw`\ffres25\ffdefres1{\*\ffl Small}{\*\ffl Large}`, "")}`,
           `cached ${field(String.raw`\ffres0{\*\ffl Old}{\*\ffl New}`, String.raw`{\b New}`)}`,
+          `hidden-result ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\v hidden}`)}`,
+          `deleted-result ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\deleted Red}`)}`,
+          `shape-hidden ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\shp{\*\shpinst{\shptxt \v Hidden}}}`)}`,
           `hidden {\\v${field(String.raw`\ffres0{\*\ffl secret}`, "")}}end`,
         ].join(", "),
       ),
     ).toBe(
-      "<p data-rtf-whitespace>Colour Grün, size Large, cached <strong>New</strong>, hidden end<br></p>",
+      "<p data-rtf-whitespace>Colour Grün, size Large, cached <strong>New</strong>, hidden-result Green, deleted-result Green, shape-hidden Green, hidden end<br></p>",
     );
-    const box = (state: string) =>
-      String.raw`{\field{\*\fldinst FORMCHECKBOX {\*\formfield{\fftype1${state}}}}{\fldrslt }}`;
+    const box = (state: string, result = "") =>
+      String.raw`{\field{\*\fldinst FORMCHECKBOX {\*\formfield{\fftype1${state}}}}{\fldrslt ${result}}}`;
     expect(
       html(
         [
           `Paid ${box(String.raw`\ffres1\ffdefres0`)}`,
-          `sent ${box(String.raw`\ffres0\ffdefres1`)}`,
+          `sent ${box(String.raw`\ffres0\ffdefres1`, String.raw`{\v hidden}`)}`,
           `default ${box(String.raw`\ffres25\ffdefres1`)}${box("")}`,
         ].join(", "),
       ),
     ).toBe("<p data-rtf-whitespace>Paid ☒, sent ☐, default ☒☐<br></p>");
+    const styledField = openRtf(
+      bytes(
+        String.raw`{\rtf1\ansi{\stylesheet{\*\cs1\v Hidden;}{\*\cs2\deleted Deleted;}}${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs1 hidden}`)} ${field(String.raw`\ffres0{\*\ffl Red}{\*\ffl Green}`, String.raw`{\cs2 removed}`)}\par}`,
+      ),
+    );
+    if (styledField.type !== "document") throw new Error("Expected document");
+    expect(styledField.pages[0]!.html).toBe("<p data-rtf-whitespace>Green Red<br></p>");
     // A damaged length in the cached result is reported, as it is outside a drop-down field.
     expect(() => html(field(String.raw`\ffres0{\*\ffl Red}`, String.raw`\bin-6 `))).toThrow(
       expect.objectContaining({ code: "rtf-binary-data" }),

@@ -57,15 +57,14 @@ export function rtfFormFieldChoices(
 
     // The rest of the field is its result. Text there is what the field shows, unless it sits in
     // an ignorable destination such as a bookmark, in a picture, object or shape copy, which the
-    // readers skip, or is hidden or deleted in an old text box. Stopping at a nested field keeps
-    // the scans of a run of fields linear.
+    // readers skip, or is hidden or deleted. Stopping at a nested field keeps the scans of a run
+    // of fields linear.
     let ignoredFrom: number | undefined;
     let format: {
-      oldBox: boolean;
       own?: RtfCharacterStyle;
       style?: RtfCharacterStyle;
       inherited?: RtfCharacterStyle | undefined;
-    } = { oldBox: false };
+    } = {};
     const formats: (typeof format)[] = [];
     const unseen = (flag: "hiddenText" | "deleted") => format.own?.[flag] ?? format.style?.[flag];
     for (let match; depth >= 0 && (match = next());) {
@@ -81,8 +80,7 @@ export function rtfFormFieldChoices(
         if (!RTF_KEPT_STARRED.test(source)) ignoredFrom ??= depth;
       } else if (RTF_SKIPPED_DESTINATION.test(match[1] ?? "")) ignoredFrom ??= depth;
       else if (match[1] === "fldinst") return;
-      else if (match[1] === "do") format = { ...format, oldBox: true };
-      else if (match[1] === "plain") format = { oldBox: format.oldBox };
+      else if (match[1] === "plain") format = {};
       else if (match[1] === "v" || match[1] === "deleted") {
         const flag = match[1] === "v" ? "hiddenText" : "deleted";
         format = { ...format, own: { ...format.own, [flag]: Number(match[2] ?? 1) !== 0 } };
@@ -97,7 +95,7 @@ export function rtfFormFieldChoices(
         format = { ...format, style };
       } else if (
         ignoredFrom === undefined &&
-        !(format.oldBox && (unseen("hiddenText") || unseen("deleted"))) &&
+        !(unseen("hiddenText") || unseen("deleted")) &&
         (match[1] === undefined || match[1] === "u" || RTF_NAMED_CHARACTER.test(match[1]))
       )
         return;

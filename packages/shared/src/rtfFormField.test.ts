@@ -28,6 +28,10 @@ describe("RTF drop-down form fields", () => {
   it("leaves a field alone when it caches result text", () => {
     expect(shown(String.raw`\ffres1`, String.raw`{\b  }{\*\bkmkstart colour}`)).toBe("Green");
     for (const unseen of [
+      String.raw`{\v Hidden}`,
+      String.raw`{\deleted Deleted}`,
+      String.raw`\cs1 {\cs2 Hidden}`,
+      String.raw`{\shp{\*\shpinst{\shptxt \v Hidden}}}`,
       String.raw`{\*\do\dptxbx{\dptxbxtext{\pict\pngblip 123456}}}`,
       String.raw`{\*\do\dptxbx{\dptxbxtext \v Hidden}}`,
       String.raw`{\*\do\dptxbx{\dptxbxtext \deleted Deleted}}`,
@@ -42,6 +46,8 @@ describe("RTF drop-down form fields", () => {
       String.raw`\~`,
       String.raw`\emdash`,
       String.raw`{\*\cs7 Green}`,
+      String.raw`{\v Hidden}\v\v0 Green`,
+      String.raw`\cs1 {\plain\cs2 Green}`,
       String.raw`{\shp{\*\shpinst{\shptxt Green}}}`,
       String.raw`{\*\do\dptxbx{\dptxbxtext Green}}`,
       String.raw`{\*\do\dptxbx{\dptxbxtext{\v Hidden}\v\v0 Green}}`,
