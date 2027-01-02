@@ -552,6 +552,25 @@ it("marquee-selects visible elements inside fixed, escaped-absolute, inline, and
   scaledButton.id = "scaled-btn";
   scaledButton.getBoundingClientRect = () => new DOMRect(260, 140, 80, 40);
 
+  // Scaled <svg> (display:block, overflow:hidden) with unscaled clientWidth/clientHeight.
+  const scaledSvgHost = root.appendChild(document.createElement("div"));
+  scaledSvgHost.style.transform = "scale(2)";
+  scaledSvgHost.getBoundingClientRect = () => new DOMRect(0, 400, 400, 200);
+  const scaledSvg = scaledSvgHost.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "svg"),
+  );
+  scaledSvg.style.display = "block";
+  scaledSvg.style.overflowX = "hidden";
+  scaledSvg.style.overflowY = "hidden";
+  scaledSvg.getBoundingClientRect = () => new DOMRect(0, 400, 400, 200);
+  using _scaledSvgClientWidth = vi.spyOn(scaledSvg, "clientWidth", "get").mockReturnValue(200);
+  using _scaledSvgClientHeight = vi.spyOn(scaledSvg, "clientHeight", "get").mockReturnValue(100);
+  const scaledRect = scaledSvg.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "rect"),
+  );
+  scaledRect.id = "scaled-rect";
+  scaledRect.getBoundingClientRect = () => new DOMRect(260, 440, 80, 40);
+
   const shadowRoot = startAnnotation();
   const drag = (x1: number, y1: number, x2: number, y2: number) => {
     root.dispatchEvent(
@@ -565,12 +584,119 @@ it("marquee-selects visible elements inside fixed, escaped-absolute, inline, and
   drag(30, 245, 90, 265);
   drag(35, 345, 120, 375);
   drag(280, 150, 320, 170);
+  drag(255, 435, 345, 485);
 
   expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(0);
   expect(shadowRoot.textContent).toContain("button#fixed-btn");
   expect(shadowRoot.textContent).toContain("button#abs-btn");
   expect(shadowRoot.textContent).toContain("b#inline-text");
   expect(shadowRoot.textContent).toContain("button#scaled-btn");
+  expect(shadowRoot.textContent).toContain("rect#scaled-rect");
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  root.remove();
+});
+
+it("clips inline outer svg children for hover outlines and marquee selection", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const svg = document.body.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "svg"),
+  );
+  svg.style.display = "inline";
+  svg.style.overflowX = "hidden";
+  svg.style.overflowY = "hidden";
+  svg.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+  using _svgWidth = vi.spyOn(svg, "clientWidth", "get").mockReturnValue(100);
+  using _svgHeight = vi.spyOn(svg, "clientHeight", "get").mockReturnValue(100);
+  const clippedRect = svg.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "rect"),
+  );
+  clippedRect.getBoundingClientRect = () => new DOMRect(50, 20, 400, 40);
+  const outsideRect = svg.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "rect"),
+  );
+  outsideRect.getBoundingClientRect = () => new DOMRect(150, 20, 40, 40);
+  document.elementsFromPoint = () => [clippedRect, svg];
+
+  const shadowRoot = startAnnotation();
+  clippedRect.dispatchEvent(
+    new PointerEvent("pointermove", { clientX: 60, clientY: 30, bubbles: true }),
+  );
+  const outlines = Array.from(shadowRoot.querySelectorAll<HTMLElement>("div")).filter(
+    (box) => box.style.display === "block" && box.style.transform.startsWith("translate("),
+  );
+  expect(outlines.map((box) => [box.style.transform, box.style.width, box.style.height])).toEqual([
+    ["translate(50px, 20px)", "50px", "40px"],
+  ]);
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+  svg.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 140, clientY: 10, bubbles: true }),
+  );
+  window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: 200, clientY: 70 }));
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(1);
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  svg.remove();
+});
+
+it("marquee-selects visible buttons and rejects clipped ones inside mirrored overflow containers", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const root = document.body.appendChild(document.createElement("div"));
+
+  const makeMirroredCase = (
+    top: number,
+    id: string,
+    style: Partial<CSSStyleDeclaration>,
+    parentStyle?: Partial<CSSStyleDeclaration>,
+  ) => {
+    const outer = root.appendChild(document.createElement("div"));
+    if (parentStyle) Object.assign(outer.style, parentStyle);
+    const clip = outer.appendChild(document.createElement("div"));
+    clip.style.overflowX = "hidden";
+    clip.style.overflowY = "hidden";
+    Object.assign(clip.style, style);
+    clip.getBoundingClientRect = () => new DOMRect(300, top, 232, 100);
+    vi.spyOn(clip, "offsetWidth", "get").mockReturnValue(232);
+    vi.spyOn(clip, "offsetHeight", "get").mockReturnValue(100);
+    vi.spyOn(clip, "clientLeft", "get").mockReturnValue(32);
+    vi.spyOn(clip, "clientTop", "get").mockReturnValue(0);
+    vi.spyOn(clip, "clientWidth", "get").mockReturnValue(200);
+    vi.spyOn(clip, "clientHeight", "get").mockReturnValue(100);
+    const visible = clip.appendChild(document.createElement("button"));
+    visible.id = `${id}-visible`;
+    visible.getBoundingClientRect = () => new DOMRect(304, top + 20, 24, 24);
+    const clipped = clip.appendChild(document.createElement("button"));
+    clipped.id = `${id}-clipped`;
+    clipped.getBoundingClientRect = () => new DOMRect(504, top + 20, 24, 24);
+  };
+
+  makeMirroredCase(100, "self", { transform: "scaleX(-1)" });
+  makeMirroredCase(250, "parent", {}, { transform: "scaleX(-1)" });
+  makeMirroredCase(400, "scale", { scale: "-1 1" });
+  makeMirroredCase(500, "rotate", { rotate: "180deg" });
+
+  const shadowRoot = startAnnotation();
+  const drag = (x1: number, y1: number, x2: number, y2: number) => {
+    root.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, clientX: x1, clientY: y1, bubbles: true }),
+    );
+    window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: x2, clientY: y2 }));
+  };
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+  for (const top of [100, 250, 400, 500]) {
+    drag(302, top + 18, 330, top + 46);
+    drag(502, top + 18, 530, top + 46);
+  }
+
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(4);
+  for (const id of ["self", "parent", "scale", "rotate"]) {
+    expect(shadowRoot.textContent).toContain(`button#${id}-visible`);
+    expect(shadowRoot.textContent).not.toContain(`button#${id}-clipped`);
+  }
 
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   root.remove();

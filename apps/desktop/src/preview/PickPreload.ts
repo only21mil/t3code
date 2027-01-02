@@ -445,6 +445,128 @@ function isFixedContainingBlock(style: CSSStyleDeclaration): boolean {
   );
 }
 
+type Linear2D = readonly [a: number, b: number, c: number, d: number];
+const IDENTITY_2D: Linear2D = [1, 0, 0, 1];
+const TRANSFORM_EPSILON = 1e-6;
+const CSS_ANGLE_PATTERN = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)$/i;
+
+const multiply2D = ([la, lb, lc, ld]: Linear2D, [ra, rb, rc, rd]: Linear2D): Linear2D => [
+  la * ra + lc * rb,
+  lb * ra + ld * rb,
+  la * rc + lc * rd,
+  lb * rc + ld * rd,
+];
+
+const rotation2D = (angle: number): Linear2D => [
+  Math.cos(angle),
+  Math.sin(angle),
+  -Math.sin(angle),
+  Math.cos(angle),
+];
+
+function parseCssAngleRad(raw: string): number | null {
+  const match = CSS_ANGLE_PATTERN.exec(raw.trim());
+  const value = match?.[1] ? Number(match[1]) : Number.NaN;
+  if (!Number.isFinite(value)) return null;
+  const unit = match?.[2]?.toLowerCase();
+  if (unit === "deg") return (value * Math.PI) / 180;
+  if (unit === "grad") return (value * Math.PI) / 200;
+  if (unit === "turn") return value * Math.PI * 2;
+  return value;
+}
+
+function parseRotateProperty(value: string | undefined): Linear2D | null {
+  if (!value || value === "none") return IDENTITY_2D;
+  const parts = value.trim().split(/\s+/);
+  const angle = parseCssAngleRad(parts.at(-1) ?? "");
+  if (angle === null) return null;
+  const axis = parts.slice(0, -1).join(" ").toLowerCase();
+  if (!axis || axis === "z" || axis === "0 0 1" || axis === "0 0 -1") {
+    return rotation2D(axis === "0 0 -1" ? -angle : angle);
+  }
+  if (axis === "x" || axis === "1 0 0" || axis === "-1 0 0") return [1, 0, 0, Math.cos(angle)];
+  if (axis === "y" || axis === "0 1 0" || axis === "0 -1 0") return [Math.cos(angle), 0, 0, 1];
+  return null;
+}
+
+function parseScaleProperty(value: string | undefined): Linear2D | null {
+  if (!value || value === "none") return IDENTITY_2D;
+  const [sx, sy = sx] = value.trim().split(/\s+/).map(Number);
+  return sx !== undefined && sy !== undefined && Number.isFinite(sx) && Number.isFinite(sy)
+    ? [sx, 0, 0, sy]
+    : null;
+}
+
+function parseTransformProperty(value: string | undefined): Linear2D | null {
+  if (!value || value === "none") return IDENTITY_2D;
+  if (typeof DOMMatrixReadOnly === "function") {
+    try {
+      const m = new DOMMatrixReadOnly(value);
+      return Math.abs(m.m14) > TRANSFORM_EPSILON ||
+        Math.abs(m.m24) > TRANSFORM_EPSILON ||
+        Math.abs(m.m44 - 1) > TRANSFORM_EPSILON
+        ? null
+        : [m.m11, m.m12, m.m21, m.m22];
+    } catch {
+      return null;
+    }
+  }
+  // jsdom omits DOMMatrixReadOnly and leaves inline transform values unserialized.
+  const match = /^([a-z0-9]+)\(([^)]*)\)$/i.exec(value.trim());
+  const name = match?.[1]?.toLowerCase();
+  const rawArgs = (match?.[2] ?? "").split(",").map((part) => part.trim());
+  if (name === "matrix" && rawArgs.length === 6) {
+    const [a, b, c, d] = rawArgs.map(Number);
+    return a !== undefined &&
+      b !== undefined &&
+      c !== undefined &&
+      d !== undefined &&
+      [a, b, c, d].every(Number.isFinite)
+      ? [a, b, c, d]
+      : null;
+  }
+  if (name === "scale" || name === "scalex" || name === "scaley") {
+    const [first, second] = rawArgs.map(Number);
+    if (first === undefined || !Number.isFinite(first)) return null;
+    if (name === "scalex") return [first, 0, 0, 1];
+    if (name === "scaley") return [1, 0, 0, first];
+    const sy = second ?? first;
+    return Number.isFinite(sy) ? [first, 0, 0, sy] : null;
+  }
+  if (name === "rotate" || name === "rotatez") {
+    const angle = parseCssAngleRad(rawArgs[0] ?? "");
+    return angle === null ? null : rotation2D(angle);
+  }
+  return null;
+}
+
+function cumulativeLinearTransform(element: Element): Linear2D | null {
+  let total = IDENTITY_2D;
+  let position = getComputedStyle(element).position;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === "contents") continue;
+    if (node !== element && position === "fixed" && !isFixedContainingBlock(style)) continue;
+    if (
+      node !== element &&
+      position === "absolute" &&
+      style.position === "static" &&
+      !isFixedContainingBlock(style)
+    ) {
+      continue;
+    }
+    if (style.display !== "inline" || !(node instanceof HTMLElement)) {
+      const rotate = parseRotateProperty(style.rotate);
+      const scale = parseScaleProperty(style.scale);
+      const transform = parseTransformProperty(style.transform);
+      if (!rotate || !scale || !transform) return null;
+      total = multiply2D(multiply2D(rotate, multiply2D(scale, transform)), total);
+    }
+    position = style.position;
+  }
+  return total;
+}
+
 function visibleElementRect(element: Element): PreviewAnnotationRect {
   const rect = element.getBoundingClientRect();
   let left = Math.max(0, rect.left);
@@ -467,29 +589,61 @@ function visibleElementRect(element: Element): PreviewAnnotationRect {
         if (isTopLayer(ancestor)) break;
         continue;
       }
-      // Overflow does not apply to non-replaced inline boxes, whose clientWidth/Height read 0.
-      if (
-        style.display !== "inline" &&
-        (style.overflowX !== "visible" || style.overflowY !== "visible")
-      ) {
+      const clipX = style.overflowX !== "visible";
+      const clipY = style.overflowY !== "visible";
+      // Overflow skips non-replaced inline HTML boxes, whose clientWidth/Height read 0.
+      const isNonReplacedInline = style.display === "inline" && ancestor instanceof HTMLElement;
+      if (!isNonReplacedInline && (clipX || clipY)) {
         const bounds = ancestor.getBoundingClientRect();
-        const scaleX =
-          ancestor instanceof HTMLElement && ancestor.offsetWidth > 0
-            ? bounds.width / ancestor.offsetWidth
-            : 1;
-        const scaleY =
-          ancestor instanceof HTMLElement && ancestor.offsetHeight > 0
-            ? bounds.height / ancestor.offsetHeight
-            : 1;
-        const clipLeft = bounds.left + ancestor.clientLeft * scaleX;
-        const clipTop = bounds.top + ancestor.clientTop * scaleY;
-        if (style.overflowX !== "visible") {
-          left = Math.max(left, clipLeft);
-          right = Math.min(right, clipLeft + ancestor.clientWidth * scaleX);
-        }
-        if (style.overflowY !== "visible") {
-          top = Math.max(top, clipTop);
-          bottom = Math.min(bottom, clipTop + ancestor.clientHeight * scaleY);
+        if (!(ancestor instanceof HTMLElement)) {
+          if (clipX) {
+            left = Math.max(left, bounds.left);
+            right = Math.min(right, bounds.right);
+          }
+          if (clipY) {
+            top = Math.max(top, bounds.top);
+            bottom = Math.min(bottom, bounds.bottom);
+          }
+        } else {
+          const linear = cumulativeLinearTransform(ancestor);
+          if (
+            linear &&
+            Math.abs(linear[1]) <= TRANSFORM_EPSILON &&
+            Math.abs(linear[2]) <= TRANSFORM_EPSILON
+          ) {
+            const scaleX = ancestor.offsetWidth > 0 ? bounds.width / ancestor.offsetWidth : 1;
+            const scaleY = ancestor.offsetHeight > 0 ? bounds.height / ancestor.offsetHeight : 1;
+            const rawLeft = ancestor.clientLeft;
+            const rawTop = ancestor.clientTop;
+            const rawRight = Math.max(
+              0,
+              (ancestor.offsetWidth > 0 ? ancestor.offsetWidth : bounds.width) -
+                rawLeft -
+                ancestor.clientWidth,
+            );
+            const rawBottom = Math.max(
+              0,
+              (ancestor.offsetHeight > 0 ? ancestor.offsetHeight : bounds.height) -
+                rawTop -
+                ancestor.clientHeight,
+            );
+            if (clipX) {
+              const flipX = linear[0] < 0;
+              left = Math.max(left, bounds.left + (flipX ? rawRight : rawLeft) * scaleX);
+              right = Math.min(right, bounds.right - (flipX ? rawLeft : rawRight) * scaleX);
+            }
+            if (clipY) {
+              const flipY = linear[3] < 0;
+              top = Math.max(top, bounds.top + (flipY ? rawBottom : rawTop) * scaleY);
+              bottom = Math.min(bottom, bounds.bottom - (flipY ? rawTop : rawBottom) * scaleY);
+            }
+          } else if (clipX && clipY) {
+            // Rotated, skewed, or perspective ancestor: avoid subtracting unrotated border insets.
+            left = Math.max(left, bounds.left);
+            right = Math.min(right, bounds.right);
+            top = Math.max(top, bounds.top);
+            bottom = Math.min(bottom, bounds.bottom);
+          }
         }
       }
       if (isTopLayer(ancestor)) break;
