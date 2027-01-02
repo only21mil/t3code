@@ -304,8 +304,7 @@ export const make = Effect.gen(function* () {
 
   const normalizeDestinationPath = Effect.fn("SourceControlRepositoryService.normalizeDestination")(
     function* (destinationPath: string) {
-      const trimmed = destinationPath.trim();
-      if (trimmed.length === 0) {
+      if (destinationPath.trim().length === 0) {
         return yield* new SourceControlRepositoryError({
           operation: "cloneRepository",
           provider: SourceControlProviderKind.make("unknown"),
@@ -313,7 +312,7 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return path.resolve(expandHomePath(trimmed, yield* HostProcess.HomeDirectory));
+      return path.resolve(expandHomePath(destinationPath, yield* HostProcess.HomeDirectory));
     },
   );
 

@@ -200,6 +200,48 @@ it.effect("clones a looked-up repository after creating missing parent directori
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("clones into a destination whose name ends in whitespace without trimming it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-source-control-clone-space-",
+    });
+    const destinationPath = path.join(temporaryDirectory, "demo ");
+    const cloneCalls: Array<{ cwd: string; args: ReadonlyArray<string> }> = [];
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      const result = yield* service.cloneRepository({
+        provider: SourceControlProviderKind.make("github"),
+        repository: "octocat/t3code",
+        destinationPath,
+        protocol: "https",
+      });
+
+      assert.strictEqual(result.cwd, destinationPath);
+      assert.deepStrictEqual(cloneCalls, [
+        {
+          cwd: temporaryDirectory,
+          args: ["clone", "--progress", "--", CLONE_URLS.url, "demo "],
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layer({
+          git: {
+            execute: (input) =>
+              Effect.sync(() => {
+                cloneCalls.push({ cwd: input.cwd, args: input.args });
+                return processOutput();
+              }),
+          },
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("reports clone progress from git's stderr and keeps its error text on failure", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -2748,8 +2748,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    const destinationInput = destinationPathInput ?? query;
-    const rawDestination = destinationInput.trim();
+    const rawDestination = destinationPathInput ?? query.trim();
     if (
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthSourceControlWriteScope) ||
       !readEnvironmentScope(addProjectCloneFlow.environmentId, AuthOrchestrationOperateScope)
@@ -2763,7 +2762,7 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
-    if (rawDestination.length === 0 || isRemoteProjectCloning) return;
+    if (rawDestination.trim().length === 0 || isRemoteProjectCloning) return;
 
     if (isUnsupportedWindowsProjectPath(rawDestination, browseEnvironmentPlatform)) {
       toastManager.add(

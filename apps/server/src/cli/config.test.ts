@@ -35,7 +35,7 @@ import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import { normalizeServerCwdArgument, resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -389,6 +389,16 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
 
       expect(resolved.cwd).toBe(startupDir);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps trailing whitespace in explicit cwd arguments", () =>
+    Effect.gen(function* () {
+      expect(yield* normalizeServerCwdArgument("/tmp/Projects ")).toBe("/tmp/Projects ");
+      expect(yield* normalizeServerCwdArgument("Projects ")).toBe("Projects ");
+      expect(yield* normalizeServerCwdArgument(" /tmp/Projects ")).toBe("/tmp/Projects ");
+      expect(yield* normalizeServerCwdArgument(" Projects ")).toBe(" Projects ");
+      expect(yield* normalizeServerCwdArgument("   ")).toBe("");
+    }),
   );
 
   it.effect("forces noBrowser and disables auto-bootstrap for headless startup presentation", () =>

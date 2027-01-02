@@ -58,6 +58,7 @@ import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import {
   EnvironmentId,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -862,7 +863,7 @@ const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
 export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
   payload: Schema.Struct({
     instanceId: Schema.optional(ProviderInstanceId),
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(NonBlankString),
     fresh: Schema.optional(Schema.Boolean),
     /** Bypass model caches; explicit rediscovery may open sessions, background refreshes must not. */
     refreshModels: Schema.optional(Schema.Boolean),
@@ -1916,17 +1917,17 @@ const WsProjectsCreateFromThreadRpc = Rpc.make(WS_METHODS.projectsCreateFromThre
 export const ThreadWorkspaceDestination = Schema.Union([
   Schema.Struct({ type: Schema.Literal("project"), projectId: ProjectId }),
   Schema.Struct({ type: Schema.Literal("scratch") }),
-  Schema.Struct({ type: Schema.Literal("directory"), path: TrimmedNonEmptyString }),
-  Schema.Struct({ type: Schema.Literal("project-directory"), path: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("directory"), path: NonBlankString }),
+  Schema.Struct({ type: Schema.Literal("project-directory"), path: NonBlankString }),
 ]);
 export type ThreadWorkspaceDestination = typeof ThreadWorkspaceDestination.Type;
 
-const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
+export const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
   payload: Schema.Struct({
     threadId: ThreadId,
     target: ThreadWorkspaceDestination,
   }),
-  success: Schema.Struct({ projectId: ProjectId, cwd: TrimmedNonEmptyString }),
+  success: Schema.Struct({ projectId: ProjectId, cwd: NonBlankString }),
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 

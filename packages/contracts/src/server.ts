@@ -10,6 +10,7 @@ import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts"
 import {
   ForwardCompatibleArray,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -166,9 +167,9 @@ export const ServerProviderSkill = Schema.Struct({
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
   /** The directory scanned in place of `cwd` while its folder was missing. */
-  fallbackCwd: Schema.optionalKey(TrimmedNonEmptyString),
+  fallbackCwd: Schema.optionalKey(NonBlankString),
   checkedAt: IsoDateTime,
   slashCommands: Schema.Array(ServerProviderSlashCommand),
   slashCommandsPending: Schema.optional(Schema.Boolean),
@@ -217,7 +218,7 @@ export type ProviderRuntimeModeLimit = typeof ProviderRuntimeModeLimit.Type;
 
 export const ProviderRuntimeModeLimitsInput = Schema.Struct({
   instanceId: ProviderInstanceId,
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
 });
 export const ProviderRuntimeModeLimitsResult = Schema.Struct({
   limits: ForwardCompatibleArray(ProviderRuntimeModeLimit),
@@ -1226,7 +1227,7 @@ export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
   /** The machine's own name, which file URIs from its shells may carry. Older servers omit it. */
   hostname: Schema.optionalKey(Schema.String),
   /** The server user's home folder, which `~/` file links name. Older servers omit it. */
@@ -1713,7 +1714,7 @@ export type ServerLifecycleReadyPayload = typeof ServerLifecycleReadyPayload.Typ
 
 export const ServerLifecycleWelcomePayload = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
-  cwd: TrimmedNonEmptyString,
+  cwd: NonBlankString,
   projectName: TrimmedNonEmptyString,
   bootstrapStatus: Schema.optional(Schema.Literals(["pending", "complete"])),
   bootstrapProjectId: Schema.optional(ProjectId),

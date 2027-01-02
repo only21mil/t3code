@@ -212,8 +212,9 @@ const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: st
 export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdArgument")(function* (
   argument: string,
 ) {
-  const cwd = argument.trimEnd();
+  const cwd = argument;
   const trimmed = cwd.trimStart();
+  if (trimmed.length === 0) return "";
   if (cwd === trimmed || trimmed === "." || trimmed === "..") return trimmed;
   const path = yield* Path.Path;
   return path.parse(yield* expandHomePath(trimmed)).root === "" ? cwd : trimmed;

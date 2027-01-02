@@ -1,14 +1,23 @@
 import { assert, it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { AgentSessionImportInput, AgentSessionProjectCandidate } from "./agentSessions.ts";
 import {
   ApplicationProjectCreatedPayload,
   ApplicationProjectMetaUpdatedPayload,
 } from "./applicationEvent.ts";
+import { CommandId, ProjectId, ThreadId } from "./baseSchemas.ts";
 import { DesktopAppActivationRequest } from "./desktopAppActivation.ts";
 import { LaunchEditorInput } from "./editor.ts";
+import { RepositoryIdentity } from "./environment.ts";
 import { FilesystemBrowseError, FilesystemBrowseInput } from "./filesystem.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import {
+  OrchestrationV2Command,
+  OrchestrationV2GetWorktreeThreadIdsInput,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "./orchestrationV2.ts";
 import {
   Project,
   ProjectCreateNewResult,
@@ -22,7 +31,28 @@ import {
   ProjectWriteFileInput,
   ReceivedProjectIcon,
 } from "./project.ts";
+import {
+  ProjectCloneSnapshot,
+  ProjectCloneStartInput,
+  ProjectCloneStartResult,
+} from "./projectClone.ts";
 import { PullRequestDetail, PullRequestRoutingResult } from "./pullRequest.ts";
+import {
+  ThreadWorkspaceDestination,
+  WsServerRefreshProvidersRpc,
+  WsThreadsMoveWorkspaceRpc,
+} from "./rpc.ts";
+import {
+  ProviderRuntimeModeLimitsInput,
+  ServerConfig,
+  ServerLifecycleWelcomePayload,
+  ServerProviderWorkspaceSnapshot,
+} from "./server.ts";
+import {
+  SourceControlCloneRepositoryInput,
+  SourceControlCloneRepositoryResult,
+} from "./sourceControl.ts";
+import { VcsRepositoryIdentity } from "./vcs.ts";
 import {
   TaskFolder,
   WorkspaceScannedFolder,
@@ -30,6 +60,8 @@ import {
   WorkspaceScanFoldersResult,
   WorkspaceTaskFolderInput,
 } from "./workspaceFolders.ts";
+import { WorktreeMcpHandoffResult, WorktreeMcpStatusResult } from "./worktreeMcp.ts";
+import { WorktreeSetupSnapshot } from "./worktreeSetup.ts";
 
 effectIt("project workspace roots and related paths keep edge spaces", () => {
   const spaced = "/tmp/Projects ";
@@ -57,12 +89,89 @@ effectIt("project workspace roots and related paths keep edge spaces", () => {
       PullRequestDetail.fields.workspaceRoot,
       DesktopAppActivationRequest.fields.workspaceRoot,
       LaunchEditorInput.fields.projectRoot,
+      AgentSessionProjectCandidate.fields.path,
+      ProjectCloneSnapshot.fields.destinationPath,
+      ProjectCloneStartInput.fields.destinationPath,
+      ProjectCloneStartResult.fields.cwd,
+      SourceControlCloneRepositoryInput.fields.destinationPath,
+      SourceControlCloneRepositoryResult.fields.cwd,
+      WsThreadsMoveWorkspaceRpc.successSchema.fields.cwd,
+      ServerProviderWorkspaceSnapshot.fields.cwd,
+      ProviderRuntimeModeLimitsInput.fields.cwd,
+      ServerConfig.fields.cwd,
+      ServerLifecycleWelcomePayload.fields.cwd,
+      VcsRepositoryIdentity.fields.rootPath,
+      WorktreeMcpHandoffResult.fields.worktreePath,
+      WorktreeMcpStatusResult.fields.projectWorkspaceRoot,
+      OrchestrationV2ProviderSession.fields.cwd,
+      OrchestrationV2GetWorktreeThreadIdsInput.fields.worktreePath,
     ]) {
       const codec = Schema.toCodecJson(schema);
       assert.strictEqual(Schema.decodeSync(codec)(candidate), candidate);
       assert.strictEqual(Schema.encodeSync(codec)(candidate), candidate);
       assert.throws(() => Schema.decodeSync(codec)("   "));
     }
+
+    for (const schema of [
+      VcsRepositoryIdentity.fields.metadataPath,
+      WorktreeMcpStatusResult.fields.worktreePath,
+      WorktreeSetupSnapshot.fields.worktreePath,
+    ]) {
+      const codec = Schema.toCodecJson(schema);
+      assert.strictEqual(Schema.decodeSync(codec)(candidate), candidate);
+      assert.strictEqual(Schema.encodeSync(codec)(candidate), candidate);
+      assert.throws(() => Schema.decodeSync(codec)("   "));
+    }
+
+    const assertRoundTrips = <
+      S extends Schema.Top & { DecodingServices: never; EncodingServices: never },
+    >(
+      schema: S,
+      value: S["Type"],
+    ) => {
+      const codec = Schema.toCodecJson(schema);
+      const wire = Schema.encodeSync(codec)(value);
+      assert.deepStrictEqual(Schema.decodeSync(codec)(wire), value);
+    };
+
+    assertRoundTrips(AgentSessionImportInput, {
+      projectId: ProjectId.make("project-1"),
+      expectedWorkspaceRoot: candidate,
+    });
+    assertRoundTrips(WsServerRefreshProvidersRpc.payloadSchema, { cwd: candidate });
+    assertRoundTrips(
+      Schema.Struct({
+        cwd: ServerProviderWorkspaceSnapshot.fields.cwd,
+        fallbackCwd: ServerProviderWorkspaceSnapshot.fields.fallbackCwd,
+      }),
+      { cwd: candidate, fallbackCwd: candidate },
+    );
+    assertRoundTrips(Schema.Struct({ rootPath: RepositoryIdentity.fields.rootPath }), {
+      rootPath: candidate,
+    });
+    assertRoundTrips(ThreadWorkspaceDestination, { type: "directory", path: candidate });
+    assertRoundTrips(ThreadWorkspaceDestination, { type: "project-directory", path: candidate });
+    assertRoundTrips(OrchestrationV2ThreadLaunchWorkspaceStrategy, {
+      type: "existing_worktree",
+      worktreePath: candidate,
+    });
+    assertRoundTrips(OrchestrationV2Command, {
+      type: "thread.metadata.update",
+      commandId: CommandId.make("cmd-2"),
+      threadId: ThreadId.make("thread-1"),
+      worktreePath: candidate,
+      expectedWorktreePath: candidate,
+    });
+
+    const importCodec = Schema.toCodecJson(AgentSessionImportInput);
+    assert.throws(() =>
+      Schema.decodeSync(importCodec)({ projectId: "project-1", expectedWorkspaceRoot: "   " }),
+    );
+    const moveTargetCodec = Schema.toCodecJson(ThreadWorkspaceDestination);
+    assert.throws(() => Schema.decodeSync(moveTargetCodec)({ type: "directory", path: "   " }));
+    assert.throws(() =>
+      Schema.decodeSync(moveTargetCodec)({ type: "project-directory", path: "   " }),
+    );
   }
 });
 

@@ -380,6 +380,16 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             isGitRepository: false,
             source: "code-workspace",
           },
+          ...((yield* HostProcess.isWindows)
+            ? []
+            : [
+                {
+                  path: path.join(root, "trailing "),
+                  name: "TrailingSlash",
+                  isGitRepository: false,
+                  source: "code-workspace" as const,
+                },
+              ]),
           { path: outside, name: "outside", isGitRepository: true, source: "code-workspace" },
           { path: path.join(root, padded), name: "🚀", isGitRepository: true, source: "child" },
           // A dot-folder that owns its `.git` is a repository; one without is not looked inside.

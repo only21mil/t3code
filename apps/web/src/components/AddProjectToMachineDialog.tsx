@@ -259,7 +259,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
           projectId: requestedId,
           title: project.title,
           remoteUrl,
-          destinationPath: destinationPath.trim(),
+          destinationPath,
           files: [...selectedFiles.keys()],
           base64:
             capabilities?.base64FileTransfer === true &&

@@ -297,7 +297,7 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
     const folderPath = folder.path;
     if (folderPath === undefined || folderPath === "") return [];
     const resolved = path.resolve(root, folderPath);
-    if (resolved !== resolved.trim()) return [];
+    if (resolved.trim().length === 0) return [];
     return [
       {
         path: resolved,

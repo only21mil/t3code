@@ -567,4 +567,28 @@ describe("a new chat moving between machines", () => {
       }),
     ).toEqual([macApp, serverRoot]);
   });
+
+  it("preserves trailing whitespace when matching repository rootPath", () => {
+    const baseSpaced = at("server", "/srv/demo ", "");
+    const baseSibling = at("server", "/srv/demo", "");
+    if (!baseSpaced.repositoryIdentity || !baseSibling.repositoryIdentity) {
+      throw new Error("Expected repositoryIdentity");
+    }
+    const spaced = {
+      ...baseSpaced,
+      repositoryIdentity: {
+        ...baseSpaced.repositoryIdentity,
+        rootPath: "/srv/demo ",
+      },
+    };
+    const sibling = {
+      ...baseSibling,
+      repositoryIdentity: {
+        ...baseSibling.repositoryIdentity,
+        rootPath: "/srv/demo ",
+      },
+    };
+    expect(isRepositoryRootProject(spaced)).toBe(true);
+    expect(isRepositoryRootProject(sibling)).toBe(false);
+  });
 });

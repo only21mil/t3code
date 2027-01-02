@@ -1018,6 +1018,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
 
     it.effect("lists directories whose names end in whitespace", () =>
       Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
         const path = yield* Path.Path;
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-space-" });
