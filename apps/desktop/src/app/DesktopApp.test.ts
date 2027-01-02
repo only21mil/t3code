@@ -153,6 +153,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
         ),
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
+          canRelaunch: Effect.succeed(true),
           register: () => Effect.void,
           relaunch: () => Effect.succeed(true),
           takeOverSignals: stub.signalsTakenOver

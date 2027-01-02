@@ -42,6 +42,7 @@ function layerLifecycle(relaunchReasons: Array<string>) {
   return Layer.succeed(
     DesktopLifecycle.DesktopLifecycle,
     DesktopLifecycle.DesktopLifecycle.of({
+      canRelaunch: Effect.succeed(true),
       relaunch: (reason) =>
         Effect.sync(() => {
           relaunchReasons.push(reason);

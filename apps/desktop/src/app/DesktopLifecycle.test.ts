@@ -184,6 +184,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     Deferred.succeed(testEnded, undefined).pipe(Effect.andThen(finish)),
   );
 
+  let canRelaunch: Effect.Effect<boolean> | undefined;
   let relaunch:
     | ((
         reason: string,
@@ -205,6 +206,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
         const context = yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
         quitClosedWindows = state.quitClosedWindows;
         quitting = state.quitting;
+        canRelaunch = lifecycle.canRelaunch.pipe(Effect.provideContext(context));
         relaunch = (reason, channelSwitch) =>
           lifecycle
             .relaunch(reason, channelSwitch)
@@ -260,6 +262,10 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     finish,
     emitBeforeQuit,
     emitBeforeQuitForUpdate,
+    isCanRelaunch: () => {
+      assert.isDefined(canRelaunch);
+      return canRelaunch;
+    },
     requestRelaunch: (
       reason: string,
       channelSwitch?: {
@@ -608,6 +614,7 @@ describe("DesktopLifecycle", () => {
         });
         // DesktopUpdates sets state.quitting while staging/installing with quit.phase still "running".
         yield* main.setQuitting(true);
+        assert.isFalse(yield* main.isCanRelaunch());
 
         assert.isFalse(
           yield* main.requestRelaunch("switch channel to Nightly", {
@@ -664,6 +671,7 @@ describe("DesktopLifecycle", () => {
       // DesktopUpdates.recoverFailedInstall clears install-active and quitting on updater error.
       yield* Ref.set(installing, false);
       yield* main.setQuitting(false);
+      assert.isTrue(yield* main.isCanRelaunch());
 
       assert.isTrue(
         yield* main.requestRelaunch("switch channel to Nightly", {

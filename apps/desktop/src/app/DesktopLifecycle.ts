@@ -37,6 +37,17 @@ export class DesktopLifecycleRelaunchError extends Schema.TaggedError<DesktopLif
   }
 }
 
+export class DesktopLifecycleRelaunchBlockedError extends Schema.TaggedError<DesktopLifecycleRelaunchBlockedError>()(
+  "DesktopLifecycleRelaunchBlockedError",
+  {
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return "Cannot restart T3 Code while an update or shutdown is already in progress.";
+  }
+}
+
 export type DesktopLifecycleRuntimeServices =
   | DesktopEnvironment.DesktopEnvironment
   | DesktopShutdown.DesktopShutdown
@@ -55,6 +66,7 @@ type DesktopLifecycleRegistrationServices =
 export class DesktopLifecycle extends Context.Service<
   DesktopLifecycle,
   {
+    readonly canRelaunch: Effect.Effect<boolean, never, DesktopState.DesktopState>;
     readonly relaunch: (
       reason: string,
       channelSwitch?: {
@@ -318,10 +330,24 @@ export function makeRunMain(options?: { readonly exit?: (code: number) => void }
   return { runMain, takeOverSignals } as const;
 }
 
+const checkCanRelaunch = Effect.fn("desktop.lifecycle.canRelaunch")(function* (
+  quit: QuitState,
+  state: DesktopState.DesktopState["Service"],
+) {
+  yield* syncRecoveredUpdaterQuit(quit, state);
+  return (
+    quit.phase === "running" && !(yield* quit.isInstallActive) && !(yield* Ref.get(state.quitting))
+  );
+});
+
 const make = (
   quit: QuitState,
   onSignalTakeover: (handler: SignalHandler) => void,
 ): DesktopLifecycle["Service"] => ({
+  canRelaunch: Effect.gen(function* () {
+    const state = yield* DesktopState.DesktopState;
+    return yield* checkCanRelaunch(quit, state);
+  }),
   relaunch: Effect.fn("desktop.lifecycle.relaunch")(function* (reason, channelSwitch) {
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;

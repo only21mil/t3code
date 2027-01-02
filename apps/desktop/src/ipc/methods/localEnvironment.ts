@@ -24,9 +24,25 @@ export const setLocalEnvironmentEnabled = makeIpcMethod({
   handler: Effect.fn("desktop.ipc.localEnvironment.setEnabled")(function* (enabled) {
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const current = (yield* appSettings.get).localEnvironmentEnabled;
+    if (current === enabled) return;
+    const reason = `localEnvironmentEnabled=${enabled}`;
+    if (!(yield* lifecycle.canRelaunch)) {
+      return yield* new DesktopLifecycle.DesktopLifecycleRelaunchBlockedError({ reason });
+    }
     const change = yield* appSettings.setLocalEnvironmentEnabled(enabled);
-    if (change.changed) {
-      yield* lifecycle.relaunch(`localEnvironmentEnabled=${enabled}`);
+    if (change.changed && !(yield* lifecycle.relaunch(reason))) {
+      yield* appSettings.setLocalEnvironmentEnabled(current).pipe(
+        Effect.tapError((cause) =>
+          Effect.logError("Failed to revert localEnvironmentEnabled after blocked relaunch", {
+            cause,
+            previous: current,
+            requested: enabled,
+          }),
+        ),
+        Effect.ignore,
+      );
+      return yield* new DesktopLifecycle.DesktopLifecycleRelaunchBlockedError({ reason });
     }
   }),
 });
