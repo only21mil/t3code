@@ -346,8 +346,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
-    isThreadHidden: (id) =>
-      hiddenKeys.has(threadKey({ environmentId: target.environmentId, threadId: id })),
+    isThreadHidden: (id) => hiddenKeys.has(threadKey({ ...target, threadId: id })),
     excludedChildIds,
     resolve: messages,
   });

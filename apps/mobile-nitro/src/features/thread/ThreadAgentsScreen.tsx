@@ -565,20 +565,11 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
-        isThreadHidden: (id) =>
-          hiddenKeys.has(threadKey({ environmentId: threadRef.environmentId, threadId: id })),
+        isThreadHidden: (id) => hiddenKeys.has(threadKey({ ...threadRef, threadId: id })),
         excludedChildIds,
         resolve: m,
       }),
-    [
-      descendantShells,
-      excludedChildIds,
-      hiddenKeys,
-      m,
-      subagentsSource,
-      threadRef.environmentId,
-      threadRef.threadId,
-    ],
+    [descendantShells, excludedChildIds, hiddenKeys, m, subagentsSource, threadRef],
   );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,
