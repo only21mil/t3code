@@ -185,6 +185,31 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
     }
   });
 
+  it("uses the listed snapshot over stale live context when checking Active tiers", () => {
+    const captain = { promotedAt: "2026-01-01T00:00:00.000Z" };
+    const heldCaptain: OrderRow = {
+      ...makeRow("capB", "env-b", "d", false),
+      captain,
+    };
+    const localOrdinary: OrderRow = {
+      ...makeRow("normA", "env-w", "h", false),
+      captain: null,
+    };
+    const ordered = [heldCaptain, localOrdinary];
+    const liveAllThreads = [{ ...heldCaptain, captain: null }, localOrdinary];
+    const input = {
+      ordered,
+      allThreads: liveAllThreads,
+      section: "active" as const,
+      reorderableEnvironmentIds: WRITABLE,
+    };
+    expect(computeThreadMoveAvailability(input).get("env-w:normA")).toEqual({
+      canMoveUp: false,
+      canMoveDown: false,
+    });
+    expect(createThreadMovePlanner(input)("env-w:normA", "up")).toBeNull();
+  });
+
   it("locks every row while a pending reorder is in flight", () => {
     const rows = [makeRow("t0", "env-w", "a", true), makeRow("t1", "env-w", "c", true)];
     const pending = {

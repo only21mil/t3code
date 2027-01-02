@@ -574,6 +574,188 @@ describe("getThreadListOrderedSection", () => {
       reconcilePendingThreadOrder(stalePending, [{ ...simpleCap, captain: null }, simpleNorm]),
     ).toBeNull();
   });
+
+  it("re-tiers cross-section drops into Active instead of rejecting them", () => {
+    const groupH = { id: "g-h", name: "Group H" };
+    const groupG = { id: "g-g", name: "Group G" };
+    const captain = { promotedAt: NOW };
+    const writable = new Set([environmentId]);
+
+    // Settled and snoozed captains whose group already has a non-captain Active member below another group.
+    const h1 = makeThread({
+      id: ThreadId.make("h1"),
+      title: "H1",
+      group: groupH,
+      activeOrderKey: "b",
+    });
+    const g1 = makeThread({
+      id: ThreadId.make("g1"),
+      title: "G1",
+      group: groupG,
+      activeOrderKey: "c",
+    });
+    const n = makeThread({
+      id: ThreadId.make("n"),
+      title: "N",
+      activeOrderKey: "d",
+    });
+    const settledCap = makeThread({
+      id: ThreadId.make("cap-g-settled"),
+      title: "Cap G settled",
+      group: groupG,
+      settledOverride: "settled",
+      captain,
+    });
+    const snoozedCap = makeThread({
+      id: ThreadId.make("cap-g-snoozed"),
+      title: "Cap G snoozed",
+      group: groupG,
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+      captain,
+    });
+    const activeOrdered = getThreadListOrderedSection({
+      threads: [h1, g1, n],
+      section: "active",
+      now: NOW,
+    });
+    expect(activeOrdered.map((t) => t.id)).toEqual(["h1", "g1", "n"]);
+    const groupCapPlanner = createThreadMovePlanner({
+      ordered: activeOrdered,
+      allThreads: [h1, g1, n, settledCap, snoozedCap],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    for (const incoming of [settledCap, snoozedCap]) {
+      const movedId = `${environmentId}:${incoming.id}`;
+      expect(
+        groupCapPlanner(movedId, { section: "active", targetId: null, placement: "before" }),
+      ).not.toBeNull();
+      for (const target of [h1, g1, n]) {
+        for (const placement of ["before", "after"] as const) {
+          const plan = groupCapPlanner(movedId, {
+            section: "active",
+            targetId: `${environmentId}:${target.id}`,
+            placement,
+          });
+          expect(plan).not.toBeNull();
+          expect(plan?.some((assignment) => assignment.id === `${environmentId}:h1`)).toBe(false);
+          expect(plan?.some((assignment) => assignment.id === `${environmentId}:n`)).toBe(false);
+        }
+      }
+    }
+
+    // Trigger A: pinned ungrouped captain dropped onto ordinary Active rows clamps into the captain tier.
+    const n1 = makeThread({ id: ThreadId.make("n1"), title: "N1", activeOrderKey: "b" });
+    const n2 = makeThread({ id: ThreadId.make("n2"), title: "N2", activeOrderKey: "c" });
+    const pinnedCap = makeThread({
+      id: ThreadId.make("pinned-cap-loose"),
+      title: "Pinned cap",
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+      captain,
+    });
+    const capIntoOrdinary = createThreadMovePlanner({
+      ordered: [n1, n2],
+      allThreads: [n1, n2, pinnedCap],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    for (const destination of [
+      { section: "active" as const, targetId: `${environmentId}:n1`, placement: "after" as const },
+      { section: "active" as const, targetId: `${environmentId}:n2`, placement: "before" as const },
+      { section: "active" as const, targetId: `${environmentId}:n2`, placement: "after" as const },
+    ]) {
+      const plan = capIntoOrdinary(`${environmentId}:pinned-cap-loose`, destination);
+      expect(plan).toHaveLength(1);
+      expect(plan?.[0]?.id).toBe(`${environmentId}:pinned-cap-loose`);
+    }
+
+    // Trigger B: pinned plain thread dropped onto captain Active rows clamps into the non-captain tier.
+    const c1 = makeThread({ id: ThreadId.make("c1"), title: "C1", activeOrderKey: "a", captain });
+    const c2 = makeThread({ id: ThreadId.make("c2"), title: "C2", activeOrderKey: "b", captain });
+    const plain = makeThread({
+      id: ThreadId.make("pinned-plain"),
+      title: "Pinned plain",
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+    });
+    const plainIntoCaptains = createThreadMovePlanner({
+      ordered: [c1, c2, n2],
+      allThreads: [c1, c2, n2, plain],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    for (const destination of [
+      { section: "active" as const, targetId: `${environmentId}:c1`, placement: "before" as const },
+      { section: "active" as const, targetId: `${environmentId}:c1`, placement: "after" as const },
+      { section: "active" as const, targetId: `${environmentId}:c2`, placement: "before" as const },
+    ]) {
+      const plan = plainIntoCaptains(`${environmentId}:pinned-plain`, destination);
+      expect(plan).toHaveLength(1);
+      expect(plan?.[0]?.id).toBe(`${environmentId}:pinned-plain`);
+    }
+
+    // Previewing a settled or snoozed ungrouped ordinary row dragged onto the Active header keeps the captain above it.
+    const activeCap = makeThread({
+      id: ThreadId.make("active-cap"),
+      title: "Active cap",
+      activeOrderKey: "d",
+      captain,
+    });
+    const activeOrd = makeThread({
+      id: ThreadId.make("active-ord"),
+      title: "Active ord",
+      activeOrderKey: "b",
+    });
+    const settledOrd = makeThread({
+      id: ThreadId.make("settled-ord"),
+      title: "Settled ord",
+      settledOverride: "settled",
+    });
+    const snoozedOrd = makeThread({
+      id: ThreadId.make("snoozed-ord"),
+      title: "Snoozed ord",
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    });
+    const activeWithCap = getThreadListOrderedSection({
+      threads: [activeCap, activeOrd],
+      section: "active",
+      now: NOW,
+    });
+    for (const source of [settledOrd, snoozedOrd]) {
+      const previewPlanner = createThreadMovePlanner({
+        ordered: activeWithCap,
+        allThreads: [activeCap, activeOrd, source],
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      });
+      const plan = previewPlanner(`${environmentId}:${source.id}`, {
+        section: "active",
+        targetId: null,
+        placement: "before",
+      });
+      expect(plan).not.toBeNull();
+      const tops = threadArrangementPreviewTops({
+        sections: { arrangeablePinned: [], followers: [], active: activeWithCap },
+        threads: [activeCap, activeOrd, source],
+        source,
+        section: "active",
+        keys: new Map(plan!.map(({ id, orderKey }) => [id, orderKey])),
+        now: NOW,
+        boringSidebarEnabled: false,
+        workingShelfEnabled: false,
+        returnedAt: () => undefined,
+        headerHeight: 32,
+        rowHeight: 56,
+      });
+      expect(tops).toBeDefined();
+      expect(tops!.get(`${environmentId}:active-cap`)).toBe(64);
+      expect(tops!.get(`${environmentId}:${source.id}`)).toBe(120);
+      expect(tops!.get(`${environmentId}:active-ord`)).toBe(176);
+    }
+  });
 });
 
 describe("buildThreadListItems", () => {

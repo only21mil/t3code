@@ -188,18 +188,12 @@ function planActiveTierMove(input: {
     const leads = activeLeadSet(nextIds, input.rowsById);
     if (leads !== null) {
       const movedIsLead = leads.has(input.movedId);
-      if (
-        !input.orderedIdSet.has(input.movedId) &&
-        typeof input.destination === "object" &&
-        input.destination.targetId === null &&
-        input.destination.placement === "before" &&
-        !movedIsLead
-      ) {
-        // Dropping a non-captain onto the Active header lands at the top of the non-captain tier.
+      if (!input.orderedIdSet.has(input.movedId)) {
+        // Cross-section moves into Active re-tier to keep leads first while preserving
+        // the dropped row's placement relative to its own tier.
         nextIds = [
           ...nextIds.filter((id) => leads.has(id)),
-          input.movedId,
-          ...nextIds.filter((id) => id !== input.movedId && !leads.has(id)),
+          ...nextIds.filter((id) => !leads.has(id)),
         ];
       } else if (!isMonotonicTierOrder(nextIds, leads)) {
         return null;
@@ -241,7 +235,11 @@ export function createThreadMovePlanner(input: {
   const orderedIds = input.ordered.map(rowId);
   const orderedIdSet = new Set(orderedIds);
   const allRows = input.allThreads ?? input.ordered;
-  const rowsById = new Map(allRows.map((row) => [rowId(row), row]));
+  // Listed rows win over context copies so tier checks match the visible snapshot and createPendingThreadOrder.
+  const rowsById = new Map([
+    ...allRows.map((row) => [rowId(row), row] as const),
+    ...input.ordered.map((row) => [rowId(row), row] as const),
+  ]);
   // Hidden rows keep their stored key: only stored keys can collide with a write.
   const keysById = new Map([
     ...allRows.map((row) => [rowId(row), storedKey(row, input.section)] as const),
@@ -410,6 +408,8 @@ export function computeThreadMoveAvailability(input: {
     keysById.set(id, storedKey(row, input.section));
     if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
   }
+  // Listed rows win over context copies so tier checks match the visible snapshot and createPendingThreadOrder.
+  for (const row of rows) rowsById.set(rowId(row), row);
   for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
     keysById.set(rowId(row), key);
   }
@@ -482,6 +482,7 @@ export function threadArrangementPreviewTops(input: {
   const groupId = source.group?.id;
   if (
     section !== "pinned" &&
+    !(section === "active" && !sections.active.includes(source)) &&
     !sections.arrangeablePinned.some(
       (pin) =>
         pin === source ||

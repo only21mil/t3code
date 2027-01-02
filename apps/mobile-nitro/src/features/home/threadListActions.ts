@@ -831,57 +831,60 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
     const target = shellByKey.get(assignment.id);
     if (target !== undefined && !checkPermission(target, title)) return false;
   }
+  const pendingOrder = crossSection
+    ? null
+    : createPendingThreadOrder({
+        section,
+        ordered,
+        movedId: threadKey(thread),
+        direction,
+        assignments,
+      });
   impactHaptic();
   appAtomRegistry.set(threadDropBusyAtom, true);
-  const pending = crossSection
-    ? null
-    : beginPendingThreadOrder(
-        createPendingThreadOrder({
-          section,
-          ordered,
-          movedId: threadKey(thread),
-          direction,
-          assignments,
-        }),
-      );
-  const moved = await (async () => {
-    if (crossSection) {
-      const key = threadKey(thread);
-      if (section === "pinned") {
-        const orderKey = assignments.find(({ id }) => id === key)?.orderKey;
-        for (const kind of ["pin", "settle", "snooze"]) ThreadUndo.invalidate(kind, key);
-        const result = await runAtomCommand(
-          appAtomRegistry,
-          threadEnvironment.pin,
-          {
-            environmentId: thread.environmentId,
-            input: { threadId: thread.id, ...(orderKey === undefined ? {} : { orderKey }) },
-          },
-          { reportFailure: false },
-        );
-        if (result._tag === "Failure") {
-          alert(
-            m(msg("Could not pin thread")),
-            failureText(result.cause, m(msg("The thread could not be pinned."))),
+  const pending = pendingOrder === null ? null : beginPendingThreadOrder(pendingOrder);
+  let moved = false;
+  try {
+    moved = await (async () => {
+      if (crossSection) {
+        const key = threadKey(thread);
+        if (section === "pinned") {
+          const orderKey = assignments.find(({ id }) => id === key)?.orderKey;
+          for (const kind of ["pin", "settle", "snooze"]) ThreadUndo.invalidate(kind, key);
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            threadEnvironment.pin,
+            {
+              environmentId: thread.environmentId,
+              input: { threadId: thread.id, ...(orderKey === undefined ? {} : { orderKey }) },
+            },
+            { reportFailure: false },
           );
-          return false;
+          if (result._tag === "Failure") {
+            alert(
+              m(msg("Could not pin thread")),
+              failureText(result.cause, m(msg("The thread could not be pinned."))),
+            );
+            return false;
+          }
+        } else {
+          if (lifecycle.unpin && !(await unpinThread(thread))) return false;
+          if (lifecycle.unsettle && !(await unsettleThread(thread))) return false;
+          if (lifecycle.unsnooze && !(await unsnoozeThread(thread))) return false;
         }
-      } else {
-        if (lifecycle.unpin && !(await unpinThread(thread))) return false;
-        if (lifecycle.unsettle && !(await unsettleThread(thread))) return false;
-        if (lifecycle.unsnooze && !(await unsnoozeThread(thread))) return false;
       }
-    }
-    const skipSelfPinned = crossSection && section === "pinned" && thread.pinnedAt == null;
-    const filtered = skipSelfPinned
-      ? assignments.filter(({ id }) => id !== threadKey(thread))
-      : assignments;
-    return sendMoves(filtered, shellByKey, section, title, pending);
-  })();
-  if (moved) pending?.complete();
-  else pending?.cancel();
-  appAtomRegistry.set(threadDropBusyAtom, false);
-  return moved;
+      const skipSelfPinned = crossSection && section === "pinned" && thread.pinnedAt == null;
+      const filtered = skipSelfPinned
+        ? assignments.filter(({ id }) => id !== threadKey(thread))
+        : assignments;
+      return sendMoves(filtered, shellByKey, section, title, pending);
+    })();
+    return moved;
+  } finally {
+    if (moved) pending?.complete();
+    else pending?.cancel();
+    appAtomRegistry.set(threadDropBusyAtom, false);
+  }
 }
 
 async function sendMoves(
