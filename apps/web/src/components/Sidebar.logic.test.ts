@@ -681,6 +681,108 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropTarget(list, "heading:CG", "g1")).toBeNull();
       expect(resolveSidebarDropTarget(list, "a1", "heading:CG")).toBeNull();
       expect(resolveSidebarDropTarget(list, "a1", "cg1")).toMatchObject({ group: "CG" });
+      expect(resolveSidebarDropTarget(list, "a1", "cg1", { keepsGroup: true })).toBeNull();
+
+      // A regular group can drop directly below a loose captain.
+      const twoRegularGroups: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        { kind: "thread", key: "c1", section: "active", captain: true },
+        heading("G"),
+        member("g1", "G"),
+        heading("H"),
+        member("h1", "H"),
+        row("a1", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(twoRegularGroups, "heading:H", "heading:G")).toMatchObject({
+        section: "active",
+        group: "H",
+        bounds: { before: null, after: "g1" },
+      });
+
+      // A pinned captain and a settled captain each have an ungrouped Active slot above a regular group.
+      const pinnedCaptainList: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        { kind: "thread", key: "pc", section: "pinned", captain: true },
+        marker("pinned-divider"),
+        heading("G"),
+        member("g1", "G"),
+        member("g2", "G"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("settled-header"),
+        { kind: "thread", key: "sc", section: "settled", captain: true },
+      ];
+      expect(
+        resolveSidebarDropTarget(pinnedCaptainList, "pc", sidebarMarkerId("pinned-divider")),
+      ).toMatchObject({ section: "active", group: null, bounds: { before: null, after: null } });
+      expect(resolveSidebarDropTarget(pinnedCaptainList, "pc", "g2")).toBeNull();
+      expect(resolveSidebarDropTarget(pinnedCaptainList, "pc", "a1")).toBeNull();
+      expect(resolveSidebarDropTarget(pinnedCaptainList, "sc", "heading:G")).toMatchObject({
+        section: "active",
+        group: null,
+        bounds: { before: null, after: null },
+      });
+      const withPlaceholder: readonly SidebarListItem[] = [
+        ...pinnedCaptainList.slice(0, 3),
+        marker("active-placeholder"),
+        ...pinnedCaptainList.slice(3),
+      ];
+      expect(
+        resolveSidebarDropTarget(withPlaceholder, "pc", sidebarMarkerId("active-placeholder")),
+      ).toMatchObject({ section: "active", group: null, bounds: { before: null, after: null } });
+
+      // A captain leaving its own group has an ungrouped Active slot above the emptied regular group.
+      const captainGroupList: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        heading("CG"),
+        member("cg1", "CG", true),
+        member("m2", "CG"),
+        heading("G"),
+        member("g1", "G"),
+        member("g2", "G"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(captainGroupList, "cg1", "heading:CG")).toMatchObject({
+        section: "active",
+        group: null,
+        heir: "m2",
+        bounds: { before: null, after: null },
+      });
+      expect(resolveSidebarDropTarget(captainGroupList, "cg1", "g1")).toMatchObject({
+        section: "active",
+        group: "G",
+      });
+      expect(resolveSidebarDropTarget(captainGroupList, "cg1", "g2")).toBeNull();
+      expect(resolveSidebarDropTarget(captainGroupList, "cg1", "a1")).toBeNull();
+
+      // A Settled ungrouped thread keeps its membership, so dropping over a captain group's
+      // ordinary first member must be rejected instead of treating it as a group join.
+      const settledReturnList: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        heading("CG"),
+        member("m1", "CG"),
+        member("cg2", "CG", true),
+        row("a1", "active"),
+        marker("settled-header"),
+        row("s1", "settled"),
+      ];
+      expect(resolveSidebarDropTarget(settledReturnList, "s1", "m1")).toBeNull();
+      expect(resolveSidebarDropTarget(settledReturnList, "s1", "cg2")).toBeNull();
+      expect(resolveSidebarDropTarget(settledReturnList, "s1", "a1")).toMatchObject({
+        section: "active",
+        group: null,
+      });
+      // An Active ungrouped thread can still genuinely join the captain group.
+      expect(resolveSidebarDropTarget(settledReturnList, "a1", "m1")).toMatchObject({
+        section: "active",
+        group: "CG",
+      });
+      expect(
+        resolveSidebarDropTarget(settledReturnList, "a1", "m1", { keepsGroup: true }),
+      ).toBeNull();
     });
 
     describe("thread groups", () => {

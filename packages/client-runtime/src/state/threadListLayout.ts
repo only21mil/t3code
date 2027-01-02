@@ -4,6 +4,7 @@ import {
   groupRowsEqual,
   type ThreadGroupRow,
   adjacentGroupMembers,
+  captainsFirst,
   placePinnedGroups,
   threadGroupIcons,
   threadGroupCollapsed,
@@ -479,13 +480,12 @@ export function getThreadListOrderedSection(input: {
     input.pendingOrder?.section === input.section
       ? reconcilePendingThreadOrder(input.pendingOrder, ordered)
       : null;
-  // Moves plan against the visible order, which keeps group members together.
-  return [
-    ...adjacentGroupMembers(
-      applyPendingThreadOrder(ordered, input.section, pending),
-      input.section !== "pinned",
-    ),
-  ];
+  // Moves plan against the visible order, which keeps group members together and captains first.
+  const grouped = adjacentGroupMembers(
+    applyPendingThreadOrder(ordered, input.section, pending),
+    input.section !== "pinned",
+  );
+  return [...(input.section === "active" ? captainsFirst(grouped, true) : grouped)];
 }
 
 export type ThreadListVariant = "card" | "slim" | "folder";

@@ -299,6 +299,7 @@ export function resolveSidebarDropTarget(
   items: readonly SidebarListItem[],
   activeKey: string,
   overId: string,
+  options?: { readonly keepsGroup?: boolean },
 ): SidebarDropTarget | null {
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === activeKey);
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
@@ -332,6 +333,24 @@ export function resolveSidebarDropTarget(
   const section = sectionAtSidebarSlot(moved, at);
   if (section === "working" || section === "snoozed") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
+  const before = moved[at - 1];
+  const after = moved[at + block.length];
+  const own = active.kind === "group" ? active.group : (active.group ?? null);
+  const keepsGroup =
+    options?.keepsGroup === true ||
+    active.kind === "group" ||
+    active.section === "snoozed" ||
+    active.section === "settled";
+  const group =
+    keepsGroup || section === "settled" || overIndex === activeIndex
+      ? own
+      : before?.kind === "group"
+        ? before.group
+        : before?.kind === "thread" &&
+            before.group !== undefined &&
+            (inGroup(after, before.group) || before.group === own)
+          ? before.group
+          : null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   const pinnedRows: string[] = [];
@@ -355,23 +374,11 @@ export function resolveSidebarDropTarget(
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
       if (item.captain && currentSection === "active") {
         if (section === "active") needsBounds = true;
-        if (item.group !== undefined) captainGroups.add(item.group);
+        const itemGroup = item === active ? (group ?? undefined) : item.group;
+        if (itemGroup !== undefined) captainGroups.add(itemGroup);
       }
     } else if (currentSection === section) needsBounds = true;
   }
-  const before = moved[at - 1];
-  const after = moved[at + block.length];
-  const own = active.kind === "group" ? active.group : (active.group ?? null);
-  const group =
-    active.kind === "group" || section === "settled" || overIndex === activeIndex
-      ? own
-      : before?.kind === "group"
-        ? before.group
-        : before?.kind === "thread" &&
-            before.group !== undefined &&
-            (inGroup(after, before.group) || before.group === own)
-          ? before.group
-          : null;
   const loose = (item: SidebarListItem | undefined) =>
     item?.kind === "thread" && item.group === undefined;
   const below = moved
@@ -385,16 +392,15 @@ export function resolveSidebarDropTarget(
     item.group === undefined
       ? item.kind === "thread" && item.captain === true
       : captainGroups.has(item.group);
+  // Active lists captain groups, loose captains, other groups, then other loose rows.
+  const tier = (item: Exclude<SidebarListItem, { kind: "marker" }>) =>
+    (leads(item) ? 0 : 2) + (item.group === undefined ? 1 : 0);
   const dropLeads =
     group === null ? active.kind === "thread" && active.captain === true : captainGroups.has(group);
-  const crossesCaptain =
-    (!dropLeads && below !== undefined && below.kind !== "marker" && leads(below)) ||
-    (dropLeads && before !== undefined && before.kind !== "marker" && !leads(before));
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  const dropTier = (dropLeads ? 0 : 2) + (group === null ? 1 : 0);
   const crosses =
-    (group === null
-      ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
-      : loose(before)) || crossesCaptain;
+    (below !== undefined && below.kind !== "marker" && tier(below) < dropTier) ||
+    (before !== undefined && before.kind !== "marker" && tier(before) > dropTier);
   if (section === "active" && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {

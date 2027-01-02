@@ -2892,10 +2892,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const dragActivationY = dragState?.activationY;
   // What dropping the dragged row on `overId` does. Null when the drop changes nothing.
   const planDrop = (activeKey: string, overId: string) => {
-    const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
-    if (target === null) return null;
     const outline = groupOutlines.get(activeKey);
     const listed = outline?.section ?? sectionByThreadKey.get(activeKey);
+    const thread = outline ? undefined : threadByKey.get(activeKey);
+    // Keep the thread's current group when the drop cannot change group membership.
+    const keepsGroup =
+      thread !== undefined &&
+      ((listed !== "pinned" && listed !== "active") ||
+        !reorderableKeys.has(activeKey) ||
+        !readEnvironmentThreadGroupsEnabled(thread.environmentId));
+    const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId, { keepsGroup });
+    if (target === null) return null;
     // Between folders, only a drag within Pinned changes the list.
     if (projectFolders !== null && (listed !== "pinned" || target.section !== "pinned"))
       return null;
@@ -2931,7 +2938,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             } as const),
       };
     }
-    const thread = threadByKey.get(activeKey);
     if (thread === undefined || listed === undefined) return null;
     // An unpinned member of a pinned group lists under Pinned. A drop there pins it.
     const source = listed === "pinned" && thread.pinnedAt == null ? "active" : listed;
@@ -2959,13 +2965,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const to = target.group === null ? null : groupOutlinesByGroup.get(target.group)?.group;
     // A thread that comes back from Snoozed or Settled keeps its group wherever it lands.
     const group =
-      to === undefined ||
-      target.group === from ||
-      (listed !== "pinned" && listed !== "active") ||
-      !reorderableKeys.has(activeKey) ||
-      !readEnvironmentThreadGroupsEnabled(thread.environmentId)
-        ? undefined
-        : { from, to };
+      to === undefined || target.group === from || keepsGroup ? undefined : { from, to };
     if (plan.kind === "none") {
       // No plan also means the order could not be written. Only a drop that keeps the order and
       // leaves the group's first place alone can change the group with no key write.

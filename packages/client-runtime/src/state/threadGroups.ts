@@ -13,6 +13,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadListSection } from "./threadList.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
+type Leadable = Grouped & { readonly captain?: EnvironmentThreadShell["captain"] };
 
 export function threadGroupIcons(threads: readonly Listed[]) {
   const icons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
@@ -67,6 +68,19 @@ export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
     (thread.group && pinnedGroups.has(thread.group.id) ? pinned : stay).push(thread);
   }
   active.push(...stay);
+}
+
+/** A captain in a group brings the group along, so its members stay under their heading. */
+export function captainsFirst<T extends Leadable>(
+  threads: readonly T[],
+  showsGroups: boolean,
+): readonly T[] {
+  const captains = threads.filter((thread) => thread.captain);
+  if (captains.length === 0) return threads;
+  const groupIds = new Set(showsGroups ? captains.flatMap(({ group }) => group?.id ?? []) : []);
+  const leads = (thread: T) =>
+    Boolean(thread.captain) || (thread.group != null && groupIds.has(thread.group.id));
+  return [...threads.filter(leads), ...threads.filter((thread) => !leads(thread))];
 }
 
 type Pinnable = Grouped & {

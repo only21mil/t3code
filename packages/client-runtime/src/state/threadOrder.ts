@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, captainsFirst, placePinnedGroups } from "./threadGroups.ts";
 import { sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "./threadInbox.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import {
@@ -65,7 +65,8 @@ export type OrderRow = Pick<
 > &
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">>;
+  Partial<Pick<EnvironmentThreadShell, "group">> &
+  Partial<Pick<EnvironmentThreadShell, "captain">>;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -151,26 +152,52 @@ function sortKeys(
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
+/** Active lists captain rows and their groups before ordinary rows, so no move may cross that line. */
+function crossesCaptainsFirst(
+  orderedIds: readonly string[],
+  rowsById: ReadonlyMap<string, OrderRow>,
+): boolean {
+  const captainGroupIds = new Set<string>();
+  let hasCaptain = false;
+  for (const id of orderedIds) {
+    const row = rowsById.get(id);
+    if (!row?.captain) continue;
+    hasCaptain = true;
+    if (row.group?.id !== undefined) captainGroupIds.add(row.group.id);
+  }
+  if (!hasCaptain) return false;
+  let seenOrdinary = false;
+  for (const id of orderedIds) {
+    const row = rowsById.get(id);
+    const groupId = row?.group?.id;
+    const leads = Boolean(row?.captain) || (groupId !== undefined && captainGroupIds.has(groupId));
+    if (leads) {
+      if (seenOrdinary) return true;
+    } else {
+      seenOrdinary = true;
+    }
+  }
+  return false;
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
 }) {
+  const rows = input.allThreads ?? input.ordered;
+  const rowsById = new Map(rows.map((row) => [rowId(row), row]));
   const orderedIds = input.ordered.map(rowId);
   // Hidden rows keep their stored key: only stored keys can collide with a write.
   const keysById = new Map([
-    ...(input.allThreads ?? input.ordered).map(
-      (row) => [rowId(row), storedKey(row, input.section)] as const,
-    ),
+    ...rows.map((row) => [rowId(row), storedKey(row, input.section)] as const),
     ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
   const writableIds = new Set(
-    (input.allThreads ?? input.ordered)
-      .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
-      .map(rowId),
+    rows.filter((row) => input.reorderableEnvironmentIds.has(row.environmentId)).map(rowId),
   );
   return (movedId: string, direction: ThreadMoveDestination) => {
     if (!writableIds.has(movedId)) return null;
@@ -178,6 +205,7 @@ export function createThreadMovePlanner(input: {
     if (step === null) return null;
     const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
     if (nextIds === null) return null;
+    if (input.section === "active" && crossesCaptainsFirst(nextIds, rowsById)) return null;
     const assignments = planPinnedReorder({
       orderedIds: nextIds,
       keysById,
@@ -215,15 +243,19 @@ export function computeThreadMoveAvailability(input: {
   }
   const orderedIds: string[] = [];
   const indexById = new Map<string, number>();
+  let hasCaptains = false;
   for (const row of rows) {
     const id = rowId(row);
     indexById.set(id, orderedIds.length);
     orderedIds.push(id);
+    if (row.captain) hasCaptains = true;
   }
+  const rowsById = new Map<string, OrderRow>();
   const keysById = new Map<string, string | null>();
   const writableIds = new Set<string>();
   for (const row of input.allThreads ?? input.ordered) {
     const id = rowId(row);
+    rowsById.set(id, row);
     keysById.set(id, storedKey(row, input.section));
     if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
   }
@@ -287,6 +319,10 @@ export function computeThreadMoveAvailability(input: {
     const available = (direction: "up" | "down"): boolean => {
       const step = resolveStep(rows, movedId, direction, index);
       if (!step) return false;
+      if (input.section === "active" && hasCaptains) {
+        const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
+        if (nextIds === null || crossesCaptainsFirst(nextIds, rowsById)) return false;
+      }
       const from = indexById.get(step.movedId)!;
       const to =
         typeof step.destination === "string"
@@ -390,11 +426,14 @@ export function threadArrangementPreviewTops(input: {
               : thread,
           )
         : input.threads;
-    sorted = input.boringSidebarEnabled
-      ? sortWorkingThreadsBySend(remaining)
-      : input.workingShelfEnabled
-        ? sortInboxThreadsByReturn(remaining, input.returnedAt, context)
-        : adjacentGroupMembers(sortActiveThreadsByOrderKey(remaining, undefined, context), true);
+    sorted = captainsFirst(
+      input.boringSidebarEnabled
+        ? sortWorkingThreadsBySend(remaining)
+        : input.workingShelfEnabled
+          ? sortInboxThreadsByReturn(remaining, input.returnedAt, context)
+          : adjacentGroupMembers(sortActiveThreadsByOrderKey(remaining, undefined, context), true),
+      !input.boringSidebarEnabled,
+    );
   }
   sorted.forEach((thread, i) => tops.set(rowId(thread), activeTop + headerHeight + i * rowHeight));
   return tops;

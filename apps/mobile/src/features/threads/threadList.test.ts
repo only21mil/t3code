@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  computeThreadMoveAvailability,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -937,6 +938,105 @@ describe("pending mobile thread moves", () => {
       index === 0 ? { ...row, settledOverride: "settled" as const } : row,
     );
     expect(layout(settled, pending)).toEqual(layout(settled, null));
+  });
+
+  it("lists captains first in Active and rejects moves across the captains-first seam", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const thread = (
+      id: string,
+      activeOrderKey: string,
+      extra: { captain?: boolean; group?: { id: string; name: string }; pinnedAt?: string } = {},
+    ) =>
+      makeThread({
+        id: ThreadId.make(id),
+        title: id,
+        modelSelection,
+        activeOrderKey,
+        ...(extra.captain ? { captain: { promotedAt: NOW } } : {}),
+        ...(extra.group ? { group: extra.group } : {}),
+        ...(extra.pinnedAt ? { pinnedAt: extra.pinnedAt } : {}),
+      });
+    const writable = new Set([environmentId]);
+    const c = thread("C", "h", { captain: true });
+    const c2 = thread("C2", "t", { captain: true });
+    const a = thread("A", "m");
+    const aLate = thread("B", "a");
+    const ordered = getThreadListOrderedSection({
+      threads: [a, aLate, c2, c],
+      section: "active",
+      now: NOW,
+    });
+    expect(ordered.map((row) => row.id)).toEqual(["C", "C2", "B", "A"]);
+
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: ordered,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const id = (name: string) => `${environmentId}:${name}`;
+    expect(
+      planner(id("A"), { section: "active", targetId: id("C"), placement: "before" }),
+    ).toBeNull();
+    expect(
+      planner(id("B"), { section: "active", targetId: id("C"), placement: "before" }),
+    ).toBeNull();
+    expect(
+      planner(id("C"), { section: "active", targetId: id("B"), placement: "after" }),
+    ).toBeNull();
+    expect(
+      planner(id("C2"), { section: "active", targetId: id("A"), placement: "after" }),
+    ).toBeNull();
+    expect(planner(id("B"), "up")).toBeNull();
+    expect(planner(id("C2"), "down")).toBeNull();
+    expect(
+      planner(id("C2"), { section: "active", targetId: id("C"), placement: "before" }),
+    ).not.toBeNull();
+    expect(
+      planner(id("A"), { section: "active", targetId: id("B"), placement: "before" }),
+    ).not.toBeNull();
+
+    const availability = computeThreadMoveAvailability({
+      ordered,
+      allThreads: ordered,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(availability.get(id("C2"))).toEqual({ canMoveUp: true, canMoveDown: false });
+    expect(availability.get(id("B"))).toEqual({ canMoveUp: false, canMoveDown: true });
+
+    // Captain group members stay ahead of ordinary rows; an ungrouped pinned row cannot drop above them.
+    const cg = { id: "cg", name: "CG" };
+    const cg1 = thread("cg1", "h", { group: cg });
+    const cg2 = thread("cg2", "z", { captain: true, group: cg });
+    const pinned = thread("P", "b", { pinnedAt: NOW });
+    const groupedOrdered = getThreadListOrderedSection({
+      threads: [a, cg1, cg2, pinned],
+      section: "active",
+      now: NOW,
+    });
+    expect(groupedOrdered.map((row) => row.id)).toEqual(["cg1", "cg2", "A"]);
+    const groupPlanner = createThreadMovePlanner({
+      ordered: groupedOrdered,
+      allThreads: [a, cg1, cg2, pinned],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(
+      groupPlanner(id("A"), { section: "active", targetId: id("cg1"), placement: "before" }),
+    ).toBeNull();
+    expect(
+      groupPlanner(id("A"), { section: "active", targetId: id("cg2"), placement: "before" }),
+    ).toBeNull();
+    expect(
+      groupPlanner(id("cg2"), { section: "active", targetId: id("cg1"), placement: "before" }),
+    ).not.toBeNull();
+    expect(
+      groupPlanner(id("P"), { section: "active", targetId: id("cg1"), placement: "before" }),
+    ).toBeNull();
+    expect(
+      groupPlanner(id("P"), { section: "active", targetId: id("A"), placement: "before" }),
+    ).not.toBeNull();
   });
 
   it("moves a pinned group member up past the visible row above it", () => {
