@@ -370,12 +370,13 @@ function findLiveWriters(
   roots: ReadonlyArray<string>,
   ignoredPids: ReadonlySet<number>,
 ): {
+  readonly available: boolean;
   readonly active: boolean;
   readonly hasCwdOrDirFd: boolean;
   readonly writableRels: ReadonlyArray<string>;
 } {
   if (!fs.existsSync("/proc/self/mountinfo")) {
-    return { active: false, hasCwdOrDirFd: false, writableRels: [] };
+    return { available: false, active: false, hasCwdOrDirFd: false, writableRels: [] };
   }
   const resolved = roots.flatMap((root) => {
     const trimmed = root.length > 1 && root.endsWith("/") ? root.slice(0, -1) : root;
@@ -390,7 +391,7 @@ function findLiveWriters(
   try {
     entries = fs.readdirSync("/proc");
   } catch {
-    return { active: false, hasCwdOrDirFd: false, writableRels: [] };
+    return { available: false, active: false, hasCwdOrDirFd: false, writableRels: [] };
   }
   let active = false;
   let hasCwdOrDirFd = false;
@@ -435,7 +436,7 @@ function findLiveWriters(
       }
     }
   }
-  return { active, hasCwdOrDirFd, writableRels: [...writableRels] };
+  return { available: true, active, hasCwdOrDirFd, writableRels: [...writableRels] };
 }
 
 // Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
@@ -564,7 +565,7 @@ export function removeWorktreeContents(
   let leftAside = 0;
   const moveTree = (from: string, to: string, stat = fs.lstatSync(from)) => {
     const { mode, dev, mtimeMs } = stat;
-    if (!movingBack && !force && fileStats !== undefined) {
+    if (!movingBack && !force && dirMtimes.size > 0) {
       const expectedMtime = dirMtimes.get(NodePath.relative(worktreePath, from));
       if (expectedMtime !== undefined && mtimeMs !== expectedMtime) {
         throw ebusyError(worktreePath);
@@ -752,6 +753,13 @@ export function removeWorktreeContents(
     // during the scan leaves the checkout and `.git` untouched.
     if (isRootMove && !force) {
       let live = findLiveWriters(fs, [worktreePath], ignoredPids);
+      // Without /proc, non-Windows OSes (e.g. macOS) cannot detect processes holding cwd or a
+      // directory descriptor inside the worktree; fall back to moveTree so rmdir refuses new
+      // entries and later relative writes fail visibly with ENOENT instead of being deleted.
+      if (!live.available && !isWindowsOs()) {
+        wholeFallbackMoveTree = true;
+        throw fallbackMoveTreeSentinel;
+      }
       if (live.active) {
         // An idle shell, editor, stopping terminal, or process with an open log or database may
         // hold cwd or a writable descriptor without writing. Settle briefly and refuse only if a
@@ -769,7 +777,7 @@ export function removeWorktreeContents(
           Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
           live = findLiveWriters(fs, [worktreePath], ignoredPids);
           recordWritableRels(live.writableRels);
-          if (!live.active) break;
+          if (!live.available || !live.active) break;
         }
         // Scan all recorded files before directory mtimes so a file added during the scan is seen.
         if (
@@ -781,7 +789,7 @@ export function removeWorktreeContents(
       }
       // A process holding cwd or a directory fd stays on the renamed inode, so fall back to
       // moveTree where rmdir refuses new entries and later writes fail visibly with ENOENT.
-      if (live.hasCwdOrDirFd) {
+      if ((!live.available && !isWindowsOs()) || live.hasCwdOrDirFd) {
         wholeFallbackMoveTree = true;
         throw fallbackMoveTreeSentinel;
       }
@@ -827,12 +835,14 @@ export function removeWorktreeContents(
       movedWhole = true;
       // Refuse before deleting anything if a writer recreated the path, changed a non-ignored
       // file, moved a directory mtime, or raced a cwd/dirfd into the aside during the rename.
+      const postLive =
+        !force && hasProc ? findLiveWriters(fs, [wholeAside], ignoredPids) : undefined;
       if (
         fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
         (!force &&
           ((fileStats !== undefined && hasNonIgnoredFileChanged(wholeAside, fileStats.keys())) ||
             hasDirMtimeChanged(wholeAside) ||
-            (hasProc && findLiveWriters(fs, [wholeAside], ignoredPids).hasCwdOrDirFd)))
+            (postLive !== undefined && (!postLive.available || postLive.hasCwdOrDirFd))))
       ) {
         throw ebusyError(worktreePath);
       }

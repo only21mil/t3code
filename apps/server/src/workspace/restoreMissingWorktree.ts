@@ -114,10 +114,12 @@ const probeWorktree = (
     Effect.flatMap((exists) =>
       exists
         ? fileSystem.exists(path.join(worktreePath, ".git")).pipe(
+            Effect.catchReason("PlatformError", "BadResource", () => Effect.succeed(false)),
             Effect.flatMap((hasGit) =>
               hasGit
                 ? Effect.succeed<WorktreeProbe>("present")
                 : isOnlyLeftoverEntries(fileSystem, path, worktreePath).pipe(
+                    Effect.orElseSucceed(() => false),
                     Effect.map((leftover): WorktreeProbe => (leftover ? "leftover" : "no-git")),
                   ),
             ),
@@ -234,6 +236,14 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const serverConfig = yield* ServerConfig.ServerConfig;
 
+  const isKnownScratchFolder = Effect.fnUntraced(function* (folder: string) {
+    if (path.resolve(folder) !== folder) return false;
+    const root = scratchFolderRoot(serverConfig.baseDir, path);
+    if (path.dirname(folder) === root) return true;
+    const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    return path.dirname(folder) === realRoot;
+  });
+
   // Storage cleanup prunes idle No project folders, which have no branch to restore from.
   // An empty folder, only directly inside the No project's own root, lets the thread run again.
   const recreateScratchFolder = Effect.fn("restoreMissingWorktree.recreateScratchFolder")(
@@ -242,9 +252,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       const project = Option.getOrUndefined(yield* projects.getById(thread.projectId));
       if (project === undefined || path.dirname(folder) !== path.resolve(project.workspaceRoot))
         return;
-      const root = scratchFolderRoot(serverConfig.baseDir, path);
-      const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
-      if (path.dirname(folder) !== root && path.dirname(folder) !== realRoot) return;
+      if (!(yield* isKnownScratchFolder(folder))) return;
       yield* Effect.logWarning("recreating missing scratch folder", {
         threadId: thread.id,
         folder,
@@ -307,8 +315,17 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     Effect.orElseSucceed(() => null),
   );
   const recoverStoppedRemoval = Effect.fn("restoreMissingWorktree.recoverStoppedRemoval")(
-    function* (worktreePath: string, requireManaged: boolean) {
-      if (requireManaged && !(yield* isManagedWorktreePath(worktreePath))) {
+    function* (
+      worktreePath: string,
+      options: {
+        readonly requireManaged: boolean;
+        readonly checkManaged?: (() => Effect.Effect<boolean>) | undefined;
+        readonly allowSymlinkProbe?: boolean | undefined;
+      },
+    ) {
+      const checkManaged = options.checkManaged ?? (() => isManagedWorktreePath(worktreePath));
+      if (options.requireManaged && !(yield* checkManaged())) {
+        if (options.allowSymlinkProbe === false) return false;
         // A symlink replacing a managed checkout resolves outside the managed root; check its
         // parent location so a stopped removal aside beside the link is still caught and kept.
         const targetPath = path.resolve(worktreePath);
@@ -480,7 +497,9 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           ? worktreeState
           : yield* probeWorktree(fileSystem, path, taskFolder.projectPath);
         if (projectState !== "present") {
-          const recoveredProject = yield* recoverStoppedRemoval(taskFolder.projectPath, false).pipe(
+          const recoveredProject = yield* recoverStoppedRemoval(taskFolder.projectPath, {
+            requireManaged: false,
+          }).pipe(
             Effect.mapError((cause) =>
               cause._tag === "PlatformError" && cause.reason._tag === "AlreadyExists"
                 ? new WorktreeRecreateError({
@@ -577,6 +596,18 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       );
       return project === undefined ? undefined : { project, worktreePath };
     }
+    let managed: boolean | undefined;
+    const checkManaged = () =>
+      managed !== undefined
+        ? Effect.succeed(managed)
+        : isManagedWorktreePath(worktreePath).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                managed = result;
+              }),
+            ),
+          );
+    const isScratch = branch === null && (yield* isKnownScratchFolder(worktreePath));
     // Windows says a broken link exists.
     const exists = yield* (
       branch === null
@@ -597,7 +628,11 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       );
       recoveredRemoval = true;
     } else if (interrupted === null) {
-      recoveredRemoval = yield* recoverStoppedRemoval(worktreePath, true).pipe(
+      recoveredRemoval = yield* recoverStoppedRemoval(worktreePath, {
+        requireManaged: true,
+        checkManaged,
+        allowSymlinkProbe: !isScratch,
+      }).pipe(
         Effect.mapError((cause) =>
           cause._tag === "PlatformError" && cause.reason._tag === "AlreadyExists"
             ? new WorktreeRecreateError({
@@ -622,11 +657,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     const hasGit = fileSystem.exists(path.join(worktreePath, ".git"));
     const noCheckout =
       present && !leftover && !(yield* hasGit.pipe(Effect.orElseSucceed(() => true)));
-    if (
-      (present && !leftover && !pending && !noCheckout) ||
-      !(yield* isManagedWorktreePath(worktreePath))
-    )
-      return;
+    if ((present && !leftover && !pending && !noCheckout) || !(yield* checkManaged())) return;
     const project = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
