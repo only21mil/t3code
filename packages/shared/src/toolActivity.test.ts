@@ -7,9 +7,16 @@ import {
   classifyToolActivity,
   commandNotificationLabel,
   fileChangeOperation,
+  formatReadToolLabel,
+  formatSearchToolLabel,
   mergeToolActivityData,
+  searchToolLabelParts,
   truncatedCommandNotificationPrefix,
 } from "./toolActivity.ts";
+import {
+  formatReadToolLabel as formatReadToolLabelCopy,
+  formatSearchToolLabel as formatSearchToolLabelCopy,
+} from "./toolActivityCopy.ts";
 
 describe("toolActivity", () => {
   it("classifies from kind and toolName without sniffing titles", () => {
@@ -126,5 +133,35 @@ describe("toolActivity", () => {
         }),
       ),
     ).toBeUndefined();
+  });
+
+  it("preserves leading and trailing whitespace in read and search path labels while falling back for blank paths", () => {
+    expect(formatReadToolLabel(" trailing.ts ")).toBe("Read  trailing.ts ");
+    expect(formatReadToolLabel("trailing.ts ", 2)).toBe("Read trailing.ts  +2 more");
+    expect(formatReadToolLabel("   ")).toBe("Read file");
+    expect(formatReadToolLabelCopy(" trailing.ts ")).toBe("Read  trailing.ts ");
+    expect(formatReadToolLabelCopy("trailing.ts ", 2)).toBe("Read trailing.ts  +2 more");
+    expect(formatReadToolLabelCopy("   ")).toBe("Read file");
+
+    expect(searchToolLabelParts({ input: { path: " trailing.ts ", pattern: " foo " } })).toEqual({
+      query: "foo",
+      glob: undefined,
+      target: " trailing.ts ",
+    });
+    expect(formatSearchToolLabel({ input: { path: " trailing.ts ", pattern: "foo" } })).toBe(
+      "Searched foo in  trailing.ts ",
+    );
+    expect(formatSearchToolLabelCopy({ input: { path: " trailing.ts ", pattern: "foo" } })).toBe(
+      "Searched foo in  trailing.ts ",
+    );
+    expect(
+      formatSearchToolLabel({ input: { path: "   ", directory: " dir ", pattern: "foo" } }),
+    ).toBe("Searched foo in  dir ");
+    expect(formatSearchToolLabel({ input: { path: "src/ trailing.ts ", pattern: "foo" } })).toBe(
+      "Searched foo in  trailing.ts ",
+    );
+    expect(formatSearchToolLabel({ input: { path: "src/a /", pattern: "foo" } })).toBe(
+      "Searched foo in a ",
+    );
   });
 });
