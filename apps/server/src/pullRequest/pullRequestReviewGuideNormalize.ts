@@ -96,7 +96,8 @@ function mergeExcerpts(
   excerpts: ReadonlyArray<PullRequestReviewGuideExcerpt>,
 ): Array<PullRequestReviewGuideExcerpt> {
   let merged: Array<PullRequestReviewGuideExcerpt> = [];
-  for (const excerpt of excerpts) {
+  for (const raw of excerpts) {
+    const excerpt = { ...raw, end: Math.min(raw.end, raw.start + MAX_EXCERPT_LINES - 1) };
     const touches = (other: PullRequestReviewGuideExcerpt) =>
       other.path === excerpt.path &&
       other.side === excerpt.side &&
@@ -109,20 +110,36 @@ function mergeExcerpts(
       merged.push(excerpt);
       continue;
     }
+    const start = Math.min(excerpt.start, ...group.map((other) => other.start));
+    const end = Math.max(excerpt.end, ...group.map((other) => other.end));
+    if (end - start + 1 > MAX_EXCERPT_LINES) {
+      let remaining = [excerpt];
+      for (const other of group) {
+        remaining = remaining.flatMap((part) => [
+          ...(part.start < other.start
+            ? [{ ...part, end: Math.min(part.end, other.start - 1) }]
+            : []),
+          ...(part.end > other.end
+            ? [{ ...part, start: Math.max(part.start, other.end + 1) }]
+            : []),
+        ]);
+      }
+      merged.push(
+        ...remaining.map((part, index) => (index === 0 ? part : { ...part, caption: "" })),
+      );
+      continue;
+    }
     const combined = {
       ...first,
-      start: Math.min(excerpt.start, ...group.map((other) => other.start)),
-      end: Math.max(excerpt.end, ...group.map((other) => other.end)),
+      start,
+      end,
       caption: group.find((other) => other.caption)?.caption ?? excerpt.caption,
     };
     merged = merged.flatMap((other) =>
       other === first ? [combined] : touches(other) ? [] : [other],
     );
   }
-  return merged.map((excerpt) => ({
-    ...excerpt,
-    end: Math.min(excerpt.end, excerpt.start + MAX_EXCERPT_LINES - 1),
-  }));
+  return merged;
 }
 
 const nonEmpty = (value: string) => value.trim() !== "";

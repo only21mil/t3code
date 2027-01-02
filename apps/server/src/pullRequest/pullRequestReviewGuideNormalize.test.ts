@@ -102,6 +102,115 @@ describe("normalizeReviewGuide", () => {
     expect(result.stops).toHaveLength(1);
   });
 
+  it("keeps adjacent, overlapping, and bridged excerpts intact when merging would exceed 25 lines", () => {
+    const wideChange = parseReviewGuideChange(
+      "src/a.ts\0",
+      "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1,60 @@\n+added\n",
+    );
+    const note = { path: "src/a.ts", line: 30, title: "Tail", body: "Keep this note." };
+    const adjacent = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              { ...excerpt("src/a.ts", 1, 24), caption: "A" },
+              { ...excerpt("src/a.ts", 25, 40), caption: "B" },
+            ],
+            notes: [note],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(adjacent.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 1, 24), caption: "A" },
+      { ...excerpt("src/a.ts", 25, 40), caption: "B" },
+    ]);
+    expect(adjacent.stops[0]?.notes).toEqual([note]);
+
+    const overlapping = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              { ...excerpt("src/a.ts", 1, 20), caption: "A" },
+              { ...excerpt("src/a.ts", 15, 35), caption: "B" },
+            ],
+            notes: [note],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(overlapping.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 1, 20), caption: "A" },
+      { ...excerpt("src/a.ts", 21, 35), caption: "B" },
+    ]);
+    expect(overlapping.stops[0]?.notes).toEqual([note]);
+
+    const bridged = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              excerpt("src/a.ts", 1, 25),
+              { ...excerpt("src/a.ts", 30, 45), caption: "Second" },
+              { ...excerpt("src/a.ts", 24, 32), caption: "Bridge" },
+            ],
+            notes: [{ ...note, line: 40 }],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(bridged.stops[0]?.excerpts).toEqual([
+      excerpt("src/a.ts", 1, 25),
+      { ...excerpt("src/a.ts", 30, 45), caption: "Second" },
+      { ...excerpt("src/a.ts", 26, 29), caption: "Bridge" },
+    ]);
+    expect(bridged.stops[0]?.notes).toEqual([{ ...note, line: 40 }]);
+
+    const splitCaption = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              { ...excerpt("src/a.ts", 20, 30), caption: "Middle" },
+              { ...excerpt("src/a.ts", 1, 19), caption: "First" },
+              { ...excerpt("src/a.ts", 15, 35), caption: "Span" },
+            ],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(splitCaption.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 20, 30), caption: "Middle" },
+      { ...excerpt("src/a.ts", 1, 19), caption: "First" },
+      { ...excerpt("src/a.ts", 31, 35), caption: "Span" },
+    ]);
+
+    const afterOversized = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              { ...excerpt("src/a.ts", 1, 40), caption: "Big" },
+              { ...excerpt("src/a.ts", 20, 30), caption: "Sub" },
+            ],
+            notes: [note],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(afterOversized.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 1, 25), caption: "Big" },
+      { ...excerpt("src/a.ts", 26, 30), caption: "Sub" },
+    ]);
+    expect(afterOversized.stops[0]?.notes).toEqual([note]);
+  });
+
   it("keeps one row per file, taking the first note a repeat offers", () => {
     const result = normalizeReviewGuide(
       guide({
