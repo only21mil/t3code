@@ -568,6 +568,13 @@ describe("pull request list answers across a reload", () => {
           repository: "org/repo",
           url: "https://GitHub.com/org/repo/pull/43",
         },
+        {
+          ...listEntry(42, "2026-07-04T00:00:00Z"),
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "dev.azure.com",
+          repository: "Web",
+          url: "https://dev.azure.com/org-a/project/_git/Web/pullrequest/42",
+        },
       ]),
     );
     rememberPullRequestListAnswer(
@@ -586,15 +593,24 @@ describe("pull request list answers across a reload", () => {
           repository: "org/repo",
           url: "https://github.com/org/repo/pull/43",
         },
+        {
+          ...listEntry(42, "2026-07-01T00:00:00Z"),
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "dev.azure.com",
+          repository: "web",
+          url: "https://dev.azure.com/org-b/project/_git/web/pullrequest/42",
+        },
       ]),
     );
     const restored = restorePullRequestList(storage, [
       { environmentId: local, input },
       { environmentId: remote, input },
     ]);
-    expect(restored?.entries.map((row) => [row.environmentId, row.number])).toEqual([
-      [local, 42],
-      [local, 43],
+    expect(restored?.entries.map((row) => [row.environmentId, row.url])).toEqual([
+      [local, "https://dev.azure.com/org-a/project/_git/Web/pullrequest/42"],
+      [local, "https://github.com/org/repo/pull/42"],
+      [local, "https://GitHub.com/org/repo/pull/43"],
+      [remote, "https://dev.azure.com/org-b/project/_git/web/pullrequest/42"],
     ]);
   });
 

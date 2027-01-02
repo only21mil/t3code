@@ -1,4 +1,5 @@
 import { findProjectOnChangeRequestHost } from "@t3tools/client-runtime/change-request-links";
+import { pullRequestListEntryIdentityKey } from "@t3tools/client-runtime/pull-request-list";
 import {
   mergePullRequestLists,
   type MergedPullRequestList,
@@ -504,7 +505,7 @@ export function restorePullRequestList(
   // Answers kept before the projects were reassigned between environments can overlap.
   const seen = new Set<string>();
   const entries = merged.entries.filter((entry) => {
-    const key = `${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
+    const key = pullRequestListEntryIdentityKey(entry);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

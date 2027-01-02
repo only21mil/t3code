@@ -361,6 +361,61 @@ describe("partitioning with the hosts' own priority reads", () => {
     expect(groups[0]!.entries.map((item) => item.number)).toEqual([1]);
     expect(groups[1]!.entries.map((item) => item.number)).toEqual([2, 3]);
   });
+
+  it("matches priority rows ignoring host/repository casing while keeping distinct Azure DevOps orgs separate", () => {
+    const mainGithub = entry({
+      number: 42,
+      host: "github.com",
+      repository: "org/repo",
+      url: "https://github.com/org/repo/pull/42",
+      updatedAt: "2026-07-03T00:00:00Z",
+    });
+    const authoredGithub = entry({
+      number: 42,
+      host: "GitHub.com",
+      repository: "Org/Repo",
+      url: "https://GitHub.com/Org/Repo/pull/42",
+      updatedAt: "2026-07-01T00:00:00Z",
+    });
+    const reviewingGithub = entry({
+      number: 42,
+      host: "github.com",
+      repository: "ORG/REPO",
+      url: "https://github.com/ORG/REPO/pull/42",
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    const azureOrgA = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "dev.azure.com",
+      repository: "Web",
+      url: "https://dev.azure.com/org-a/project/_git/Web/pullrequest/42",
+      updatedAt: "2026-07-03T00:00:00Z",
+    });
+    const azureOrgB = entry({
+      number: 42,
+      provider: SourceControlProviderKind.make("azure-devops"),
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-b/project/_git/web/pullrequest/42",
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    const groups = partitionPullRequestsWithPriority(
+      [mainGithub, azureOrgB],
+      [authoredGithub, azureOrgA],
+      [reviewingGithub],
+    );
+    expect(groups.map((group) => [group.key, group.entries.map((item) => item.url)])).toEqual([
+      [
+        "authored",
+        [
+          "https://github.com/org/repo/pull/42",
+          "https://dev.azure.com/org-a/project/_git/Web/pullrequest/42",
+        ],
+      ],
+      ["others", ["https://dev.azure.com/org-b/project/_git/web/pullrequest/42"]],
+    ]);
+  });
 });
 
 const ENV_1 = "env-1" as EnvironmentId;

@@ -290,6 +290,13 @@ function pullRequestListEntryRepositoryKey(
   );
 }
 
+/** Case-insensitive repository-aware PR identity that preserves full paths from parseable URLs. */
+export function pullRequestListEntryIdentityKey(
+  entry: Pick<PullRequestListEntry, "host" | "repository" | "number" | "url">,
+): string {
+  return `${pullRequestListEntryRepositoryKey(entry)}#${entry.number}`;
+}
+
 export function filterPullRequestList<
   Entry extends PullRequestListEntry & { environmentId?: string },
 >(
