@@ -13881,5 +13881,6 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Přesunuto,", "few": ["Přesunuta ", ["count"], ","], "many": ["Přesunuto ", ["count"], ","], "other": ["Přesunuto ", ["count"], ","] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Odebráno,", "few": ["Odebrána ", ["count"], ","], "many": ["Odebráno ", ["count"], ","], "other": ["Odebráno ", ["count"], ","] }]],
   "40bd74cc95beb06e": "Vlákno se nepodařilo odebrat od kapitána",
-  "5aabe752b834d77e": "Vlákno se nepodařilo přesunout ke kapitánovi"
+  "5aabe752b834d77e": "Vlákno se nepodařilo přesunout ke kapitánovi",
+  "ee59a38d6306ea8f": "Přesunuto ke kapitánovi"
 }
