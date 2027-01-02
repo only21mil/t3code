@@ -618,4 +618,180 @@ describe("deriveThreadSubagentsOverview", () => {
       }),
     ).toBe(false);
   });
+
+  it("keeps depth-1 owners visible for nested workflows, deduplicates shared runs onto their subject, and attaches runs on workflow members", () => {
+    const env = EnvironmentId.make("env-1");
+    const captainId = ThreadId.make("captain-1");
+    const leadA = ThreadId.make("lead-a");
+    const leadB = ThreadId.make("lead-b");
+    const leadC = ThreadId.make("lead-c");
+    const workerId = ThreadId.make("worker-1");
+    const memberId = ThreadId.make("member-1");
+
+    const wfRun = (
+      runId: string,
+      status: WorkflowRun["status"],
+      overrides: Partial<WorkflowRun> = {},
+    ): WorkflowRun => ({
+      runId,
+      workflow: "review",
+      version: 1,
+      title: `Run ${runId}`,
+      status,
+      detail: null,
+      result: null,
+      pauses: 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId: null,
+      parentStep: null,
+      startedAt: "2026-06-20T01:00:00.000Z",
+      updatedAt: "2026-06-20T01:00:05.000Z",
+      endedAt: null,
+      ...overrides,
+    });
+
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: env,
+        snapshot: {
+          workflows: [{ name: "review", version: 1, triggers: [] }],
+          questions: [],
+          runs: [
+            // Started by leadC with --subject leadB: must appear once under leadB only.
+            wfRun("shared-run", "running", {
+              subject: {
+                kind: "thread",
+                key: leadB,
+                address: { threadId: leadB },
+                title: "",
+                url: null,
+              },
+              threadIds: [leadB, leadC],
+            }),
+            // Started by a completed worker beneath a completed lead.
+            wfRun("worker-run", "running", {
+              subject: {
+                kind: "thread",
+                key: workerId,
+                address: { threadId: workerId },
+                title: "",
+                url: null,
+              },
+              threadIds: [workerId],
+            }),
+            // Started by captain with --subject pointing at a Claude workflow member.
+            wfRun("member-run", "running", {
+              subject: {
+                kind: "thread",
+                key: memberId,
+                address: { threadId: memberId },
+                title: "",
+                url: null,
+              },
+              threadIds: [memberId, captainId],
+            }),
+          ],
+        },
+      },
+    ]);
+
+    const workerShell = {
+      id: workerId,
+      title: "Worker",
+      status: "idle",
+      activityRunStatus: "completed",
+      lineage: {
+        rootThreadId: captainId,
+        parentThreadId: leadA,
+        relationshipToParent: "subagent",
+      },
+      createdAt: at("2026-06-20T00:00:00.000Z"),
+      updatedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T00:00:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T00:05:00.000Z"),
+      activityRunStartedAt: null,
+      runningSubagentCount: 0,
+      forkedFrom: null,
+    } as unknown as OrchestrationV2ThreadShell;
+
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: env,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "lead-a-node",
+            threadId: captainId,
+            childThreadId: leadA,
+            status: "completed",
+            title: "Lead A",
+          }),
+          subagent({
+            id: "lead-b-node",
+            threadId: captainId,
+            childThreadId: leadB,
+            status: "completed",
+            title: "Lead B",
+          }),
+          subagent({
+            id: "lead-c-node",
+            threadId: captainId,
+            childThreadId: leadC,
+            status: "completed",
+            title: "Lead C",
+          }),
+          subagent({
+            id: "claude-wf",
+            threadId: captainId,
+            childThreadId: null,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            status: "completed",
+            workflow: {
+              phases: [],
+              agents: [
+                { index: 0, childThreadId: memberId, label: "Reviewer", state: "completed" },
+              ],
+            },
+          }),
+        ],
+      },
+      shells: [workerShell],
+      activeWorkflowsByThread: activeByThread,
+    });
+
+    // No duplicate row keys across overview rows and member descendants.
+    const allRows = [...overview.rows, ...[...overview.workflowMemberDescendants.values()].flat()];
+    const allKeys = allRows.map((row) => row.key);
+    expect(new Set(allKeys).size).toBe(allKeys.length);
+    expect(overview.backgroundWorkflowCount).toBe(3);
+    expect(overview.liveCount).toBe(3);
+
+    // shared-run attaches to leadB (its subject), not leadC; worker-run stays under workerId.
+    const byParent = groupBackgroundWorkflowsByParent(overview.rows);
+    expect(byParent.get("thread:lead-c") ?? []).toEqual([]);
+    expect(byParent.get("thread:lead-b")?.map((entry) => entry.node.run.runId)).toEqual([
+      "shared-run",
+    ]);
+    expect(byParent.get(`thread:${workerId}`)?.map((entry) => entry.node.run.runId)).toEqual([
+      "worker-run",
+    ]);
+
+    // Depth-1 completed worker stays in working so CaptainThreadsPanel still renders worker-run,
+    // while owner-only sibling leadC stays in done.
+    const grouped = groupCaptainThreads(overview.rows, [], env);
+    const workingKeys = grouped.get("working")?.map((row) => row.key);
+    expect(workingKeys).toContain(`thread:${workerId}`);
+    expect(workingKeys).toContain("thread:lead-a");
+    expect(workingKeys).toContain("thread:lead-b");
+    expect(grouped.get("done")?.map((row) => row.key)).toContain("thread:lead-c");
+
+    // member-run attaches to the Claude workflow member instead of depth 0, and wakes the group.
+    expect(overview.rows.some((row) => row.key === `workflow:${env}:member-run`)).toBe(false);
+    expect(overview.workflowMemberDescendants.get(memberId)?.map((row) => row.key)).toEqual([
+      `workflow:${env}:member-run`,
+    ]);
+    expect(overview.rows.find((row) => row.key === "subagent:claude-wf")?.subtreeActive).toBe(true);
+  });
 });

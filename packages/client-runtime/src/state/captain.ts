@@ -1009,15 +1009,13 @@ function collectActiveWorkflowParentKeys(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
 ): ReadonlySet<string> {
   const parents = new Set<string>();
-  let rootKey: string | null = null;
+  const path: ThreadSubagentOverviewRow[] = [];
   for (const row of rows) {
-    if (row.depth === 0) {
-      rootKey = row.key;
-      continue;
+    while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
+    if (row.backgroundWorkflow !== undefined) {
+      for (const ancestor of path) parents.add(ancestor.key);
     }
-    if (row.backgroundWorkflow !== undefined && rootKey !== null) {
-      parents.add(rootKey);
-    }
+    path.push(row);
   }
   return parents;
 }

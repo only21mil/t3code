@@ -21,7 +21,10 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import {
+  readWorkflowQuestion,
+  type ThreadBackgroundWorkflow,
+} from "@t3tools/client-runtime/workflows";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
@@ -191,6 +194,42 @@ function RowPullRequest({
   );
 }
 
+function CaptainWorkflowButton(props: {
+  readonly workflow: ThreadBackgroundWorkflow;
+  readonly onOpen: (workflow: ThreadBackgroundWorkflow) => void;
+  readonly className?: string;
+}) {
+  const { workflow } = props;
+  const { run } = workflow.node;
+  const question = workflow.node.questions[0];
+  const title = run.title || run.workflow;
+  return (
+    <button
+      type="button"
+      data-captain-workflow={run.runId}
+      onClick={() => props.onOpen(workflow)}
+      className={cn(
+        "flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left text-xs outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset",
+        props.className,
+      )}
+    >
+      <WorkflowChip name={run.workflow} />
+      <span dir={textDirection(title)} className="min-w-0 flex-1 truncate text-foreground">
+        {title}
+      </span>
+      {question === undefined ? null : (
+        <span
+          dir="auto"
+          className="hidden min-w-0 max-w-1/3 truncate text-muted-foreground sm:inline"
+        >
+          {readWorkflowQuestion(question).title}
+        </span>
+      )}
+      <WorkflowStateWord node={workflow.node} />
+    </button>
+  );
+}
+
 /** A row's click: its request in the chat when it has one, else its thread beside the chat. */
 function CaptainThreadButton(props: {
   readonly row: ThreadSubagentOverviewRow;
@@ -292,10 +331,13 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const backgroundWorkflowsByParent = groupBackgroundWorkflowsByParent(overview.rows);
   const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId);
   let threadCount = 0;
+  let hasListedRows = false;
   const models = new Map<string, CaptainThreadModel | null>();
   for (const members of listed.values()) {
-    threadCount += members.length;
+    if (members.length > 0) hasListedRows = true;
     for (const row of members) {
+      if (row.backgroundWorkflow !== undefined) continue;
+      threadCount += 1;
       models.set(
         row.key,
         captainThreadModel(row, (remote) => providersByEnvironment.get(remote ?? environmentId), m),
@@ -304,13 +346,14 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   }
   const sharedModel = sharedCaptainModel([...models.values()]);
   const folded = foldSearchQuery(query ?? "");
+  const workflowMatches = (workflow: ThreadBackgroundWorkflow) =>
+    foldSearchQuery(workflow.node.run.title).includes(folded) ||
+    foldSearchQuery(workflow.node.run.workflow).includes(folded);
   const matches = (row: ThreadSubagentOverviewRow) =>
-    foldSearchQuery(rowTitle(row)).includes(folded) ||
-    (backgroundWorkflowsByParent.get(row.key) ?? []).some(
-      ({ node }) =>
-        foldSearchQuery(node.run.title).includes(folded) ||
-        foldSearchQuery(node.run.workflow).includes(folded),
-    );
+    row.backgroundWorkflow !== undefined
+      ? workflowMatches(row.backgroundWorkflow)
+      : foldSearchQuery(rowTitle(row)).includes(folded) ||
+        (backgroundWorkflowsByParent.get(row.key) ?? []).some(workflowMatches);
   const groups =
     folded === ""
       ? listed
@@ -351,6 +394,15 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const showRequest = (request: CaptainRequest) => {
     pickCaptainRequest(appAtomRegistry, threadRef, request.key);
     focusCaptainRequest(view.document);
+  };
+  const openWorkflow = (workflow: ThreadBackgroundWorkflow) => {
+    void navigate({
+      to: "/workflows",
+      search: {
+        env: workflow.environmentId,
+        run: workflow.node.run.runId,
+      },
+    });
   };
 
   return (
@@ -428,7 +480,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
           />
         </div>
       )}
-      {threadCount === 0 ? (
+      {!hasListedRows ? (
         <p className="px-4.5 pt-0.5 pb-3 text-xs text-muted-foreground">
           {familyRead === "failed" ? (
             <Button
@@ -490,6 +542,17 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
             {isOpen ? (
               <ul>
                 {shown.map((row) => {
+                  if (row.backgroundWorkflow !== undefined) {
+                    return (
+                      <li key={row.key} className="relative">
+                        <CaptainWorkflowButton
+                          workflow={row.backgroundWorkflow}
+                          onOpen={openWorkflow}
+                          className={cn(THREAD_DETAILS_PANEL_ROW_CLASS, "h-auto py-1.5")}
+                        />
+                      </li>
+                    );
+                  }
                   const title = rowTitle(row);
                   const { icon: Icon, className } = GROUP_ICON[group];
                   const model = sharedModel === null ? (models.get(row.key) ?? null) : null;
@@ -553,44 +616,15 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                       {link === null ? null : <RowPullRequest link={link} captainRef={threadRef} />}
                       {(backgroundWorkflowsByParent.get(row.key) ?? []).length > 0 ? (
                         <ul className="ms-4.5 border-s border-border/70 ps-2 pb-1">
-                          {(backgroundWorkflowsByParent.get(row.key) ?? []).map((workflow) => {
-                            const question = workflow.node.questions[0];
-                            return (
-                              <li key={`${workflow.environmentId}:${workflow.node.run.runId}`}>
-                                <button
-                                  type="button"
-                                  data-captain-workflow={workflow.node.run.runId}
-                                  onClick={() =>
-                                    void navigate({
-                                      to: "/workflows",
-                                      search: {
-                                        env: workflow.environmentId,
-                                        run: workflow.node.run.runId,
-                                      },
-                                    })
-                                  }
-                                  className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset focus-visible:outline-none"
-                                >
-                                  <WorkflowChip name={workflow.node.run.workflow} />
-                                  <span
-                                    dir={textDirection(workflow.node.run.title)}
-                                    className="min-w-0 flex-1 truncate text-foreground"
-                                  >
-                                    {workflow.node.run.title}
-                                  </span>
-                                  {question === undefined ? null : (
-                                    <span
-                                      dir="auto"
-                                      className="hidden min-w-0 max-w-1/3 truncate text-muted-foreground sm:inline"
-                                    >
-                                      {readWorkflowQuestion(question).title}
-                                    </span>
-                                  )}
-                                  <WorkflowStateWord node={workflow.node} />
-                                </button>
-                              </li>
-                            );
-                          })}
+                          {(backgroundWorkflowsByParent.get(row.key) ?? []).map((workflow) => (
+                            <li key={`${workflow.environmentId}:${workflow.node.run.runId}`}>
+                              <CaptainWorkflowButton
+                                workflow={workflow}
+                                onOpen={openWorkflow}
+                                className="rounded-md px-2 py-1"
+                              />
+                            </li>
+                          ))}
                         </ul>
                       ) : null}
                     </li>
