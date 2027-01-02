@@ -826,12 +826,41 @@ function normalizeRevealLine(line: number | undefined): number | null {
   return Math.max(1, Math.trunc(line));
 }
 
+function migrateProactivePullRequestsKey(key: string): string {
+  if (!key.startsWith("pull-request:")) return key;
+  const parts = key.split(":");
+  const number = parts.at(-1);
+  const repository = parts.at(-2);
+  if (
+    parts.length < 4 ||
+    parts.length > 6 ||
+    !repository ||
+    !number ||
+    !/^[1-9]\d*$/.test(number) ||
+    !Number.isSafeInteger(Number(number))
+  ) {
+    return key;
+  }
+  try {
+    const normalizedRepository = encodeURIComponent(decodeURIComponent(repository).toLowerCase());
+    if (normalizedRepository === repository) return key;
+    return [...parts.slice(0, -2), normalizedRepository, number].join(":");
+  } catch {
+    return key;
+  }
+}
+
 export function migratePersistedRightPanelState(persistedState: unknown): {
   byThreadKey: Record<string, ThreadRightPanelState>;
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
+  terminalObservationsByThreadKey: Record<string, PanelTerminalObservation>;
 } {
   if (!persistedState || typeof persistedState !== "object") {
-    return { byThreadKey: {}, threadPanelVisibilityByThreadKey: {} };
+    return {
+      byThreadKey: {},
+      threadPanelVisibilityByThreadKey: {},
+      terminalObservationsByThreadKey: {},
+    };
   }
   const byThreadKey =
     "byThreadKey" in persistedState &&
@@ -1023,7 +1052,11 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     ? { proactiveSubagentsKey: validThreadState.proactiveSubagentsKey }
                     : {}),
                   ...(typeof validThreadState?.proactivePullRequestsKey === "string"
-                    ? { proactivePullRequestsKey: validThreadState.proactivePullRequestsKey }
+                    ? {
+                        proactivePullRequestsKey: migrateProactivePullRequestsKey(
+                          validThreadState.proactivePullRequestsKey,
+                        ),
+                      }
                     : {}),
                   ...(Array.isArray(validThreadState?.dismissedDeviceSurfaceIds)
                     ? {
@@ -1054,7 +1087,27 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
           }),
         )
       : {};
-  return { byThreadKey, threadPanelVisibilityByThreadKey };
+  const terminalObservationsByThreadKey: Record<string, PanelTerminalObservation> =
+    "terminalObservationsByThreadKey" in persistedState &&
+    persistedState.terminalObservationsByThreadKey &&
+    typeof persistedState.terminalObservationsByThreadKey === "object"
+      ? Object.fromEntries(
+          Object.entries(
+            persistedState.terminalObservationsByThreadKey as Record<string, unknown>,
+          ).flatMap(([threadKey, value]) => {
+            if (isPullRequestsPanelKey(threadKey) || !value || typeof value !== "object") {
+              return [];
+            }
+            const observation = value as { ids?: unknown; snapshotId?: unknown };
+            if (typeof observation.snapshotId !== "string" || !Array.isArray(observation.ids)) {
+              return [];
+            }
+            const ids = observation.ids.filter((id): id is string => typeof id === "string");
+            return ids.length > 0 ? [[threadKey, { ids, snapshotId: observation.snapshotId }]] : [];
+          }),
+        )
+      : {};
+  return { byThreadKey, threadPanelVisibilityByThreadKey, terminalObservationsByThreadKey };
 }
 
 // One counter for file tabs and the file dialog: viewers remember handled requests across remounts.

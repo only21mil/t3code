@@ -1004,6 +1004,135 @@ describe("rightPanelStore", () => {
     expect(migrated.activeSurfaceId).toBe(pullRequestSurfaceId(lower));
   });
 
+  it("migrates single-PR proactive offer keys without changing other key formats", async () => {
+    const upperId = "pull-request:Project-A:github.com:PingDotGG%2FT3Code:4909";
+    const lowerId = "pull-request:Project-A:github.com:pingdotgg%2Ft3code:4909";
+    const listKey = JSON.stringify([["github.com", "PingDotGG/T3Code", 4909]]);
+    const linkedKey = JSON.stringify(["Project-A", "PingDotGG/T3Code", 4909]);
+    const scopedUpperId = "pull-request:Env-1:Project-A:github.com:PingDotGG%2FT3Code:4909";
+    const scopedLowerId = "pull-request:Env-1:Project-A:github.com:pingdotgg%2Ft3code:4909";
+    const hostlessUpperId = "pull-request:Project-A:PingDotGG%2FT3Code:4909";
+    const hostlessLowerId = "pull-request:Project-A:pingdotgg%2Ft3code:4909";
+
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      version: 17,
+      state: {
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: upperId,
+          },
+          "env-1:thread-B": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: listKey,
+          },
+          "env-1:thread-C": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: linkedKey,
+          },
+          "env-1:thread-D": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: "pull-requests",
+          },
+          "env-1:thread-E": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: scopedUpperId,
+          },
+          "env-1:thread-F": {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+            proactivePullRequestsKey: hostlessUpperId,
+          },
+        },
+        threadPanelVisibilityByThreadKey: {},
+      },
+    });
+    await useRightPanelStore.persist.rehydrate();
+
+    const byThreadKey = useRightPanelStore.getState().byThreadKey;
+    expect(selectThreadRightPanelState(byThreadKey, refA).proactivePullRequestsKey).toBe(lowerId);
+    expect(byThreadKey["env-1:thread-B"]?.proactivePullRequestsKey).toBe(listKey);
+    expect(byThreadKey["env-1:thread-C"]?.proactivePullRequestsKey).toBe(linkedKey);
+    expect(byThreadKey["env-1:thread-D"]?.proactivePullRequestsKey).toBe("pull-requests");
+    expect(byThreadKey["env-1:thread-E"]?.proactivePullRequestsKey).toBe(scopedLowerId);
+    expect(byThreadKey["env-1:thread-F"]?.proactivePullRequestsKey).toBe(hostlessLowerId);
+
+    const store = useRightPanelStore.getState();
+    expect(
+      store.openProactive(
+        refA,
+        pullRequestSurface({
+          projectId: "Project-A",
+          host: "github.com",
+          repository: "PingDotGG/T3Code",
+          number: 4909,
+        }),
+        store.getUserActionRevision(refA),
+      ),
+    ).toBe(false);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([]);
+  });
+
+  it("preserves terminal observations through v17 migration so closed terminals reconcile away", async () => {
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    await storage!.setItem(name!, {
+      version: 17,
+      state: {
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "diff",
+            surfaces: [
+              {
+                id: "terminal:term-1",
+                kind: "terminal",
+                resourceId: "term-1",
+                terminalIds: ["term-1"],
+                activeTerminalId: "term-1",
+              },
+              { id: "diff", kind: "diff" },
+            ],
+          },
+        },
+        threadPanelVisibilityByThreadKey: {},
+        terminalObservationsByThreadKey: {
+          "env-1:thread-A": { ids: ["term-1"], snapshotId: "manager-1" },
+          "env-1:thread-B": { ids: [], snapshotId: "manager-1" },
+          "env-1:thread-C": { ids: ["term-2"], snapshotId: 123 },
+          "env-1:pull-requests-panel": { ids: ["term-3"], snapshotId: "manager-1" },
+        },
+      },
+    });
+    await useRightPanelStore.persist.rehydrate();
+
+    expect(useRightPanelStore.getState().terminalObservationsByThreadKey).toEqual({
+      "env-1:thread-A": { ids: ["term-1"], snapshotId: "manager-1" },
+    });
+
+    useRightPanelStore.getState().reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [{ id: "diff", kind: "diff" }],
+    });
+  });
+
   it("tracks split panes and the active pane within a terminal surface", () => {
     useRightPanelStore.getState().openTerminal(refA, "term-1");
     useRightPanelStore.getState().splitTerminal(refA, "terminal:term-1", "term-2");
