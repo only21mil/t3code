@@ -479,6 +479,55 @@ describe("merging the environments' own listings", () => {
     });
     expect(merged?.truncatedEnvironments).toEqual([ENV_1]);
   });
+
+  it.each([false, true])(
+    "merges provider summaries when host casing differs across environments (reversed: %s)",
+    (reverse) => {
+      const configured = [
+        ENV_1,
+        answer({
+          providers: [
+            {
+              host: "Git.Corp.com",
+              kind: SourceControlProviderKind.make("github"),
+              searchesOnHost: true,
+              projectCount: 1,
+              configured: true,
+              detail: null,
+            },
+          ],
+        }),
+      ] as const;
+      const unconfigured = [
+        ENV_2,
+        answer({
+          providers: [
+            {
+              host: "git.corp.com",
+              kind: SourceControlProviderKind.make("github"),
+              searchesOnHost: false,
+              projectCount: 2,
+              configured: false,
+              detail: "Not configured",
+            },
+          ],
+        }),
+      ] as const;
+      const merged = mergePullRequestLists(
+        reverse ? [unconfigured, configured] : [configured, unconfigured],
+      );
+      expect(merged?.providers).toEqual([
+        {
+          host: "Git.Corp.com",
+          kind: SourceControlProviderKind.make("github"),
+          searchesOnHost: false,
+          projectCount: 3,
+          configured: true,
+          detail: null,
+        },
+      ]);
+    },
+  );
 });
 
 describe('who "I" am, per server', () => {
