@@ -14,6 +14,8 @@ export interface DesktopWaylandOutputWorkerData {
 
 // An output that shows up within this time lets Chromium continue on Wayland.
 const OUTPUT_GRACE_MS = 3_000;
+// Give a temporarily stalled compositor time to answer before treating the socket as failed.
+const RESPONSE_TIMEOUT_MS = 10_000;
 
 const words = (...values: ReadonlyArray<number>) => Buffer.from(Uint32Array.from(values).buffer);
 // wl_display (object 1): get_registry into object 2, then sync into callback 3.
@@ -65,22 +67,33 @@ let received = Buffer.alloc(0);
 let hasOutput = false;
 let listDone = false;
 let socketFailed = false;
-// Bound connect and silent or stalled sockets, not just close and LIST_DONE.
-const grace = setTimeout(leaveWayland, OUTPUT_GRACE_MS);
+let graceStarted = false;
+// Bound connect and silent or stalled sockets separately from the post-LIST_DONE/close grace period.
+let timer = setTimeout(leaveWayland, RESPONSE_TIMEOUT_MS);
+
+function startGrace(): void {
+  if (graceStarted) return;
+  graceStarted = true;
+  clearTimeout(timer);
+  timer = setTimeout(leaveWayland, OUTPUT_GRACE_MS);
+}
+
 // Node always emits close after an error.
 socket.on("error", () => undefined);
 socket.on("close", () => {
   if (hasOutput) return;
   socketFailed = true;
+  startGrace();
 });
 socket.on("connect", () => socket.write(LIST_GLOBALS));
 socket.on("data", (chunk) => {
   received = Buffer.concat([received, chunk]);
   if (received.includes(OUTPUT_GLOBAL)) {
     hasOutput = true;
-    clearTimeout(grace);
+    clearTimeout(timer);
     socket.destroy();
-  } else if (received.includes(LIST_DONE)) {
+  } else if (!listDone && received.includes(LIST_DONE)) {
     listDone = true;
+    startGrace();
   }
 });

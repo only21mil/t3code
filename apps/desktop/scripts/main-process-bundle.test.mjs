@@ -186,6 +186,7 @@ it.runIf(NodeFS.existsSync("/proc/self/task"))(
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-wayland-worker-"));
     const servers = [];
     const children = [];
+    const timers = [];
     try {
       const entry = "src/app/DesktopWaylandOutputWorker.ts";
       assert.ok(Array.isArray(desktopConfig.pack));
@@ -211,45 +212,104 @@ it.runIf(NodeFS.existsSync("/proc/self/task"))(
         Buffer.from(Uint32Array.from([10]).buffer),
         Buffer.from("wl_output\0"),
       ]);
+      const schedule = (fn, delayMs) => {
+        const handle = setTimeout(fn, delayMs);
+        timers.push(handle);
+      };
       const cases = [
         {
           name: "silent",
-          reply: null,
+          respond: () => undefined,
           expectedSignal: "SIGKILL",
           expectedStderr:
             "T3 Code cannot start on Wayland: the display connection failed. Start with --ozone-platform=x11 if an X server is available.",
         },
         {
           name: "partial",
-          reply: Buffer.from("wl_shm"),
+          respond: (connection) => {
+            connection.write(Buffer.from("wl_shm"));
+          },
           expectedSignal: "SIGKILL",
           expectedStderr:
             "T3 Code cannot start on Wayland: the display connection failed. Start with --ozone-platform=x11 if an X server is available.",
         },
         {
           name: "no-output",
-          reply: listDone,
+          respond: (connection) => {
+            connection.write(listDone);
+          },
           expectedSignal: "SIGKILL",
           expectedStderr:
             "T3 Code cannot start on Wayland: no display is connected. Connect one, or start with --ozone-platform=x11 if an X server is available.",
         },
         {
+          name: "no-output-then-extra",
+          respond: (connection) => {
+            connection.write(listDone);
+            schedule(() => {
+              if (!connection.destroyed) connection.write(Buffer.from("wl_shm"));
+            }, 2_000);
+            schedule(() => {
+              if (!connection.destroyed) connection.write(outputGlobal);
+            }, 4_000);
+          },
+          expectedSignal: "SIGKILL",
+          expectedStderr:
+            "T3 Code cannot start on Wayland: no display is connected. Connect one, or start with --ozone-platform=x11 if an X server is available.",
+        },
+        {
+          name: "no-output-then-close",
+          respond: (connection) => {
+            connection.write(listDone);
+            schedule(() => {
+              if (!connection.destroyed) connection.end();
+            }, 2_000);
+          },
+          expectedSignal: "SIGKILL",
+          expectedStderr:
+            "T3 Code cannot start on Wayland: the display connection failed. Start with --ozone-platform=x11 if an X server is available.",
+          failAfterMs: 4_000,
+        },
+        {
           name: "output",
-          reply: outputGlobal,
+          respond: (connection) => {
+            connection.write(outputGlobal);
+          },
+          expectedSignal: null,
+          expectedStderr: "",
+        },
+        {
+          name: "stalled-output",
+          respond: (connection) => {
+            schedule(() => {
+              if (!connection.destroyed) connection.write(outputGlobal);
+            }, 4_000);
+          },
+          expectedSignal: null,
+          expectedStderr: "",
+        },
+        {
+          name: "late-output-after-list-done",
+          respond: (connection) => {
+            schedule(() => {
+              if (!connection.destroyed) connection.write(listDone);
+            }, 2_000);
+            schedule(() => {
+              if (!connection.destroyed) connection.write(outputGlobal);
+            }, 3_500);
+          },
           expectedSignal: null,
           expectedStderr: "",
         },
       ];
 
       await Promise.all(
-        cases.map(async ({ name, reply, expectedSignal, expectedStderr }) => {
+        cases.map(async ({ name, respond, expectedSignal, expectedStderr, failAfterMs }) => {
           const socketName = `wayland-${name}`;
           const server = NodeNet.createServer((connection) => {
-            if (reply !== null) {
-              connection.once("data", () => {
-                connection.write(reply);
-              });
-            }
+            connection.once("data", () => {
+              respond(connection);
+            });
           });
           servers.push(server);
           await new Promise((resolve, reject) => {
@@ -284,17 +344,30 @@ it.runIf(NodeFS.existsSync("/proc/self/task"))(
           );
           children.push(child);
 
+          let extended = false;
+          const lateTimer =
+            failAfterMs !== undefined
+              ? setTimeout(() => {
+                  extended = true;
+                }, failAfterMs)
+              : undefined;
+          if (lateTimer !== undefined) timers.push(lateTimer);
+
           let stderr = "";
           child.stderr.on("data", (chunk) => {
             stderr += String(chunk);
           });
           const outcome = await new Promise((resolve) => {
             child.once("close", (code, signal) => {
+              if (lateTimer !== undefined) clearTimeout(lateTimer);
               resolve({ code, signal });
             });
           });
 
           assert.equal(outcome.signal, expectedSignal, `${name} stderr: ${stderr}`);
+          if (failAfterMs !== undefined) {
+            assert.isFalse(extended, `${name} extended the grace period past ${failAfterMs}ms`);
+          }
           if (expectedSignal === null) {
             assert.equal(outcome.code, 0, `${name} stderr: ${stderr}`);
             assert.equal(stderr, expectedStderr);
@@ -304,6 +377,7 @@ it.runIf(NodeFS.existsSync("/proc/self/task"))(
         }),
       );
     } finally {
+      for (const timer of timers) clearTimeout(timer);
       for (const child of children) child.kill("SIGKILL");
       for (const server of servers) {
         server.closeAllConnections?.();
