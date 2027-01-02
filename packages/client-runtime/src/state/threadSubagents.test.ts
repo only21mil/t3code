@@ -6,10 +6,17 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { captainRowRemoval, captainRowThreadKey, groupCaptainThreads } from "./captain.ts";
+import { createRemoteDescendantSubagentsAtom } from "./threadFamilies.ts";
 import {
+  collectRemoteChildRefs,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
+  remoteSubagentKey,
+  resolveOverviewSubagentStopTarget,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
 
@@ -404,5 +411,413 @@ describe("deriveThreadSubagentsOverview", () => {
     });
     expect(overview.totalCount).toBe(5);
     expect(overview.settledCount).toBe(4);
+  });
+
+  const remoteShell = (
+    id: string,
+    parentId: string,
+    overrides: Partial<{
+      readonly title: string;
+      readonly status: "idle" | "running" | "completed" | "failed";
+      readonly activityRunStatus: "running" | "completed" | null;
+      readonly creationSource: "app" | "provider";
+      readonly sideChat: boolean;
+      readonly relationshipToParent: "subagent" | "fork";
+      readonly archivedAt: string | null;
+      readonly updatedAt: string;
+    }> = {},
+  ) =>
+    ({
+      id: ThreadId.make(id),
+      title: overrides.title ?? id,
+      status: overrides.status ?? "running",
+      activityRunStatus:
+        overrides.activityRunStatus !== undefined
+          ? overrides.activityRunStatus
+          : (overrides.status ?? "running") === "running"
+            ? "running"
+            : null,
+      activityRunStartedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunCompletedAt:
+        (overrides.status ?? "running") === "running" ? null : at("2026-06-20T00:06:00.000Z"),
+      archivedAt: overrides.archivedAt ?? null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      creationSource: overrides.creationSource ?? "app",
+      lineage: {
+        rootThreadId: ThreadId.make("remote-lead"),
+        parentThreadId: ThreadId.make(parentId),
+        relationshipToParent: overrides.relationshipToParent ?? "subagent",
+        sideChat: overrides.sideChat ?? false,
+      },
+      updatedAt: at(overrides.updatedAt ?? "2026-06-20T00:05:10.000Z"),
+      createdAt: at("2026-06-20T00:05:00.000Z"),
+    }) as unknown as OrchestrationV2ThreadShell;
+
+  const remoteClaim = (
+    envId: string,
+    threadId: string,
+    claimId = "claim-1",
+    label = "HX370DB1",
+  ) => ({
+    claimId,
+    environmentId: EnvironmentId.make(envId),
+    threadId: ThreadId.make(threadId),
+    label,
+    title: "Remote Lead",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  });
+
+  it("nests active remote descendants (and settled parents of active grandchildren) under a remote claimed lead", () => {
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const claim = remoteClaim("hx370db1", "remote-lead");
+    const remoteKey = remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId });
+    const projection = {
+      runs: [run("run-1", "running")],
+      subagents: [],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [claim],
+      },
+    };
+    const remoteDescendantShells = new Map([
+      [
+        remoteKey,
+        [
+          remoteShell("remote-mid", "remote-lead", {
+            title: "Settled Mid",
+            status: "idle",
+            activityRunStatus: null,
+            updatedAt: "2026-06-20T00:06:00.000Z",
+          }),
+          remoteShell("remote-grandchild", "remote-mid", {
+            title: "Live Grandchild",
+            status: "running",
+            updatedAt: "2026-06-20T00:06:10.000Z",
+          }),
+          remoteShell("remote-direct-native", "remote-lead", {
+            title: "Native Worker",
+            status: "running",
+            creationSource: "provider",
+            updatedAt: "2026-06-20T00:06:20.000Z",
+          }),
+          remoteShell("remote-settled-only", "remote-lead", {
+            title: "Done Worker",
+            status: "completed",
+            activityRunStatus: null,
+          }),
+        ],
+      ],
+    ]);
+
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection,
+      shells: [],
+      remoteDescendantShells,
+    });
+
+    expect(
+      overview.rows.map((row) => ({
+        key: row.key,
+        depth: row.depth,
+        childThreadId: row.childThreadId,
+        remoteEnv: row.subagent?.remoteChild?.environmentId,
+        remoteThread: row.subagent?.remoteChild?.threadId,
+        claimId: row.subagent?.remoteChild?.claimId,
+        active: row.active,
+        subtreeActive: row.subtreeActive,
+        childCount: row.childCount,
+        stopTarget: row.stopTarget,
+      })),
+    ).toEqual([
+      {
+        key: `remote:${remoteKey}`,
+        depth: 0,
+        childThreadId: null,
+        remoteEnv,
+        remoteThread: remoteLeadId,
+        claimId: "claim-1",
+        active: false,
+        subtreeActive: true,
+        childCount: 2,
+        stopTarget: null,
+      },
+      {
+        key: `remote:${remoteEnv}:remote-direct-native`,
+        depth: 1,
+        childThreadId: null,
+        remoteEnv,
+        remoteThread: ThreadId.make("remote-direct-native"),
+        claimId: undefined,
+        active: true,
+        subtreeActive: true,
+        childCount: 0,
+        stopTarget: null,
+      },
+      {
+        key: `remote:${remoteEnv}:remote-mid`,
+        depth: 1,
+        childThreadId: null,
+        remoteEnv,
+        remoteThread: ThreadId.make("remote-mid"),
+        claimId: undefined,
+        active: false,
+        subtreeActive: true,
+        childCount: 1,
+        stopTarget: null,
+      },
+      {
+        key: `remote:${remoteEnv}:remote-grandchild`,
+        depth: 2,
+        childThreadId: null,
+        remoteEnv,
+        remoteThread: ThreadId.make("remote-grandchild"),
+        claimId: undefined,
+        active: true,
+        subtreeActive: true,
+        childCount: 0,
+        stopTarget: {
+          kind: "thread",
+          environmentId: remoteEnv,
+          input: { threadId: ThreadId.make("remote-grandchild") },
+        },
+      },
+    ]);
+    expect(overview.liveCount).toBe(2);
+    expect(overview.totalCount).toBe(4);
+
+    // Captain grouping keeps active nested remote descendants in Working while refusing removal.
+    const groups = groupCaptainThreads(overview.rows, [], EnvironmentId.make("local"));
+    expect(groups.get("working")?.map((row) => row.subagent?.remoteChild?.threadId)).toEqual([
+      "remote-direct-native",
+      "remote-grandchild",
+    ]);
+    expect(groups.get("done")?.map((row) => row.subagent?.remoteChild?.threadId)).toEqual([
+      "remote-lead",
+    ]);
+    const captainRef = { environmentId: EnvironmentId.make("local"), threadId: parentId };
+    expect(captainRowRemoval(overview.rows[0]!, captainRef)).toEqual({
+      environmentId: remoteEnv,
+      threadId: remoteLeadId,
+    });
+    expect(captainRowRemoval(overview.rows[3]!, captainRef)).toBeNull();
+    expect(captainRowThreadKey(overview.rows[3]!, captainRef.environmentId)).toBe(
+      `${remoteEnv}\u0000remote-grandchild`,
+    );
+  });
+
+  it("degrades cleanly when remote shells are missing and guards cycles, hidden, archived, and side chats", () => {
+    const remoteEnv = EnvironmentId.make("hx370db2");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const claim = remoteClaim("hx370db2", "remote-lead", "claim-2", "HX370DB2");
+    const remoteKey = remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId });
+    const projection = {
+      runs: [run("run-1", "running")],
+      subagents: [],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [claim],
+      },
+    };
+
+    const disconnected = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection,
+      shells: [],
+    });
+    expect(disconnected.rows).toHaveLength(1);
+    expect(disconnected.rows[0]?.childCount).toBe(0);
+    expect(disconnected.rows[0]?.subtreeActive).toBe(false);
+
+    const guarded = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection,
+      shells: [],
+      remoteDescendantShells: new Map([
+        [
+          remoteKey,
+          [
+            remoteShell("remote-lead", "remote-lead"),
+            remoteShell("self-parent", "self-parent"),
+            remoteShell("cycle-a", "remote-lead"),
+            remoteShell("cycle-b", "cycle-a"),
+            remoteShell("cycle-a", "cycle-b"),
+            remoteShell("mutual-a", "mutual-b"),
+            remoteShell("mutual-b", "mutual-a"),
+            remoteShell("hidden-sub", "remote-lead"),
+            remoteShell("archived-sub", "remote-lead", { archivedAt: "2026-06-20T00:06:00.000Z" }),
+            remoteShell("side-chat", "remote-lead", { sideChat: true }),
+            remoteShell("fork-child", "remote-lead", { relationshipToParent: "fork" }),
+            remoteShell("archived-parent", "remote-lead", {
+              archivedAt: "2026-06-20T00:06:00.000Z",
+            }),
+            remoteShell("orphan-under-archived", "archived-parent"),
+          ],
+        ],
+      ]),
+      isRemoteThreadHidden: (envId, threadId) =>
+        envId === remoteEnv && threadId === ThreadId.make("hidden-sub"),
+    });
+    expect(guarded.rows.map((row) => row.subagent?.remoteChild?.threadId)).toEqual([
+      "remote-lead",
+      "cycle-a",
+      "cycle-b",
+    ]);
+  });
+
+  it("collectRemoteChildRefs deduplicates claims and tasks and excludes rolled-back tasks", () => {
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const claim = remoteClaim("hx370db1", "remote-lead", "claim-1");
+    const refs = collectRemoteChildRefs({
+      runs: [run("run-1", "rolled_back"), run("run-2", "running")],
+      subagents: [
+        subagent({
+          id: "rolled-back-remote",
+          runId: RunId.make("run-1"),
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnv,
+            threadId: ThreadId.make("gone-lead"),
+            label: "HX370DB1",
+          },
+        }),
+        subagent({
+          id: "live-remote",
+          runId: RunId.make("run-2"),
+          childThreadId: null,
+          remoteChild: { ...claim, claimId: "claim-1" },
+        }),
+        subagent({
+          id: "extra-remote",
+          runId: RunId.make("run-2"),
+          childThreadId: null,
+          remoteChild: {
+            environmentId: remoteEnv,
+            threadId: ThreadId.make("other-lead"),
+            label: "HX370DB1",
+          },
+        }),
+      ],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [claim],
+      },
+    });
+    expect(refs).toEqual([
+      { environmentId: remoteEnv, threadId: ThreadId.make("remote-lead") },
+      { environmentId: remoteEnv, threadId: ThreadId.make("other-lead") },
+    ]);
+  });
+
+  it("resolveOverviewSubagentStopTarget includes environmentId only for remote thread targets", () => {
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const shell = remoteShell("sub-1", "remote-lead");
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: null,
+        childThreadId: ThreadId.make("sub-1"),
+        childShell: shell,
+        active: true,
+      }),
+    ).toEqual({
+      kind: "thread",
+      input: { threadId: ThreadId.make("sub-1") },
+    });
+    expect(
+      resolveOverviewSubagentStopTarget({
+        subagent: subagent({
+          id: "remote-1",
+          childThreadId: null,
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("remote"),
+          remoteChild: {
+            environmentId: remoteEnv,
+            threadId: ThreadId.make("sub-1"),
+            label: "HX370DB1",
+          },
+        }),
+        childThreadId: null,
+        childShell: shell,
+        active: true,
+        remoteEnvironmentId: remoteEnv,
+      }),
+    ).toEqual({
+      kind: "thread",
+      environmentId: remoteEnv,
+      input: { threadId: ThreadId.make("sub-1") },
+    });
+  });
+
+  it("createRemoteDescendantSubagentsAtom skips idle threads and disconnected environments", () => {
+    const registry = AtomRegistry.make();
+    const localEnv = EnvironmentId.make("local");
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const child = remoteShell("remote-sub", "remote-lead");
+    const phaseAtom = Atom.make<"connected" | "offline" | undefined>("offline");
+    let descendantReads = 0;
+    const sourceAtom = Atom.make<{
+      runs: ReturnType<typeof run>[];
+      subagents: OrchestrationV2Subagent[];
+      thread: {
+        id: ThreadId;
+        createdAt: ReturnType<typeof at>;
+        linkedThreads?: ReturnType<typeof remoteClaim>[];
+      };
+    } | null>({
+      runs: [run("run-1", "running")],
+      subagents: [],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [],
+      },
+    });
+    const remoteAtom = createRemoteDescendantSubagentsAtom({
+      subagentsSourceAtom: () => sourceAtom,
+      connectionPhaseAtom: () => phaseAtom,
+      descendantSubagentsAtom: () =>
+        Atom.make(() => {
+          descendantReads += 1;
+          return [child];
+        }),
+    });
+    const targetAtom = remoteAtom({ environmentId: localEnv, threadId: parentId });
+    const unmount = registry.mount(targetAtom);
+    try {
+      expect(registry.get(targetAtom).size).toBe(0);
+      expect(descendantReads).toBe(0);
+
+      registry.set(sourceAtom, {
+        runs: [run("run-1", "running")],
+        subagents: [],
+        thread: {
+          id: parentId,
+          createdAt: at("2026-06-20T00:00:00.000Z"),
+          linkedThreads: [remoteClaim("hx370db1", "remote-lead")],
+        },
+      });
+      expect(registry.get(targetAtom).size).toBe(0);
+      expect(descendantReads).toBe(0);
+
+      registry.set(phaseAtom, "connected");
+      const connectedMap = registry.get(targetAtom);
+      expect(descendantReads).toBe(1);
+      expect(
+        connectedMap.get(remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId })),
+      ).toEqual([child]);
+
+      registry.set(phaseAtom, "offline");
+      expect(registry.get(targetAtom).size).toBe(0);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
   });
 });

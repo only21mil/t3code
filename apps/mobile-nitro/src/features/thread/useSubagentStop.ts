@@ -50,14 +50,15 @@ export function useSubagentStop(props: {
           childShell: props.childShell ?? null,
           active: props.active ?? false,
         });
+  const targetEnvironmentId = target?.environmentId ?? props.environmentId;
   const canStopWorkflow = useAtomValue(
-    orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
+    orchestrationEnvironment.stopWorkflow.permissionAtom(targetEnvironmentId),
   );
-  const canInterrupt = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const canInterrupt = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationOperateScope);
   const stopKey =
     target === null
       ? null
-      : `${props.environmentId}:${"subagentId" in target.input ? target.input.subagentId : target.input.threadId}`;
+      : `${targetEnvironmentId}:${"subagentId" in target.input ? target.input.subagentId : target.input.threadId}`;
   const busy = useAtomValue(
     pendingStopsAtom,
     (pending) => stopKey !== null && pending[stopKey] === true,
@@ -87,11 +88,11 @@ export function useSubagentStop(props: {
       const result =
         target.kind === "workflow"
           ? await runAtomCommand(appAtomRegistry, orchestrationEnvironment.stopWorkflow, {
-              environmentId: props.environmentId,
+              environmentId: targetEnvironmentId,
               input: target.input,
             })
           : await runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, {
-              environmentId: props.environmentId,
+              environmentId: targetEnvironmentId,
               input: target.input,
             });
       if (result._tag === "Failure") {

@@ -15,6 +15,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   deriveThreadSubagentsOverview,
@@ -65,6 +66,7 @@ import {
   captainRequestThreadsAtom,
   environmentThreadDetails,
   environmentThreadShells,
+  remoteDescendantSubagentsAtom,
   threadFamilies,
 } from "../../state/threads";
 import { useThreadListActions } from "../home/useThreadListActions";
@@ -316,6 +318,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
+  const remoteDescendantShells = useAtomValue(remoteDescendantSubagentsAtom(target));
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const parent = useQuietThreadShell(target);
   const parentShell = parent?.source ?? null;
   const captain = parent?.captain ? parent : null;
@@ -344,6 +348,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
+    remoteDescendantShells,
+    isRemoteThreadHidden: (targetEnvironmentId, targetId) =>
+      hiddenKeys.has(threadKey({ environmentId: targetEnvironmentId, threadId: targetId })),
     excludedChildIds,
     resolve: messages,
   });
@@ -711,9 +718,10 @@ function AgentRowBody(props: {
   const removable =
     tree.canMoveThreads && captainRef !== null ? captainRowRemoval(row, captainRef) : null;
   const request = tree.requestByThread.get(captainRowThreadKey(row, tree.environmentId) ?? "");
-  const pr = tree.parentShell?.captain
-    ? presentThreadLinkedPullRequests(row.childShell?.pullRequests ?? [], messages)
-    : null;
+  const pr =
+    tree.parentShell?.captain && row.childThreadId !== null
+      ? presentThreadLinkedPullRequests(row.childShell?.pullRequests ?? [], messages)
+      : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
   const presentation =
     request === undefined
@@ -749,7 +757,7 @@ function AgentRowBody(props: {
             row={row}
             tickSeconds={tree.tickSeconds}
           />
-          {presentation.runsOn !== null ? (
+          {presentation.runsOn !== null && row.depth === 0 ? (
             <>
               <MetaSeparator />
               <Text textRole="label" numberOfLines={1} className="shrink text-foreground-muted">
@@ -765,8 +773,11 @@ function AgentRowBody(props: {
             subagent={displaySubagent}
             hoisted={{
               providerLookup: tree.providerLookup,
-              parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
-              childShell: row.childShell,
+              parentShell:
+                row.subagent?.remoteChild !== undefined
+                  ? null
+                  : (tree.shellsById.get(row.parentThreadId) ?? tree.parentShell),
+              childShell: row.subagent?.remoteChild !== undefined ? null : row.childShell,
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
             }}
@@ -837,7 +848,7 @@ function AgentRowBody(props: {
               },
             ]
           : []),
-        ...(childShell === null || row.subtreeActive
+        ...(childShell === null || row.childThreadId === null || row.subtreeActive
           ? []
           : [
               {

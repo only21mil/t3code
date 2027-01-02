@@ -54,6 +54,7 @@ import {
   useDescendantSubagentShells,
   useHiddenThreadKeys,
   useQuietThreadProjection,
+  useRemoteDescendantSubagents,
   useReopenedRemoteTasks,
 } from "~/state/entities";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
@@ -254,6 +255,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   );
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const shells = useDescendantSubagentShells(threadRef);
+  const remoteDescendantShells = useRemoteDescendantSubagents(threadRef);
   const hiddenKeys = useHiddenThreadKeys();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
@@ -277,8 +279,11 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     currentThreadId: threadId,
     projection,
     shells,
+    remoteDescendantShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (id) => hiddenKeys.has(scopedThreadKey(scopeThreadRef(environmentId, id))),
+    isRemoteThreadHidden: (targetEnvironmentId, id) =>
+      hiddenKeys.has(scopedThreadKey(scopeThreadRef(targetEnvironmentId, id))),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
@@ -482,7 +487,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                   const model = sharedModel === null ? (models.get(row.key) ?? null) : null;
                   const state = rowState(group, row, environmentId);
                   const link = resolveThreadCurrentPullRequestLink(
-                    row.childShell?.pullRequests ?? [],
+                    row.childThreadId !== null ? (row.childShell?.pullRequests ?? []) : [],
                   );
                   const request =
                     group === "needsYou"
