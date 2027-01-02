@@ -886,6 +886,9 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const allProjects = useProjects();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const remoteRequestThreadKeys = useRemoteSubagentRequestKeys(threadRef);
+  const pendingSubagentRequests = useAtomValue(
+    environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
+  );
   const openSurfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
   );
@@ -917,6 +920,7 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     resolve: m,
   });
   const partition = partitionThreadSubagentRows(overview.rows, {
+    pendingSubagentRequests,
     remoteRequestThreadKeys,
   });
   const finishedOpen = isFinishedSubagentsExpanded({

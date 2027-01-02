@@ -14,7 +14,7 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
 import { threadKey } from "./entities.ts";
-import { subagentRequest } from "./models.ts";
+import { subagentRequest, type PendingSubagentRequest } from "./models.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -361,13 +361,15 @@ function hasRemoteSubagentRequest(
 
 /**
  * Splits flattened parent-first subagent rows into active subtrees and finished/stopped subtrees.
- * A tree stays in `active` while any row is active, parked, waits on the user, has a remote
- * request key, or satisfies `isRowActive`; idle/done trees move whole into `finished`.
+ * A tree stays in `active` while any row is active, parked, waits on the user, has a rolled-up
+ * pending subagent request, has a remote request key, or satisfies `isRowActive`; idle/done trees
+ * move whole into `finished`.
  */
 export function partitionThreadSubagentRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   options?: {
     readonly isRowActive?: ((row: ThreadSubagentOverviewRow) => boolean) | undefined;
+    readonly pendingSubagentRequests?: ReadonlyMap<ThreadId, PendingSubagentRequest> | undefined;
     readonly remoteRequestThreadKeys?: ReadonlySet<string> | undefined;
   },
 ): PartitionedThreadSubagentRows {
@@ -384,6 +386,7 @@ export function partitionThreadSubagentRows(
     }
   }
   const isRowActive = options?.isRowActive;
+  const pendingSubagentRequests = options?.pendingSubagentRequests;
   const remoteRequestThreadKeys = options?.remoteRequestThreadKeys;
   for (const tree of trees) {
     const hasActive = tree.some(
@@ -392,6 +395,7 @@ export function partitionThreadSubagentRows(
         row.subtreeActive ||
         isRowParked(row) ||
         (row.childShell !== null && subagentRequest(row.childShell) !== null) ||
+        (row.childThreadId !== null && pendingSubagentRequests?.has(row.childThreadId) === true) ||
         hasRemoteSubagentRequest(row, remoteRequestThreadKeys) ||
         isRowActive?.(row) === true,
     );

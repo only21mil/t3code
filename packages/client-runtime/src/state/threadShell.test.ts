@@ -37,6 +37,7 @@ import {
   quietThreadShellList,
   resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
+import { deriveThreadSubagentsOverview, partitionThreadSubagentRows } from "./threadSubagents.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
@@ -1375,6 +1376,149 @@ describe("v2 thread shell lists", () => {
     disposeInputs();
     disposeParent();
     disposeNavigation();
+    registry.dispose();
+  });
+
+  it("keeps a completed local child visible next to a running sibling when its remote child needs user action", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const parent = { ...v2ThreadShell, id: ThreadId.make("parent-mixed") };
+    const runningSibling = {
+      ...v2ThreadShell,
+      id: ThreadId.make("running-sibling"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const localChild = {
+      ...v2ThreadShell,
+      id: ThreadId.make("local-child-a"),
+      status: "completed" as const,
+      activityRunStatus: null,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const remoteChildBase = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-child-b"),
+      creationSource: "mcp" as const,
+      status: "completed" as const,
+      activityRunStatus: null,
+      delegatedFrom: { environmentId, threadId: localChild.id, title: localChild.title },
+    };
+    const parentRef = { environmentId, threadId: parent.id };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [parent, runningSibling, localChild],
+    });
+    const disposeParent = registry.mount(threads.threadShellAtom(parentRef));
+    const disposeRequests = registry.mount(threads.pendingSubagentRequestsAtom(environmentId));
+    const partitionRows = () => {
+      const overview = deriveThreadSubagentsOverview({
+        currentThreadId: parent.id,
+        projection: null,
+        shells: registry.get(threads.descendantSubagentsAtom(parentRef)),
+      });
+      const pendingSubagentRequests = registry.get(
+        threads.pendingSubagentRequestsAtom(environmentId),
+      );
+      return {
+        overview,
+        pendingSubagentRequests,
+        withRequests: partitionThreadSubagentRows(overview.rows, { pendingSubagentRequests }),
+        withoutRequests: partitionThreadSubagentRows(overview.rows),
+      };
+    };
+
+    // User-only link/input request after the remote child's resumed run ends rolls up through A to parent.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteChildBase,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-link-user-only"),
+            kind: "user_input" as const,
+            userOnly: true,
+            createdAt: v2Now,
+          },
+        },
+      ],
+    });
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
+      "user_input",
+    );
+    const linkResult = partitionRows();
+    expect(linkResult.pendingSubagentRequests.get(localChild.id)).toBe("user_input");
+    expect(linkResult.withRequests.active.map((row) => row.childThreadId)).toEqual([
+      runningSibling.id,
+      localChild.id,
+    ]);
+    expect(linkResult.withRequests.active[1]?.status).toBe("completed");
+    expect(linkResult.withRequests.active[1]?.active).toBe(false);
+    expect(linkResult.withRequests.finished).toEqual([]);
+    expect(linkResult.withRequests.finishedRootCount).toBe(0);
+    expect(linkResult.withoutRequests.finished.map((row) => row.childThreadId)).toEqual([
+      localChild.id,
+    ]);
+
+    // Awaited background task needing user action after the remote child's resumed run ends does the same.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteChildBase,
+          pendingBackgroundTasks: [
+            { taskId: "login", kind: "command" as const, awaited: true, needsUserAction: true },
+          ],
+        },
+      ],
+    });
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
+      "user_input",
+    );
+    const taskResult = partitionRows();
+    expect(taskResult.pendingSubagentRequests.get(localChild.id)).toBe("user_input");
+    expect(taskResult.withRequests.active.map((row) => row.childThreadId)).toEqual([
+      runningSibling.id,
+      localChild.id,
+    ]);
+    expect(taskResult.withRequests.finished).toEqual([]);
+    expect(taskResult.withRequests.finishedRootCount).toBe(0);
+
+    // Stale non-user-only input request after run ends collapses A back under Finished.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteChildBase,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-stale"),
+            kind: "user_input" as const,
+            createdAt: v2Now,
+          },
+        },
+      ],
+    });
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBeNull();
+    const staleResult = partitionRows();
+    expect(staleResult.pendingSubagentRequests.has(localChild.id)).toBe(false);
+    expect(staleResult.withRequests.active.map((row) => row.childThreadId)).toEqual([
+      runningSibling.id,
+    ]);
+    expect(staleResult.withRequests.finished.map((row) => row.childThreadId)).toEqual([
+      localChild.id,
+    ]);
+    expect(staleResult.withRequests.finishedRootCount).toBe(1);
+
+    disposeRequests();
+    disposeParent();
     registry.dispose();
   });
 

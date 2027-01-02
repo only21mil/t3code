@@ -539,6 +539,9 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
   const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(threadRef));
   const remoteRequestThreadKeys = useAtomValue(remoteSubagentRequestKeysAtom(threadRef));
+  const pendingSubagentRequests = useAtomValue(
+    environmentThreadShells.pendingSubagentRequestsAtom(threadRef.environmentId),
+  );
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
   const isCaptain = parent?.captain != null;
@@ -597,13 +600,21 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       : overview.rows;
     const requestThreadKeys = isCaptain ? captainRequestThreadKeys(requestThreads) : null;
     return partitionThreadSubagentRows(orderedRows, {
+      pendingSubagentRequests,
       remoteRequestThreadKeys,
       isRowActive:
         requestThreadKeys === null
           ? undefined
           : (row) => requestThreadKeys.has(captainRowThreadKey(row, threadRef.environmentId) ?? ""),
     });
-  }, [isCaptain, overview.rows, remoteRequestThreadKeys, requestThreads, threadRef.environmentId]);
+  }, [
+    isCaptain,
+    overview.rows,
+    pendingSubagentRequests,
+    remoteRequestThreadKeys,
+    requestThreads,
+    threadRef.environmentId,
+  ]);
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,
     userChoice: finishedExpandedChoice,

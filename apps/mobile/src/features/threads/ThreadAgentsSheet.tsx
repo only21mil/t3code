@@ -331,6 +331,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
   const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(target));
   const remoteRequestThreadKeys = useAtomValue(remoteSubagentRequestKeysAtom(target));
+  const pendingSubagentRequests = useAtomValue(
+    environmentThreadShells.pendingSubagentRequestsAtom(target.environmentId),
+  );
   const parent = useQuietThreadShell(target);
   const parentShell = parent?.source ?? null;
   const captain = parent?.captain ? parent : null;
@@ -475,6 +478,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     : overview.rows;
   const requestThreadKeys = captain ? captainRequestThreadKeys(requestThreads) : null;
   const partition = partitionThreadSubagentRows(orderedRows, {
+    pendingSubagentRequests,
     remoteRequestThreadKeys,
     isRowActive:
       requestThreadKeys === null
