@@ -17,7 +17,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
   type SubagentThreadTarget,
@@ -133,7 +133,7 @@ const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   const envKey = JSON.stringify([ref.environmentId]);
-  const threadIdsKey = JSON.stringify([ref.threadId]);
+  const threadIdsKey = JSON.stringify({ [ref.environmentId]: [ref.threadId] });
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (
@@ -150,13 +150,12 @@ const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) =>
 });
 
 function useActiveBackgroundWorkflows(
-  threadIds: ReadonlyArray<string>,
+  threadIdsByEnvironment: Readonly<Record<string, ReadonlyArray<string>>>,
 ): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
   const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
-  const threadIdsKey =
-    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
+  const threadIdsKey = JSON.stringify(threadIdsByEnvironment);
   return useAtomValue(
-    envKey === "[]" || threadIdsKey === "[]"
+    envKey === "[]" || threadIdsKey === "{}"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
       : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
   );
@@ -646,12 +645,13 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
   const displayedThreadIds = useMemo(
     () =>
-      collectDisplayedSubagentThreadIds({
+      collectDisplayedSubagentThreadIdsByEnvironment({
+        environmentId: threadRef.environmentId,
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
       }),
-    [descendantShells, subagentsSource, threadRef.threadId],
+    [descendantShells, subagentsSource, threadRef.environmentId, threadRef.threadId],
   );
   const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
 

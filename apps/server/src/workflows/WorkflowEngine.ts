@@ -33,7 +33,6 @@ import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT } from "@t3tools/contracts/settings"
 import {
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
-  WorkflowReferenceKind,
   workflowQuestionKey,
 } from "@t3tools/contracts/workflow";
 
@@ -60,13 +59,7 @@ import {
   type Woke,
   type WorkflowDefinition,
 } from "./workflow.ts";
-import {
-  issueReference,
-  noteFor,
-  stepReferences,
-  subjectSet,
-  threadReference,
-} from "./runReferences.ts";
+import { issueReference, noteFor, stepReferences, threadReference } from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
@@ -425,20 +418,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         idempotencyKey: options.idempotencyKey,
         input: payload.input,
         parent: options.parent,
+        subject: options.subject,
+        references:
+          options.ownerThreadId === undefined
+            ? undefined
+            : [threadReference(options.ownerThreadId)],
       });
       if (!inserted) {
         // Two starts of the same version and key have the same run id, even with different inputs.
         const holder = yield* store.runByKey(name, options.idempotencyKey);
         if (holder === undefined) return yield* pruned();
         return yield* reuse(holder);
-      }
-      if (options.subject !== undefined) yield* subjectSet(store, runId, options.subject);
-      if (
-        options.ownerThreadId !== undefined &&
-        (options.subject?.kind !== WorkflowReferenceKind.thread ||
-          options.subject.key !== options.ownerThreadId)
-      ) {
-        yield* noteFor(store, runId, null, threadReference(options.ownerThreadId));
       }
       yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
       return { runId };
@@ -1341,7 +1331,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 if (progressByRun.has(runId)) dirtyRuns.add(runId);
               }),
             ),
-            Stream.debounce(WATCH_SETTLE),
+            // Coalesce bursts without letting sustained writes starve refreshes.
+            Stream.groupedWithin(1024, WATCH_SETTLE),
             Stream.mapEffect(() => snapshot),
           ),
         ).pipe(Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)));

@@ -297,6 +297,8 @@ export class WorkflowStore extends Context.Service<
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
+      readonly subject?: ReferenceInput | undefined;
+      readonly references?: ReadonlyArray<ReferenceInput> | undefined;
     }) => Effect.Effect<boolean>;
     readonly runStatus: (
       runId: string,
@@ -986,21 +988,67 @@ export const make = Effect.gen(function* () {
     changes,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
+      const keptSubject =
+        run.subject === undefined
+          ? undefined
+          : ({
+              kind: run.subject.kind,
+              key: run.subject.key,
+              address: run.subject.address,
+              title: subjectTitle(run.subject.title),
+              url: run.subject.url ?? null,
+            } satisfies WorkflowRunSubject);
+      const initialReferences: ReferenceInput[] = [];
+      const seenRefs = new Set<string>();
+      for (const reference of [
+        ...(run.subject === undefined ? [] : [run.subject]),
+        ...(run.references ?? []),
+      ]) {
+        const refKey = jsonText([reference.kind, reference.key]);
+        if (seenRefs.has(refKey)) continue;
+        seenRefs.add(refKey);
+        initialReferences.push(reference);
+      }
       // A start under a key that already has its run changes nothing, and tells nobody.
-      const inserted = yield* sql`
-          INSERT INTO workflow_runs (
-            run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
-          ) VALUES (
-            ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
-            ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
-            ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
-          )
-          ON CONFLICT DO NOTHING
-          RETURNING run_id
-        `.pipe(Effect.orDie);
-      if (inserted.length === 0) return false;
+      const insertRun = sql`
+        INSERT INTO workflow_runs (
+          run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
+          parent_run_id, parent_wait, subject_kind, subject_key, subject_url, subject_json,
+          started_at, updated_at
+        ) VALUES (
+          ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
+          ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
+          ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
+          ${keptSubject?.kind ?? null}, ${keptSubject?.key ?? null},
+          ${keptSubject?.url ?? null}, ${keptSubject === undefined ? null : jsonText(keptSubject)},
+          ${at}, ${at}
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING run_id
+      `;
+      const inserted = yield* (
+        initialReferences.length === 0
+          ? Effect.map(insertRun, (rows) => rows.length > 0)
+          : sql.withTransaction(
+              Effect.gen(function* () {
+                const rows = yield* insertRun;
+                if (rows.length === 0) return false;
+                for (const reference of initialReferences) {
+                  yield* sql`
+                    INSERT OR IGNORE INTO workflow_run_references (
+                      run_id, kind, key, address_json, title, url, state, steps_json, origin, noted_at
+                    ) VALUES (
+                      ${run.runId}, ${reference.kind}, ${reference.key}, ${jsonText(reference.address)},
+                      ${graphemePrefix(reference.title, REFERENCE_TITLE_KEPT)},
+                      ${reference.url ?? null}, ${reference.state ?? null}, '[]', 'trigger', ${at}
+                    )
+                  `;
+                }
+                return true;
+              }),
+            )
+      ).pipe(Effect.orDie);
+      if (!inserted) return false;
       yield* PubSub.publish(changes, run.runId);
       yield* tell(run.runId, run.runId, at, { type: "workflow.run_started" });
       return true;
@@ -2001,15 +2049,17 @@ export const make = Effect.gen(function* () {
       const idsJson = jsonText(uniqueIds);
       // Union both indexed lookups so active runs for displayed threads stay visible past 500,
       // and walk active descendants so invoked runs' open questions and pauses propagate up.
+      // Prefix `+` keeps SQLite (which runs without ANALYZE stats) from picking parent_wait over
+      // the subject index and primary key lookup.
       const rows = yield* sql<RunSummaryRow>`
         WITH RECURSIVE
           matched AS (
             SELECT run_id FROM workflow_runs
             WHERE subject_kind = ${WorkflowReferenceKind.thread}
               AND subject_key IN (SELECT value FROM json_each(${idsJson}))
-              AND parent_run_id IS NULL
-              AND ended_at IS NULL
-              AND status IN ('running', 'waiting', 'paused')
+              AND +parent_run_id IS NULL
+              AND +ended_at IS NULL
+              AND +status IN ('running', 'waiting', 'paused')
             UNION
             SELECT ref.run_id FROM workflow_run_references ref
             WHERE ref.kind = ${WorkflowReferenceKind.thread}
@@ -2018,14 +2068,14 @@ export const make = Effect.gen(function* () {
           tree AS (
             SELECT run_id FROM workflow_runs
             WHERE run_id IN (SELECT run_id FROM matched)
-              AND parent_run_id IS NULL
-              AND ended_at IS NULL
-              AND status IN ('running', 'waiting', 'paused')
+              AND +parent_run_id IS NULL
+              AND +ended_at IS NULL
+              AND +status IN ('running', 'waiting', 'paused')
             UNION
             SELECT child.run_id FROM workflow_runs child
             JOIN tree ON child.parent_run_id = tree.run_id
             WHERE child.ended_at IS NULL
-              AND child.status IN ('running', 'waiting', 'paused')
+              AND +child.status IN ('running', 'waiting', 'paused')
           )
         SELECT ${previewColumns} FROM workflow_runs
         WHERE run_id IN (SELECT run_id FROM tree)
@@ -2062,7 +2112,7 @@ export const make = Effect.gen(function* () {
                 UNION
                 SELECT * FROM (
                   SELECT ${columns}, rowid AS start_order FROM workflow_runs
-                  WHERE parent_run_id IS NULL
+                  WHERE +parent_run_id IS NULL
                     AND ended_at IS NULL
                     AND status IN ('running', 'waiting')
                     AND (

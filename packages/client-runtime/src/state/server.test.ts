@@ -861,7 +861,12 @@ it.effect(
       const envKey = JSON.stringify([ENVIRONMENT_ID]);
 
       const readActive = (threadIds: ReadonlyArray<string>) =>
-        registry.get(atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)));
+        registry.get(
+          atoms.activeBackgroundWorkflowsForThreads(
+            envKey,
+            JSON.stringify({ [ENVIRONMENT_ID]: threadIds }),
+          ),
+        );
       const mountActive = (threadIds: ReadonlyArray<string>) =>
         Effect.gen(function* () {
           const seen =
@@ -872,7 +877,10 @@ it.effect(
               >
             >();
           const unsubscribe = registry.subscribe(
-            atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)),
+            atoms.activeBackgroundWorkflowsForThreads(
+              envKey,
+              JSON.stringify({ [ENVIRONMENT_ID]: threadIds }),
+            ),
             (value) => Queue.offerUnsafe(seen, value),
             { immediate: true },
           );
@@ -944,6 +952,92 @@ it.effect(
         "run-fallback",
       ]);
       olderSub.unsubscribe();
+
+      // Grouping by owning environment never subscribes to or discloses thread IDs to unrelated servers.
+      const envB = EnvironmentId.make("env-b");
+      const envARequests = yield* Queue.unbounded<ReadonlyArray<string>>();
+      const envBRequests = yield* Queue.unbounded<ReadonlyArray<string>>();
+      const envASession = {
+        client: {
+          [WS_METHODS.workflowsActiveForThreads]: ({
+            threadIds,
+          }: {
+            threadIds: ReadonlyArray<string>;
+          }) => {
+            Queue.offerUnsafe(envARequests, threadIds);
+            return Stream.make({ runs: [], questions: [] });
+          },
+          [WS_METHODS.workflowsSubscribe]: () => Stream.empty,
+        },
+      };
+      const envBSession = {
+        client: {
+          [WS_METHODS.workflowsActiveForThreads]: ({
+            threadIds,
+          }: {
+            threadIds: ReadonlyArray<string>;
+          }) => {
+            Queue.offerUnsafe(envBRequests, threadIds);
+            return Stream.make({ runs: [], questions: [] });
+          },
+          [WS_METHODS.workflowsSubscribe]: () => Stream.empty,
+        },
+      };
+      const supervisorA = {
+        target: { environmentId: ENVIRONMENT_ID },
+        session: yield* SubscriptionRef.make(Option.some(envASession)),
+        openingSession: yield* SubscriptionRef.make(Option.none()),
+      } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+      const supervisorB = {
+        target: { environmentId: envB },
+        session: yield* SubscriptionRef.make(Option.some(envBSession)),
+        openingSession: yield* SubscriptionRef.make(Option.none()),
+      } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+      const dualRuntime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentServers.EnvironmentServers, {
+            projection: () => Stream.empty,
+            workspaceSnapshots: () => Stream.empty,
+          } as unknown as EnvironmentServers.EnvironmentServers["Service"]),
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+            entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, unknown>>(new Map()),
+            followStream: (
+              environmentId: EnvironmentId,
+              stream: Stream.Stream<unknown, unknown, EnvironmentSupervisor.EnvironmentSupervisor>,
+            ) =>
+              stream.pipe(
+                Stream.provideService(
+                  EnvironmentSupervisor.EnvironmentSupervisor,
+                  environmentId === envB ? supervisorB : supervisorA,
+                ),
+              ),
+          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+          cacheOf({}),
+        ),
+      );
+      const dualAtoms = createServerEnvironmentAtoms(dualRuntime, {
+        initialConfigValueAtom: () => Atom.make(null),
+      });
+      const dualRegistry = AtomRegistry.make();
+      const dualEnvKey = JSON.stringify([ENVIRONMENT_ID, envB]);
+      const onlyA = dualAtoms.activeBackgroundWorkflowsForThreads(
+        dualEnvKey,
+        JSON.stringify({ [ENVIRONMENT_ID]: ["lead-only-a", "child-only-a"] }),
+      );
+      const unsubA = dualRegistry.subscribe(onlyA, () => {}, { immediate: true });
+      expect(yield* Queue.take(envARequests)).toEqual(["child-only-a", "lead-only-a"]);
+      expect(yield* Queue.size(envBRequests)).toBe(0);
+      unsubA();
+
+      const splitAB = dualAtoms.activeBackgroundWorkflowsForThreads(
+        dualEnvKey,
+        JSON.stringify({ [ENVIRONMENT_ID]: ["lead-only-a"], [envB]: ["remote-only-b"] }),
+      );
+      const unsubAB = dualRegistry.subscribe(splitAB, () => {}, { immediate: true });
+      expect(yield* Queue.take(envARequests)).toEqual(["lead-only-a"]);
+      expect(yield* Queue.take(envBRequests)).toEqual(["remote-only-b"]);
+      unsubAB();
+      dualRegistry.dispose();
       registry.dispose();
     }),
 );

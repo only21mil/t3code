@@ -786,7 +786,7 @@ export function useExcludedSubagentIds(ref: ScopedThreadRef | null) {
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   const envKey = JSON.stringify([ref.environmentId]);
-  const threadIdsKey = JSON.stringify([ref.threadId]);
+  const threadIdsKey = JSON.stringify({ [ref.environmentId]: [ref.threadId] });
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (

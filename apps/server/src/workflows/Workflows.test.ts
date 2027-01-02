@@ -13,6 +13,7 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -3932,6 +3933,46 @@ it.effect("watchActiveForThreads includes invoked descendants and their open que
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("watchActiveForThreads still refreshes while an unrelated run writes every 50 ms", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot, clock } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const visible = yield* workflows.start(
+          "about",
+          { subjects: [] },
+          { idempotencyKey: "visible-under-churn", ownerThreadId: "lead-visible" },
+        );
+        yield* workflows.waitFor(visible.runId, status("waiting"));
+        const subscribed = yield* Deferred.make<void>();
+        const clearedFiber = yield* workflows.watchActiveForThreads(["lead-visible"]).pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.filter((snap) => snap.runs.length === 0),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Deferred.await(subscribed);
+        yield* clock.close;
+        yield* Effect.gen(function* () {
+          // Publish unrelated writes every 50 ms (faster than the 100 ms coalesce window).
+          yield* PubSub.publish(store.changes, "unrelated-run");
+          yield* TestClock.adjust("50 millis");
+          yield* workflows.cancel(visible.runId, "done");
+          for (let i = 0; i < 4; i++) {
+            yield* PubSub.publish(store.changes, "unrelated-run");
+            yield* TestClock.adjust("50 millis");
+          }
+          const cleared = Option.getOrThrow(yield* Fiber.join(clearedFiber));
+          assert.deepStrictEqual(cleared.runs, []);
+        }).pipe(Effect.ensuring(clock.open));
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a run says what it is about, and is found by it", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();
@@ -4814,7 +4855,15 @@ it.effect("a start that loses the key executes the input that won it", () =>
           // Another start saved its input after the lookup and stopped before dispatch.
           runStarted: (run) =>
             run.input === "second"
-              ? Effect.andThen(real.runStarted({ ...run, input: "first" }), real.runStarted(run))
+              ? Effect.andThen(
+                  real.runStarted({
+                    ...run,
+                    input: "first",
+                    subject: undefined,
+                    references: undefined,
+                  }),
+                  real.runStarted(run),
+                )
               : real.runStarted(run),
         }),
       ),

@@ -26,6 +26,7 @@ import WorkflowExpiryIndexesMigration from "../persistence/Migrations/155_Workfl
 import WorkflowRunsParentWaitIndexMigration from "../persistence/Migrations/158_WorkflowRunsParentWaitIndex.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { startSubjectReference, threadReference } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
@@ -1048,6 +1049,108 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       );
     }),
   ),
+);
+
+it.effect(
+  "normalizes thread subjects, persists start associations atomically, and avoids parent_wait scans",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        // Whitespace around a thread subject normalizes so targeted lookup matches it.
+        yield* store.runStarted({
+          runId: "trimmed-subject-run",
+          workflow: "review",
+          version: 1,
+          engineTag: "review@1",
+          idempotencyKey: "trimmed-subject-run",
+          input: {},
+          subject: startSubjectReference(" lead-10 "),
+        });
+        assert.deepStrictEqual(
+          (yield* store.activeForThreads(["lead-10"])).map((run) => run.run_id),
+          ["trimmed-subject-run"],
+        );
+
+        // Atomic start persists URL subject and owner reference together, and ignores conflict losers.
+        const urlSubject = startSubjectReference("https://example.org/pr/1");
+        const won = yield* store.runStarted({
+          runId: "atomic-owner-run",
+          workflow: "review",
+          version: 1,
+          engineTag: "review@1",
+          idempotencyKey: "atomic-owner-run",
+          input: {},
+          subject: urlSubject,
+          references: [threadReference(" lead-owner ")],
+        });
+        assert.isTrue(won);
+        assert.deepStrictEqual(
+          (yield* store.activeForThreads(["lead-owner"])).map((run) => run.run_id),
+          ["atomic-owner-run"],
+        );
+        const lost = yield* store.runStarted({
+          runId: "atomic-owner-run",
+          workflow: "review",
+          version: 1,
+          engineTag: "review@1",
+          idempotencyKey: "atomic-owner-run",
+          input: {},
+          references: [threadReference("should-not-attach")],
+        });
+        assert.isFalse(lost);
+        assert.deepStrictEqual(yield* store.activeForThreads(["should-not-attach"]), []);
+
+        // Without ANALYZE stats, activeForThreads must not scan workflow_runs_parent_wait for
+        // matched or tree roots, and the 4th branch of runs(undefined) must not scan parent_wait.
+        const sql = yield* SqlClient.SqlClient;
+        const activePlan = (yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        WITH RECURSIVE
+          matched AS (
+            SELECT run_id FROM workflow_runs
+            WHERE subject_kind = 'thread'
+              AND subject_key IN (SELECT value FROM json_each('["lead-1"]'))
+              AND +parent_run_id IS NULL
+              AND +ended_at IS NULL
+              AND +status IN ('running', 'waiting', 'paused')
+            UNION
+            SELECT ref.run_id FROM workflow_run_references ref
+            WHERE ref.kind = 'thread'
+              AND ref.key IN (SELECT value FROM json_each('["lead-1"]'))
+          ),
+          tree AS (
+            SELECT run_id FROM workflow_runs
+            WHERE run_id IN (SELECT run_id FROM matched)
+              AND +parent_run_id IS NULL
+              AND +ended_at IS NULL
+              AND +status IN ('running', 'waiting', 'paused')
+            UNION
+            SELECT child.run_id FROM workflow_runs child
+            JOIN tree ON child.parent_run_id = tree.run_id
+            WHERE child.ended_at IS NULL
+              AND +child.status IN ('running', 'waiting', 'paused')
+          )
+        SELECT run_id FROM workflow_runs
+        WHERE run_id IN (SELECT run_id FROM tree)
+        ORDER BY started_at DESC, rowid DESC
+      `).map((row) => row.detail);
+        assert.isTrue(activePlan.some((line) => line.includes("workflow_runs_subject")));
+        assert.strictEqual(
+          activePlan.filter((line) => line.includes("workflow_runs_parent_wait")).length,
+          1,
+        );
+        const listBranchPlan = (yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT run_id FROM workflow_runs
+        WHERE +parent_run_id IS NULL
+          AND ended_at IS NULL
+          AND status IN ('running', 'waiting')
+        ORDER BY started_at DESC, rowid DESC LIMIT 500
+      `).map((row) => row.detail);
+        assert.isFalse(listBranchPlan.some((line) => line.includes("workflow_runs_parent_wait")));
+      }),
+    ),
 );
 
 /** Runs in one pool `p` unless a place names another, and what the store did to their places. */

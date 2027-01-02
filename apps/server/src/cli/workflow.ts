@@ -102,18 +102,30 @@ const startCommand = Command.make("start", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.workflow.start")(function* (tools) {
-          const started = yield* tools.call(
-            "t3_workflow",
-            {
-              action: "start",
-              workflow: flags.workflow,
-              input,
-              idempotencyKey: flags.key,
-              ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
-              ...(callingThread ? { threadId: callingThread } : {}),
-            },
-            RunResult,
-          );
+          const baseArgs = {
+            action: "start",
+            workflow: flags.workflow,
+            input,
+            idempotencyKey: flags.key,
+            ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
+          };
+          const started = yield* tools
+            .call(
+              "t3_workflow",
+              callingThread ? { ...baseArgs, threadId: callingThread } : baseArgs,
+              RunResult,
+            )
+            .pipe(
+              Effect.catchTags({
+                ThreadToolFailedError: (error) =>
+                  callingThread &&
+                  /^The server refused the arguments: Unknown argument "threadId"(?:\.|\s|$)/.test(
+                    error.detail,
+                  )
+                    ? tools.call("t3_workflow", baseArgs, RunResult)
+                    : Effect.fail(error),
+              }),
+            );
           yield* printRun(started, flags.json);
         }),
       );

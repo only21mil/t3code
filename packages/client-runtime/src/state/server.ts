@@ -1569,13 +1569,15 @@ export function createServerEnvironmentAtoms<R, E>(
     ReadonlyArray<ThreadBackgroundWorkflow>
   >();
   const activeBackgroundWorkflowsForThreadsFamily = Atom.family((key: string) => {
-    const [environmentIds, threadIds] = JSON.parse(key) as [EnvironmentId[], string[]];
-    if (environmentIds.length === 0 || threadIds.length === 0) {
+    const entriesByEnvironment = JSON.parse(key) as ReadonlyArray<
+      readonly [EnvironmentId, ReadonlyArray<string>]
+    >;
+    if (entriesByEnvironment.length === 0) {
       return Atom.make(emptyActiveBackgroundWorkflows);
     }
     return Atom.make((get) => {
       const merged = new Map<string, ReadonlyArray<ThreadBackgroundWorkflow>>();
-      for (const environmentId of environmentIds) {
+      for (const [environmentId, threadIds] of entriesByEnvironment) {
         const activeResult = get(
           workflowsActiveForThreads({ environmentId, input: { threadIds } }),
         );
@@ -1629,10 +1631,27 @@ export function createServerEnvironmentAtoms<R, E>(
       return merged.size === 0 ? emptyActiveBackgroundWorkflows : merged;
     }).pipe(Atom.withLabel(`environment-data:server:workflows:active-for-threads:${key}`));
   });
-  const activeBackgroundWorkflowsForThreads = (environmentIdsKey: string, threadIdsKey: string) =>
-    activeBackgroundWorkflowsForThreadsFamily(
-      JSON.stringify([JSON.parse(environmentIdsKey), JSON.parse(threadIdsKey)]),
-    );
+  const activeBackgroundWorkflowsForThreads = (
+    environmentIdsKey: string,
+    threadIdsByEnvironmentKey: string,
+  ) => {
+    const enabled = new Set(JSON.parse(environmentIdsKey) as ReadonlyArray<EnvironmentId>);
+    const byEnvironment = JSON.parse(threadIdsByEnvironmentKey) as Readonly<
+      Record<string, ReadonlyArray<string>>
+    >;
+    const normalized = Object.entries(byEnvironment)
+      .filter(([envId, ids]) => enabled.has(envId as EnvironmentId) && ids.length > 0)
+      .map(
+        ([envId, ids]) =>
+          [
+            envId,
+            [...new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))].sort(),
+          ] as const,
+      )
+      .filter(([, ids]) => ids.length > 0)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return activeBackgroundWorkflowsForThreadsFamily(JSON.stringify(normalized));
+  };
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,

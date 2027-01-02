@@ -77,12 +77,15 @@ export const issueReference = (
 });
 
 /** A thread that started or is attached to a workflow run. */
-export const threadReference = (threadId: string): ReferenceInput => ({
-  kind: WorkflowReferenceKind.thread,
-  key: threadId,
-  address: { threadId },
-  title: "",
-});
+export const threadReference = (threadId: string): ReferenceInput => {
+  const normalized = threadId.trim();
+  return {
+    kind: WorkflowReferenceKind.thread,
+    key: normalized,
+    address: { threadId: normalized },
+    title: "",
+  };
+};
 
 /** A CLI `--subject` value: a web address when valid http(s), otherwise a thread id. */
 export const startSubjectReference = (subject: string): ReferenceInput => {

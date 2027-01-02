@@ -12,7 +12,7 @@ import * as Path from "effect/Path";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
 
-import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { AcpMcpBridgeError, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -178,5 +178,44 @@ it.effect("start attributes the calling thread and preserves an explicit --subje
     );
     assert.isDefined(blankSubject.error);
     assert.deepStrictEqual(blankSubject.calls, []);
+
+    let attempts = 0;
+    const legacyServer = yield* runCli(
+      ["start", "review", "--key", "k4"],
+      (tool, input) => {
+        attempts += 1;
+        if ("threadId" in input) {
+          return Effect.fail(
+            new AcpMcpBridgeError({
+              message: "invalid params",
+              rpcError: {
+                code: -32602,
+                message:
+                  'Unknown argument "threadId". Accepted arguments: action, workflow, input, idempotencyKey, subject.',
+              },
+            }),
+          );
+        }
+        return serving("running")(tool, input);
+      },
+      { T3CODE_THREAD_ID: "thread-lead" },
+    );
+    assert.isUndefined(legacyServer.error);
+    assert.strictEqual(attempts, 2);
+    assert.deepStrictEqual(legacyServer.calls, [
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k4",
+        threadId: "thread-lead",
+      },
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k4",
+      },
+    ]);
   }),
 );

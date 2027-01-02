@@ -8,7 +8,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
   resolveSubagentStopTarget,
@@ -833,7 +833,8 @@ describe("deriveThreadSubagentsOverview", () => {
       captainOrdered.indexOf("thread:lead-c"),
     );
     expect(
-      collectDisplayedSubagentThreadIds({
+      collectDisplayedSubagentThreadIdsByEnvironment({
+        environmentId: env,
         currentThreadId: captainId,
         projection: {
           runs: [],
@@ -851,10 +852,219 @@ describe("deriveThreadSubagentsOverview", () => {
                 ],
               },
             }),
+            subagent({
+              id: "remote-worker",
+              threadId: captainId,
+              childThreadId: null,
+              remoteChild: {
+                environmentId: EnvironmentId.make("env-remote"),
+                threadId: ThreadId.make("remote-t1"),
+                label: "Remote",
+              },
+            }),
           ],
         },
         shells: [workerShell],
       }),
-    ).toEqual([captainId, memberId, workerId].sort());
+    ).toEqual({
+      [env]: [captainId, memberId, workerId].sort(),
+      "env-remote": ["remote-t1"],
+    });
+  });
+
+  it("ranks a lead whose nested workflow needs the user in needsYou above failed and working", () => {
+    const env = EnvironmentId.make("env-a");
+    const captainId = ThreadId.make("captain");
+    const failedLeadId = ThreadId.make("lead-failed");
+    const completedLeadId = ThreadId.make("lead-completed");
+    const requestLeadId = ThreadId.make("lead-request");
+    const wfRun = (
+      runId: string,
+      status: WorkflowRun["status"],
+      threadId: ThreadId,
+      parentRunId: string | null = null,
+    ): WorkflowRun => ({
+      runId,
+      workflow: "review",
+      version: 1,
+      title: `Review ${runId}`,
+      status,
+      detail: null,
+      result: null,
+      pauses: status === "paused" ? 1 : 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId,
+      parentStep: parentRunId === null ? null : "child",
+      subject:
+        parentRunId === null
+          ? { kind: "thread", key: threadId, address: { threadId }, title: "", url: null }
+          : undefined,
+      threadIds: parentRunId === null ? [threadId] : undefined,
+      startedAt: "2026-06-20T00:01:00.000Z",
+      updatedAt: "2026-06-20T00:01:00.000Z",
+      endedAt: null,
+    });
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: env,
+        snapshot: {
+          workflows: [{ name: "review", version: 1, triggers: [] }],
+          runs: [
+            wfRun("paused-run", "paused", failedLeadId),
+            wfRun("parent-waiting", "waiting", completedLeadId),
+            wfRun("child-asking", "waiting", completedLeadId, "parent-waiting"),
+          ],
+          questions: [
+            {
+              runId: "child-asking",
+              name: "approve",
+              kind: "approval",
+              request: { title: "Ship?", choices: ["Yes", "No"] },
+              askedAt: "2026-06-20T00:02:00.000Z",
+              thread: null,
+            },
+          ],
+        },
+      },
+    ]);
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: env,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "failed-node",
+            threadId: captainId,
+            childThreadId: failedLeadId,
+            status: "failed",
+            title: "Failed Lead",
+          }),
+          subagent({
+            id: "completed-node",
+            threadId: captainId,
+            childThreadId: completedLeadId,
+            status: "completed",
+            title: "Completed Lead",
+          }),
+          subagent({
+            id: "request-node",
+            threadId: captainId,
+            childThreadId: requestLeadId,
+            status: "waiting",
+            title: "Request Lead",
+          }),
+        ],
+      },
+      shells: [],
+      activeWorkflowsByThread: activeByThread,
+    });
+    const grouped = groupCaptainThreads(
+      overview.rows,
+      [{ environmentId: env, id: requestLeadId }],
+      env,
+    );
+    const needsYouKeys = grouped.get("needsYou")?.map((row) => row.key) ?? [];
+    // Request card stays first; leads owning paused/asking nested workflows rank in needsYou above failed/working.
+    expect(needsYouKeys[0]).toBe(`thread:${requestLeadId}`);
+    expect(needsYouKeys).toContain(`thread:${failedLeadId}`);
+    expect(needsYouKeys).toContain(`thread:${completedLeadId}`);
+    expect(grouped.get("failed") ?? []).toEqual([]);
+    expect(grouped.get("working") ?? []).toEqual([]);
+  });
+
+  it("places a URL-subject workflow under the deeper referencing worker regardless of sibling order", () => {
+    const env = EnvironmentId.make("env-a");
+    const captainId = ThreadId.make("captain");
+    const leadA = ThreadId.make("lead-a");
+    const leadB = ThreadId.make("lead-b");
+    const workerW = ThreadId.make("worker-w");
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: env,
+        snapshot: {
+          workflows: [{ name: "review", version: 1, triggers: [] }],
+          questions: [],
+          runs: [
+            {
+              runId: "url-run",
+              workflow: "review",
+              version: 1,
+              title: "Review URL",
+              status: "waiting",
+              detail: null,
+              result: null,
+              pauses: 0,
+              retired: false,
+              resumesAt: null,
+              parentRunId: null,
+              parentStep: null,
+              subject: {
+                kind: "url",
+                key: "https://example.org",
+                address: { url: "https://example.org" },
+                title: "",
+                url: "https://example.org",
+              },
+              threadIds: [leadA, workerW],
+              startedAt: "2026-06-20T00:01:00.000Z",
+              updatedAt: "2026-06-20T00:01:00.000Z",
+              endedAt: null,
+            },
+          ],
+        },
+      },
+    ]);
+    const workerShell = {
+      id: workerW,
+      title: "Worker W",
+      status: "idle",
+      activityRunStatus: "completed",
+      lineage: {
+        rootThreadId: captainId,
+        parentThreadId: leadB,
+        relationshipToParent: "subagent",
+      },
+      createdAt: at("2026-06-20T00:00:00.000Z"),
+      updatedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T00:00:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T00:05:00.000Z"),
+      activityRunStartedAt: null,
+      runningSubagentCount: 0,
+      forkedFrom: null,
+    } as unknown as OrchestrationV2ThreadShell;
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: env,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "lead-a-node",
+            threadId: captainId,
+            childThreadId: leadA,
+            status: "completed",
+            title: "Lead A",
+            updatedAt: at("2026-06-20T00:06:00.000Z"),
+          }),
+          subagent({
+            id: "lead-b-node",
+            threadId: captainId,
+            childThreadId: leadB,
+            status: "completed",
+            title: "Lead B",
+            updatedAt: at("2026-06-20T00:04:00.000Z"),
+          }),
+        ],
+      },
+      shells: [workerShell],
+      activeWorkflowsByThread: activeByThread,
+    });
+    const byParent = groupBackgroundWorkflowsByParent(overview.rows);
+    expect(byParent.get(`thread:${leadA}`) ?? []).toEqual([]);
+    expect(byParent.get(`thread:${workerW}`)?.map((entry) => entry.node.run.runId)).toEqual([
+      "url-run",
+    ]);
   });
 });
