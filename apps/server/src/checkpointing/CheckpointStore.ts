@@ -1,9 +1,12 @@
 import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -82,7 +85,7 @@ export class CheckpointStore extends Context.Service<
 
     readonly prepareProjectCheckpoint: (
       cwd: string,
-    ) => Effect.Effect<void, never, ProjectStore.ProjectStoreV2>;
+    ) => Effect.Effect<void, never, ProjectStore.ProjectStoreV2 | SqlClient.SqlClient>;
 
     /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
     readonly captureCheckpoint: (
@@ -149,8 +152,28 @@ export const make = Effect.gen(function* () {
       // Hydrating a project can discover folders and persist changes for an unsent draft.
       const projects = yield* ProjectStore.ProjectStoreV2;
       const project = yield* projects.findActiveByWorkspaceRoot(cwd);
-      if (Option.isNone(project)) return;
-      const root = project.value.workspaceRoot;
+      let root = Option.getOrUndefined(project)?.workspaceRoot;
+      if (root === undefined) {
+        const sql = yield* SqlClient.SqlClient;
+        const wt = sql`CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END`;
+        const query = (where: typeof wt) =>
+          sql<{ readonly worktreePath: string }>`
+            SELECT ${wt} AS "worktreePath"
+            FROM orchestration_v2_projection_threads t
+            JOIN projection_projects p ON p.project_id = t.project_id AND p.deleted_at IS NULL
+            WHERE t.deleted_at IS NULL AND ${where}`.pipe(NodeSqliteClient.readOnly);
+        const [exact] = yield* query(sql`${wt} = ${cwd} LIMIT 1`);
+        root = exact?.worktreePath;
+        if (root === undefined && isWindowsAbsolutePath(cwd)) {
+          const key = (expr: typeof wt) =>
+            sql`lower(rtrim(replace(trim(${expr}), '\\', '/'), '/'))`;
+          const target = normalizeProjectPathForComparison(cwd);
+          root = (yield* query(sql`${key(wt)} = ${key(sql`${cwd}`)}`)).find(
+            (row) => normalizeProjectPathForComparison(row.worktreePath) === target,
+          )?.worktreePath;
+        }
+      }
+      if (root === undefined) return;
       const handle = yield* vcsRegistry.detect({ cwd: root });
       yield* handle?.driver.checkpoints.prepareCheckpoint?.(root) ?? Effect.void;
     },

@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { CheckpointRef, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CheckpointRef, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsError } from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -12,11 +12,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect } from "vite-plus/test";
 
 import * as Base64Url from "effect/encoding/Base64Url";
 import { parseTurnDiffFilesFromNumstat } from "./Diffs.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerConfig from "../config.ts";
@@ -725,6 +728,161 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
         yield* git(tmp, ["update-ref", "refs/heads/user", "HEAD"]);
         expect(yield* fileSystem.readFileString(hookLog)).toContain("refs/heads/user");
       }),
+    );
+  });
+
+  describe("prepareProjectCheckpoint", () => {
+    it.effect("prepares a registered worktree thread and skips unregistered or deleted ones", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        const fileSystem = yield* FileSystem.FileSystem;
+        const repo = yield* fileSystem.realPath(tmp);
+        yield* initRepoWithCommit(repo);
+        const worktreeRaw = NodePath.join(yield* makeTmpDir("checkpoint-wt-"), "wt");
+        const unregisteredRaw = NodePath.join(yield* makeTmpDir("checkpoint-unreg-"), "wt");
+        yield* git(repo, ["worktree", "add", "-b", "wt-branch", worktreeRaw]);
+        yield* git(repo, ["worktree", "add", "-b", "unreg-branch", unregisteredRaw]);
+        const worktree = yield* fileSystem.realPath(worktreeRaw);
+        const unregistered = yield* fileSystem.realPath(unregisteredRaw);
+
+        const sql = yield* SqlClient.SqlClient;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const projectId = ProjectId.make("project-prep-wt");
+        const deletedProjectId = ProjectId.make("project-prep-deleted");
+        const at = "2026-12-01T00:00:00.000Z";
+        const meta = { commandId: null, causationEventId: null, correlationId: null, metadata: {} };
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt: at,
+          ...meta,
+          sequence: 1,
+          eventId: EventId.make("event-prep-wt-created"),
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Prep WT",
+            workspaceRoot: repo,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: deletedProjectId,
+          occurredAt: at,
+          ...meta,
+          sequence: 2,
+          eventId: EventId.make("event-prep-del-created"),
+          type: "project.created",
+          payload: {
+            projectId: deletedProjectId,
+            title: "Deleted",
+            workspaceRoot: NodePath.join(tmp, "deleted-repo"),
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: deletedProjectId,
+          occurredAt: at,
+          ...meta,
+          sequence: 3,
+          eventId: EventId.make("event-prep-del-deleted"),
+          type: "project.deleted",
+          payload: { projectId: deletedProjectId, deletedAt: at },
+        });
+        const insertThread = (
+          id: string,
+          ownerProjectId: ProjectId,
+          wtPath: string,
+          deletedAt: string | null = null,
+        ) => sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            ${id}, ${ownerProjectId}, ${id}, 'codex', 'full-access', 'default',
+            NULL, ${at}, ${at}, NULL, ${deletedAt}, ${JSON.stringify({ worktreePath: wtPath })}
+          )
+        `;
+
+        const liveProcess = yield* VcsProcess.VcsProcess;
+        const operations: Array<{
+          readonly cwd: string;
+          readonly operation: string;
+          readonly args: ReadonlyArray<string>;
+        }> = [];
+        const recordingVcsProcess = Layer.succeed(VcsProcess.VcsProcess, {
+          ...liveProcess,
+          run: (input) => {
+            operations.push({ cwd: input.cwd, operation: input.operation, args: input.args });
+            return liveProcess.run(input);
+          },
+        });
+        const localLayer = Layer.fresh(CheckpointStore.layer).pipe(
+          Layer.provide(
+            Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(recordingVcsProcess)),
+          ),
+          Layer.provideMerge(recordingVcsProcess),
+        );
+        const preparedCwds = () =>
+          operations
+            .filter((entry) => entry.operation === "GitVcsDriver.checkpoints.prepareCheckpoint")
+            .map((entry) => entry.cwd);
+
+        yield* Effect.gen(function* () {
+          const store = yield* CheckpointStore.CheckpointStore;
+
+          // Unregistered worktree is skipped.
+          yield* store.prepareProjectCheckpoint(unregistered);
+          expect(preparedCwds()).toEqual([]);
+
+          // Deleted thread's worktree is skipped.
+          yield* insertThread("thread-deleted", projectId, unregistered, at);
+          yield* store.prepareProjectCheckpoint(unregistered);
+          expect(preparedCwds()).toEqual([]);
+
+          // Deleted project's worktree is skipped.
+          const deletedProjWtRaw = NodePath.join(yield* makeTmpDir("checkpoint-del-"), "wt");
+          yield* git(repo, ["worktree", "add", "-b", "del-branch", deletedProjWtRaw]);
+          const deletedProjWt = yield* fileSystem.realPath(deletedProjWtRaw);
+          yield* insertThread("thread-del-project", deletedProjectId, deletedProjWt);
+          yield* store.prepareProjectCheckpoint(deletedProjWt);
+          expect(preparedCwds()).toEqual([]);
+
+          // Registered worktree of an active project is prepared at its own worktree root.
+          yield* insertThread("thread-active-wt", projectId, worktree);
+          yield* store.prepareProjectCheckpoint(worktree);
+          expect(preparedCwds()).toContain(worktree);
+
+          // Subsequent capture in that worktree uses the prepared index (skips read-tree).
+          operations.length = 0;
+          yield* store.captureCheckpoint({
+            cwd: worktree,
+            checkpointRef: CheckpointRef.make("refs/t3/test/prep-wt/0"),
+          });
+          expect(
+            operations.some(
+              (entry) =>
+                entry.operation === "GitVcsDriver.checkpoints.captureCheckpoint" &&
+                entry.args.includes("read-tree"),
+            ),
+          ).toBe(false);
+
+          // Active project root continues to be prepared.
+          operations.length = 0;
+          yield* store.prepareProjectCheckpoint(repo);
+          expect(preparedCwds()).toContain(repo);
+        }).pipe(Effect.provide(localLayer));
+      }).pipe(
+        Effect.provide(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+      ),
     );
   });
 });
