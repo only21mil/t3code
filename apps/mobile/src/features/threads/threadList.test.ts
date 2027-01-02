@@ -1830,6 +1830,246 @@ describe("pending mobile thread moves", () => {
       }),
     ).toBeNull();
   });
+
+  it("preserves order when moving a group's oldest member later in its group", () => {
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const writable = new Set([environmentId]);
+    const g = { id: "g-oldest", name: "Oldest anchor group" };
+    const applyDrop = (
+      rows: EnvironmentThreadShell[],
+      movedId: string,
+      destination: Parameters<ReturnType<typeof createThreadMovePlanner>>[1],
+      stampUnsettledAt = false,
+      reorderableEnvironmentIds = writable,
+    ) => {
+      const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+      const assignments = createThreadMovePlanner({
+        ordered,
+        allThreads: rows,
+        section: "active",
+        reorderableEnvironmentIds,
+        now: NOW,
+      })(`${environmentId}:${movedId}`, destination);
+      if (assignments === null) return null;
+      const byId = new Map(assignments.map((entry) => [entry.id, entry.orderKey]));
+      const updated = rows.map((entry) => {
+        const key = `${entry.environmentId}:${entry.id}`;
+        const assigned = byId.get(key);
+        const isMoved = entry.id === movedId;
+        return {
+          ...entry,
+          ...(assigned !== undefined ? { activeOrderKey: assigned, activeOrderAt: NOW } : {}),
+          ...(isMoved
+            ? {
+                settledOverride: null,
+                snoozedUntil: null,
+                snoozedAt: null,
+                ...(stampUnsettledAt ? { unsettledAt: NOW } : {}),
+              }
+            : {}),
+        };
+      });
+      return {
+        assignments,
+        order: getThreadListOrderedSection({ threads: updated, section: "active", now: NOW }).map(
+          (entry) => entry.id,
+        ),
+      };
+    };
+
+    // Cross-section: F created BEFORE unkeyed group members N and M, ordinary T last.
+    const n = makeThread({
+      id: ThreadId.make("N"),
+      title: "N",
+      modelSelection,
+      group: g,
+      createdAt: "2026-06-01T08:00:00.000Z",
+    });
+    const m = makeThread({
+      id: ThreadId.make("M"),
+      title: "M",
+      modelSelection,
+      group: g,
+      createdAt: "2026-06-01T09:00:00.000Z",
+    });
+    const t = makeThread({
+      id: ThreadId.make("T"),
+      title: "T",
+      modelSelection,
+      createdAt: "2026-06-01T12:00:00.000Z",
+    });
+    const f = makeThread({
+      id: ThreadId.make("F"),
+      title: "F",
+      modelSelection,
+      group: g,
+      captain: { promotedAt: NOW },
+      settledOverride: "settled",
+      settledAt: NOW,
+      createdAt: "2026-06-01T07:00:00.000Z",
+    });
+    const crossRows = [n, m, t, f];
+    expect(
+      applyDrop(crossRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "M", "F", "T"]);
+    expect(
+      applyDrop(crossRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:T`,
+        placement: "before",
+      })?.order,
+    ).toEqual(["N", "M", "F", "T"]);
+    expect(
+      applyDrop(crossRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "before",
+      })?.order,
+    ).toEqual(["N", "F", "M", "T"]);
+    expect(
+      applyDrop(
+        crossRows,
+        "F",
+        {
+          section: "active",
+          targetId: `${environmentId}:M`,
+          placement: "after",
+        },
+        true,
+      )?.order,
+    ).toEqual(["N", "M", "F", "T"]);
+    expect(
+      applyDrop(crossRows, "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "before",
+      })?.order,
+    ).toEqual(["F", "N", "M", "T"]);
+
+    // Snoozed older captain behaves the same as settled.
+    const snoozedF = {
+      ...f,
+      settledOverride: null,
+      settledAt: null,
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    };
+    expect(
+      applyDrop([n, m, t, snoozedF], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "M", "F", "T"]);
+
+    // With another Active captain C (older and newer than F).
+    const olderCaptain = makeThread({
+      id: ThreadId.make("C"),
+      title: "C",
+      modelSelection,
+      captain: { promotedAt: NOW },
+      createdAt: "2026-06-01T06:00:00.000Z",
+    });
+    expect(
+      applyDrop([n, m, olderCaptain, t, f], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "M", "F", "C", "T"]);
+    const newerCaptain = { ...olderCaptain, createdAt: "2026-06-01T11:00:00.000Z" };
+    // Groups list ahead of ungrouped rows inside Active's captain tier once F returns.
+    expect(
+      applyDrop([newerCaptain, n, m, t, f], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "M", "F", "C", "T"]);
+    const groupedNewerCaptain = {
+      ...newerCaptain,
+      group: { id: "g-captain", name: "Captain group" },
+    };
+    expect(
+      applyDrop([groupedNewerCaptain, n, m, t, f], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["C", "N", "M", "F", "T"]);
+
+    // Dropping F before an offline ungrouped captain keeps the single-key fast path.
+    const offlineEnv = EnvironmentId.make("environment-offline");
+    const offlineCaptain = makeThreadShellFixture({
+      environmentId: offlineEnv,
+      id: ThreadId.make("B"),
+      title: "B",
+      modelSelection,
+      captain: { promotedAt: NOW },
+      createdAt: "2026-06-01T11:00:00.000Z",
+    });
+    const offlineDrop = applyDrop([offlineCaptain, n, m, f], "F", {
+      section: "active",
+      targetId: `${offlineEnv}:B`,
+      placement: "before",
+    });
+    expect(offlineDrop?.order).toEqual(["F", "N", "M", "B"]);
+    expect(offlineDrop?.assignments).toEqual([
+      expect.objectContaining({ id: `${environmentId}:F` }),
+    ]);
+
+    // In-section: Active captain F created before N (and with M), dragged after N or M.
+    const activeF = { ...f, settledOverride: null, settledAt: null };
+    expect(
+      applyDrop([activeF, n, t], "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "F", "T"]);
+    expect(
+      applyDrop([activeF, n, m, t], "F", {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "F", "M", "T"]);
+    expect(
+      applyDrop([activeF, n, m, t], "F", {
+        section: "active",
+        targetId: `${environmentId}:M`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["N", "M", "F", "T"]);
+
+    // In-section: non-captain oldest member of a captain group dragged after the captain.
+    const oldestMember = makeThread({
+      id: ThreadId.make("N"),
+      title: "N",
+      modelSelection,
+      group: g,
+      createdAt: "2026-06-01T07:00:00.000Z",
+    });
+    const laterCaptain = makeThread({
+      id: ThreadId.make("F"),
+      title: "F",
+      modelSelection,
+      group: g,
+      captain: { promotedAt: NOW },
+      createdAt: "2026-06-01T08:00:00.000Z",
+    });
+    expect(
+      applyDrop([oldestMember, laterCaptain, t], "N", {
+        section: "active",
+        targetId: `${environmentId}:F`,
+        placement: "after",
+      })?.order,
+    ).toEqual(["F", "N", "T"]);
+  });
 });
 
 describe("thread drag destinations", () => {

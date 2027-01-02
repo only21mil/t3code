@@ -293,6 +293,61 @@ function movedRowLeadsActive(input: {
   return hasAwakeUnpinnedCaptain;
 }
 
+/**
+ * Check whether single-key active writes keep the requested visible order once
+ * group anchors derive keys for unkeyed siblings and members are grouped.
+ */
+function assignmentsMatchActiveOrder(input: {
+  readonly nextIds: readonly string[];
+  readonly rowsById: ReadonlyMap<string, OrderRow>;
+  readonly allRows: readonly OrderRow[];
+  readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
+  readonly activeOrderAt: string;
+}): boolean {
+  const byId = new Map(input.assignments.map((entry) => [entry.id, entry.orderKey]));
+  const expected: OrderRow[] = [];
+  const simulated: OrderRow[] = [];
+  for (const id of input.nextIds) {
+    const row = input.rowsById.get(id);
+    if (row === undefined) return false;
+    expected.push(row);
+    const activeOrderKey = byId.get(id);
+    simulated.push(
+      activeOrderKey === undefined
+        ? row
+        : { ...row, activeOrderKey, activeOrderAt: input.activeOrderAt },
+    );
+  }
+  const expectedIds = adjacentGroupMembers(expected, true).map(rowId);
+  const actualIds = adjacentGroupMembers(
+    sortActiveThreadsByOrderKey(simulated, undefined, input.allRows),
+    true,
+  ).map(rowId);
+  return (
+    actualIds.length === expectedIds.length &&
+    actualIds.every((id, index) => id === expectedIds[index])
+  );
+}
+
+function spreadActiveAssignments(input: {
+  readonly nextIds: readonly string[];
+  readonly keysById: ReadonlyMap<string, string | null>;
+  readonly rowsById: ReadonlyMap<string, OrderRow>;
+}): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> {
+  const visibleIds = new Set(input.nextIds);
+  const reservedKeys = new Set(
+    [...input.keysById].flatMap(([id, key]) => (!visibleIds.has(id) && key != null ? [key] : [])),
+  );
+  const keys = generateSpreadPinOrderKeys(input.nextIds.length + reservedKeys.size)
+    .filter((key) => !reservedKeys.has(key))
+    .slice(0, input.nextIds.length);
+  return input.nextIds.flatMap((id, index) => {
+    const orderKey = keys[index]!;
+    const row = input.rowsById.get(id);
+    return row !== undefined && storedKey(row, "active") === orderKey ? [] : [{ id, orderKey }];
+  });
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
@@ -384,13 +439,27 @@ export function createThreadMovePlanner(input: {
     if (step === null) return null;
     const nextIds = threadOrderAfterMove(planIds, step.movedId, step.destination);
     if (nextIds === null) return null;
-    const assignments = planPinnedReorder({
+    let assignments = planPinnedReorder({
       orderedIds: nextIds,
       keysById,
       movedId: step.movedId,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
       topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
     });
+    // Giving a group's oldest member a key shifts unkeyed siblings below it; spread when needed.
+    if (
+      input.section === "active" &&
+      assignments.length === 1 &&
+      !assignmentsMatchActiveOrder({
+        nextIds,
+        rowsById,
+        allRows,
+        assignments,
+        activeOrderAt: input.now ?? "9999-12-31T23:59:59.999Z",
+      })
+    ) {
+      assignments = spreadActiveAssignments({ nextIds, keysById, rowsById });
+    }
     return assignments === null ||
       assignments.length === 0 ||
       assignments.some((assignment) => !writableIds.has(assignment.id))
