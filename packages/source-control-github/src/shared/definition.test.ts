@@ -217,6 +217,7 @@ describe("GitHub repository keys", () => {
     expect(definition.isChangeRequestInRepository(saved, link)).toBe(true);
     expect(definition.canReadChangeRequestOnHost(saved, link)).toBe(true);
     expect(definition.checkoutChangeRequestHost(saved)).toBe("github.com");
+    expect(registry.changeRequestHost(saved, "github")).toBe("github.com");
     expect(registry.canonicalRepositoryKey("ssh.github.com/pingdotgg/t3code")).toBe(
       "github.com/pingdotgg/t3code",
     );

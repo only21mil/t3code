@@ -13,6 +13,7 @@ import {
   repositoryUrlFromPagePath,
   projectChangeRequestHost,
   remoteWebOrigin,
+  type ChangeRequestHostIdentity,
   type SourceControlAppSignIn,
 } from "@t3tools/source-control-core/shared/definition";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
@@ -80,6 +81,15 @@ function withCanonicalKey<Identity extends { readonly canonicalKey: string }>(
 ): Identity {
   const canonicalKey = canonicalRepositoryKey(identity.canonicalKey);
   return canonicalKey === null ? identity : { ...identity, canonicalKey };
+}
+
+function changeRequestHost(identity: ChangeRequestHostIdentity): string {
+  const canonicalKey =
+    identity?.canonicalKey === undefined ? null : canonicalRepositoryKey(identity.canonicalKey);
+  return projectChangeRequestHost(
+    canonicalKey === null || identity == null ? identity : { ...identity, canonicalKey },
+    KIND,
+  );
 }
 
 function webHost(host: string): string {
@@ -209,6 +219,7 @@ export const definition = defineSourceControl({
   reviewSummaryRequired: () => false,
   checkoutCommandArgument,
   isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),
+  changeRequestHost,
   checkoutChangeRequestHost: (saved) => projectChangeRequestHost(withCanonicalKey(saved), KIND),
   changeRequestHeadRef: (number) => `refs/pull/${number}/head`,
   // GitHub.com serves SSH on port 443 from `ssh.github.com`; `*.ghe.com` is GitHub Enterprise
