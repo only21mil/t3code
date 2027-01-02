@@ -85,6 +85,9 @@ describe("liveThoughtLine", () => {
     ["Allow `*.example.com`\nand `https://*`.", "Allow *.example.com and https://*."],
     ["Check *the `*.ts`\nglob* now.", "Check the *.ts glob now."],
     ["Check *a `b*c` d* now.", "Check a b*c d now."],
+    ["Search \\*.ts files\nunder src/\\* next.", "Search \\*.ts files under src/\\* next."],
+    ["Check *foo \\* bar* now.", "Check foo \\* bar now."],
+    ["Search \\\\*italic*\\\\ now.", "Search \\\\italic\\\\ now."],
     ["Check **the `**/*.ts` glob** in dist/** now.", "Check the **/*.ts glob in dist/** now."],
   ])("strips bold markers and keeps literal double asterisks in %j", (thought, expected) => {
     expect(liveThoughtLine(thought)).toBe(expected);
@@ -97,6 +100,53 @@ describe("liveThoughtLine", () => {
 
     const longTail = "\n" + "more line\n".repeat(300);
     expect(liveThoughtLine("I checked *first.\nsecond* now." + longTail)).toBe("I checked first.");
+  });
+
+  it("keeps code-span and italic boundaries intact across streamed cache cuts", () => {
+    const triggerA = (
+      "Run `vp test\nrun` on *args and `*.ts`\nand `src/*` now\n" + "- more line\n".repeat(600)
+    ).slice(0, 8192);
+    for (const step of [17, 100, 250]) {
+      let last = "";
+      for (let end = step; end <= triggerA.length; end += step) {
+        last = liveThoughtLine(triggerA.slice(0, end));
+      }
+      if (triggerA.length % step !== 0) last = liveThoughtLine(triggerA);
+      expect(last).toContain("Run vp test run on *args and *.ts and src/* now");
+    }
+
+    const triggerB =
+      "- checked another file\n".repeat(100) +
+      "Run `vp test\nrun` on *both* apps with `--watch` now.\n" +
+      "more line\n".repeat(300);
+    for (const step of [13, 100, 200]) {
+      for (let end = step; end < triggerB.length; end += step) {
+        liveThoughtLine(triggerB.slice(0, end));
+      }
+      expect(liveThoughtLine(triggerB)).toContain("on both apps");
+    }
+
+    const fenced = "still working\n".repeat(200) + "Checking these commands\n```sh\n";
+    liveThoughtLine(fenced);
+    expect(liveThoughtLine(fenced + "ls *.ts\nls src/*\n```\n")).toMatch(/ls \*\.ts ls src\/\*$/);
+
+    for (const suffix of ["[docs](url)", "**docs**"]) {
+      const closedBeforeOpen =
+        `I checked *first.\nSecond* and *third\nfourth* in ${suffix}.\n` +
+        "more line\n".repeat(300);
+      expect(liveThoughtLine(closedBeforeOpen)).toBe("I checked first.");
+      expect(liveThoughtLine(closedBeforeOpen, undefined, 120)).toBe("I checked first.");
+    }
+  });
+
+  it("resolves a closed multiline italic before a link without full-input rescans", () => {
+    const thought = "I checked *first.\nSecond* in [file](url).\n" + "more line\n".repeat(300);
+    using replace = vi.spyOn(String.prototype, "replace");
+    expect(liveThoughtLine(thought)).toBe("I checked first.");
+    expect(liveThoughtLine(thought + "next line\n")).toBe("I checked first.");
+    expect(liveThoughtLine(thought + "next line\n", undefined, 120)).toBe("I checked first.");
+    const scanned = replace.mock.contexts.map((text) => String(text).length);
+    expect(Math.max(...scanned)).toBeLessThan(thought.length);
   });
 
   it.each([
