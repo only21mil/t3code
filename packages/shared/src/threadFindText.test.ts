@@ -275,12 +275,35 @@ it.each([
   ]);
 });
 
-it("joins soft line breaks when an insight appears only inside a code block", () => {
-  const text = "```text\n`★ Insight ─────`\n```\n\nWrapped\nprose.";
-  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
-    "`★ Insight ─────`\n",
-    "Wrapped prose.",
-  ]);
+it.each([
+  {
+    text: "```text\n`★ Insight ─────`\n```\n\nWrapped\nprose.",
+    expected: ["`★ Insight ─────`\n", "Wrapped prose."],
+  },
+  {
+    text: "<pre>\n  ★ Insight ───\n  Example\n  ───\n</pre>\n\nWrapped\nprose.",
+    expected: ["  ★ Insight ───\n  Example\n  ───\n", "Wrapped prose."],
+  },
+  {
+    text: "<div>\n  ★ Insight ───\n  Example\n  ───\n</div>\n\nWrapped\nprose.",
+    expected: ["   ★ Insight ───   Example   ─── ", "Wrapped prose."],
+  },
+])(
+  "joins soft line breaks when an insight appears only in literal code or HTML: %j",
+  ({ text, expected }) => {
+    expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+      expected,
+    );
+  },
+);
+
+it.each([
+  "<pre>ok</pre>\n  ★ Insight ───\n  First line\n  Second line\n  ───",
+  "<details><summary>Show</summary>\n\n  ★ Insight ───\n  First line\n  Second line\n  ───\n\n</details>",
+])("preserves line breaks for an indented insight after a closed HTML block: %j", (text) => {
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+    expect.arrayContaining(["First line", " Second line"]),
+  );
 });
 
 it("matches plain-text paragraph and line-break splitting across user and assistant messages", () => {

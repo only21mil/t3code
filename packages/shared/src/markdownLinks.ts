@@ -721,6 +721,25 @@ const PARAGRAPH_INTERRUPTION_PATTERN =
 
 const FOOTNOTE_DEFINITION_PATTERN = /^\[\^(?:\\[\\[\]]|\\(?![\\[\]])|[^ \t\r\n\\[\]]){1,999}\]: */;
 const TABLE_DELIMITER_PATTERN = /^\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/;
+const HTML_TYPE1_OPEN_PATTERN = /^<(?:pre|script|style|textarea)(?:[ >]|$)/i;
+const HTML_TYPE1_CLOSE_PATTERN = /<\/(?:pre|script|style|textarea)>/i;
+const HTML_TYPE6_OPEN_PATTERN =
+  /^<\/?(?:address|article|aside|base(?:font)?|blockquote|body|caption|center|col(?:group)?|d[dlt]|details|dialog|dir|div|fieldset|figcaption|figure|footer|form|frame(?:set)?|h[1-6]|head(?:er)?|hr|html|iframe|legend|li(?:nk)?|main|menu(?:item)?|nav|noframes|ol|optgroup|option|p|param|search|section|summary|t(?:able|body|d|foot|h|head|itle|r|rack)|ul)(?: |\/?>|$)/i;
+const HTML_TYPE7_OPEN_PATTERN =
+  /^<(?:[A-Za-z][A-Za-z0-9-]*(?: +[A-Za-z_:][A-Za-z0-9_.:-]*(?: *= *(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)* *\/?|\/[A-Za-z][A-Za-z0-9-]* *)> *$/;
+
+// CommonMark HTML block end matcher for `content` (Types 1 and 3–7; Type 2 is `comment`).
+// `null` ends on a blank line; `undefined` is not an HTML block opener.
+function htmlBlockEnd(content: string, inParagraph: boolean): RegExp | null | undefined {
+  if (content[0] !== "<") return undefined;
+  if (HTML_TYPE1_OPEN_PATTERN.test(content)) return HTML_TYPE1_CLOSE_PATTERN;
+  if (content.startsWith("<?")) return /\?>/;
+  if (content.startsWith("<![CDATA[")) return /\]\]>/;
+  if (/^<![A-Za-z]/.test(content)) return />/;
+  if (HTML_TYPE6_OPEN_PATTERN.test(content)) return null;
+  if (!inParagraph && HTML_TYPE7_OPEN_PATTERN.test(content)) return null;
+  return undefined;
+}
 
 const BLOCKQUOTE = 0;
 // A recovered list block continues within the original code block's four-column prefix.
@@ -884,13 +903,17 @@ export function visitMarkdownLines(
     boundary?: "start" | "around",
     containerLine?: number,
   ) => void,
-  blankHtmlComments = false,
+  blankHtml: boolean | "blocks" = false,
 ): boolean {
+  const blankHtmlComments = blankHtml !== false;
+  const blankHtmlBlocks = blankHtml === "blocks";
   // Open containers, outermost first: blockquotes, indented content, and recovered list code.
   const containers: number[] = [];
   let fence: { marker: string; indented: boolean } | null = null;
   // An HTML block comment runs to its `-->`, past blank lines and fences.
   let comment = false;
+  // When `blankHtml === "blocks"`, a CommonMark HTML block runs until its end tag or a blank line.
+  let html: { end: RegExp | null } | null = null;
   // Whether the previous line left a paragraph open, and whether indented code is still open:
   // micromark lets neither be interrupted by an empty list item or one not numbered 1.
   let paragraph = false;
@@ -949,6 +972,27 @@ export function visitMarkdownLines(
       comment = false;
     }
 
+    if (html) {
+      if (matched === containers.length) {
+        if (html.end === null) {
+          if (content === "") {
+            html = null;
+            paragraph = false;
+            continue;
+          }
+          visit(line, start, true);
+          continue;
+        }
+        if (content !== "") visit(line, start, true);
+        if (html.end.test(content)) {
+          html = null;
+          paragraph = false;
+        }
+        continue;
+      }
+      html = null;
+    }
+
     if (fence) {
       if (matched === containers.length) {
         if (content === "") continue;
@@ -974,6 +1018,7 @@ export function visitMarkdownLines(
         paragraph &&
         content !== "" &&
         !(blankHtmlComments && indent <= 3 && content.startsWith("<!--")) &&
+        !(blankHtmlBlocks && indent <= 3 && htmlBlockEnd(content, true) !== undefined) &&
         containers.lastIndexOf(RECOVERED_LIST_CODE) < matched &&
         (indent >= 4 ||
           (!PARAGRAPH_INTERRUPTION_PATTERN.test(content) &&
@@ -1019,6 +1064,15 @@ export function visitMarkdownLines(
         // `<!-->` closes itself, so the closer is searched from just after `<!`.
         visitComment(line, start, line.indexOf("<!--") + 2);
         break;
+      }
+      if (blankHtmlBlocks) {
+        const end = htmlBlockEnd(content, paragraph);
+        if (end !== undefined) {
+          visit(line, start, true, "start");
+          paragraph = false;
+          if (end === null || !end.test(content)) html = { end };
+          break;
+        }
       }
       if (content[0] === ">") {
         containers.push(BLOCKQUOTE);
@@ -1103,7 +1157,7 @@ export function visitMarkdownLines(
       break;
     }
   }
-  return fence !== null || comment;
+  return fence !== null || comment || html !== null;
 }
 
 function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
