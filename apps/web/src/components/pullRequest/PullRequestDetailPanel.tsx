@@ -520,12 +520,12 @@ export function PullRequestDetailPanel({
   );
   const guideKey = guideRunKey(environmentId, reference);
   // Derived after the query hooks so React Compiler caches closures keyed on it.
-  const pullRequestKey = pullRequestRefKey(reference);
+  const pullRequestKey = `${environmentId}:${pullRequestRefKey(reference)}`;
   const pageTab = useGuideRunStore((state) =>
     tabOnPage ? (state.pageDetailTabs[guideKey] ?? null) : null,
   );
   const requestedTab = tabOnPage ? (pageTab ?? initialTab) : selectedTab;
-  const tabScopeKey = `${environmentId}:${pullRequestKey}`;
+  const tabScopeKey = pullRequestKey;
   const effectiveTabBeforeDetail: PullRequestDetailTab =
     requestedTab === "guide" && !reviewGuidesEnabled ? "summary" : requestedTab;
   const [tabMountState, setTabMountState] = useState(() => ({
@@ -852,7 +852,7 @@ export function PullRequestDetailPanel({
     refreshNativeStack();
   };
   const [refreshToken, setRefreshToken] = useState(0);
-  const seenHeadKey = `${environmentId}:${pullRequestKey}`;
+  const seenHeadKey = pullRequestKey;
   const [storedSeenHead, setSeenHead] = useState<ReturnType<typeof seenPullRequestHead> | null>(
     null,
   );
@@ -898,7 +898,7 @@ export function PullRequestDetailPanel({
     () => {
       detailQuery.refresh();
     },
-    { key: `pull-request:${environmentId}:${pullRequestKey}` },
+    { key: `pull-request:${pullRequestKey}` },
   );
   const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
   const [isInvalidating, setIsInvalidating] = useState(false);

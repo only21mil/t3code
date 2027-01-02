@@ -156,9 +156,10 @@ const panel = (
   shortcutsEnabled = false,
   tabOnPage = false,
   revealUrl?: string,
+  panelEnvironmentId: EnvironmentId = environmentId,
 ) => (
   <PullRequestDetailPanel
-    environmentId={environmentId}
+    environmentId={panelEnvironmentId}
     reference={reference}
     context="page"
     tabOnPage={tabOnPage}
@@ -460,4 +461,44 @@ it("surfaces activity load failure on Fix findings, refreshes expired cached act
     activityAtom,
     expect.objectContaining({ refresh: false }),
   );
+});
+
+it("resets transient panel state when switching environments with the same PR reference", async () => {
+  setup();
+  const envB = EnvironmentId.make("environment-b");
+  const mergeableDetail: PullRequestDetailView = {
+    ...detail,
+    mergeability: "mergeable",
+    mergeCapabilities: { merge: false, squash: true, rebase: false },
+    capabilities: {
+      ...detail.capabilities,
+      actions: ["merge"],
+      mergeMethods: ["squash"],
+    },
+    viewerPermissions: {
+      ...detail.viewerPermissions,
+      actions: ["merge"],
+    },
+  };
+  shown.detail = { ...mergeableDetail, title: "Server A title" };
+
+  await using screen = await render(panel(false, detail, false, false, undefined, environmentId));
+  await userEvent.click(screen.getByRole("button", { name: "Edit title" }));
+  const titleInput = screen.getByRole("textbox", { name: "Pull request title" });
+  await userEvent.fill(titleInput, "Server A draft");
+  await expect.element(titleInput).toHaveValue("Server A draft");
+
+  await userEvent.click(screen.getByRole("button", { name: "Squash and merge" }));
+  await expect.element(screen.getByRole("button", { name: "Confirm merge?" })).toBeVisible();
+
+  shown.detail = { ...mergeableDetail, title: "Server B title" };
+  await screen.rerender(panel(false, detail, false, false, undefined, envB));
+
+  // Assert immediately so disarming is attributed to the environment switch, not the 3s timer.
+  expect(screen.getByRole("button", { name: "Confirm merge?" }).query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Squash and merge" }).query()).not.toBeNull();
+  await expect.element(screen.getByRole("heading", { name: "Server B title" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("textbox", { name: "Pull request title" }))
+    .not.toBeInTheDocument();
 });
