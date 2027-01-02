@@ -1743,8 +1743,7 @@ export const layer: Layer.Layer<
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
         const activeChildSubagents = yield* Ref.make<ReadonlyMap<NodeId, ThreadId>>(new Map());
-        // Prior parent-side calls whose child moved to a newer run keep this run alive for
-        // their own settlement and runtime-loss cleanup, but must not pin preview focus.
+        // Prior calls for a handed-off child stay tracked for settlement/cleanup, not preview focus.
         const handedOffChildSubagentIds = new Set<NodeId>();
         const activeBackgroundTurnItems = yield* Ref.make<
           ReadonlySet<OrchestrationV2TurnItem["id"]>
@@ -2195,15 +2194,11 @@ export const layer: Layer.Layer<
             return false;
           }
           const childSubagents = yield* Ref.get(activeChildSubagents);
-          if (includeHandedOff) {
-            return childSubagents.size === 0;
-          }
-          for (const id of childSubagents.keys()) {
-            if (!handedOffChildSubagentIds.has(id)) {
-              return false;
-            }
-          }
-          return true;
+          if (childSubagents.size === 0) return true;
+          return (
+            !includeHandedOff &&
+            [...childSubagents.keys()].every((id) => handedOffChildSubagentIds.has(id))
+          );
         });
         // Claude background Bash has no turn-item projection. Use only the
         // thread-scoped probe: session-wide pending work (siblings, wake
@@ -2327,24 +2322,10 @@ export const layer: Layer.Layer<
               for (const subagent of current.subagents.values()) {
                 if (subagent.threadId === moved.childThreadId) subagentIds.add(subagent.id);
               }
-              const handedOffIds = new Set<NodeId>();
-              for (const subagent of current.subagents.values()) {
-                if (
-                  subagent.childThreadId === moved.childThreadId &&
-                  !subagentIds.has(subagent.id)
-                ) {
-                  handedOffIds.add(subagent.id);
-                }
-              }
-              for (const item of current.turnItems.values()) {
-                if (
-                  item.type === "subagent" &&
-                  item.childThreadId === moved.childThreadId &&
-                  !subagentIds.has(item.subagentId)
-                ) {
-                  handedOffIds.add(item.subagentId);
-                }
-              }
+              const handedOffIds = [...current.subagents.values(), ...current.turnItems.values()]
+                .filter((r) => r.childThreadId === moved.childThreadId)
+                .map((r) => ("subagentId" in r ? r.subagentId : r.id))
+                .filter((id) => !subagentIds.has(id));
               const childTurnItems = new Map(
                 [...current.childTurnItems].filter(
                   ([, item]) => item.threadId !== moved.childThreadId,
@@ -2378,9 +2359,7 @@ export const layer: Layer.Layer<
                 },
               ];
             });
-            for (const id of detached.handedOffIds) {
-              handedOffChildSubagentIds.add(id);
-            }
+            for (const id of detached.handedOffIds) handedOffChildSubagentIds.add(id);
             yield* Ref.update(
               activeChildSubagents,
               (current) =>
