@@ -907,7 +907,12 @@ export function PullRequestScreen() {
   );
   const [refreshing, setRefreshing] = useState(false);
   const diff = usePullRequestDiff(params);
-  const diffStale = usePullRequestDiffStale(JSON.stringify(target), diff.pages[0], pr?.headSha);
+  const diffStale = usePullRequestDiffStale(
+    JSON.stringify(target),
+    diff.pages[0],
+    pr?.headSha,
+    detailResult._tag === "Success" && !detailResult.waiting,
+  );
   const viewed = usePullRequestFilesViewed(params, pr);
 
   // Live checks poll on their own clock while the pull request is open and on screen.
@@ -985,10 +990,13 @@ export function PullRequestScreen() {
       const parsed = diff.parsed;
       if (parsed.kind === "files") {
         const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
+        const truncated = diff.pages.some((page) => page.result.truncated);
         const filesCount = pullRequestFilesCount(
           parsed.fileCount,
           diffStale ? undefined : changedFilesCount,
-          diff.nextCursor !== null,
+          diff.nextCursor !== null || truncated,
+          false,
+          diff.pages.length > 0,
         );
         items.push({
           type: "filesHeading",
@@ -1174,6 +1182,7 @@ export function PullRequestScreen() {
     settings,
     diff.error,
     diff.nextCursor,
+    diff.pages,
     diff.parsed,
     diff.pending,
     diffStale,

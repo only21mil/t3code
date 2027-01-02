@@ -1,5 +1,9 @@
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { pullRequestFilesCount } from "@t3tools/client-runtime/pull-request-files-count";
+import {
+  nextPullRequestDiffHead,
+  pullRequestFilesCount,
+  type PullRequestDiffHeadState,
+} from "@t3tools/client-runtime/pull-request-files-count";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -56,17 +60,23 @@ function useChangedFiles(params: PullRequestDiffParams) {
   const firstPage = diff.pages[0]?.result ?? null;
   const scopeKey = params.commit ? "" : JSON.stringify(pullRequestTarget(params));
   const headSha = pr?.headSha;
-  const [diffHead, setDiffHead] = useState<{
-    readonly scopeKey: string;
-    readonly result: typeof firstPage;
-    readonly sha: string | null;
-  }>({ scopeKey, result: firstPage, sha: headSha ?? null });
-  const resetDiffHead = diffHead.scopeKey !== scopeKey || diffHead.result !== firstPage;
-  const diffSha = resetDiffHead ? (headSha ?? null) : (diffHead.sha ?? headSha ?? null);
-  if (resetDiffHead || (diffHead.sha === null && headSha)) {
-    setDiffHead({ scopeKey, result: firstPage, sha: diffSha });
+  const detailSettled = detail.successResult !== null;
+  const [diffHead, setDiffHead] = useState<PullRequestDiffHeadState>(() => ({
+    scopeKey,
+    result: firstPage,
+    sha: detailSettled ? (headSha ?? null) : null,
+  }));
+  const nextDiffHead = nextPullRequestDiffHead(
+    diffHead,
+    scopeKey,
+    firstPage,
+    headSha,
+    detailSettled,
+  );
+  if (nextDiffHead !== diffHead) {
+    setDiffHead(nextDiffHead);
   }
-  const staleDiff = Boolean(diffSha && headSha && diffSha !== headSha);
+  const staleDiff = Boolean(nextDiffHead.sha && headSha && nextDiffHead.sha !== headSha);
   const viewed = usePullRequestFilesViewed(params, pr);
   const reviewDraft = usePullRequestReviewDraft(params);
   const filter = usePullRequestFileFilter(
@@ -100,11 +110,13 @@ function describeFiles(
   resolve: MessageResolver,
 ) {
   const hasHidden = filter.hiddenCount > 0 || filter.hiddenViewedCount > 0;
+  const truncated = diff.pages.some((page) => page.result.truncated);
   const filesCount = pullRequestFilesCount(
     parsed.fileCount,
     staleDiff ? undefined : pr?.changedFiles,
-    diff.nextCursor !== null,
+    diff.nextCursor !== null || truncated,
     filter.hideTestFiles || filter.hideViewedFiles || hasHidden,
+    diff.pages.length > 0,
   );
   const count = filesCount.count;
   return [

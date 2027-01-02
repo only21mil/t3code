@@ -1546,11 +1546,14 @@ function PullRequestCodeTab({
 
   const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : gt`All commits`;
   const reportedFileCount = selectedCommit ? selectedCommit.changedFiles : detail.changedFiles;
+  const diffLoaded = loadedSlices.length > 0;
+  const diffTruncated = loadedSlices.some((slice) => slice.truncated);
   const filesCount = pullRequestFilesCount(
     files.length,
     reportedFileCount,
-    nextCursor !== null,
+    nextCursor !== null || diffTruncated,
     hideTestFiles,
+    diffLoaded,
   );
   const fileCount = filesCount.count;
   const fileCountSuffix = filesCount.hasMore ? "+" : "";

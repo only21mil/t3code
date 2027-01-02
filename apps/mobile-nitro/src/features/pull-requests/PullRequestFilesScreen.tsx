@@ -202,13 +202,15 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   const inspector = props?.inspector;
   const params = inspector?.params ?? routeParams;
   const target = pullRequestTarget(params);
-  const detail = AsyncResult.getOrElse(useAtomValue(pullRequests.detail(target)), () => null);
+  const detailResult = useAtomValue(pullRequests.detail(target));
+  const detail = AsyncResult.getOrElse(detailResult, () => null);
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
   const ownStaleDiff = usePullRequestDiffStale(
     JSON.stringify(target),
     diff.pages[0],
     detail?.headSha,
+    detailResult._tag === "Success" && !detailResult.waiting,
   );
   const staleDiff = inspector?.staleDiff ?? ownStaleDiff;
   const pull = usePullRefresh(diff.refresh);
@@ -276,11 +278,13 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
       return;
     }
     const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
+    const truncated = diff.pages.some((page) => page.result.truncated);
     const filesCount = pullRequestFilesCount(
       parsed.fileCount,
       staleDiff ? undefined : detail?.changedFiles,
-      diff.nextCursor !== null,
+      diff.nextCursor !== null || truncated,
       hideTests,
+      diff.pages.length > 0,
     );
     const summary = [
       filesCount.hasMore
@@ -331,6 +335,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     detail?.changedFiles,
     staleDiff,
     diff.error,
+    diff.pages,
     diff.pending,
     diff.nextCursor,
     collapsed,
