@@ -735,7 +735,7 @@ private constructor(
     private val HEADING_RE = Regex("^(#{1,6})\\s+(.+?)\\s*#*$")
     private val HR_RE = Regex("^(\\s*[-*_]\\s*){3,}$")
     private val UL_RE = Regex("^(\\s*)[-*+]\\s+(.*)$")
-    private val OL_RE = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
+    private val OL_RE = Regex("^(\\s*)(\\d{1,9})[.)]\\s+(.*)$")
     private val TASK_RE = Regex("^\\[([ xX])]\\s+(.*)$")
     private val TABLE_SEP_RE = Regex("^\\|?(\\s*:?-+:?\\s*\\|)+(\\s*:?-+:?\\s*)?\\|?$")
     private val ESCAPE_RE = Regex("\\\\([!-/:-@\\[-`{-~])")
@@ -1268,15 +1268,21 @@ private constructor(
         }
 
         // Markdown table
-        if (
+        val hasTableCandidate =
           trimmed.contains("|") &&
             i + 1 < lines.size &&
             TABLE_SEP_RE.matches(lines[i + 1].trim()) &&
-            !UL_RE.matches(line) &&
-            !OL_RE.matches(line)
+            !UL_RE.matches(lines[i + 1])
+        val listItem = if (hasTableCandidate) listItemTableHeader(line) else null
+        val tableHeader = listItem?.second ?: trimmed
+        val tableIndent = listItem?.first ?: 0
+        if (
+          hasTableCandidate &&
+            (listItem == null || tableHeader.contains("|")) &&
+            (tableIndent == 0 || leadingColumn(lines[i + 1]) >= tableIndent)
         ) {
           val tableStart = i
-          val header = splitTableRow(trimmed)
+          val header = splitTableRow(tableHeader)
           val alignments = splitTableRow(lines[i + 1].trim()).map { cell ->
             when {
               cell.startsWith(":") && cell.endsWith(":") -> Layout.Alignment.ALIGN_CENTER
@@ -1298,7 +1304,14 @@ private constructor(
             },
           )
           i += 2
-          while (i < lines.size && lines[i].isNotBlank() && lines[i].contains("|")) {
+          while (
+            i < lines.size &&
+              lines[i].isNotBlank() &&
+              lines[i].contains("|") &&
+              !UL_RE.matches(lines[i]) &&
+              !OL_RE.matches(lines[i]) &&
+              (tableIndent == 0 || leadingColumn(lines[i]) >= tableIndent)
+          ) {
             rows.add(
               splitTableRow(lines[i].trim()).map { cell ->
                 val text = SpannableStringBuilder()
@@ -1481,6 +1494,44 @@ private constructor(
       sb.setSpan(AbsoluteSizeSpan(sizePx, false), start, end, EXCLUSIVE)
       sb.setSpan(StyleSpan(Typeface.BOLD), start, end, EXCLUSIVE)
       setBaseColor(sb, start, end, style.strongColor)
+    }
+
+    /** Leading column count expanding tabs to 4-column stops (CommonMark §2.2). */
+    private fun leadingColumn(line: String): Int {
+      var col = 0
+      for (ch in line) {
+        when (ch) {
+          ' ' -> col++
+          '\t' -> col += 4 - (col % 4)
+          else -> return col
+        }
+      }
+      return col
+    }
+
+    /**
+     * When `line` opens a list item, returns its content column and body text. Empty items and
+     * 5+ columns of padding after the marker set content at markerEnd + 1; with 5+ columns the
+     * line's body is indented code inside the item rather than a table header (CommonMark §5.2).
+     */
+    private fun listItemTableHeader(line: String): Pair<Int, String>? {
+      val match = UL_RE.matchEntire(line) ?: OL_RE.matchEntire(line) ?: return null
+      val prefix = match.groupValues[1]
+      val markerEndIdx = line.indexOfAny(charArrayOf(' ', '\t'), prefix.length)
+      if (markerEndIdx < 0) return null
+      var col = 0
+      for (idx in 0 until markerEndIdx) {
+        col = if (line[idx] == '\t') col + (4 - (col % 4)) else col + 1
+      }
+      val markerEndCol = col
+      var bodyIdx = markerEndIdx
+      while (bodyIdx < line.length && (line[bodyIdx] == ' ' || line[bodyIdx] == '\t')) {
+        col = if (line[bodyIdx] == '\t') col + (4 - (col % 4)) else col + 1
+        bodyIdx++
+      }
+      val spacesAfter = col - markerEndCol
+      if (bodyIdx >= line.length || spacesAfter > 4) return Pair(markerEndCol + 1, "")
+      return Pair(col, line.substring(bodyIdx))
     }
 
     /** A row's cells; `\|` is a pipe inside a cell, and so is one inside inline code. */
