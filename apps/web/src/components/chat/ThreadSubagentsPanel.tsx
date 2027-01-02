@@ -65,7 +65,7 @@ import {
   useProjects,
   useQuietThreadProjection,
   useQuietThreadShell,
-  useRemoteSubagentRequestKeys,
+  useRemoteSubagentWaitingKeys,
   useReopenedRemoteTasks,
 } from "~/state/entities";
 import {
@@ -885,9 +885,12 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const hiddenKeys = useHiddenThreadKeys();
   const allProjects = useProjects();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
-  const remoteRequestThreadKeys = useRemoteSubagentRequestKeys(threadRef);
+  const remoteWaitingThreadKeys = useRemoteSubagentWaitingKeys(threadRef);
   const pendingSubagentRequests = useAtomValue(
     environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
+  );
+  const remoteWorkingThreadIds = useAtomValue(
+    environmentThreadShells.remoteWorkingThreadIdsAtom(environmentId),
   );
   const openSurfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
@@ -921,7 +924,8 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   });
   const partition = partitionThreadSubagentRows(overview.rows, {
     pendingSubagentRequests,
-    remoteRequestThreadKeys,
+    remoteWaitingThreadKeys,
+    remoteWorkingThreadIds,
   });
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,

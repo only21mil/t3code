@@ -1379,8 +1379,11 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("keeps a completed local child visible next to a running sibling when its remote child needs user action", () => {
-    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+  it("keeps a completed local child visible next to a running sibling when its remote child needs user action or resumes work", () => {
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+    ]);
     const parent = { ...v2ThreadShell, id: ThreadId.make("parent-mixed") };
     const runningSibling = {
       ...v2ThreadShell,
@@ -1428,10 +1431,17 @@ describe("v2 thread shell lists", () => {
       const pendingSubagentRequests = registry.get(
         threads.pendingSubagentRequestsAtom(environmentId),
       );
+      const remoteWorkingThreadIds = registry.get(
+        threads.remoteWorkingThreadIdsAtom(environmentId),
+      );
       return {
         overview,
         pendingSubagentRequests,
-        withRequests: partitionThreadSubagentRows(overview.rows, { pendingSubagentRequests }),
+        remoteWorkingThreadIds,
+        withRequests: partitionThreadSubagentRows(overview.rows, {
+          pendingSubagentRequests,
+          remoteWorkingThreadIds,
+        }),
         withoutRequests: partitionThreadSubagentRows(overview.rows),
       };
     };
@@ -1454,6 +1464,15 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
       "user_input",
     );
+    // Completed remote shells omit connectionPhase even while connected.
+    expect(
+      registry.get(
+        threads.threadShellAtom({
+          environmentId: remoteEnvironmentId,
+          threadId: remoteChildBase.id,
+        }),
+      )?.connectionPhase,
+    ).toBeUndefined();
     const linkResult = partitionRows();
     expect(linkResult.pendingSubagentRequests.get(localChild.id)).toBe("user_input");
     expect(linkResult.withRequests.active.map((row) => row.childThreadId)).toEqual([
@@ -1516,6 +1535,52 @@ describe("v2 thread shell lists", () => {
       localChild.id,
     ]);
     expect(staleResult.withRequests.finishedRootCount).toBe(1);
+
+    // Resuming the remote child directly on a connected machine keeps local child A out of Finished.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...remoteChildBase,
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+        },
+      ],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: localChild.id }))
+        ?.remoteWorking,
+    ).toBe(true);
+    const resumedResult = partitionRows();
+    expect(resumedResult.remoteWorkingThreadIds.has(localChild.id)).toBe(true);
+    expect(resumedResult.withRequests.active.map((row) => row.childThreadId)).toEqual([
+      runningSibling.id,
+      localChild.id,
+    ]);
+    expect(resumedResult.withRequests.finished).toEqual([]);
+    expect(resumedResult.withoutRequests.finished.map((row) => row.childThreadId)).toEqual([
+      localChild.id,
+    ]);
+
+    // Disconnecting the remote machine drops the remote work signal and folds A under Finished.
+    registry.set(connectionPhaseAtom(remoteEnvironmentId), "offline");
+    const offlineResult = partitionRows();
+    expect(offlineResult.remoteWorkingThreadIds.has(localChild.id)).toBe(false);
+    expect(offlineResult.withRequests.finished.map((row) => row.childThreadId)).toEqual([
+      localChild.id,
+    ]);
+
+    // Finishing the remote child while connected folds A back under Finished.
+    registry.set(connectionPhaseAtom(remoteEnvironmentId), "connected");
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [remoteChildBase],
+    });
+    const doneResult = partitionRows();
+    expect(doneResult.remoteWorkingThreadIds.has(localChild.id)).toBe(false);
+    expect(doneResult.withRequests.finished.map((row) => row.childThreadId)).toEqual([
+      localChild.id,
+    ]);
 
     disposeRequests();
     disposeParent();

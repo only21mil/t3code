@@ -69,7 +69,7 @@ import {
   captainRequestThreadsAtom,
   environmentThreadDetails,
   environmentThreadShells,
-  remoteSubagentRequestKeysAtom,
+  remoteSubagentWaitingKeysAtom,
   reopenedRemoteTasksAtom,
   threadFamilies,
 } from "../../state/threads";
@@ -330,9 +330,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
   const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(target));
-  const remoteRequestThreadKeys = useAtomValue(remoteSubagentRequestKeysAtom(target));
+  const remoteWaitingThreadKeys = useAtomValue(remoteSubagentWaitingKeysAtom(target));
   const pendingSubagentRequests = useAtomValue(
     environmentThreadShells.pendingSubagentRequestsAtom(target.environmentId),
+  );
+  const remoteWorkingThreadIds = useAtomValue(
+    environmentThreadShells.remoteWorkingThreadIdsAtom(target.environmentId),
   );
   const parent = useQuietThreadShell(target);
   const parentShell = parent?.source ?? null;
@@ -479,7 +482,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const requestThreadKeys = captain ? captainRequestThreadKeys(requestThreads) : null;
   const partition = partitionThreadSubagentRows(orderedRows, {
     pendingSubagentRequests,
-    remoteRequestThreadKeys,
+    remoteWaitingThreadKeys,
+    remoteWorkingThreadIds,
     isRowActive:
       requestThreadKeys === null
         ? undefined

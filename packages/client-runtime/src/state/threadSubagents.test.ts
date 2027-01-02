@@ -640,7 +640,7 @@ describe("partitionThreadSubagentRows", () => {
     expect(partition.finishedRootCount).toBe(2);
   });
 
-  it("keeps a completed remote delegation visible next to a running sibling when its environment and thread have a pending request", () => {
+  it("keeps a completed remote delegation visible next to a running sibling when its environment and thread are waiting", () => {
     const remoteEnv = EnvironmentId.make("remote-a");
     const otherEnv = EnvironmentId.make("remote-b");
     const remoteThreadId = ThreadId.make("remote-child");
@@ -671,35 +671,59 @@ describe("partitionThreadSubagentRows", () => {
       subtreeActive: false,
     });
 
-    const withMatchingRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
-      remoteRequestThreadKeys: new Set([
+    const withMatchingWait = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
+      remoteWaitingThreadKeys: new Set([
         threadKey({ environmentId: remoteEnv, threadId: remoteThreadId }),
       ]),
     });
-    expect(withMatchingRequest.active.map((entry) => entry.key)).toEqual([
+    expect(withMatchingWait.active.map((entry) => entry.key)).toEqual([
       "running-sibling",
       completedRemoteRow.key,
     ]);
-    expect(withMatchingRequest.active[1]?.status).toBe("completed");
-    expect(withMatchingRequest.active[1]?.active).toBe(false);
-    expect(withMatchingRequest.finished).toEqual([]);
-    expect(withMatchingRequest.finishedRootCount).toBe(0);
+    expect(withMatchingWait.active[1]?.status).toBe("completed");
+    expect(withMatchingWait.active[1]?.active).toBe(false);
+    expect(withMatchingWait.finished).toEqual([]);
+    expect(withMatchingWait.finishedRootCount).toBe(0);
 
-    const withOtherEnvRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
-      remoteRequestThreadKeys: new Set([
+    const withOtherEnvWait = partitionThreadSubagentRows([runningSibling, completedRemoteRow], {
+      remoteWaitingThreadKeys: new Set([
         threadKey({ environmentId: otherEnv, threadId: remoteThreadId }),
       ]),
     });
-    expect(withOtherEnvRequest.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
-    expect(withOtherEnvRequest.finished.map((entry) => entry.key)).toEqual([
-      completedRemoteRow.key,
-    ]);
-    expect(withOtherEnvRequest.finishedRootCount).toBe(1);
+    expect(withOtherEnvWait.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
+    expect(withOtherEnvWait.finished.map((entry) => entry.key)).toEqual([completedRemoteRow.key]);
+    expect(withOtherEnvWait.finishedRootCount).toBe(1);
 
-    const withoutRequest = partitionThreadSubagentRows([runningSibling, completedRemoteRow]);
-    expect(withoutRequest.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
-    expect(withoutRequest.finished.map((entry) => entry.key)).toEqual([completedRemoteRow.key]);
-    expect(withoutRequest.finishedRootCount).toBe(1);
+    const withoutWait = partitionThreadSubagentRows([runningSibling, completedRemoteRow]);
+    expect(withoutWait.active.map((entry) => entry.key)).toEqual(["running-sibling"]);
+    expect(withoutWait.finished.map((entry) => entry.key)).toEqual([completedRemoteRow.key]);
+    expect(withoutWait.finishedRootCount).toBe(1);
+  });
+
+  it("keeps a completed local descendant tree visible when remoteWorkingThreadIds marks a row", () => {
+    const rows = [
+      row("running-sibling", { status: "running", active: true, subtreeActive: true }),
+      row("local-parent", { status: "completed", active: false, subtreeActive: false }),
+      row("local-grandchild", {
+        depth: 1,
+        parentThreadId: ThreadId.make("local-parent"),
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+      }),
+      row("idle-local-child", { status: "completed", active: false, subtreeActive: false }),
+    ];
+
+    const withRemoteWork = partitionThreadSubagentRows(rows, {
+      remoteWorkingThreadIds: new Set([ThreadId.make("local-grandchild")]),
+    });
+    expect(withRemoteWork.active.map((entry) => entry.key)).toEqual([
+      "running-sibling",
+      "local-parent",
+      "local-grandchild",
+    ]);
+    expect(withRemoteWork.finished.map((entry) => entry.key)).toEqual(["idle-local-child"]);
+    expect(withRemoteWork.finishedRootCount).toBe(1);
   });
 });
 

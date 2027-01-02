@@ -55,7 +55,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
-  remoteSubagentRequestKeysAtom,
+  remoteSubagentWaitingKeysAtom,
   reopenedRemoteTasksAtom,
   threadFamilies,
 } from "../../state/threads.ts";
@@ -538,9 +538,12 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
   const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(threadRef));
-  const remoteRequestThreadKeys = useAtomValue(remoteSubagentRequestKeysAtom(threadRef));
+  const remoteWaitingThreadKeys = useAtomValue(remoteSubagentWaitingKeysAtom(threadRef));
   const pendingSubagentRequests = useAtomValue(
     environmentThreadShells.pendingSubagentRequestsAtom(threadRef.environmentId),
+  );
+  const remoteWorkingThreadIds = useAtomValue(
+    environmentThreadShells.remoteWorkingThreadIdsAtom(threadRef.environmentId),
   );
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
@@ -601,7 +604,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     const requestThreadKeys = isCaptain ? captainRequestThreadKeys(requestThreads) : null;
     return partitionThreadSubagentRows(orderedRows, {
       pendingSubagentRequests,
-      remoteRequestThreadKeys,
+      remoteWaitingThreadKeys,
+      remoteWorkingThreadIds,
       isRowActive:
         requestThreadKeys === null
           ? undefined
@@ -611,7 +615,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     isCaptain,
     overview.rows,
     pendingSubagentRequests,
-    remoteRequestThreadKeys,
+    remoteWaitingThreadKeys,
+    remoteWorkingThreadIds,
     requestThreads,
     threadRef.environmentId,
   ]);

@@ -18,11 +18,18 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { delegatedChildIsWorking, subagentRequest, type EnvironmentThreadShell } from "./models.ts";
+import {
+  delegatedChildIsWorking,
+  shellRuntime,
+  subagentRequest,
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "./models.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
@@ -132,13 +139,31 @@ export function createReopenedRemoteTasksAtom(input: {
   return (ref: ScopedThreadRef | null) => (ref === null ? emptyAtom : family(threadKey(ref)));
 }
 
-/** Remote subagent thread keys on connected environments with a pending request. */
-export function createRemoteSubagentRequestKeysAtom(input: {
+function isRemoteChildWaiting(
+  shell: Pick<EnvironmentThreadShell, "source"> & {
+    readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
+  },
+): boolean {
+  return (
+    subagentRequest(shell.source) !== null ||
+    shell.pendingSubagentRequest != null ||
+    (shell.source.blockedOnThreadWait === true && threadRuntimeIsActive(shellRuntime(shell.source)))
+  );
+}
+
+/**
+ * Remote subagent thread keys on connected environments waiting on a request or another thread,
+ * kept visible independently of whether they count as working.
+ */
+export function createRemoteSubagentWaitingKeysAtom(input: {
   readonly subagentsSourceAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<Pick<OrchestrationV2ThreadProjection, "subagents"> | null>;
+  readonly connectionPhaseAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
   readonly quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<
-    | (Pick<EnvironmentThreadShell, "connectionPhase" | "source"> & {
+    | (Pick<EnvironmentThreadShell, "source"> & {
         readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
       })
     | null
@@ -150,7 +175,7 @@ export function createRemoteSubagentRequestKeysAtom(input: {
     const ref = parseThreadKey(key);
     let previous: ReadonlySet<string> = empty;
     return Atom.make((get) => {
-      const requesting = new Set<string>();
+      const waiting = new Set<string>();
       const seen = new Set<string>();
       const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
       for (let i = tasks.length - 1; i >= 0; i -= 1) {
@@ -159,19 +184,18 @@ export function createRemoteSubagentRequestKeysAtom(input: {
         const childKey = threadKey(child);
         if (seen.has(childKey)) continue;
         seen.add(childKey);
+        // Idle/completed shells omit connectionPhase, so read the environment phase directly.
+        if (get(input.connectionPhaseAtom(child.environmentId)) !== "connected") continue;
         const shell = get(input.quietThreadShellAtom(child));
-        if (
-          shell?.connectionPhase === "connected" &&
-          (subagentRequest(shell.source) !== null || shell.pendingSubagentRequest != null)
-        ) {
-          requesting.add(childKey);
+        if (shell !== null && isRemoteChildWaiting(shell)) {
+          waiting.add(childKey);
         }
       }
-      const next = requesting.size === 0 ? empty : requesting;
+      const next = waiting.size === 0 ? empty : waiting;
       if (sameSet(previous, next)) return previous;
       previous = next;
       return next;
-    }).pipe(Atom.withLabel(`remote-subagent-request-keys:${key}`));
+    }).pipe(Atom.withLabel(`remote-subagent-waiting-keys:${key}`));
   });
   return (ref: ScopedThreadRef | null) => (ref === null ? emptyAtom : family(threadKey(ref)));
 }

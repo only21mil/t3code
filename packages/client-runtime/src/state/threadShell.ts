@@ -917,6 +917,26 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-pending-subagent-requests:${environmentId}`));
   });
 
+  // Parents in this environment with a task at work on another connected environment.
+  const remoteWorkingThreadIdsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlySet<ThreadId> => {
+      const remote = get(remoteWorkAtom);
+      if (remote.size === 0) return EMPTY_THREAD_IDS;
+      const next = new Set<ThreadId>();
+      for (const key of remote) {
+        const ref = parseThreadKey(key);
+        if (ref.environmentId === environmentId) next.add(ref.threadId);
+      }
+      return next.size === 0 ? EMPTY_THREAD_IDS : next;
+    }).pipe(
+      Atom.withEquality<ReadonlySet<ThreadId>>(
+        (previous, next) =>
+          previous.size === next.size && [...next].every((id) => previous.has(id)),
+      ),
+      Atom.withLabel(`environment-remote-working-thread-ids:${environmentId}`),
+    ),
+  );
+
   // Parents with a side chat that would sit in Working if it had a row of its own, which
   // includes one that waits on its subagents. Kept while the same parents qualify.
   const workingSideChatParentsAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -1753,6 +1773,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     listedCaptainsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,
+    remoteWorkingThreadIdsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
