@@ -192,6 +192,56 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps captions and skips escaped or code-span video tags on the same line", () => {
+    const first = '<video src="https://example.com/a.mp4"></video>';
+    const second = '<video src="https://example.com/b.mp4"></video>';
+    const escaped = `\\${second}`;
+    expect(split(`${first} ${escaped} ${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` ${escaped}`,
+        sourceOffset: first.length,
+      },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    expect(split(`${first} \\\\${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: " \\\\",
+        sourceOffset: first.length,
+      },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    const multilineCode = `\`<video src="https://example.com/example.mp4"></video>\ncontinued\``;
+    expect(split(`${first} ${multilineCode}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` ${multilineCode}`,
+        sourceOffset: first.length,
+      },
+    ]);
+
+    const sameLineCode = '`<video src="https://example.com/example.mp4"></video>`';
+    expect(split(`${first} ${sameLineCode} ${second}`)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` ${sameLineCode}`,
+        sourceOffset: first.length,
+      },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+  });
+
   it("skips commented-out sources inside a video tag", () => {
     const hidden = '<source src="https://example.org/before.mp4">';
     const url = "https://example.org/after.mp4";

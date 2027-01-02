@@ -702,11 +702,37 @@ function splitBodyAt(
     const html = VIDEO_TAG_END_PATTERN.test(lines[cursor]!)
       ? lines.slice(index, cursor + 1).join("\n")
       : "";
-    // Only text after the first clip can be a caption. Mask code without shifting its offsets.
-    const tags = html.includes("`") ? html.replace(/<\/video>.+/iu, blankMarkdownCode) : html;
+    // Only text after the first clip can be a caption. Mask code without shifting its offsets,
+    // including bounded following lines so multiline code spans still close.
+    let tags = html;
+    if (html.includes("`")) {
+      let closeIndex = -1;
+      for (const tag of html.matchAll(VIDEO_SOURCE_TAG_PATTERN)) {
+        if (tag[0].startsWith("</")) {
+          closeIndex = tag.index;
+          break;
+        }
+      }
+      if (closeIndex >= 0) {
+        let contextEnd = cursor + 1;
+        const latest = Math.min(lines.length, contextEnd + CODE_SPAN_MAX_LINES);
+        while (contextEnd < latest && !BLANK_LINE_PATTERN.test(lines[contextEnd]!)) {
+          contextEnd += 1;
+        }
+        const tail = html.slice(closeIndex);
+        const suffix =
+          contextEnd > cursor + 1 ? `\n${lines.slice(cursor + 1, contextEnd).join("\n")}` : "";
+        tags = html.slice(0, closeIndex) + blankMarkdownCode(tail + suffix).slice(0, tail.length);
+      }
+    }
     let previousEnd = 0;
     let videoStart: number | undefined;
     for (const tag of tags.matchAll(VIDEO_SOURCE_TAG_PATTERN)) {
+      if (videoStart === undefined) {
+        let slashes = 0;
+        while (html[tag.index - 1 - slashes] === "\\") slashes += 1;
+        if (slashes % 2 === 1) continue;
+      }
       if (STANDALONE_VIDEO_TAG_PATTERN.test(tag[0])) videoStart ??= tag.index;
       if (videoStart === undefined || !tag[0].startsWith("</")) continue;
       const source = videoTagSource(html.slice(videoStart, tag.index));
