@@ -103,6 +103,35 @@ describe("gitHubApiHostForRemote", () => {
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
   });
+
+  it("maps ssh.github.com SSH remotes to github.com", () => {
+    for (const url of [
+      "ssh://git@ssh.github.com:443/pingdotgg/t3code.git",
+      "git@ssh.github.com:pingdotgg/t3code.git",
+      "ssh://git@SSH.GITHUB.COM:443/pingdotgg/t3code.git",
+    ]) {
+      assert.strictEqual(gitHubApiHostForRemote(url), "github.com", url);
+      for (const hostHint of ["ssh.github.com", undefined]) {
+        assert.deepStrictEqual(
+          resolveGitHubRepository({
+            remotes: `origin\t${url} (fetch)\norigin\t${url} (push)`,
+            resolved: "",
+            hostHint,
+            defaultHost: "github.com",
+          }),
+          {
+            host: "github.com",
+            locator: { host: "github.com", owner: "pingdotgg", name: "t3code" },
+          },
+          `${url} (${hostHint})`,
+        );
+      }
+    }
+    assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com.evil.example:443/acme/web.git"),
+      "ssh.github.com.evil.example",
+    );
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {
