@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   cloneUrlForProtocol,
+  cloneUrlProtocol,
   cloneUrlRepositoryPath,
   withoutRemoteUrlCredentials,
 } from "./cloneUrl.ts";
@@ -41,6 +42,26 @@ describe("withoutRemoteUrlCredentials", () => {
     ],
   ])("cleans %s", (remote, expected) => {
     expect(withoutRemoteUrlCredentials(remote)).toBe(expected);
+  });
+});
+
+describe("cloneUrlProtocol", () => {
+  it.each([
+    "ssh://git@github.com/owner/repo.git",
+    "git+ssh://git@github.com/owner/repo.git",
+    "ssh+git://git@github.com/owner/repo.git",
+  ])("recognizes %s as SSH", (url) => {
+    expect(cloneUrlProtocol(url)).toBe("ssh");
+  });
+
+  it.each([
+    "GIT+SSH://git@github.com/owner/repo.git",
+    "SSH+GIT://git@github.com/owner/repo.git",
+    "notssh://git@github.com/owner/repo.git",
+    "sshx://git@github.com/owner/repo.git",
+    "git+https://github.com/owner/repo.git",
+  ])("does not recognize %s", (url) => {
+    expect(cloneUrlProtocol(url)).toBeNull();
   });
 });
 
@@ -119,6 +140,18 @@ describe("cloneUrlForProtocol", () => {
       "git@github.com:pingdotgg/t3code.git",
     );
     expect(cloneUrlForProtocol("ssh://git@gitlab.com/group/sub/repo.git", "https")).toBe(
+      "https://gitlab.com/group/sub/repo.git",
+    );
+    expect(cloneUrlForProtocol("git+ssh://git@github.com/owner/repo.git", "ssh")).toBe(
+      "git+ssh://git@github.com/owner/repo.git",
+    );
+    expect(cloneUrlForProtocol("git+ssh://git@github.com/owner/repo.git", "https")).toBe(
+      "https://github.com/owner/repo.git",
+    );
+    expect(cloneUrlForProtocol("ssh+git://git@gitlab.com/group/sub/repo.git", "ssh")).toBe(
+      "ssh+git://git@gitlab.com/group/sub/repo.git",
+    );
+    expect(cloneUrlForProtocol("ssh+git://git@gitlab.com/group/sub/repo.git", "https")).toBe(
       "https://gitlab.com/group/sub/repo.git",
     );
     expect(cloneUrlForProtocol("git@[2001:db8::1]:org/repo.git", "https")).toBe(
@@ -202,6 +235,12 @@ describe("cloneUrlRepositoryPath", () => {
     }
     expect(cloneUrlRepositoryPath("https://github.com/acme/repo.git")).toBe("github.com/acme/repo");
     expect(cloneUrlRepositoryPath("ssh://git@gitlab.com:2222/group/sub/repo.git")).toBe(
+      "gitlab.com/group/sub/repo",
+    );
+    expect(cloneUrlRepositoryPath("git+ssh://git@github.com/owner/repo.git")).toBe(
+      "github.com/owner/repo",
+    );
+    expect(cloneUrlRepositoryPath("ssh+git://git@gitlab.com:2222/group/sub/repo.git")).toBe(
       "gitlab.com/group/sub/repo",
     );
     expect(cloneUrlRepositoryPath("C:/repos/project.git")).toBeNull();
