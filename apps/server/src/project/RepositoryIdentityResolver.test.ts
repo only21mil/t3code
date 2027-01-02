@@ -462,6 +462,68 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect(
+    "matches a gh-resolved parent across github.com and ssh.github.com while keeping enterprise ports distinct",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+
+        const mixed = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-ssh-alt-test-",
+        });
+        yield* git(mixed, ["init"]);
+        yield* git(mixed, ["remote", "add", "origin", "git@github.com:me/app.git"]);
+        yield* git(mixed, ["remote", "add", "parent", "ssh://git@ssh.github.com:443/acme/app.git"]);
+        yield* git(mixed, ["config", "remote.origin.gh-resolved", "acme/app"]);
+        const mixedIdentity = yield* resolver.resolve(mixed);
+        expect(mixedIdentity?.canonicalKey).toBe("github.com/acme/app");
+        expect(mixedIdentity?.locator.remoteName).toBe("parent");
+
+        const enterprise = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-port-test-",
+        });
+        yield* git(enterprise, ["init"]);
+        yield* git(enterprise, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.example.com:8443/me/app.git",
+        ]);
+        yield* git(enterprise, [
+          "remote",
+          "add",
+          "parent",
+          "https://github.example.com:9443/acme/app.git",
+        ]);
+        yield* git(enterprise, ["config", "remote.origin.gh-resolved", "acme/app"]);
+        const enterpriseIdentity = yield* resolver.resolve(enterprise);
+        expect(enterpriseIdentity?.canonicalKey).toBe("github.example.com/me/app");
+        expect(enterpriseIdentity?.locator.remoteName).toBe("origin");
+
+        const defaultPort = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-http443-test-",
+        });
+        yield* git(defaultPort, ["init"]);
+        yield* git(defaultPort, [
+          "remote",
+          "add",
+          "origin",
+          "http://github.example.com:443/me/app.git",
+        ]);
+        yield* git(defaultPort, [
+          "remote",
+          "add",
+          "parent",
+          "https://github.example.com/acme/app.git",
+        ]);
+        yield* git(defaultPort, ["config", "remote.origin.gh-resolved", "acme/app"]);
+        const defaultPortIdentity = yield* resolver.resolve(defaultPort);
+        expect(defaultPortIdentity?.canonicalKey).toBe("github.example.com/me/app");
+        expect(defaultPortIdentity?.locator.remoteName).toBe("origin");
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("uses the last remote path segment as the repository name for nested groups", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

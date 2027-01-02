@@ -5,8 +5,10 @@ import {
   findExistingAddProject,
   type OfferedSourceControlProviders,
 } from "@t3tools/client-runtime/operations/projects";
-import { appSignInTargetForRemote } from "@t3tools/client-runtime/source-control-clients";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  appSignInTargetForRemote,
+  isSameRepositoryAsRemote,
+} from "@t3tools/client-runtime/source-control-clients";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import {
   type AtomCommandResult,
@@ -175,8 +177,7 @@ export async function openExistingProject(
   if (existing === null) return false;
   if (
     cloneRemoteUrl !== undefined &&
-    existing.repositoryIdentity?.canonicalKey !==
-      sourceControlClients.repositoryKeyFromRemote(cloneRemoteUrl)
+    !isSameRepositoryAsRemote(existing.repositoryIdentity?.canonicalKey, cloneRemoteUrl)
   ) {
     return false;
   }

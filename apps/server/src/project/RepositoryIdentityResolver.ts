@@ -150,6 +150,19 @@ function parseRemoteFetchUrls(
   return remotes;
 }
 
+// A recognized forge may map an alternate SSH endpoint (such as ssh.github.com) to its canonical
+// baseUrl, while preserving distinct HTTP ports on self-hosted hosts.
+function markedRemoteHost(url: string): string | undefined {
+  const remote = parseGitRemoteHost(url);
+  if (remote === null) return undefined;
+  const recognized = sourceControlDefinitions.recognizeRemote(url);
+  if (recognized !== null && recognized.kind !== "unknown") {
+    const baseHost = URL.parse(recognized.baseUrl)?.host.toLowerCase();
+    if (baseHost !== undefined && baseHost !== remote.hostname) return baseHost;
+  }
+  return remote.host;
+}
+
 // `gh repo set-default` marks one remote with `base`, or with OWNER/REPO when it picked a
 // parent repository. gh reads PRs from that repository, so the identity follows the mark when
 // a remote fetches it. The locator must name a real remote: review checkouts fetch through it.
@@ -168,13 +181,12 @@ function pickMarkedRemote(
   const [mark, ...others] = marks;
   if (!mark || others.length > 0) return null;
   if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
-  // Compare hosts with HTTP ports kept: one hostname can serve separate forges on two ports.
-  const host = parseGitRemoteHost(mark.remoteUrl)?.host;
+  const host = markedRemoteHost(mark.remoteUrl);
   const markedPath = mark.value.toLowerCase();
   const [remoteName, remoteUrl] =
     [...remotes.entries()].find(
       ([, url]) =>
-        parseGitRemoteHost(url)?.host === host &&
+        markedRemoteHost(url) === host &&
         normalizeGitRemoteUrl(url).split("/").slice(1).join("/") === markedPath,
     ) ?? [];
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;

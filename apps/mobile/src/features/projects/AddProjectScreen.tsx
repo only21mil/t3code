@@ -101,6 +101,7 @@ import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSym
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { SourceControlIcon } from "./SourceControlIcon";
 import {
+  isSameRepositoryAsRemote,
   sourceControlClients,
   sourceControlProviderName,
 } from "@t3tools/client-runtime/source-control-clients";
@@ -869,8 +870,7 @@ function useOpenExistingProject(environment: EnvironmentOption | null) {
     // A folder holding another repository is not this clone; let the clone report it occupied.
     if (
       clone &&
-      existing.repositoryIdentity?.canonicalKey !==
-        sourceControlClients.repositoryKeyFromRemote(clone.remoteUrl)
+      !isSameRepositoryAsRemote(existing.repositoryIdentity?.canonicalKey, clone.remoteUrl)
     ) {
       return false;
     }

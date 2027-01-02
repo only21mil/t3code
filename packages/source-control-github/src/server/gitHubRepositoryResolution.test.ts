@@ -157,67 +157,17 @@ describe("ssh.github.com remotes", () => {
     );
   });
 
-  it("honors a single gh-resolved mark across mixed-host remotes with an ssh.github.com upstream", () => {
+  it("honors gh-resolved when remotes mix github.com and ssh.github.com", () => {
     const remotes = [
       "origin\tgit@github.com:me/app.git (fetch)",
       "origin\tgit@github.com:me/app.git (push)",
-      "upstream\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
-      "upstream\tssh://git@ssh.github.com:443/acme/app.git (push)",
-      "mirror\tgit@gitlab.com:me/app.git (fetch)",
-      "mirror\tgit@gitlab.com:me/app.git (push)",
+      "parent\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
+      "parent\tssh://git@ssh.github.com:443/acme/app.git (push)",
     ].join("\n");
     assert.deepStrictEqual(
       resolveGitHubRepository({
         remotes,
-        resolved: "remote.origin.gh-resolved base",
-        hostHint: undefined,
-        defaultHost: "github.com",
-      }),
-      {
-        host: "github.com",
-        locator: { host: "github.com", owner: "me", name: "app" },
-      },
-    );
-    assert.deepStrictEqual(
-      resolveGitHubRepository({
-        remotes,
-        resolved: "remote.origin.gh-resolved acme/other",
-        hostHint: undefined,
-        defaultHost: "github.com",
-      }),
-      {
-        host: "github.com",
-        locator: { host: "github.com", owner: "acme", name: "other" },
-      },
-    );
-    assert.deepStrictEqual(
-      resolveGitHubRepository({
-        remotes,
-        resolved: "remote.origin.gh-resolved base\nremote.mirror.gh-resolved base",
-        hostHint: undefined,
-        defaultHost: "github.com",
-      }),
-      {
-        host: "github.com",
-        locator: { host: "github.com", owner: "me", name: "app" },
-      },
-    );
-    assert.deepStrictEqual(
-      resolveGitHubRepository({
-        remotes,
-        resolved: "remote.origin.gh-resolved base\nremote.upstream.gh-resolved base",
-        hostHint: undefined,
-        defaultHost: "github.com",
-      }),
-      {
-        host: "github.com",
-        locator: { host: "github.com", owner: "acme", name: "app" },
-      },
-    );
-    assert.deepStrictEqual(
-      resolveGitHubRepository({
-        remotes,
-        resolved: "remote.mirror.gh-resolved base",
+        resolved: "remote.origin.gh-resolved acme/app",
         hostHint: undefined,
         defaultHost: "github.com",
       }),

@@ -1,7 +1,11 @@
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it } from "vite-plus/test";
 
-import { appSignInTargetForRemote, sourceControlClients } from "./sourceControlClients.ts";
+import {
+  appSignInTargetForRemote,
+  isSameRepositoryAsRemote,
+  sourceControlClients,
+} from "./sourceControlClients.ts";
 
 const parse = (url: string) => {
   const parsed = sourceControlClients.parseChangeRequestUrl(url);
@@ -231,11 +235,32 @@ describe("sourceControlClients project hosts", () => {
   );
 });
 
+describe("isSameRepositoryAsRemote", () => {
+  it("matches saved ssh.github.com keys with github.com and ssh.github.com remotes", () => {
+    expect(
+      isSameRepositoryAsRemote("ssh.github.com/me/app", "ssh://git@ssh.github.com:443/me/app.git"),
+    ).toBe(true);
+    expect(isSameRepositoryAsRemote("SSH.GitHub.COM/Me/App", "git@github.com:me/app.git")).toBe(
+      true,
+    );
+    expect(
+      isSameRepositoryAsRemote("github.com/me/app", "ssh://git@ssh.github.com:443/me/app.git"),
+    ).toBe(true);
+    expect(
+      isSameRepositoryAsRemote("github.com/other/app", "ssh://git@ssh.github.com:443/me/app.git"),
+    ).toBe(false);
+    expect(isSameRepositoryAsRemote(null, "git@github.com:me/app.git")).toBe(false);
+    expect(isSameRepositoryAsRemote(undefined, "git@github.com:me/app.git")).toBe(false);
+  });
+});
+
 describe("appSignInTargetForRemote", () => {
   it("names the repository a GitHub remote points at, in the remote's casing", () => {
     for (const remote of [
       "https://github.com/octocat/Hello-World.git",
       "git@github.com:octocat/Hello-World.git",
+      "ssh://git@ssh.github.com:443/octocat/Hello-World.git",
+      "git@ssh.github.com:octocat/Hello-World.git",
     ]) {
       expect(appSignInTargetForRemote(remote)?.input).toEqual({
         provider: "github",
@@ -243,5 +268,6 @@ describe("appSignInTargetForRemote", () => {
         repository: "octocat/Hello-World",
       });
     }
+    expect(appSignInTargetForRemote("https://github.com:8443/octocat/Hello-World.git")).toBeNull();
   });
 });
