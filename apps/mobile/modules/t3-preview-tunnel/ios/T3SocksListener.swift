@@ -7,39 +7,25 @@ import Network
 final class T3SocksListener {
   typealias AccessRequest = (@escaping (String?) -> Void) -> Void
 
-  private struct PortOutcome {
-    let sequence: UInt64
-    let failure: T3TunnelFailure?
-  }
-
   private let queue = DispatchQueue(label: "com.t3tools.preview-tunnel")
   private let requestAccess: AccessRequest
   private var listener: NWListener?
   private var afterCancellation: (() -> Void)?
   private var connections: [ObjectIdentifier: T3SocksConnection] = [:]
-  private var nextOutcomeSequence: UInt64 = 0
-  private var outcomes: [UInt16: PortOutcome] = [:]
+  private var outcomes: [UInt16: T3TunnelFailure] = [:]
 
   /// Why the latest tunnel for `port` failed, or nil once one opened. The page's error alone
   /// can't tell.
   func lastFailure(forPort port: UInt16) -> T3TunnelFailure? {
-    queue.sync { outcomes[port]?.failure }
+    queue.sync { outcomes[port] }
   }
 
-  private func beginOutcomeSequence() -> UInt64 {
-    nextOutcomeSequence += 1
-    return nextOutcomeSequence
-  }
-
-  private func recordOutcome(port: UInt16, sequence: UInt64, failure: T3TunnelFailure?) {
-    // Allow a late failure from an earlier attempt to replace a newer attempt's success,
-    // because the failing socket sends WebKit a failure reply right after recording it.
-    if let existing = outcomes[port], existing.sequence > sequence,
-      existing.failure != nil || failure == nil
-    {
-      return
+  private func recordOutcome(port: UInt16, failure: T3TunnelFailure?) {
+    if let failure {
+      outcomes[port] = failure
+    } else {
+      outcomes.removeValue(forKey: port)
     }
-    outcomes[port] = PortOutcome(sequence: sequence, failure: failure)
   }
 
   init(requestAccess: @escaping AccessRequest) {
@@ -96,9 +82,8 @@ final class T3SocksListener {
         connection: connection,
         queue: queue,
         requestAccess: requestAccess,
-        beginAttempt: { [weak self] in self?.beginOutcomeSequence() ?? 0 },
-        onOutcome: { [weak self] port, sequence, failure in
-          self?.recordOutcome(port: port, sequence: sequence, failure: failure)
+        onOutcome: { [weak self] port, failure in
+          self?.recordOutcome(port: port, failure: failure)
         },
         onClose: { [weak self] socks in
           self?.connections.removeValue(forKey: ObjectIdentifier(socks))
@@ -179,8 +164,7 @@ private final class T3SocksConnection {
   private let connection: NWConnection
   private let queue: DispatchQueue
   private let requestAccess: T3SocksListener.AccessRequest
-  private let beginAttempt: () -> UInt64
-  private let onOutcome: (UInt16, UInt64, T3TunnelFailure?) -> Void
+  private let onOutcome: (UInt16, T3TunnelFailure?) -> Void
   private let onClose: (T3SocksConnection) -> Void
   private var received: [UInt8] = []
   private var greeted = false
@@ -194,14 +178,12 @@ private final class T3SocksConnection {
     connection: NWConnection,
     queue: DispatchQueue,
     requestAccess: @escaping T3SocksListener.AccessRequest,
-    beginAttempt: @escaping () -> UInt64,
-    onOutcome: @escaping (UInt16, UInt64, T3TunnelFailure?) -> Void,
+    onOutcome: @escaping (UInt16, T3TunnelFailure?) -> Void,
     onClose: @escaping (T3SocksConnection) -> Void
   ) {
     self.connection = connection
     self.queue = queue
     self.requestAccess = requestAccess
-    self.beginAttempt = beginAttempt
     self.onOutcome = onOutcome
     self.onClose = onClose
   }
@@ -256,27 +238,26 @@ private final class T3SocksConnection {
         finish(socksReply(code))
       case .connect(let port, let consumed):
         received.removeFirst(consumed)
-        let sequence = beginAttempt()
         T3TunnelDiagnostics.shared.note { $0.asked += 1 }
         requestAccess { [weak self] url in
           T3TunnelDiagnostics.shared.note { url == nil ? ($0.denied += 1) : ($0.granted += 1) }
-          self?.queue.async { self?.openTunnel(base: url, port: port, sequence: sequence) }
+          self?.queue.async { self?.openTunnel(base: url, port: port) }
         }
       }
     }
   }
 
-  private func openTunnel(base: String?, port: UInt16, sequence: UInt64) {
+  private func openTunnel(base: String?, port: UInt16) {
     guard !closed else { return }
     guard let base, var components = URLComponents(string: base) else {
-      onOutcome(port, sequence, .environment)
+      onOutcome(port, .environment)
       return finish(socksReply(replyFailure))
     }
     components.queryItems = (components.queryItems ?? []) + [
       URLQueryItem(name: "port", value: String(port))
     ]
     guard let url = components.url else {
-      onOutcome(port, sequence, .environment)
+      onOutcome(port, .environment)
       return finish(socksReply(replyFailure))
     }
     // The same budget as the access request, so a stalled upgrade refuses the page promptly.
@@ -293,14 +274,13 @@ private final class T3SocksConnection {
           let response = tunnel.response as? HTTPURLResponse
           self.onOutcome(
             port,
-            sequence,
             T3TunnelFailure.classify(
               status: response?.statusCode,
               portRefused: response?.value(forHTTPHeaderField: "x-t3-tunnel-port-refused") != nil
             ))
           return self.finish(socksReply(replyFailure))
         }
-        self.onOutcome(port, sequence, nil)
+        self.onOutcome(port, nil)
         self.connection.send(content: socksReply(replySucceeded), completion: .idempotent)
         if !self.received.isEmpty {
           let early = Data(self.received)
