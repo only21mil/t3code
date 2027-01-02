@@ -119,6 +119,12 @@ export interface AcpPatchedProtocolOptions {
     error: AcpError.AcpError,
   ) => Effect.Effect<void, never>;
   readonly onOutgoingResponse?: (requestId: string) => Effect.Effect<void, never>;
+  readonly onClientRequest?: (
+    requestId: AcpError.AcpRequestId,
+    method: string,
+    payload: unknown,
+  ) => void;
+  readonly onClientResponse?: (requestId: AcpError.AcpRequestId, succeeded: boolean) => void;
   readonly testHooks?: {
     readonly onOutgoingWriteAdmitted?: () => Effect.Effect<void>;
     readonly onOutgoingWriterExit?: (input: {
@@ -898,6 +904,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.flatMap((pending) => {
         const pendingRequest = pending.get(acpRequestIdentity(message.requestId));
         if (!pendingRequest) {
+          if (isEffectRpcRequestId(message.requestId)) {
+            options.onClientResponse?.(message.requestId, message.exit._tag === "Success");
+          }
           return forwardToRpcClient(message);
         }
         if (message.exit._tag === "Success") {
@@ -1139,6 +1148,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       );
     }),
     send: Effect.fnUntraced(function* (_clientId, request) {
+      if (request._tag === "Request") {
+        options.onClientRequest?.(request.id, request.tag, request.payload);
+      }
       return yield* offerOutgoing(request).pipe(
         Effect.mapError(
           (error) =>

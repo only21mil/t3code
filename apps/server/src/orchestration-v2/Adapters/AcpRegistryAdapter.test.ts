@@ -2601,18 +2601,25 @@ describe("AcpRegistryAdapter", () => {
     const promptReturned = yield* Deferred.make<void>();
     const sendWire = (message: Record<string, unknown>) =>
       Queue.offer(toClient, encoder.encode(`${JSON.stringify(message)}\n`)).pipe(Effect.asVoid);
-    const sendUpdate = (update: Record<string, unknown>) =>
-      sendWire({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: ROOT, update },
-      });
-    const sendPromptAck = (id: unknown) =>
-      sendWire({
-        jsonrpc: "2.0",
-        id,
-        result: { messageId: `user-${String(id)}` },
-      });
+    const sendWireBatch = (messages: ReadonlyArray<Record<string, unknown>>) =>
+      Queue.offer(
+        toClient,
+        encoder.encode(messages.map((message) => `${JSON.stringify(message)}\n`).join("")),
+      ).pipe(Effect.asVoid);
+    const updateMessage = (update: Record<string, unknown>) => ({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: ROOT, update },
+    });
+    const promptAckMessage = (id: unknown) => ({
+      jsonrpc: "2.0",
+      id,
+      result: { messageId: `user-${String(id)}` },
+    });
+    const sendUpdate = (update: Record<string, unknown>) => sendWire(updateMessage(update));
+    const sendPromptAck = (id: unknown) => sendWire(promptAckMessage(id));
+    const sendAckThenUpdates = (id: unknown, updates: ReadonlyArray<Record<string, unknown>>) =>
+      sendWireBatch([promptAckMessage(id), ...updates.map(updateMessage)]);
     const acp = yield* AcpClient.make(
       Stdio.make({
         args: Effect.succeed([]),
@@ -2669,7 +2676,15 @@ describe("AcpRegistryAdapter", () => {
     });
     const thread = yield* harness.ensureThread();
     const takeRequest = () => Queue.take(fromClient);
-    return { thread, takeRequest, sendUpdate, sendPromptAck, promptReturned };
+    return {
+      harness,
+      thread,
+      takeRequest,
+      sendUpdate,
+      sendPromptAck,
+      sendAckThenUpdates,
+      promptReturned,
+    };
   });
 
   it.effect(
@@ -2747,6 +2762,156 @@ describe("AcpRegistryAdapter", () => {
         yield* reg.sendUpdate(u.idle("end_turn"));
         assert.equal((yield* retryTurn.awaitTerminal()).status, "completed");
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "ignores a stale idle end_turn and fails when ack, running, and idle error arrive together",
+    () =>
+      Effect.gen(function* () {
+        const reg = yield* openRealClientRegistryHarness();
+        const appContext = [
+          {
+            key: "mcp_app_item-1",
+            text: "Keep retrying this context on batched ack.",
+            updatedAt: "2026-11-23T14:02:17.000Z",
+          },
+        ];
+        const firstTurn = yield* reg.thread.startTurn("first prompt", { appContext });
+        const firstReq = yield* reg.takeRequest();
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        yield* reg.sendAckThenUpdates(firstReq.id, [
+          u.state("running"),
+          u.idle("end_turn", { error: { code: -32603, message: "boom" } }),
+        ]);
+        const firstTerminal = yield* firstTurn.awaitTerminal();
+        assert.equal(firstTerminal.status, "failed");
+        assert.equal(firstTerminal.failure?.code, "-32603");
+        assert.equal(firstTerminal.failure?.message, "boom");
+
+        const retryTurn = yield* reg.thread.startTurn("retry prompt", {
+          appContext,
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        const retryReq = yield* reg.takeRequest();
+        assert.include(
+          JSON.stringify(retryReq.params),
+          "Keep retrying this context on batched ack.",
+        );
+        yield* reg.sendPromptAck(retryReq.id);
+        yield* reg.sendUpdate(u.user("user-2", "retry prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        assert.equal((yield* retryTurn.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["idle-before-ack", "ack-before-idle"] as const)(
+    "keeps turn 2 running when a crossing background wake fails (%s)",
+    (ordering) =>
+      Effect.gen(function* () {
+        const reg = yield* openRealClientRegistryHarness();
+        const firstTurn = yield* reg.thread.startTurn("first prompt");
+        const firstReq = yield* reg.takeRequest();
+        yield* reg.sendPromptAck(firstReq.id);
+        yield* reg.sendUpdate(u.user("user-1", "first prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.chunk("turn 1"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+        assert.equal((yield* firstTurn.awaitTerminal()).status, "completed");
+
+        const secondTurn = yield* reg.thread.startTurn("second prompt", {
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+        const secondReq = yield* reg.takeRequest();
+        if (ordering === "ack-before-idle") {
+          yield* reg.sendPromptAck(secondReq.id);
+        }
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.chunk("bg "));
+        yield* reg.sendUpdate(
+          u.idle("end_turn", { error: { code: -32603, message: "wake boom" } }),
+        );
+        if (ordering === "idle-before-ack") {
+          yield* reg.sendPromptAck(secondReq.id);
+        }
+        for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+        yield* reg.sendUpdate(u.user("user-2", "second prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.chunk("real answer"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+
+        const secondTerminal = yield* secondTurn.awaitTerminal();
+        assert.equal(secondTerminal.status, "completed");
+        assert.isNull(secondTerminal.failure);
+        const turn2AssistantText = reg.harness
+          .eventsOf("message.updated")
+          .filter((event) => event.message.role === "assistant" && event.message.text !== "turn 1")
+          .at(-1)?.message.text;
+        assert.include(turn2AssistantText ?? "", "real answer");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "ignores a pre-ack failing idle on a fresh session when no running update arrived",
+    () =>
+      Effect.gen(function* () {
+        const reg = yield* openRealClientRegistryHarness();
+        const firstTurn = yield* reg.thread.startTurn("first prompt");
+        const firstReq = yield* reg.takeRequest();
+        yield* reg.sendUpdate(
+          u.idle("end_turn", { error: { code: -32603, message: "stale boom" } }),
+        );
+        yield* reg.sendPromptAck(firstReq.id);
+        for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+        yield* reg.sendUpdate(u.user("user-1", "first prompt"));
+        yield* reg.sendUpdate(u.state("running"));
+        yield* reg.sendUpdate(u.chunk("real answer"));
+        yield* reg.sendUpdate(u.idle("end_turn"));
+
+        const firstTerminal = yield* firstTurn.awaitTerminal();
+        assert.equal(firstTerminal.status, "completed");
+        assert.isNull(firstTerminal.failure);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { label: "omitted", idle: { sessionUpdate: "state_update", state: "idle" } },
+    { label: "null", idle: { sessionUpdate: "state_update", state: "idle", stopReason: null } },
+  ] as const)("commits appContext when an accepted ACP v2 idle has $label stopReason", ({ idle }) =>
+    Effect.gen(function* () {
+      const reg = yield* openRealClientRegistryHarness();
+      const appContext = [
+        {
+          key: "mcp_app_item-1",
+          text: "Commit this context once.",
+          updatedAt: "2026-11-23T14:02:17.000Z",
+        },
+      ];
+      const firstTurn = yield* reg.thread.startTurn("first prompt", { appContext });
+      const firstReq = yield* reg.takeRequest();
+      assert.include(JSON.stringify(firstReq.params), "Commit this context once.");
+      yield* reg.sendPromptAck(firstReq.id);
+      yield* reg.sendUpdate(u.user("user-1", "first prompt"));
+      yield* reg.sendUpdate(u.state("running"));
+      yield* reg.sendUpdate(u.chunk("done"));
+      yield* reg.sendUpdate(idle);
+      assert.equal((yield* firstTurn.awaitTerminal()).status, "completed");
+
+      const secondTurn = yield* reg.thread.startTurn("second prompt", {
+        appContext,
+        runOrdinal: 2,
+        providerTurnOrdinal: 2,
+      });
+      const secondReq = yield* reg.takeRequest();
+      assert.notInclude(JSON.stringify(secondReq.params), "Commit this context once.");
+      yield* reg.sendPromptAck(secondReq.id);
+      yield* reg.sendUpdate(u.user("user-2", "second prompt"));
+      yield* reg.sendUpdate(u.state("running"));
+      yield* reg.sendUpdate(u.idle("end_turn"));
+      assert.equal((yield* secondTurn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("keeps Claude activity after a refused Stop and closes it on retry", () =>

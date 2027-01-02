@@ -2276,6 +2276,15 @@ interface ActiveAcpTurn {
   promptSettled: boolean;
   promptSettledStatus: "completed" | "interrupted" | "failed" | "cancelled" | null;
   workAccepted: boolean;
+  /** Root `state_update` snapshot when this turn was created. */
+  readonly agentWorkAtDispatch: Extract<
+    EffectAcpSchema.SessionUpdate,
+    { sessionUpdate: "state_update" }
+  > | null;
+  /** Root work was already active when this turn was created. */
+  readonly rootWorkRunningAtDispatch: boolean;
+  /** A root `running`/`requires_action` update arrived during this turn before any user echo. */
+  sawRunningWithoutEcho: boolean;
   /** Settles with the turn's latest prompt; a prompt-steer replaces a settled one. */
   promptWireSettled: Deferred.Deferred<void, never>;
   /** Opens on the first dispatch of the current unsettled prompt or its replacement. */
@@ -3288,6 +3297,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // The root's last reportForegroundWork state; undefined until the agent reports one.
         let rootForegroundWork: "running" | "idle" | undefined;
         const agentRequests = new Set<object>();
+        const echoedSessions = new Set<string>();
         const nativeChildren = new Map<string, AcpNativeChildSession>();
         const extractSubagentUpdate = (tool: AcpToolCallState) =>
           flavor.isProvisionalSubagentTool !== undefined && !followsAgentWorkState
@@ -3413,6 +3423,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           agentWork = null;
           agentBackgroundWork = null;
           rootForegroundWork = undefined;
+          echoedSessions.clear();
           agentRequests.clear();
           nativeChildren.clear();
           yield* Ref.set(activeSessionSetup, setup);
@@ -8359,6 +8370,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : makeProviderFailure({ message, code: stopReason, class: "provider_error" });
         };
 
+        const canAcceptNoEchoFailingIdle = (
+          context: ActiveAcpTurn,
+          idle: Extract<
+            EffectAcpSchema.SessionUpdate,
+            { sessionUpdate: "state_update"; state: "idle" }
+          >,
+        ) =>
+          !context.finalized &&
+          !context.interrupted &&
+          !context.workAccepted &&
+          !context.rootWorkRunningAtDispatch &&
+          !(context.sawRunningWithoutEcho && echoedSessions.has(context.nativeThreadId)) &&
+          idle !== settledAgentWork &&
+          idle !== context.agentWorkAtDispatch &&
+          stopReasonFailure(idle.stopReason, idle.error) !== undefined;
+
         const commitAcpAppContext = Effect.fnUntraced(function* (input: {
           readonly context: ActiveAcpTurn;
           readonly entries: ReadonlyArray<AcpAppContextEntry>;
@@ -8487,7 +8514,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           const deliveryOutcome = context.interrupted
             ? { stopReason: "cancelled" as const, error: null }
-            : { stopReason: work.stopReason, error: work.error };
+            : { stopReason: work.stopReason ?? "end_turn", error: work.error };
           const pendingDeliveries = context.pendingPromptDeliveries.splice(0);
           for (const delivery of acpPromptOutcomeLanded(deliveryOutcome)
             ? pendingDeliveries
@@ -8753,6 +8780,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (update.sessionUpdate === "state_update") {
               agentWork = update;
               agentBackgroundWork = update.background ?? null;
+              if (
+                context !== null &&
+                !context.workAccepted &&
+                (update.state === "running" || update.state === "requires_action")
+              ) {
+                context.sawRunningWithoutEcho = true;
+              }
               // An open turn publishes the roster when it completes.
               yield* refreshSettledBackgroundRoster(notification.sessionId);
             }
@@ -8761,6 +8795,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               update.sessionUpdate === "user_message_chunk"
             ) {
               agentWork = { sessionUpdate: "state_update", state: "running" };
+              echoedSessions.add(notification.sessionId);
               if (context !== null) {
                 context.workAccepted = true;
                 if (!context.finalized) return;
@@ -8772,11 +8807,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               update.state === "idle"
             ) {
               if (
-                !context.finalized &&
-                !context.interrupted &&
-                !context.workAccepted &&
                 (yield* Deferred.isDone(context.promptWireSettled)) &&
-                stopReasonFailure(update.stopReason, update.error) !== undefined
+                canAcceptNoEchoFailingIdle(context, update)
               ) {
                 context.workAccepted = true;
               }
@@ -12937,23 +12969,38 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       yield* markSessionCompacted(context.nativeThreadId);
                       return;
                     }
-                    if (
-                      !context.finalized &&
-                      !context.interrupted &&
-                      !context.workAccepted &&
-                      !superseded() &&
-                      stopReasonFailure(result.stopReason, result.error) !== undefined
-                    ) {
-                      context.workAccepted = true;
-                      agentWork = {
-                        sessionUpdate: "state_update",
-                        state: "idle",
-                        stopReason: result.stopReason,
-                        ...(result.usage === undefined ? {} : { usage: result.usage }),
-                        ...(result.error === undefined ? {} : { error: result.error }),
-                        ...(result._meta === undefined ? {} : { _meta: result._meta }),
-                      };
-                      yield* settleIdleWork(context);
+                    if (!superseded()) {
+                      const liveIdle =
+                        agentWork?.state === "idle" &&
+                        agentWork !== settledAgentWork &&
+                        agentWork !== context.agentWorkAtDispatch
+                          ? agentWork
+                          : undefined;
+                      const candidate =
+                        liveIdle !== undefined &&
+                        stopReasonFailure(liveIdle.stopReason, liveIdle.error) !== undefined
+                          ? liveIdle
+                          : stopReasonFailure(result.stopReason, result.error) !== undefined
+                            ? ({
+                                sessionUpdate: "state_update",
+                                state: "idle",
+                                stopReason: result.stopReason,
+                                ...(result.usage === undefined ? {} : { usage: result.usage }),
+                                ...(result.error === undefined ? {} : { error: result.error }),
+                                ...(result._meta === undefined ? {} : { _meta: result._meta }),
+                              } satisfies Extract<
+                                EffectAcpSchema.SessionUpdate,
+                                { sessionUpdate: "state_update"; state: "idle" }
+                              >)
+                            : undefined;
+                      if (
+                        candidate !== undefined &&
+                        canAcceptNoEchoFailingIdle(context, candidate)
+                      ) {
+                        context.workAccepted = true;
+                        agentWork = candidate;
+                        yield* settleIdleWork(context);
+                      }
                     }
                     return;
                   }
@@ -13494,6 +13541,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptSettled: false,
               promptSettledStatus: null,
               workAccepted: false,
+              agentWorkAtDispatch: agentWork,
+              rootWorkRunningAtDispatch:
+                agentWork?.state === "running" || agentWork?.state === "requires_action",
+              sawRunningWithoutEcho: false,
               promptWireSettled,
               promptDispatched,
               foregroundIdle: yield* Deferred.make<void>(),
@@ -14738,6 +14789,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             yield* Ref.set(stoppedRunQuarantine, true);
                             yield* requireRuntimeRestart;
                             agentWork = null;
+                            echoedSessions.clear();
                             agentRequests.clear();
                             nativeChildren.clear();
                             yield* quarantineStoppedRun();
@@ -15155,6 +15207,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   agentWork = null;
                   agentBackgroundWork = null;
                   rootForegroundWork = undefined;
+                  echoedSessions.clear();
                   agentRequests.clear();
                   nativeChildren.clear();
                   if (!keepPrewarmed) {

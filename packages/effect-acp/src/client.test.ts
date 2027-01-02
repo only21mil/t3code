@@ -1300,6 +1300,98 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
     }),
   );
 
+  it.effect("prefers a post-ack ACP v2 idle over a pre-ack idle error or stale success", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const acp = yield* AcpClient.make(stdio);
+
+      // Stale pre-ack end_turn must not shadow a post-ack idle error sent in the same batch as ack.
+      const first = yield* acp.agent
+        .prompt({ sessionId: "ack-order", prompt: [{ type: "text", text: "First" }] })
+        .pipe(Effect.forkScoped);
+      const firstReq = yield* decodePromptRequestLine(yield* Queue.take(output));
+      yield* Queue.offer(
+        input,
+        yield* encodeJsonl(SessionUpdateNotification, {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "ack-order",
+            update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+          },
+        }),
+      );
+      const error = { code: -32603, message: "boom" };
+      yield* Queue.offer(
+        input,
+        concatBytes([
+          yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+            jsonrpc: "2.0",
+            id: firstReq.id,
+            result: { messageId: "user-1" },
+          }),
+          yield* encodeJsonl(SessionUpdateNotification, {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "ack-order",
+              update: {
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+                error,
+              },
+            },
+          }),
+        ]),
+      );
+      assert.deepEqual(yield* Fiber.join(first), { stopReason: "end_turn", error });
+
+      // Pre-ack failing idle must not resolve the prompt before the real post-ack idle.
+      const second = yield* acp.agent
+        .prompt({ sessionId: "ack-order", prompt: [{ type: "text", text: "Second" }] })
+        .pipe(Effect.forkScoped);
+      const secondReq = yield* decodePromptRequestLine(yield* Queue.take(output));
+      yield* Queue.offer(
+        input,
+        concatBytes([
+          yield* encodeJsonl(SessionUpdateNotification, {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "ack-order",
+              update: {
+                sessionUpdate: "state_update",
+                state: "idle",
+                stopReason: "end_turn",
+                error: { code: -32603, message: "wake boom" },
+              },
+            },
+          }),
+          yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+            jsonrpc: "2.0",
+            id: secondReq.id,
+            result: { messageId: "user-2" },
+          }),
+        ]),
+      );
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow;
+      assert.isUndefined(second.pollUnsafe());
+      yield* Queue.offer(
+        input,
+        yield* encodeJsonl(SessionUpdateNotification, {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "ack-order",
+            update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+          },
+        }),
+      );
+      assert.deepEqual(yield* Fiber.join(second), { stopReason: "end_turn" });
+    }),
+  );
+
   it.effect("routes MCP-over-ACP connect, message, notification, and disconnect callbacks", () =>
     Effect.gen(function* () {
       const handle = yield* makeHandle({ ACP_MOCK_MCP_OVER_ACP: "1" });

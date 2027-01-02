@@ -812,10 +812,17 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     sessionUpdate: { handlers: [], pending: [] },
     elicitationComplete: { handlers: [], pending: [] },
   };
-  const promptCompletions = new Map<
-    string,
-    Deferred.Deferred<AcpSchema.PromptResponse, AcpError.AcpError>
-  >();
+  interface PendingPromptCompletion {
+    readonly completion: Deferred.Deferred<AcpSchema.PromptResponse, AcpError.AcpError>;
+    requestId: string | undefined;
+    acked: boolean;
+    preAckIdle: AcpSchema.PromptResponse | undefined;
+  }
+  const promptCompletions = new Map<string, PendingPromptCompletion>();
+  const promptRequestIds = new Map<string, PendingPromptCompletion>();
+  const isCleanPreAckIdle = (response: AcpSchema.PromptResponse): boolean =>
+    response.error == null &&
+    (response.stopReason === "end_turn" || response.stopReason === "cancelled");
   const extRequestHandlers = new Map<string, AcpRequestHandler<unknown, unknown>>();
   const extNotificationHandlers = new Map<
     string,
@@ -872,15 +879,22 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
                   AcpSchema.SessionUpdate,
                   { readonly sessionUpdate: "state_update"; readonly state: "idle" }
                 >;
-                const completion = promptCompletions.get(normalized.sessionId);
-                if (completion === undefined) return Effect.void;
-                promptCompletions.delete(normalized.sessionId);
-                return Deferred.succeed(completion, {
+                const entry = promptCompletions.get(normalized.sessionId);
+                if (entry === undefined) return Effect.void;
+                const response: AcpSchema.PromptResponse = {
                   stopReason: idle.stopReason ?? "end_turn",
                   ...(idle.usage === undefined ? {} : { usage: idle.usage }),
                   ...(idle.error === undefined ? {} : { error: idle.error }),
                   ...(idle._meta === undefined ? {} : { _meta: idle._meta }),
-                }).pipe(Effect.asVoid);
+                };
+                // A pre-ack idle may belong to earlier/background work; wait for a post-ack idle
+                // when one arrives (legacy peers that emit idle before returning {} fall back on ack).
+                if (!entry.acked) {
+                  entry.preAckIdle = response;
+                  return Effect.void;
+                }
+                promptCompletions.delete(normalized.sessionId);
+                return Deferred.succeed(entry.completion, response).pipe(Effect.asVoid);
               })
             : Effect.void;
         if (notificationHandlers.sessionUpdate.handlers.length === 0) {
@@ -941,7 +955,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     onTermination: (error) =>
       Effect.all(
         [
-          ...Array.from(promptCompletions.values(), (completion) =>
+          ...Array.from(promptCompletions.values(), ({ completion }) =>
             Deferred.fail(completion, error).pipe(Effect.asVoid),
           ),
           options.onTermination?.(error) ?? Effect.void,
@@ -951,9 +965,30 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
         Effect.tap(() =>
           Effect.sync(() => {
             promptCompletions.clear();
+            promptRequestIds.clear();
           }),
         ),
       ),
+    onClientRequest: (requestId, method, payload) => {
+      if (method !== AGENT_METHODS.session_prompt) return;
+      if (typeof payload !== "object" || payload === null || !("sessionId" in payload)) return;
+      const sessionId = (payload as { readonly sessionId?: unknown }).sessionId;
+      if (typeof sessionId !== "string") return;
+      const entry = promptCompletions.get(sessionId);
+      if (entry === undefined) return;
+      const key = AcpProtocol.acpRequestIdentity(requestId);
+      entry.requestId = key;
+      promptRequestIds.set(key, entry);
+    },
+    onClientResponse: (requestId, succeeded) => {
+      const key = AcpProtocol.acpRequestIdentity(requestId);
+      const entry = promptRequestIds.get(key);
+      if (entry === undefined) return;
+      promptRequestIds.delete(key);
+      if (succeeded) {
+        entry.acked = true;
+      }
+    },
     ...(options.onOutgoingResponseFailure
       ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
       : {}),
@@ -1328,15 +1363,43 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
                 AcpSchema.PromptResponse,
                 AcpError.AcpError
               >();
-              promptCompletions.set(payload.sessionId, completion);
+              const entry: PendingPromptCompletion = {
+                completion,
+                requestId: undefined,
+                acked: false,
+                preAckIdle: undefined,
+              };
+              promptCompletions.set(payload.sessionId, entry);
               return yield* callRpc(
                 AGENT_METHODS.session_prompt,
                 rpc[AGENT_METHODS.session_prompt](payload as AcpSchemaV2.PromptRequest),
               ).pipe(
-                Effect.andThen(Deferred.await(completion)),
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    entry.acked = true;
+                    return Deferred.isDone(entry.completion).pipe(
+                      Effect.flatMap((done) => {
+                        if (done) return Deferred.await(entry.completion);
+                        if (entry.preAckIdle !== undefined && isCleanPreAckIdle(entry.preAckIdle)) {
+                          const preAckIdle = entry.preAckIdle;
+                          if (promptCompletions.get(payload.sessionId) === entry) {
+                            promptCompletions.delete(payload.sessionId);
+                          }
+                          return Deferred.succeed(entry.completion, preAckIdle).pipe(
+                            Effect.as(preAckIdle),
+                          );
+                        }
+                        return Deferred.await(entry.completion);
+                      }),
+                    );
+                  }),
+                ),
                 Effect.ensuring(
                   Effect.sync(() => {
-                    if (promptCompletions.get(payload.sessionId) === completion) {
+                    if (entry.requestId !== undefined) {
+                      promptRequestIds.delete(entry.requestId);
+                    }
+                    if (promptCompletions.get(payload.sessionId) === entry) {
                       promptCompletions.delete(payload.sessionId);
                     }
                   }),
