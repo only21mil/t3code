@@ -2163,6 +2163,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
         ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
+        ...(item.fastWorktreeCheckoutOnly ? { fastWorktreeCheckoutOnly: true } : {}),
       }
     : null;
 }
@@ -2192,6 +2193,31 @@ export function getThreadAutoSettlementSearchAvailability(
       scope.kind !== "unavailable" &&
       selected.length > 0 &&
       selected.every((environment) => eligibleEnvironmentIds.includes(environment.environmentId)),
+  };
+}
+
+interface FastWorktreeCheckoutSearchEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+  readonly serverConfig: {
+    readonly environment: {
+      readonly capabilities: { readonly fastWorktreeCheckout?: boolean };
+    };
+  } | null;
+}
+
+export function getFastWorktreeCheckoutSearchAvailability(
+  environments: readonly FastWorktreeCheckoutSearchEnvironment[],
+  selectedEnvironments: readonly FastWorktreeCheckoutSearchEnvironment[],
+) {
+  const supports = (environment: FastWorktreeCheckoutSearchEnvironment) =>
+    environment.connection.phase === "connected" &&
+    environment.serverConfig?.environment.capabilities.fastWorktreeCheckout === true;
+  return {
+    eligibleEnvironmentIds: environments
+      .filter(supports)
+      .map((environment) => environment.environmentId),
+    isTargetAvailable: selectedEnvironments.length > 0 && selectedEnvironments.every(supports),
   };
 }
 

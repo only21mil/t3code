@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { mSource, type Msg } from "gt-react";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
   filterAvailableSettingsSearchItems,
+  getFastWorktreeCheckoutSearchAvailability,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
@@ -268,10 +270,65 @@ describe("searchSettings", () => {
       to: "/settings/worktrees",
       scope: "environment-defaults",
     });
-    const scope = getSettingsSearchTargetScope("worktree-fast-checkout")!.scope;
-    expect(isSettingsSearchScopeAvailable(scope, "all")).toBe(true);
-    expect(isSettingsSearchScopeAvailable(scope, "environment")).toBe(true);
-    expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(false);
-    expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(false);
+    const target = getSettingsSearchTargetScope("worktree-fast-checkout")!;
+    expect(target.fastWorktreeCheckoutOnly).toBe(true);
+    expect(isSettingsSearchScopeAvailable(target.scope, "all")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(target.scope, "environment")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(target.scope, "project")).toBe(false);
+    expect(isSettingsSearchScopeAvailable(target.scope, "checkout")).toBe(false);
+  });
+
+  it("requires every selected server to support Fast worktree checkout", () => {
+    const supported = {
+      environmentId: EnvironmentId.make("env-current"),
+      connection: { phase: "connected" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: true } } },
+    };
+    const otherSupported = {
+      environmentId: EnvironmentId.make("env-other"),
+      connection: { phase: "connected" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: true } } },
+    };
+    const legacy = {
+      environmentId: EnvironmentId.make("env-v0117"),
+      connection: { phase: "connected" as const },
+      serverConfig: { environment: { capabilities: {} } },
+    };
+    const offlineSupported = {
+      environmentId: EnvironmentId.make("env-offline"),
+      connection: { phase: "offline" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: true } } },
+    };
+
+    expect(
+      getFastWorktreeCheckoutSearchAvailability(
+        [supported, otherSupported],
+        [supported, otherSupported],
+      ),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId, otherSupported.environmentId],
+      isTargetAvailable: true,
+    });
+    expect(
+      getFastWorktreeCheckoutSearchAvailability(
+        [supported, legacy, offlineSupported],
+        [supported, legacy],
+      ),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: false,
+    });
+    expect(getFastWorktreeCheckoutSearchAvailability([supported, legacy], [supported])).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: true,
+    });
+    expect(getFastWorktreeCheckoutSearchAvailability([supported, legacy], [legacy])).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: false,
+    });
+    expect(getFastWorktreeCheckoutSearchAvailability([legacy], [legacy])).toEqual({
+      eligibleEnvironmentIds: [],
+      isTargetAvailable: false,
+    });
   });
 });

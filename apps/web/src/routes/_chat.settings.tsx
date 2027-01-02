@@ -27,6 +27,7 @@ import {
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
 import {
+  getFastWorktreeCheckoutSearchAvailability,
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
@@ -78,9 +79,11 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     : null;
   const targetAvailability =
     agentFeedbackAvailability ??
-    (searchTarget?.requiresThreadAutoSettlement
-      ? getThreadAutoSettlementSearchAvailability(environments, scope)
-      : null);
+    (searchTarget?.fastWorktreeCheckoutOnly
+      ? getFastWorktreeCheckoutSearchAvailability(environments, connectedEnvironments)
+      : searchTarget?.requiresThreadAutoSettlement
+        ? getThreadAutoSettlementSearchAvailability(environments, scope)
+        : null);
   if (
     scope.kind !== "unavailable" &&
     !configPending &&
