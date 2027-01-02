@@ -1345,6 +1345,73 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   );
 
   it.effect.each([
+    {
+      name: "keeps a multi-field titled form's intro message only once",
+      message: "Audit summary",
+      properties: {
+        first: { type: "string", title: "First" },
+        second: { type: "string", title: "Second" },
+      },
+      required: ["first"],
+      expected: ["First\n\nAudit summary", "Second"],
+    },
+    {
+      name: "keeps the intro message on the later titled field without duplicating it",
+      message: "Audit summary",
+      properties: {
+        first: { type: "string", title: "First", description: "First details" },
+        second: { type: "string", title: "Second" },
+      },
+      required: ["second"],
+      expected: ["First details", "Second\n\nAudit summary"],
+    },
+    {
+      name: "prepends the intro message when every field has its own description",
+      message: "Audit summary",
+      properties: {
+        first: { type: "string", title: "First", description: "First details" },
+        second: { type: "string", title: "Second", description: "Second details" },
+      },
+      required: ["first"],
+      expected: ["Audit summary\n\nFirst details", "Second details"],
+    },
+  ])("MCP elicitation form: $name", ({ name, message, properties, required, expected }) =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: `mcp-form-message-${name.replaceAll(" ", "-")}`,
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                threadId,
+                turnId,
+                serverName: "deploys",
+                mode: "form",
+                message,
+                requestedSchema: { type: "object", properties, required },
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Fill the form.", {
+        runtimePolicy: { runtimeMode: "full-access" },
+      });
+      const request = yield* turn.awaitRequest();
+      assert.equal(request.kind, "user_input");
+      const item = harness.turnItems().findLast((entry) => entry.type === "user_input_request");
+      assert.deepEqual(
+        item?.type === "user_input_request"
+          ? item.questions.map((question) => question.question)
+          : [],
+        expected,
+      );
+      yield* turn.respond({ requestId: request.id, decision: "cancel" });
+      yield* turn.awaitTerminal();
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
     { runtimeMode: "full-access" as const, turnIdKind: "present" as const },
     { runtimeMode: "auto-accept-edits" as const, turnIdKind: "null" as const },
   ])(

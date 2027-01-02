@@ -8035,19 +8035,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 nativeRequestId,
                 questions: [],
               });
+              const message = trimText(payload.message);
+              const messageAlreadyShown =
+                message === undefined ||
+                form.questions.some((question) => {
+                  const text = question.question.trim();
+                  return text === message || text.endsWith(`\n\n${message}`);
+                });
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
                   ...artifacts.turnItem,
-                  // A field's own description replaces the form's message, which says what is asked.
+                  // A field's own description replaces the form's message; prepend it only when
+                  // parseElicitationForm did not already include the message in a question.
                   questions: form.questions.map((question, index) => ({
                     ...question,
                     question:
-                      index === 0 && question.question !== payload.message
-                        ? nonEmptyText(
-                            `${payload.message}\n\n${question.question}`,
-                            question.header,
-                          )
+                      index === 0 && !messageAlreadyShown
+                        ? nonEmptyText(`${message}\n\n${question.question}`, question.header)
                         : nonEmptyText(question.question, question.header),
                   })),
                 },
