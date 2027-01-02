@@ -8,6 +8,9 @@ import {
   EventId,
   NodeId,
   ProjectId,
+  ProviderTurnId,
+  RunAttemptId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   ProviderSessionId,
@@ -86,6 +89,7 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { restartContinuationBlockReason } from "./RestartBackgroundNote.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -4758,6 +4762,638 @@ it.effect(
       }).pipe(
         Effect.provide(
           Layer.mergeAll(layerTest({ state, idleTimeoutMs: 60_000 }), layerTestDatabase),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 expires a dead session's earlier-run pending approval before publishing the restart continuation",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const scopeCloseReached = yield* Deferred.make<void>();
+      const scopeCloseGate = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-release-pending-approval-work-note");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native-release-pending-approval-work-note",
+          }),
+          pendingBackgroundTasks: [],
+        };
+        const run1Id = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const run2Id = idAllocator.derive.run({ threadId, ordinal: 2 });
+        const attempt1Id = RunAttemptId.make("attempt-release-approval-1");
+        const attempt2Id = RunAttemptId.make("attempt-release-approval-2");
+        const turn1Id = ProviderTurnId.make("turn-release-approval-1");
+        const turn2Id = ProviderTurnId.make("turn-release-approval-2");
+        const subagentId = NodeId.make("subagent-release-approval");
+        const requestNodeId = NodeId.make("node-release-approval-request");
+        const requestId = RuntimeRequestId.make("request-release-approval");
+        const requestItemId = TurnItemId.make("item-release-approval-request");
+        const subagentItemId = idAllocator.derive.turnItemFromProviderItem({
+          driver: CODEX_DRIVER,
+          nativeItemId: "call-subagent-with-approval",
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: {
+                id: run1Id,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThread.id,
+                userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+                rootNodeId: null,
+                activeAttemptId: attempt1Id,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: {
+                id: run2Id,
+                threadId,
+                ordinal: 2,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThread.id,
+                userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 2 }),
+                rootNodeId: null,
+                activeAttemptId: attempt2Id,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run1Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: turn1Id,
+                providerThreadId: providerThread.id,
+                nodeId: NodeId.make("node-release-approval-turn-1"),
+                runAttemptId: attempt1Id,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run2Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: turn2Id,
+                providerThreadId: providerThread.id,
+                nodeId: NodeId.make("node-release-approval-turn-2"),
+                runAttemptId: attempt2Id,
+                nativeTurnRef: null,
+                ordinal: 2,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "subagent.updated",
+              threadId,
+              runId: run1Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagentId,
+                threadId,
+                runId: run1Id,
+                parentNodeId: NodeId.make("parent-node-release-approval"),
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: providerThread.id,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Run checks",
+                title: "Background subagent",
+                model: null,
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId: run1Id,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagentItemId,
+                threadId,
+                runId: run1Id,
+                nodeId: null,
+                providerThreadId: providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: {
+                  driver: CODEX_DRIVER,
+                  nativeId: "call-subagent-with-approval",
+                  strength: "strong",
+                },
+                parentItemId: null,
+                ordinal: 1,
+                type: "subagent",
+                status: "running",
+                origin: "provider_native",
+                subagentId,
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                childThreadId: null,
+                prompt: "Run checks",
+                result: null,
+                title: "Background subagent",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "node.updated",
+              threadId,
+              runId: run1Id,
+              nodeId: requestNodeId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: requestNodeId,
+                threadId,
+                runId: run1Id,
+                parentNodeId: subagentId,
+                rootNodeId: NodeId.make("node-release-approval-turn-1"),
+                kind: "approval_request",
+                status: "waiting",
+                countsForRun: false,
+                providerThreadId: providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                runtimeRequestId: requestId,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId: run1Id,
+              nodeId: requestNodeId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: requestItemId,
+                threadId,
+                runId: run1Id,
+                nodeId: requestNodeId,
+                providerThreadId: providerThread.id,
+                providerTurnId: turn1Id,
+                nativeItemRef: null,
+                parentItemId: subagentItemId,
+                ordinal: 2,
+                type: "approval_request",
+                status: "waiting",
+                title: "Approve command",
+                requestId,
+                requestKind: "command",
+                prompt: "Approve command",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "runtime-request.updated",
+              threadId,
+              nodeId: requestNodeId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: requestId,
+                nodeId: requestNodeId,
+                providerTurnId: turn1Id,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: { type: "live", providerSessionId },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+
+        const observedAtInterrupt = yield* eventSink
+          .stream({ threadId, eventType: "subagent.updated" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.id === subagentId &&
+                stored.event.payload.status === "interrupted",
+            ),
+            Stream.take(1),
+            Stream.mapEffect(() =>
+              Effect.all({
+                continuation: effectOutbox.get(`effect:restart-continuation:${run2Id}`),
+                projection: projectionStore.getThreadProjection(threadId),
+              }),
+            ),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
+        const sql = yield* SqlClient.SqlClient;
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const consumer = yield* runtime.subscribeEvents!().pipe(
+          Effect.flatMap((subscription) =>
+            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+          ),
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterQueue);
+        yield* Queue.end(adapterQueue!);
+
+        yield* Deferred.await(scopeCloseReached);
+        yield* Fiber.join(consumer);
+        const snapshot = yield* Fiber.join(observedAtInterrupt);
+        if (Option.isNone(snapshot)) assert.fail("Expected subagent.updated interrupt event");
+        if (Option.isNone(snapshot.value.continuation)) {
+          assert.fail("Expected restart continuation effect when subagent interrupt published");
+        }
+        assert.equal(snapshot.value.continuation.value.status, "pending");
+        const expiredRequest = snapshot.value.projection.runtimeRequests.find(
+          (request) => request.id === requestId,
+        );
+        assert.equal(expiredRequest?.status, "expired");
+        assert.equal(expiredRequest?.responseCapability.type, "not_resumable");
+        const run2 = snapshot.value.projection.runs.find((run) => run.id === run2Id);
+        assert.isDefined(run2);
+        assert.lengthOf(run2!.restartCancelledBackgroundWork ?? [], 1);
+        assert.isUndefined(
+          restartContinuationBlockReason(snapshot.value.projection, run2!, now, true),
+        );
+
+        yield* Deferred.succeed(scopeCloseGate, undefined);
+        yield* eventSink.stream({ threadId, eventType: "provider-session.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "provider-session.updated" &&
+              stored.event.payload.status === "error",
+          ),
+          Stream.runHead,
+        );
+        const workCancelledRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count
+          FROM orchestration_events
+          WHERE stream_id = ${threadId}
+            AND event_type = 'run.background-work-cancelled'
+        `;
+        assert.equal(workCancelledRows[0]?.count, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerTest({
+              state,
+              idleTimeoutMs: 60_000,
+              hangSessionScopeClose: true,
+              scopeCloseReached,
+              scopeCloseGate,
+            }),
+            layerTestDatabase,
+          ),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records the cancellation note and continuation for a native subagent item persisted after the initial release scan",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const initialScanDone = yield* Deferred.make<void>();
+      const itemPersisted = yield* Deferred.make<void>();
+      const projectionStoreLayer = Layer.effect(
+        ProjectionStore.ProjectionStoreV2,
+        Effect.gen(function* () {
+          const delegate = yield* ProjectionStore.ProjectionStoreV2;
+          return ProjectionStore.ProjectionStoreV2.of({
+            ...delegate,
+            getThreadRecords: (threadId, fields, filter) =>
+              delegate
+                .getThreadRecords(threadId, fields, filter)
+                .pipe(
+                  Effect.tap(() =>
+                    fields.length === 1 &&
+                    fields[0] === "turnItems" &&
+                    filter?.turnItemTypes?.includes("subagent") === true &&
+                    filter?.turnItemStatuses?.includes("running") === true
+                      ? Deferred.succeed(initialScanDone, undefined).pipe(
+                          Effect.andThen(Deferred.await(itemPersisted)),
+                        )
+                      : Effect.void,
+                  ),
+                ),
+          });
+        }),
+      ).pipe(Layer.provide(layerTestStores));
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-release-late-subagent-item");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native-release-late-subagent-item",
+          }),
+          pendingBackgroundTasks: [],
+        };
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const subagentId = NodeId.make("subagent-release-late-item");
+        const itemId = idAllocator.derive.turnItemFromProviderItem({
+          driver: CODEX_DRIVER,
+          nativeItemId: "call-subagent-late",
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThread.id,
+                userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
+
+        const observedAtInterrupt = yield* eventSink
+          .stream({ threadId, eventType: "subagent.updated" })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.id === subagentId &&
+                stored.event.payload.status === "interrupted",
+            ),
+            Stream.take(1),
+            Stream.mapEffect(() =>
+              Effect.all({
+                continuation: effectOutbox.get(`effect:restart-continuation:${runId}`),
+                runs: projectionStore
+                  .getThreadRecords(threadId, ["runs"])
+                  .pipe(Effect.map((records) => records.runs)),
+              }),
+            ),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
+        const sql = yield* SqlClient.SqlClient;
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const consumer = yield* runtime.subscribeEvents!().pipe(
+          Effect.flatMap((subscription) =>
+            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+          ),
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterQueue);
+        yield* Queue.end(adapterQueue!);
+
+        yield* Deferred.await(initialScanDone);
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "subagent.updated",
+              threadId,
+              runId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: subagentId,
+                threadId,
+                runId,
+                parentNodeId: NodeId.make("parent-node-release-late-item"),
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: providerThread.id,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Run checks",
+                title: "Late background subagent",
+                model: null,
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: itemId,
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: providerThread.id,
+                providerTurnId: null,
+                nativeItemRef: {
+                  driver: CODEX_DRIVER,
+                  nativeId: "call-subagent-late",
+                  strength: "strong",
+                },
+                parentItemId: null,
+                ordinal: 1,
+                type: "subagent",
+                status: "running",
+                origin: "provider_native",
+                subagentId,
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                childThreadId: null,
+                prompt: "Run checks",
+                result: null,
+                title: "Late background subagent",
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        yield* Deferred.succeed(itemPersisted, undefined);
+
+        yield* Fiber.join(consumer);
+        const snapshot = yield* Fiber.join(observedAtInterrupt);
+        if (Option.isNone(snapshot)) assert.fail("Expected subagent.updated interrupt event");
+        if (Option.isNone(snapshot.value.continuation)) {
+          assert.fail("Expected restart continuation effect when subagent interrupt published");
+        }
+        assert.equal(snapshot.value.continuation.value.status, "pending");
+        assert.deepEqual(snapshot.value.runs[0]?.restartCancelledBackgroundWork, [
+          {
+            kind: "subagent",
+            label: "Late background subagent (id call-subagent-late)",
+            id: itemId,
+            runId,
+          },
+        ]);
+
+        yield* eventSink.stream({ threadId, eventType: "provider-session.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "provider-session.updated" &&
+              stored.event.payload.status === "error",
+          ),
+          Stream.runHead,
+        );
+        const workCancelledRows = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count
+          FROM orchestration_events
+          WHERE stream_id = ${threadId}
+            AND event_type = 'run.background-work-cancelled'
+        `;
+        assert.equal(workCancelledRows[0]?.count, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerTest({ state, idleTimeoutMs: 60_000, projectionStoreLayer }),
+            layerTestDatabase,
+          ),
         ),
         Effect.scoped,
       );
