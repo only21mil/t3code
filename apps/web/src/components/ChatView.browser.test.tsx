@@ -2707,3 +2707,42 @@ it("a captain's thread search can still be closed once a nested thread ends and 
   await find.click();
   await expect.element(list.getByRole("searchbox")).not.toBeInTheDocument();
 });
+
+it("a captain's thread list distinguishes pinned and moved-in leads and puts pinned leads first", async () => {
+  const captain = { ...threadWithHistory("leads-captain", 1), captain: true as const };
+  const helper = {
+    ...threadWithHistory("helper", 1),
+    providerSubagentOf: captain.id,
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+  };
+  const moved = {
+    ...threadWithHistory("moved-lead", 1),
+    providerSubagentOf: captain.id,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  };
+  const pinned = {
+    ...threadWithHistory("pinned-lead", 1),
+    providerSubagentOf: captain.id,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([captain, helper, moved, pinned]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  const list = page.getByTestId("captain-threads");
+  await expect.element(list.getByRole("heading")).toHaveTextContent("3 threads");
+  const rows = list.getByRole("listitem").getByRole("button");
+  await expect.element(rows.nth(0)).toHaveAttribute("data-captain-thread", pinned.id);
+  await expect.element(rows.nth(0).getByRole("img", { name: "Pinned" })).toBeVisible();
+  const movedRow = list.getByRole("button", { name: /Thread moved-lead/ });
+  await expect.element(movedRow.getByRole("img", { name: "Moved to captain" })).toBeVisible();
+  const helperRow = list.getByRole("button", { name: /Thread helper/ });
+  await expect.element(helperRow.getByRole("img", { name: "Pinned" })).not.toBeInTheDocument();
+  await expect
+    .element(helperRow.getByRole("img", { name: "Moved to captain" }))
+    .not.toBeInTheDocument();
+});

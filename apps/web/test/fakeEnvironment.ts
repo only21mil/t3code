@@ -259,6 +259,10 @@ export interface FakeThread {
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Makes this a thread pinned in the user's thread list. */
+  readonly pinned?: true;
+  readonly createdBy?: OrchestrationV2ThreadShell["createdBy"];
+  readonly creationSource?: OrchestrationV2ThreadShell["creationSource"];
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -337,8 +341,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     },
     ...(thread.captain ? { captain: { promotedAt: DateTime.formatIso(AT) } } : {}),
     forkedFrom: null,
-    createdBy: thread.providerSubagentOf ? "agent" : "user",
-    creationSource: thread.providerSubagentOf ? "provider" : "web",
+    createdBy: thread.createdBy ?? (thread.providerSubagentOf ? "agent" : "user"),
+    creationSource: thread.creationSource ?? (thread.providerSubagentOf ? "provider" : "web"),
     latestRunId: latest?.id ?? null,
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
@@ -356,6 +360,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.pinned ? { pinnedAt: AT } : {}),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
@@ -395,6 +400,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       archivedAt: null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
+      ...(shell.pinnedAt === undefined ? {} : { pinnedAt: shell.pinnedAt }),
       lastVisitedAt: AT,
       deletedAt: thread.deleted ? AT : null,
     },

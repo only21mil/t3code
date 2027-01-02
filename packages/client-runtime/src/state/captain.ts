@@ -1018,6 +1018,42 @@ function captainThreadGroup(
   return row.status === "completed" ? "done" : "stopped";
 }
 
+export type CaptainRowLeadKind = "pinned" | "takenOver" | null;
+
+type CaptainLeadSubagent = {
+  readonly remoteChild?: { readonly claimId?: string | undefined } | undefined;
+};
+
+/**
+ * Identifies a captain row that stands for a persistent thread rather than an ephemeral
+ * `delegate_task` helper: a pinned thread, or a thread claimed or moved in from the user.
+ */
+export function captainRowLeadKind(row: {
+  readonly childShell: Pick<
+    OrchestrationV2ThreadShell,
+    "pinnedAt" | "createdBy" | "creationSource"
+  > | null;
+  readonly subagent?: CaptainLeadSubagent | null;
+  readonly rawSubagent?: CaptainLeadSubagent | null;
+}): CaptainRowLeadKind {
+  if (row.childShell?.pinnedAt != null) return "pinned";
+  const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
+  if (remote?.claimId !== undefined) return "takenOver";
+  const shell = row.childShell;
+  if (
+    shell !== null &&
+    shell.createdBy === "user" &&
+    shell.creationSource !== "mcp" &&
+    shell.creationSource !== "provider"
+  ) {
+    return "takenOver";
+  }
+  return null;
+}
+
+const isCaptainPinnedRow = (row: Pick<ThreadSubagentOverviewRow, "childShell">): boolean =>
+  row.childShell?.pinnedAt != null;
+
 /**
  * Sorts a captain's threads by what the user should know about them first. Of the threads those
  * run it keeps the ones still at work, failed or asking: what a thread's subagents finished stays
@@ -1041,28 +1077,42 @@ export function groupCaptainThreads(
   const place = (row: ThreadSubagentOverviewRow) =>
     order.indexOf(captainRowThreadKey(row, environmentId)!);
   groups.get("needsYou")!.sort((a, b) => place(a) - place(b));
+  for (const group of CAPTAIN_THREAD_GROUPS) {
+    if (group === "needsYou") continue;
+    groups
+      .get(group)!
+      .sort((a, b) => Number(isCaptainPinnedRow(b)) - Number(isCaptainPinnedRow(a)));
+  }
   return groups;
 }
 
 /** The same rows in the order of the groups, each still above the rows of its own threads. */
 export function orderCaptainRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
-  requestThreads: ReadonlyArray<EnvironmentThreadShell>,
+  requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
+  const trees: {
+    readonly rows: ThreadSubagentOverviewRow[];
+    rank: number;
+    readonly pinned: boolean;
+  }[] = [];
   for (const row of rows) {
-    const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
+    const group = captainThreadGroup(row, needsYou, environmentId);
+    if (row.depth > 0 && (group === "done" || group === "stopped")) continue;
+    const rank = CAPTAIN_THREAD_GROUPS.indexOf(group);
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {
-      trees.push({ rows: [row], rank });
+      trees.push({ rows: [row], rank, pinned: isCaptainPinnedRow(row) });
       continue;
     }
     tree.rows.push(row);
     tree.rank = Math.min(tree.rank, rank);
   }
-  return trees.sort((a, b) => a.rank - b.rank).flatMap((tree) => tree.rows);
+  return trees
+    .sort((a, b) => a.rank - b.rank || (a.rank === 0 ? 0 : Number(b.pinned) - Number(a.pinned)))
+    .flatMap((tree) => tree.rows);
 }
 
 export interface CaptainThreadModel {

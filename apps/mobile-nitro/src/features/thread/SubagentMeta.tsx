@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { captainRowLeadKind } from "@t3tools/client-runtime/state/captain";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
@@ -48,6 +49,12 @@ const SEGMENT_LAYOUT = {
   alignItems: "center",
   gap: 6,
   flexShrink: 1,
+} as const;
+const LEAD_SEGMENT_LAYOUT = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 6,
+  flexShrink: 0,
 } as const;
 const DOT_LAYOUT = { width: 8, height: 8 } as const;
 const HALO_LAYOUT = {
@@ -361,8 +368,21 @@ function ResolvedSubagentMetadataSegments(props: {
   );
   const branchLabel = m(msg({ context: "field label" })`Branch`);
   const effort = formatSubagentEffort({ modelSlug, modelSelection: selection, provider });
+  const leadKind = parent?.captain
+    ? captainRowLeadKind({ childShell: child ?? null, subagent })
+    : null;
   return (
     <>
+      {leadKind !== null && !props.modelNamedOnce ? (
+        <View layout={LEAD_SEGMENT_LAYOUT}>
+          <Icon
+            name={leadKind === "pinned" ? "pin" : "person.crop.circle"}
+            size={11}
+            color={theme.iconMuted}
+          />
+          <MetaSeparator />
+        </View>
+      ) : null}
       {props.modelNamedOnce ? (
         effort ? (
           <>
@@ -376,6 +396,16 @@ function ResolvedSubagentMetadataSegments(props: {
           labels={[modelLabel, ...(effort ? [effort] : [])]}
         />
       )}
+      {leadKind !== null && props.modelNamedOnce ? (
+        <View layout={LEAD_SEGMENT_LAYOUT}>
+          <MetaSeparator />
+          <Icon
+            name={leadKind === "pinned" ? "pin" : "person.crop.circle"}
+            size={11}
+            color={theme.iconMuted}
+          />
+        </View>
+      ) : null}
       {workspace.map(({ label, value }) => (
         <View key={label} layout={SEGMENT_LAYOUT}>
           <MetaSeparator />
