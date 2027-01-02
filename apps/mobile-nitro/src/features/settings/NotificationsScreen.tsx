@@ -38,6 +38,7 @@ import {
   requestNotificationPermission,
 } from "../notifications/pushRegistration.ts";
 import { ActionRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
+import { phoneAlertPublishingAtom } from "./AccessSettings.tsx";
 import { ScopedSettingSwitch } from "./ScopedSettingSwitch.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 import { saveEnvironmentSettings } from "./settingsWrites.ts";
@@ -70,7 +71,13 @@ function PhoneAlertHoldSection() {
     label: presentation.entry.target.label,
   }));
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
-  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m);
+  const publishing = useAtomValue(phoneAlertPublishingAtom);
+  const targets = phoneAlertHoldTargets(
+    environments,
+    (id) => writable.has(id),
+    m,
+    (id) => publishing.get(id),
+  );
   if (targets.length === 0) return null;
   return (
     <GroupedSection footer={m(PHONE_ALERT_HOLD_DESCRIPTION)}>

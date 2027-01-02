@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   environmentWriteFailure,
   writeToEnvironments,
@@ -11,8 +12,8 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 
-import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
-import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { phoneAlertPublishingAtom } from "../../cloud/cloudLinkState";
+import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
@@ -25,15 +26,14 @@ export function PhoneAlertHoldSetting() {
   const m = useMessages();
   const row = useSearchableSetting()("phone-alert-hold");
   const { environments } = useEnvironments();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const primaryPublishes = usePrimaryCloudLinkState().data?.publishAgentActivity;
+  const publishing = useAtomValue(phoneAlertPublishingAtom);
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const [saving, setSaving] = useState<boolean | null>(null);
   const targets = phoneAlertHoldTargets(
     environments,
     (id) => writable.has(id),
     m,
-    (id) => (id === primaryEnvironmentId ? primaryPublishes : undefined),
+    (id) => publishing.get(id),
   );
   if (targets.length === 0) return null;
   const state = scopedSwitch(targets, m);

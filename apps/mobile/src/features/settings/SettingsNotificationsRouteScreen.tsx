@@ -78,6 +78,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { phoneAlertPublishingAtom } from "./access/AccessSettings";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
 import { openAccount } from "../layout/account-presentation";
 import { saveEnvironmentSettings } from "./useSettingsWriter";
@@ -207,8 +208,14 @@ function PhoneAlertHoldRow() {
   const m = useMessages();
   const { environments } = useEnvironments();
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
+  const publishing = useAtomValue(phoneAlertPublishingAtom);
   const [saving, setSaving] = useState<boolean | null>(null);
-  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m);
+  const targets = phoneAlertHoldTargets(
+    environments,
+    (id) => writable.has(id),
+    m,
+    (id) => publishing.get(id),
+  );
   if (targets.length === 0) return null;
   const state = scopedSwitch(targets, m);
   const save = async (on: boolean) => {

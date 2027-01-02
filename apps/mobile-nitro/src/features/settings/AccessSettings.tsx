@@ -15,6 +15,7 @@ import type { AccessEnvironment } from "@t3tools/client-runtime/access-matrix";
 import { createCloudLinkCommands, requireRelayClient } from "@t3tools/client-runtime/cloud-link";
 import { environmentWriteFailure } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { createPhoneAlertPublishingAtom } from "@t3tools/client-runtime/phone-alert-hold";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -41,6 +42,13 @@ import { ScopedToggleRow } from "./controls.tsx";
 import { MatrixListRow } from "./EnvironmentMatrix.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 import { saveEnvironmentSettings } from "./settingsWrites.ts";
+
+export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
+  presentationsAtom: environmentPresentations.presentationsAtom,
+  sessionStateAtom: environmentSession.sessionStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
+  cloudConfigured: () => true,
+});
 
 const settingsAtom = createAccessSettingsAtom({
   accessEnvironmentsAtom,

@@ -16,6 +16,7 @@ import type { AccessEnvironment } from "@t3tools/client-runtime/access-matrix";
 import { createCloudLinkCommands, requireRelayClient } from "@t3tools/client-runtime/cloud-link";
 import { environmentWriteFailure } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { createPhoneAlertPublishingAtom } from "@t3tools/client-runtime/phone-alert-hold";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import * as Effect from "effect/Effect";
@@ -39,6 +40,13 @@ import { openAccount } from "../../layout/account-presentation";
 import { SettingsSection } from "../components/SettingsSection";
 import { accessEnvironmentsAtom } from "./accessClients";
 import { saveEnvironmentSettings } from "../useSettingsWriter";
+
+export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
+  presentationsAtom: environmentPresentations.presentationsAtom,
+  sessionStateAtom: environmentSession.sessionStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
+  cloudConfigured: hasCloudPublicConfig,
+});
 
 const settingsAtom = createAccessSettingsAtom({
   accessEnvironmentsAtom,

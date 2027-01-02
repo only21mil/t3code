@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import { type CloudLinkTarget, createCloudLinkStateAtom } from "@t3tools/client-runtime/cloud-link";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { createPhoneAlertPublishingAtom } from "@t3tools/client-runtime/phone-alert-hold";
 import * as Cause from "effect/Cause";
 import { useGT, useMessages } from "gt-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -14,11 +15,19 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { isWindowInView, subscribeWindowInView } from "../lib/documentActivity";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import { environmentSession, readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { hasCloudPublicConfig } from "./publicConfig";
 
 export const cloudLinkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
+
+export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
+  presentationsAtom: environmentPresentations.presentationsAtom,
+  sessionStateAtom: environmentSession.sessionStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
+  cloudConfigured: hasCloudPublicConfig,
+});
 
 const EMPTY_CLOUD_LINK_STATE_ATOM = Atom.make(
   AsyncResult.success<EnvironmentCloudLinkStateResult | null>(null),

@@ -3,6 +3,7 @@ import {
   AuthRelayConfigureScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
+  type AuthSessionState,
 } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
@@ -29,7 +30,7 @@ import { BearerConnectionProfile, type ConnectionRoute } from "./connection/cata
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import { setManagedRelaySession } from "./relay/index.ts";
-import { phoneAlertHoldTargets } from "./phoneAlertHold.ts";
+import { createPhoneAlertPublishingAtom, phoneAlertHoldTargets } from "./phoneAlertHold.ts";
 import { scopedSwitch, type SwitchTarget } from "./scopedSwitch.ts";
 import { createRuntimeCommand } from "./state/runtime.ts";
 
@@ -381,5 +382,188 @@ describe("phoneAlertHoldTargets", () => {
         (id) => (id === unknown.environmentId ? undefined : true),
       ).map(({ environment: { environmentId } }) => environmentId),
     ).toEqual([turnedOn.environmentId, unknown.environmentId]);
+  });
+});
+
+describe("createPhoneAlertPublishingAtom", () => {
+  const session = (
+    scopes: ReadonlyArray<AuthEnvironmentScope>,
+  ): AsyncResult.AsyncResult<AuthSessionState, unknown> =>
+    AsyncResult.success<AuthSessionState>({
+      authenticated: true,
+      auth: { policy: "remote-reachable", bootstrapMethods: [], sessionMethods: [] },
+      permissions: scopes,
+    } as unknown as AuthSessionState);
+
+  const link = (publishAgentActivity: boolean) =>
+    AsyncResult.success({
+      linked: true,
+      publishAgentActivity,
+    } as unknown as EnvironmentCloudLinkStateResult);
+
+  const presentation = (input: {
+    readonly id: string;
+    readonly phase?: EnvironmentPresentation["connection"]["phase"];
+    readonly agentActivityPublishing: boolean;
+    readonly holdPhoneAlertsAtComputer?: boolean;
+    readonly phoneAlertHold?: boolean;
+  }) => ({
+    environmentId: EnvironmentId.make(input.id),
+    label: input.id,
+    connection: { phase: input.phase ?? ("connected" as const) },
+    serverConfig: {
+      environment: {
+        capabilities: {
+          agentActivityPublishing: input.agentActivityPublishing,
+          phoneAlertHold: input.phoneAlertHold ?? true,
+        },
+      },
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        holdPhoneAlertsAtComputer: input.holdPhoneAlertsAtComputer ?? true,
+      },
+    } as unknown as NonNullable<EnvironmentPresentation["serverConfig"]>,
+  });
+
+  it("tracks confirmed live publishing for every eligible connected environment", () => {
+    const primary = presentation({
+      id: "primary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: true,
+    });
+    const secondary = presentation({
+      id: "secondary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: false,
+    });
+    const noScope = presentation({ id: "no-scope", agentActivityPublishing: true });
+    const loading = presentation({ id: "loading", agentActivityPublishing: true });
+    const failed = presentation({ id: "failed", agentActivityPublishing: true });
+    const offline = presentation({
+      id: "offline",
+      phase: "offline",
+      agentActivityPublishing: true,
+    });
+    const unsupported = presentation({
+      id: "unsupported",
+      agentActivityPublishing: true,
+      phoneAlertHold: false,
+    });
+
+    const readLinks: EnvironmentId[] = [];
+    const presentationsAtom = Atom.make(
+      new Map(
+        [primary, secondary, noScope, loading, failed, offline, unsupported].map((env) => [
+          env.environmentId,
+          env,
+        ]),
+      ),
+    );
+    const sessions = new Map<
+      EnvironmentId,
+      Atom.Writable<AsyncResult.AsyncResult<AuthSessionState, unknown>>
+    >([
+      [primary.environmentId, Atom.make(session(PHONE))],
+      [secondary.environmentId, Atom.make(session(PHONE))],
+      [noScope.environmentId, Atom.make(session([AuthRelayWriteScope]))],
+      [loading.environmentId, Atom.make(session(PHONE))],
+      [failed.environmentId, Atom.make(session(PHONE))],
+      [offline.environmentId, Atom.make(session(PHONE))],
+      [unsupported.environmentId, Atom.make(session(PHONE))],
+    ]);
+    const secondaryLinkAtom = Atom.make<
+      AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
+    >(link(true));
+    const links = new Map<
+      EnvironmentId,
+      Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>
+    >([
+      [primary.environmentId, Atom.make(link(true))],
+      [secondary.environmentId, secondaryLinkAtom],
+      [noScope.environmentId, Atom.make(link(false))],
+      [loading.environmentId, Atom.make(AsyncResult.initial())],
+      [failed.environmentId, Atom.make(AsyncResult.fail(new Error("boom")))],
+      [offline.environmentId, Atom.make(link(false))],
+      [unsupported.environmentId, Atom.make(link(false))],
+    ]);
+
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom,
+      sessionStateAtom: (id) => sessions.get(id)!,
+      linkStateAtom: (id) => {
+        readLinks.push(id);
+        return links.get(id)!;
+      },
+      cloudConfigured: () => true,
+    });
+
+    const registry = AtomRegistry.make();
+    const initial = registry.get(publishingAtom);
+    expect(readLinks).toEqual([
+      primary.environmentId,
+      secondary.environmentId,
+      loading.environmentId,
+      failed.environmentId,
+    ]);
+    expect(initial.get(primary.environmentId)).toBe(true);
+    expect(initial.get(secondary.environmentId)).toBe(true);
+    expect(initial.has(noScope.environmentId)).toBe(false);
+    expect(initial.has(loading.environmentId)).toBe(false);
+    expect(initial.has(failed.environmentId)).toBe(false);
+
+    // Turning off publishing on the secondary drops it from Mixed state and writes.
+    registry.set(secondaryLinkAtom, link(false));
+    const updated = registry.get(publishingAtom);
+    expect(updated.get(secondary.environmentId)).toBe(false);
+    const targets = phoneAlertHoldTargets(
+      [primary, secondary],
+      () => true,
+      mSource,
+      (id) => updated.get(id),
+    );
+    const state = scopedSwitch(targets, mSource);
+    expect(state).toMatchObject({ value: true, mixed: false, note: null });
+    expect(state.writes(false).map(({ environmentId }) => environmentId)).toEqual([
+      primary.environmentId,
+    ]);
+  });
+
+  it("skips link reads when cloud is not configured", () => {
+    const primary = presentation({ id: "primary", agentActivityPublishing: true });
+    let readLinkCount = 0;
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom: Atom.make(new Map([[primary.environmentId, primary]])),
+      sessionStateAtom: () => Atom.make(session(PHONE)),
+      linkStateAtom: () => {
+        readLinkCount += 1;
+        return Atom.make(link(false));
+      },
+      cloudConfigured: () => false,
+    });
+
+    const registry = AtomRegistry.make();
+    const result = registry.get(publishingAtom);
+    expect(result.size).toBe(0);
+    expect(readLinkCount).toBe(0);
+  });
+
+  it("keeps the same map reference when unrelated presentation changes occur", () => {
+    const primary = presentation({ id: "primary", agentActivityPublishing: true });
+    const presentationsAtom = Atom.make(new Map([[primary.environmentId, primary]]));
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom,
+      sessionStateAtom: () => Atom.make(session(PHONE)),
+      linkStateAtom: () => Atom.make(link(false)),
+      cloudConfigured: () => true,
+    });
+
+    const registry = AtomRegistry.make();
+    const first = registry.get(publishingAtom);
+    registry.set(
+      presentationsAtom,
+      new Map([[primary.environmentId, { ...primary, label: "renamed" }]]),
+    );
+    const second = registry.get(publishingAtom);
+    expect(second).toBe(first);
   });
 });

@@ -1,10 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { hiddenSettingsVisible } from "@t3tools/client-runtime/hidden-settings";
 import { phoneAlertHoldTargets } from "@t3tools/client-runtime/phone-alert-hold";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 
-import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
+import { phoneAlertPublishingAtom, usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
@@ -75,13 +76,13 @@ export function useAvailableSettingsSearchItems() {
   const canMaintain = useEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope);
   const hasPeerLinkHost = usePeerLinkHosts().length > 0;
   const cloudLinkState = usePrimaryCloudLinkState().data;
-  const primaryPublishes = cloudLinkState?.publishAgentActivity;
+  const publishing = useAtomValue(phoneAlertPublishingAtom);
   const hasPhoneAlertHoldEnvironment =
     phoneAlertHoldTargets(
       environments,
       () => true,
       mSource,
-      (id) => (id === primaryEnvironmentId ? primaryPublishes : undefined),
+      (id) => publishing.get(id),
     ).length > 0;
   // Same fallback as the Connections row: older servers imply a tunnel from `linked`.
   const managedTunnelActive =
