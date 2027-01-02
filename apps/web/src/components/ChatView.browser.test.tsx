@@ -2586,3 +2586,38 @@ it("a captain's thread search can still be closed once a nested thread ends and 
   await find.click();
   await expect.element(list.getByRole("searchbox")).not.toBeInTheDocument();
 });
+
+it("toggling a group during a captain's thread search does not change its unfiltered fold state", async () => {
+  const captain = { ...threadWithHistory("search-fold-captain", 1), captain: true as const };
+  const own = Array.from({ length: 8 }, (_, index) => ({
+    ...threadWithHistory(`own-${index}`, 1),
+    providerSubagentOf: captain.id,
+  }));
+  using _environment = installFakeEnvironment([captain, ...own]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  const list = page.getByTestId("captain-threads");
+  const done = list.getByRole("button", { name: /^Done/ });
+  const find = list.getByRole("button", { name: "Find a thread" });
+  const search = list.getByRole("searchbox");
+
+  // Initially open group survives a heading click during search.
+  await expect.element(done).toHaveAttribute("aria-expanded", "true");
+  await find.click();
+  await search.fill("own");
+  await done.click();
+  await expect.element(done).toHaveAttribute("aria-expanded", "false");
+  await search.fill("");
+  await expect.element(done).toHaveAttribute("aria-expanded", "true");
+
+  // Initially closed group survives a heading click during search.
+  await done.click();
+  await expect.element(done).toHaveAttribute("aria-expanded", "false");
+  await search.fill("own");
+  await expect.element(done).toHaveAttribute("aria-expanded", "true");
+  await done.click();
+  await expect.element(done).toHaveAttribute("aria-expanded", "false");
+  await search.fill("");
+  await expect.element(done).toHaveAttribute("aria-expanded", "false");
+});

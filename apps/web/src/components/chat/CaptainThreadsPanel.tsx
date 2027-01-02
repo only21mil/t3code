@@ -267,6 +267,9 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const [openChoices, setOpenChoices] = useState<ReadonlyMap<CaptainThreadGroup, boolean>>(
     () => new Map(),
   );
+  const [searchClosed, setSearchClosed] = useState<ReadonlySet<CaptainThreadGroup>>(
+    () => new Set(),
+  );
   const [full, setFull] = useState<ReadonlySet<CaptainThreadGroup>>(() => new Set());
 
   const requests = useAtomValue(captainRequestsAtom(threadRef));
@@ -296,6 +299,12 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   }
   const sharedModel = sharedCaptainModel([...models.values()]);
   const folded = foldSearchQuery(query ?? "");
+  const updateQuery = (next: string | null) => {
+    if (foldSearchQuery(next ?? "") === "") {
+      setSearchClosed((current) => (current.size === 0 ? current : new Set()));
+    }
+    setQuery(next);
+  };
   const matches = (row: ThreadSubagentOverviewRow) =>
     foldSearchQuery(rowTitle(row)).includes(folded);
   const groups =
@@ -363,7 +372,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                 size="icon-xs"
                 aria-label={gt`Find a thread`}
                 aria-pressed={query !== null}
-                onClick={() => setQuery(query === null ? "" : null)}
+                onClick={() => updateQuery(query === null ? "" : null)}
               >
                 <SearchIcon />
               </Button>
@@ -411,7 +420,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
             value={query}
             placeholder={gt`Find a thread`}
             aria-label={gt`Find a thread`}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => updateQuery(event.target.value)}
           />
         </div>
       )}
@@ -439,15 +448,24 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
         // Beside live work, what is over starts folded: the captain handles failures. A search opens all it finds.
         const isOver = group === "done" || group === "stopped";
         const startsOpen = !anyLive || !(isOver || group === "failed");
+        const searching = folded !== "";
         const staysOpen = openChoices.get(group) ?? startsOpen;
-        const isOpen = folded !== "" || staysOpen;
+        const isOpen = searching ? !searchClosed.has(group) : staysOpen;
         const shown = full.has(group) || folded !== "" ? members : members.slice(0, GROUP_PREVIEW);
         return (
           <section key={group} className="px-2 pb-1">
             <button
               type="button"
               aria-expanded={isOpen}
-              onClick={() => setOpenChoices((current) => new Map(current).set(group, !staysOpen))}
+              onClick={() =>
+                searching
+                  ? setSearchClosed((current) => {
+                      const next = new Set(current);
+                      if (!next.delete(group)) next.add(group);
+                      return next;
+                    })
+                  : setOpenChoices((current) => new Map(current).set(group, !staysOpen))
+              }
               className="group/captain-group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-left text-2xs font-medium text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               {group === "needsYou" ? (
