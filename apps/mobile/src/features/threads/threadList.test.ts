@@ -1289,6 +1289,186 @@ describe("pending mobile thread moves", () => {
       });
       expect(layout(saved, null)).toEqual(["B", "A", "U"]);
     }
+
+    // Dragging the origin past multiple keyless members keeps them ahead without writing U or C.
+    const threeRows = [
+      makeThread({
+        id: ThreadId.make("A"),
+        title: "A",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T09:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("B"),
+        title: "B",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("C"),
+        title: "C",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T11:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("U"),
+        title: "U",
+        modelSelection,
+        createdAt: "2026-06-01T12:00:00.000Z",
+      }),
+    ];
+    const threeOrdered = getThreadListOrderedSection({
+      threads: threeRows,
+      section: "active",
+      now: NOW,
+    });
+    expect(threeOrdered.map((row) => row.id)).toEqual(["A", "B", "C", "U"]);
+    const threePlanner = createThreadMovePlanner({
+      ordered: threeOrdered,
+      allThreads: threeRows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    for (const direction of [
+      { section: "active", targetId: `${environmentId}:C`, placement: "after" },
+      { section: "active", targetId: `${environmentId}:U`, placement: "before" },
+    ] as const) {
+      const assignments = threePlanner(`${environmentId}:A`, direction)!;
+      expect(assignments.map((a) => a.id)).toEqual([`${environmentId}:B`, `${environmentId}:A`]);
+      const pending = createPendingThreadOrder({
+        section: "active",
+        ordered: threeOrdered,
+        movedId: `${environmentId}:A`,
+        direction,
+        assignments,
+      });
+      expect(layout(threeRows, pending)).toEqual(["B", "C", "A", "U"]);
+      const saved = threeRows.map((row) => {
+        const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+        return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+      });
+      expect(layout(saved, null)).toEqual(["B", "C", "A", "U"]);
+    }
+
+    // Inserting the origin before a trailing keyless member keeps D after A without colliding with C.
+    const fourRows = [
+      ...threeRows.slice(0, 3),
+      makeThread({
+        id: ThreadId.make("D"),
+        title: "D",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T12:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("U"),
+        title: "U",
+        modelSelection,
+        createdAt: "2026-06-01T13:00:00.000Z",
+      }),
+    ];
+    const fourOrdered = getThreadListOrderedSection({
+      threads: fourRows,
+      section: "active",
+      now: NOW,
+    });
+    const fourPlanner = createThreadMovePlanner({
+      ordered: fourOrdered,
+      allThreads: fourRows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    const fourDirection = {
+      section: "active",
+      targetId: `${environmentId}:C`,
+      placement: "after",
+    } as const;
+    const fourAssignments = fourPlanner(`${environmentId}:A`, fourDirection)!;
+    expect(fourAssignments.map((a) => a.id)).toEqual([`${environmentId}:B`, `${environmentId}:A`]);
+    const fourSaved = fourRows.map((row) => {
+      const moved = fourAssignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(fourSaved, null)).toEqual(["B", "C", "A", "D", "U"]);
+
+    // An offline keyless anchor blocks a multi-row origin drag rather than snapping back.
+    const offlineEnv = EnvironmentId.make("env-offline");
+    const blockedRows = threeRows.map((row) =>
+      row.id === "B" ? { ...row, environmentId: offlineEnv } : row,
+    );
+    const blockedOrdered = getThreadListOrderedSection({
+      threads: blockedRows,
+      section: "active",
+      now: NOW,
+    });
+    const blockedPlanner = createThreadMovePlanner({
+      ordered: blockedOrdered,
+      allThreads: blockedRows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    expect(
+      blockedPlanner(`${environmentId}:A`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "after",
+      }),
+    ).toBeNull();
+
+    // When the next member already has its own key, drag A directly even if that neighbor is offline.
+    const keyedRows = [
+      makeThread({
+        id: ThreadId.make("A"),
+        title: "A",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T09:00:00.000Z",
+        activeOrderKey: "d",
+      }),
+      makeThread({
+        id: ThreadId.make("B"),
+        title: "B",
+        group,
+        modelSelection,
+        environmentId: offlineEnv,
+        createdAt: "2026-06-01T10:00:00.000Z",
+        activeOrderKey: "m",
+      }),
+    ];
+    const keyedOrdered = getThreadListOrderedSection({
+      threads: keyedRows,
+      section: "active",
+      now: NOW,
+    });
+    const keyedPlanner = createThreadMovePlanner({
+      ordered: keyedOrdered,
+      allThreads: keyedRows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    const keyedDirection = {
+      section: "active",
+      targetId: `${offlineEnv}:B`,
+      placement: "after",
+    } as const;
+    const keyedAssignments = keyedPlanner(`${environmentId}:A`, keyedDirection)!;
+    expect(keyedAssignments).toEqual([{ id: `${environmentId}:A`, orderKey: "t" }]);
+    const keyedPending = createPendingThreadOrder({
+      section: "active",
+      ordered: keyedOrdered,
+      movedId: `${environmentId}:A`,
+      direction: keyedDirection,
+      assignments: keyedAssignments,
+    });
+    expect(layout(keyedRows, keyedPending)).toEqual(["B", "A"]);
+    const keyedSaved = keyedRows.map((row) => {
+      const moved = keyedAssignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(keyedSaved, null)).toEqual(["B", "A"]);
   });
 });
 

@@ -145,6 +145,7 @@ function resolveActiveTierMove(
 ): {
   readonly step: { readonly movedId: string; readonly destination: ThreadMoveDestination };
   readonly tierNextIds: string[];
+  readonly anchorId: string | null;
 } | null {
   const grouped = isGroupedRow(movedRow);
   const tierRows = ordered.filter((row) => isGroupedRow(row) === grouped);
@@ -183,20 +184,27 @@ function resolveActiveTierMove(
   const tierNextIds = nextIds.filter(
     (id) => id === resolvedStep.movedId || isGroupedRow(rowById.get(id)!) === grouped,
   );
-  // Keyless members inherit the group origin's key; move the next member ahead instead.
+  // Keyless members inherit the group origin's key; keep the next keyless member ahead of it.
   const tierIndex =
     grouped && resolvedStep.movedId === movedId && typeof resolvedStep.destination === "object"
       ? tierRows.findIndex((row) => rowId(row) === movedId)
       : -1;
   const nextMember = tierIndex >= 0 ? tierRows[tierIndex + 1] : undefined;
-  const step =
+  const movedAfterIndex = tierIndex >= 0 ? tierNextIds.indexOf(movedId) : -1;
+  const movesOriginPastKeyless =
     nextMember !== undefined &&
     nextMember.group?.id === movedRow.group?.id &&
+    before?.group?.id === movedRow.group?.id &&
     tierRows[tierIndex - 1]?.group?.id !== movedRow.group?.id &&
-    tierNextIds.indexOf(movedId) === tierIndex + 1
+    movedAfterIndex > tierIndex &&
+    storedKey(nextMember, "active") === null;
+  const step =
+    movesOriginPastKeyless && movedAfterIndex === tierIndex + 1
       ? { movedId: rowId(nextMember), destination: "up" as const }
       : resolvedStep;
-  return { step, tierNextIds };
+  const anchorId =
+    movesOriginPastKeyless && movedAfterIndex > tierIndex + 1 ? rowId(nextMember) : null;
+  return { step, tierNextIds, anchorId };
 }
 
 function storedKey(row: OrderRow, section: PendingThreadOrder["section"]) {
@@ -253,21 +261,27 @@ export function createThreadMovePlanner(input: {
             const step = resolveStep(input.ordered, movedId, direction);
             if (step === null) return null;
             const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
-            return nextIds === null ? null : { step, tierNextIds: nextIds };
+            return nextIds === null ? null : { step, tierNextIds: nextIds, anchorId: null };
           })();
     if (resolved === null) return null;
-    const assignments = planPinnedReorder({
+    const planned = planPinnedReorder({
       orderedIds: resolved.tierNextIds,
       keysById,
       movedId: resolved.step.movedId,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
       topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
     });
-    return assignments === null ||
-      assignments.length === 0 ||
-      assignments.some((assignment) => !writableIds.has(assignment.id))
-      ? null
-      : assignments;
+    if (planned === null || planned.length === 0) return null;
+    let assignments = planned;
+    if (
+      resolved.anchorId !== null &&
+      !planned.some((assignment) => assignment.id === resolved.anchorId)
+    ) {
+      const anchorKey = keysById.get(resolved.anchorId);
+      if (anchorKey == null) return null;
+      assignments = [{ id: resolved.anchorId, orderKey: anchorKey }, ...planned];
+    }
+    return assignments.some((assignment) => !writableIds.has(assignment.id)) ? null : assignments;
   };
 }
 
