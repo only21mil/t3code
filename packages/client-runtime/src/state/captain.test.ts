@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupCaptainThreads } from "./captain.ts";
+import { groupCaptainThreads, orderCaptainRows } from "./captain.ts";
 import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
 
 const environmentId = EnvironmentId.make("here");
@@ -57,5 +57,71 @@ describe("a captain's threads by group", () => {
       done: ["own-done"],
       stopped: ["own-idle"],
     });
+  });
+});
+
+describe("orderCaptainRows", () => {
+  it("orders needsYou rows and trees by requestThreads card order while keeping other ranks stable", () => {
+    const ordered = orderCaptainRows(
+      [
+        row("done-first", 0, "completed"),
+        row("done-second", 0, "completed"),
+        row("ask-b", 0, "idle"),
+        row("root-c", 0, "completed"),
+        row("ask-c", 1, "idle"),
+        row("ask-a", 0, "idle"),
+      ],
+      [
+        { environmentId, id: ThreadId.make("ask-a") },
+        { environmentId, id: ThreadId.make("ask-b") },
+        { environmentId, id: ThreadId.make("ask-c") },
+      ],
+      environmentId,
+    );
+    expect(ordered.map(({ key }) => key)).toEqual([
+      "ask-a",
+      "ask-b",
+      "root-c",
+      "ask-c",
+      "done-first",
+      "done-second",
+    ]);
+  });
+
+  it("matches groupCaptainThreads needsYou order and lifts trees by their earliest request card", () => {
+    const rows = [
+      row("root-b", 0, "completed"),
+      row("ask-b", 1, "idle"),
+      row("root-a", 0, "completed"),
+      row("ask-mid", 1, "idle"),
+      row("ask-a", 1, "idle"),
+    ];
+    const requestThreads = [
+      { environmentId, id: ThreadId.make("ask-a") },
+      { environmentId, id: ThreadId.make("ask-b") },
+      { environmentId, id: ThreadId.make("ask-mid") },
+    ];
+    expect(orderCaptainRows(rows, requestThreads, environmentId).map(({ key }) => key)).toEqual([
+      "root-a",
+      "ask-mid",
+      "ask-a",
+      "root-b",
+      "ask-b",
+    ]);
+    expect(
+      groupCaptainThreads(
+        [row("ask-b", 0, "idle"), row("ask-a", 0, "idle")],
+        requestThreads,
+        environmentId,
+      )
+        .get("needsYou")!
+        .map(({ key }) => key),
+    ).toEqual(
+      orderCaptainRows(
+        [row("ask-b", 0, "idle"), row("ask-a", 0, "idle")],
+        requestThreads,
+        environmentId,
+      ).map(({ key }) => key),
+    );
   });
 });

@@ -1047,22 +1047,29 @@ export function groupCaptainThreads(
 /** The same rows in the order of the groups, each still above the rows of its own threads. */
 export function orderCaptainRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
-  requestThreads: ReadonlyArray<EnvironmentThreadShell>,
+  requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
+  const order = new Map([...needsYou].map((key, index) => [key, index]));
+  const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number; place: number }[] = [];
   for (const row of rows) {
     const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
+    const key = rank === 0 ? captainRowThreadKey(row, environmentId) : null;
+    const place =
+      key === null ? Number.POSITIVE_INFINITY : (order.get(key) ?? Number.POSITIVE_INFINITY);
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {
-      trees.push({ rows: [row], rank });
+      trees.push({ rows: [row], rank, place });
       continue;
     }
     tree.rows.push(row);
     tree.rank = Math.min(tree.rank, rank);
+    tree.place = Math.min(tree.place, place);
   }
-  return trees.sort((a, b) => a.rank - b.rank).flatMap((tree) => tree.rows);
+  return trees
+    .sort((a, b) => a.rank - b.rank || (a.rank === 0 ? a.place - b.place : 0))
+    .flatMap((tree) => tree.rows);
 }
 
 export interface CaptainThreadModel {
