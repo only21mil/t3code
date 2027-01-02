@@ -830,3 +830,99 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
   });
 });
+
+describe("file_change turn item paths", () => {
+  const encodeTurnItem = Schema.encodeSync(OrchestrationV2TurnItem);
+  const wireCodec = Schema.toCodecJson(OrchestrationV2TurnItem);
+  const decodeWire = Schema.decodeUnknownSync(wireCodec);
+  const encodeWire = Schema.encodeSync(wireCodec);
+  const fileChange = (overrides: Record<string, unknown>) => ({
+    id: "item-1",
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: "node-1",
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: DateTime.formatIso(now),
+    completedAt: DateTime.formatIso(now),
+    updatedAt: DateTime.formatIso(now),
+    type: "file_change",
+    ...overrides,
+  });
+
+  it("keeps edge whitespace in fileName, path, and oldPath across JSON and wire round trips", () => {
+    const cases = [
+      {
+        input: fileChange({ fileName: " raw-padded.ts ", operation: "edit" }),
+        expected: { fileName: " raw-padded.ts ", operation: "edit" },
+      },
+      {
+        input: fileChange({
+          fileName: "/workspace/ new.ts ",
+          changes: [
+            {
+              operation: " move ",
+              oldPath: "/workspace/ old.ts ",
+              path: "/workspace/ new.ts ",
+              fileType: " text ",
+              mimeType: " text/typescript ",
+            },
+          ],
+        }),
+        expected: {
+          fileName: "/workspace/ new.ts ",
+          changes: [
+            {
+              operation: "move",
+              oldPath: "/workspace/ old.ts ",
+              path: "/workspace/ new.ts ",
+              fileType: "text",
+              mimeType: "text/typescript",
+            },
+          ],
+        },
+      },
+      {
+        input: fileChange({
+          fileName: "a ",
+          changes: [{ operation: "move", oldPath: "a", path: "a " }],
+        }),
+        expected: {
+          fileName: "a ",
+          changes: [{ operation: "move", oldPath: "a", path: "a " }],
+        },
+      },
+    ];
+
+    for (const { input, expected } of cases) {
+      const decoded = decodeOrchestrationV2TurnItemJson(input);
+      expect(decoded).toMatchObject(expected);
+      expect(encodeTurnItem(decoded)).toMatchObject(expected);
+      const encodedJson = encodeOrchestrationV2TurnItemJson(decoded);
+      expect(decodeOrchestrationV2TurnItemJson(encodedJson)).toEqual(decoded);
+      expect(decodeWire(encodeWire(decoded))).toEqual(decoded);
+    }
+  });
+
+  it("rejects blank fileName, path, and oldPath", () => {
+    expect(() => decodeOrchestrationV2TurnItemJson(fileChange({ fileName: " " }))).toThrow();
+    expect(() =>
+      decodeOrchestrationV2TurnItemJson(
+        fileChange({ fileName: "a.ts", changes: [{ operation: "edit", path: "\t" }] }),
+      ),
+    ).toThrow();
+    expect(() =>
+      decodeOrchestrationV2TurnItemJson(
+        fileChange({
+          fileName: "a.ts",
+          changes: [{ operation: "move", path: "a.ts", oldPath: " " }],
+        }),
+      ),
+    ).toThrow();
+  });
+});
