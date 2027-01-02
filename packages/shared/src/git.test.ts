@@ -113,8 +113,20 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("https://git.example.com/repo.git.git")).toBe(
       "https://git.example.com/repo.git",
     );
+    expect(normalizeGitRemoteUrl("git+ssh://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
+      "git+ssh://git@git.example.com:2222/repo",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
+      "ssh+git://git@git.example.com:2222/repo",
+    );
     expect(normalizeGitRemoteUrl("git+ssh://git@git.example.com/srv/app/.git")).toBe(
-      "git+ssh://git.example.com/srv/app",
+      "git.example.com/srv/app",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git@git.example.com/srv/app/.git")).toBe(
+      "git.example.com/srv/app",
+    );
+    expect(normalizeGitRemoteUrl("svn+ssh://git@git.example.com/srv/app/.git")).toBe(
+      "svn+ssh://git.example.com/srv/app",
     );
     expect(normalizeGitRemoteUrl("https://git.example.com/repo@v2.git")).toBe(
       "https://git.example.com/repo@v2",
