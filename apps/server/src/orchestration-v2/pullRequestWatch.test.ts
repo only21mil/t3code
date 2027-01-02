@@ -788,9 +788,51 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(finished.changes, [
       { kind: "checks-finished", passed: 2, failing: [lint("failure")] },
     ]);
-    assert.deepEqual(finished.next.owedChecks, []);
+    assert.deepEqual(finished.next.owedChecks, ["lint"]);
     assert.isFalse(willWake(finished.next));
     assert.deepEqual(evaluatePullRequestWatch(finished.next, done, noRemarks).changes, []);
+
+    // An unrelated optional check running or failing afterward does not wake again.
+    const lateBot = evaluatePullRequestWatch(
+      finished.next,
+      detail({ checks: [...done.checks, check("bot", "pending")] }),
+      noRemarks,
+    );
+    assert.isFalse(willWake(lateBot.next));
+    const lateBotFailed = evaluatePullRequestWatch(
+      lateBot.next,
+      detail({ checks: [...done.checks, check("bot", "failure")] }),
+      noRemarks,
+    );
+    assert.deepEqual(lateBotFailed.changes, [
+      { kind: "checks-failed", failed: [check("bot", "failure")] },
+    ]);
+    assert.deepEqual(lateBotFailed.next.owedChecks, ["lint"]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(
+        lateBotFailed.next,
+        detail({ checks: [...done.checks, check("bot", "success")] }),
+        noRemarks,
+      ).changes,
+      [],
+    );
+
+    // Rerunning the failed optional check wakes on recovery, whether seen pending or not.
+    const rerunPending = evaluatePullRequestWatch(
+      finished.next,
+      detail({ checks: [build, lint("pending"), docs("success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(rerunPending.changes, []);
+    assert.isTrue(willWake(rerunPending.next));
+    const recovered = detail({ checks: [build, lint("success"), docs("success")] });
+    const passed = evaluatePullRequestWatch(rerunPending.next, recovered, noRemarks);
+    assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 3, required: false }]);
+    assert.deepEqual(passed.next.owedChecks, []);
+    assert.isFalse(willWake(passed.next));
+    assert.deepEqual(evaluatePullRequestWatch(finished.next, recovered, noRemarks).changes, [
+      { kind: "checks-passed", count: 3, required: false },
+    ]);
 
     // A later optional failure and job finishing when nothing was owed does not wake again.
     const settled = evaluatePullRequestWatch(watch(), detail({ checks: [build] }), noRemarks);
@@ -801,6 +843,59 @@ describe("evaluatePullRequestWatch", () => {
     );
     assert.isFalse(willWake(lateFailure.next));
     assert.deepEqual(evaluatePullRequestWatch(lateFailure.next, done, noRemarks).changes, []);
+  });
+
+  it("keeps an owed optional check across workflow disambiguation after an optional failure", () => {
+    const build = { ...check("build", "success"), required: true };
+    const lint = check("lint", "failure");
+    const docs = check("docs", "pending");
+    const willWake = (state: ThreadPullRequestWatch) =>
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: state });
+
+    const baseline = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all" }),
+      detail({ checks: [build, lint, docs] }),
+      noRemarks,
+    );
+    assert.deepEqual(baseline.changes, []);
+    assert.deepEqual(baseline.next.owedChecks, ["docs"]);
+    assert.isTrue(willWake(baseline.next));
+
+    const disambiguated = evaluatePullRequestWatch(
+      baseline.next,
+      detail({
+        checks: [build, lint, check("CI / docs", "pending"), check("Preview / docs", "pending")],
+      }),
+      noRemarks,
+    );
+    assert.deepEqual(disambiguated.changes, []);
+    assert.deepEqual(disambiguated.next.owedChecks, ["CI / docs", "Preview / docs"]);
+    assert.isTrue(willWake(disambiguated.next));
+
+    const done = detail({
+      checks: [build, lint, check("CI / docs", "success"), check("Preview / docs", "success")],
+    });
+    const finished = evaluatePullRequestWatch(disambiguated.next, done, noRemarks);
+    assert.deepEqual(finished.changes, [{ kind: "checks-finished", passed: 3, failing: [lint] }]);
+    assert.deepEqual(finished.next.owedChecks, []);
+    assert.isFalse(willWake(finished.next));
+    assert.deepEqual(evaluatePullRequestWatch(finished.next, done, noRemarks).changes, []);
+
+    const later = evaluatePullRequestWatch(
+      finished.next,
+      detail({ checks: [...done.checks, check("Deploy / docs", "pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(later.changes, []);
+    assert.isFalse(willWake(later.next));
+    assert.deepEqual(
+      evaluatePullRequestWatch(
+        later.next,
+        detail({ checks: [...done.checks, check("Deploy / docs", "success")] }),
+        noRemarks,
+      ).changes,
+      [],
+    );
   });
 
   const checkNotice = (report: ReturnType<typeof evaluate>) =>

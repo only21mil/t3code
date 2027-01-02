@@ -360,10 +360,19 @@ export function evaluatePullRequestWatch(
     const gateGrew = gateNames.some((name) => !told.includes(name));
     // Other checks still pending when required ones passed are owed one wake when all settle.
     // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
+    const checkNames = new Set(checks.map((check) => check.name));
     const owed =
       !gateFailed && told.length > 0
         ? checks
-            .filter((check) => check.required !== true && owedChecks.includes(check.name))
+            .filter(
+              (check) =>
+                check.required !== true &&
+                owedChecks.some(
+                  (name) =>
+                    name === check.name ||
+                    (!checkNames.has(name) && check.name.endsWith(` / ${name}`)),
+                ),
+            )
             .map((check) => check.name)
         : [];
     const settled =
@@ -405,15 +414,18 @@ export function evaluatePullRequestWatch(
           owedChecks = failedChecks;
         }
       } else if (
-        owedBefore.length > 0 ||
-        (gateFailed && (rerun || (toldFailed && failed.length < checks.length)))
+        gateFailed
+          ? owedBefore.length > 0 || rerun || (toldFailed && failed.length < checks.length)
+          : owed.some((name) => !failedBefore.includes(name) || !failedChecks.includes(name)) ||
+            newlyFailed.some((check) => owed.includes(check.name))
       ) {
         changes.push({
           kind: "checks-finished",
           passed: checks.filter((check) => check.status === "success").length,
           failing: failed,
         });
-        owedChecks = [];
+        // Keep still-failing owed optional checks so a rerun that recovers can wake with checks-passed.
+        owedChecks = owed.filter((name) => failedChecks.includes(name));
       }
     }
     passed = passedNow;
@@ -578,9 +590,12 @@ export function pullRequestWatchWillWake(
   if (!pullRequestWatchChecksRunning(watch) || (watch.awaitingApproval ?? []).length > 0) {
     return false;
   }
-  const owed = (watch.owedChecks ?? []).length > 0;
-  const failed = watch.failedChecks.length > 0;
-  return owed || (!failed && !watch.passed && watch.passedChecks.length === 0);
+  const owed = watch.owedChecks ?? [];
+  const failed = watch.failedChecks;
+  if (watch.passed || watch.passedChecks.length > 0) {
+    return owed.some((name) => !failed.includes(name));
+  }
+  return owed.length > 0 || failed.length === 0;
 }
 
 // GitHub renders these, so in a remark's prose they are presentation, not what the reviewer said.
