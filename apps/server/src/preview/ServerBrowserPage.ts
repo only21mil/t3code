@@ -1669,14 +1669,18 @@ export const select = async (
       });
     // A label match passes value and label: options can share a value, and Playwright matches labels
     // whitespace-normalized, so either alone can pick an earlier option. Keep still-valid matches
-    // across polls; single selects keep unmatched alternatives eligible while Playwright waits.
+    // across polls; partially resolved single selects keep value/label eligibility for entries
+    // without a resolved label while Playwright waits.
     choices = resolveSelectChoices(state.options, input.values, choices);
     const resolved = choices.filter((choice) => choice !== undefined);
     if (resolved.length === choices.length || (!state.multiple && resolved.length > 0)) {
+      const partiallyResolved = resolved.length < choices.length;
       const optionsToSelect = state.multiple
         ? resolved
         : choices.flatMap<{ readonly value?: string; readonly label?: string }>((choice, index) => {
-            if (choice !== undefined) return [choice];
+            if (choice !== undefined && (choice.label !== undefined || !partiallyResolved)) {
+              return [choice];
+            }
             const entry = input.values[index]!;
             return [{ value: entry }, { label: entry }];
           });

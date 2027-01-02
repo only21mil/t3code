@@ -640,13 +640,18 @@ describe("server browser element refs", () => {
   );
 
   it.each([
-    ["option.value = 'USA'", "USA"],
-    ["option.value = 'other'; option.textContent = 'USA'", "other"],
+    ['<option value="US">United States</option>', "option.value = 'USA'", "USA"],
+    [
+      '<option value="US">United States</option>',
+      "option.value = 'other'; option.textContent = 'USA'",
+      "other",
+    ],
+    ["<option>US</option>", "option.value = '840'", "840"],
   ])(
-    "keeps unmatched single-select alternatives eligible while Playwright waits (%s)",
-    async (mutate, expected) => {
+    "keeps single-select value and label eligibility while Playwright waits (%s, %s)",
+    async (optionHtml, mutate, expected) => {
       await page.setContent(`
-        <select disabled><option value="">Pick</option><option value="US">United States</option></select>
+        <select disabled><option value="">Pick</option>${optionHtml}</select>
         <script>
           const select = document.querySelector("select");
           const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
@@ -677,6 +682,20 @@ describe("server browser element refs", () => {
       ).resolves.toEqual({ selected: [expected] });
     },
   );
+
+  it("keeps a duplicate-value label safeguard on a partially resolved single select", async () => {
+    await page.setContent(
+      `<select><option value="eu">Paris</option><option value="eu">Berlin</option></select>`,
+    );
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Berlin", "missing"],
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toEqual({ selected: ["eu"] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
 
   it("keeps a resolved label match when a later option adds a matching value", async () => {
     await page.setContent(`
