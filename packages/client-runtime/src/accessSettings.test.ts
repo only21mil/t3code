@@ -395,11 +395,20 @@ describe("createPhoneAlertPublishingAtom", () => {
       permissions: scopes,
     } as unknown as AuthSessionState);
 
-  const link = (publishAgentActivity: boolean, linked = true) =>
-    AsyncResult.success({
-      linked,
-      publishAgentActivity,
-    } as unknown as EnvironmentCloudLinkStateResult);
+  const makeLinkTracker = () => {
+    const sessions = new WeakMap<EnvironmentCloudLinkStateResult, object>();
+    return {
+      link: (publishAgentActivity: boolean, owner: object, linked = true) => {
+        const value = {
+          linked,
+          publishAgentActivity,
+        } as unknown as EnvironmentCloudLinkStateResult;
+        sessions.set(value, owner);
+        return AsyncResult.success(value);
+      },
+      linkResponseSession: (value: EnvironmentCloudLinkStateResult) => sessions.get(value) ?? null,
+    };
+  };
 
   const presentation = (input: {
     readonly id: string;
@@ -476,21 +485,23 @@ describe("createPhoneAlertPublishingAtom", () => {
       [offline.environmentId, Atom.make(session(PHONE))],
       [unsupported.environmentId, Atom.make(session(PHONE))],
     ]);
+    const tracker = makeLinkTracker();
+    const activeSession = { id: "s1" };
     const secondaryLinkAtom = Atom.make<
       AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
-    >(link(true));
+    >(tracker.link(true, activeSession));
     const links = new Map<
       EnvironmentId,
       Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>
     >([
-      [primary.environmentId, Atom.make(link(true))],
+      [primary.environmentId, Atom.make(tracker.link(true, activeSession))],
       [secondary.environmentId, secondaryLinkAtom],
-      [unlinked.environmentId, Atom.make(link(true, false))],
-      [noScope.environmentId, Atom.make(link(false))],
+      [unlinked.environmentId, Atom.make(tracker.link(true, activeSession, false))],
+      [noScope.environmentId, Atom.make(tracker.link(false, activeSession))],
       [loading.environmentId, Atom.make(AsyncResult.initial())],
       [failed.environmentId, Atom.make(AsyncResult.fail(new Error("boom")))],
-      [offline.environmentId, Atom.make(link(false))],
-      [unsupported.environmentId, Atom.make(link(false))],
+      [offline.environmentId, Atom.make(tracker.link(false, activeSession))],
+      [unsupported.environmentId, Atom.make(tracker.link(false, activeSession))],
     ]);
 
     const publishingAtom = createPhoneAlertPublishingAtom({
@@ -500,7 +511,8 @@ describe("createPhoneAlertPublishingAtom", () => {
         readLinks.push(id);
         return links.get(id)!;
       },
-      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
+      linkResponseSession: tracker.linkResponseSession,
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some(activeSession))),
       cloudConfigured: () => true,
     });
 
@@ -521,7 +533,7 @@ describe("createPhoneAlertPublishingAtom", () => {
     expect(initial.has(failed.environmentId)).toBe(false);
 
     // Turning off publishing on the secondary drops it (along with the unlinked machine) from Mixed state and writes.
-    registry.set(secondaryLinkAtom, link(false));
+    registry.set(secondaryLinkAtom, tracker.link(false, activeSession));
     const updated = registry.get(publishingAtom);
     expect(updated.get(secondary.environmentId)).toBe(false);
     expect(updated.get(unlinked.environmentId)).toBe(false);
@@ -540,15 +552,18 @@ describe("createPhoneAlertPublishingAtom", () => {
 
   it("skips link reads when cloud is not configured", () => {
     const primary = presentation({ id: "primary", agentActivityPublishing: true });
+    const tracker = makeLinkTracker();
+    const activeSession = { id: "s1" };
     let readLinkCount = 0;
     const publishingAtom = createPhoneAlertPublishingAtom({
       presentationsAtom: Atom.make(new Map([[primary.environmentId, primary]])),
       sessionStateAtom: () => Atom.make(session(PHONE)),
       linkStateAtom: () => {
         readLinkCount += 1;
-        return Atom.make(link(false));
+        return Atom.make(tracker.link(false, activeSession));
       },
-      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
+      linkResponseSession: tracker.linkResponseSession,
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some(activeSession))),
       cloudConfigured: () => false,
     });
 
@@ -560,12 +575,15 @@ describe("createPhoneAlertPublishingAtom", () => {
 
   it("keeps the same map reference when unrelated presentation changes occur", () => {
     const primary = presentation({ id: "primary", agentActivityPublishing: true });
+    const tracker = makeLinkTracker();
+    const activeSession = { id: "s1" };
     const presentationsAtom = Atom.make(new Map([[primary.environmentId, primary]]));
     const publishingAtom = createPhoneAlertPublishingAtom({
       presentationsAtom,
       sessionStateAtom: () => Atom.make(session(PHONE)),
-      linkStateAtom: () => Atom.make(link(false)),
-      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some({}))),
+      linkStateAtom: () => Atom.make(tracker.link(false, activeSession)),
+      linkResponseSession: tracker.linkResponseSession,
+      transportSessionAtom: () => Atom.make(AsyncResult.success(Option.some(activeSession))),
       cloudConfigured: () => true,
     });
 
@@ -580,8 +598,10 @@ describe("createPhoneAlertPublishingAtom", () => {
   });
 
   it("drops the previous connection's override on reconnect until a fresh link read succeeds", () => {
+    const tracker = makeLinkTracker();
     const firstSession = { id: "s1" };
     const secondSession = { id: "s2" };
+    const firstLink = tracker.link(true, firstSession);
     const env = (phase: EnvironmentPresentation["connection"]["phase"], publishing: boolean) =>
       presentation({ id: "machine", phase, agentActivityPublishing: publishing });
     const targetIds = (
@@ -601,14 +621,14 @@ describe("createPhoneAlertPublishingAtom", () => {
     const transportSessionAtom = Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
       AsyncResult.success(Option.some(firstSession)),
     );
-    const linkStateAtom = Atom.make<
-      AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
-    >(link(true));
+    const linkStateAtom =
+      Atom.make<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>(firstLink);
 
     const publishingAtom = createPhoneAlertPublishingAtom({
       presentationsAtom,
       sessionStateAtom: () => Atom.make(session(PHONE)),
       linkStateAtom: () => linkStateAtom,
+      linkResponseSession: tracker.linkResponseSession,
       transportSessionAtom: () => transportSessionAtom,
       cloudConfigured: () => true,
     });
@@ -618,7 +638,7 @@ describe("createPhoneAlertPublishingAtom", () => {
     expect(registry.get(publishingAtom).get(env("connected", true).environmentId)).toBe(true);
 
     // Same-connection refresh keeps the confirmed answer without flickering back to snapshot.
-    registry.set(linkStateAtom, AsyncResult.waiting(link(true)));
+    registry.set(linkStateAtom, AsyncResult.waiting(firstLink));
     expect(registry.get(publishingAtom).get(env("connected", true).environmentId)).toBe(true);
 
     // Disconnect and disable publishing on the host; reconnect with fresh snapshot=false while link read is still waiting with old true.
@@ -633,19 +653,20 @@ describe("createPhoneAlertPublishingAtom", () => {
     // If the new connection's link read fails, keep falling back to the fresh snapshot instead of old true.
     registry.set(
       linkStateAtom,
-      AsyncResult.fail(new Error("link failed"), { previousSuccess: Option.some(link(true)) }),
+      AsyncResult.fail(new Error("link failed"), { previousSuccess: Option.some(firstLink) }),
     );
     expect(registry.get(publishingAtom).has(id)).toBe(false);
     expect(targetIds(env("connected", false), registry.get(publishingAtom))).toEqual([]);
 
     // Once connection 2's fresh link read succeeds with false, it becomes the confirmed override.
-    registry.set(linkStateAtom, link(false));
+    const secondLink = tracker.link(false, secondSession);
+    registry.set(linkStateAtom, secondLink);
     expect(registry.get(publishingAtom).get(id)).toBe(false);
     expect(targetIds(env("connected", false), registry.get(publishingAtom))).toEqual([]);
 
     // Trigger B: publishing turned on at the host during disconnect; reconnect with fresh snapshot=true while link read is still waiting with old false.
     const thirdSession = { id: "s3" };
-    registry.set(linkStateAtom, AsyncResult.waiting(link(false)));
+    registry.set(linkStateAtom, AsyncResult.waiting(secondLink));
     registry.set(presentationsAtom, new Map([[id, env("offline", false)]]));
     registry.set(transportSessionAtom, AsyncResult.success(Option.none()));
     registry.set(presentationsAtom, new Map([[id, env("connected", true)]]));
@@ -654,29 +675,170 @@ describe("createPhoneAlertPublishingAtom", () => {
     expect(targetIds(env("connected", true), registry.get(publishingAtom))).toEqual([id]);
 
     // When connection 3 confirms true, it stays visible.
-    registry.set(linkStateAtom, link(true));
+    registry.set(linkStateAtom, tracker.link(true, thirdSession));
     expect(registry.get(publishingAtom).get(id)).toBe(true);
     expect(targetIds(env("connected", true), registry.get(publishingAtom))).toEqual([id]);
   });
 
+  it("ignores a previous connection's non-waiting response during a seamless route takeover", () => {
+    const tracker = makeLinkTracker();
+    const firstSession = { id: "s1" };
+    const secondSession = { id: "s2" };
+    const thirdSession = { id: "s3" };
+    const primary = presentation({
+      id: "primary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: true,
+    });
+    const makeSecondary = (publishing: boolean) =>
+      presentation({
+        id: "secondary",
+        agentActivityPublishing: publishing,
+        holdPhoneAlertsAtComputer: false,
+      });
+
+    const primaryLink = tracker.link(true, firstSession);
+    const secondaryFirstLink = tracker.link(true, firstSession);
+    const presentationsAtom = Atom.make(
+      new Map([
+        [primary.environmentId, primary],
+        [makeSecondary(true).environmentId, makeSecondary(true)],
+      ]),
+    );
+    const transportSessions = new Map<
+      EnvironmentId,
+      Atom.Writable<AsyncResult.AsyncResult<Option.Option<object>, unknown>>
+    >([
+      [
+        primary.environmentId,
+        Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
+          AsyncResult.success(Option.some(firstSession)),
+        ),
+      ],
+      [
+        makeSecondary(true).environmentId,
+        Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
+          AsyncResult.success(Option.some(firstSession)),
+        ),
+      ],
+    ]);
+    const secondaryLinkAtom =
+      Atom.make<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>(
+        secondaryFirstLink,
+      );
+    const linkAtoms = new Map<
+      EnvironmentId,
+      Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>
+    >([
+      [primary.environmentId, Atom.make(primaryLink)],
+      [makeSecondary(true).environmentId, secondaryLinkAtom],
+    ]);
+
+    const publishingAtom = createPhoneAlertPublishingAtom({
+      presentationsAtom,
+      sessionStateAtom: () => Atom.make(session(PHONE)),
+      linkStateAtom: (id) => linkAtoms.get(id)!,
+      linkResponseSession: tracker.linkResponseSession,
+      transportSessionAtom: (id) => transportSessions.get(id)!,
+      cloudConfigured: () => true,
+    });
+
+    const registry = AtomRegistry.make();
+    const stop = registry.subscribe(publishingAtom, () => {});
+    const secondaryId = makeSecondary(true).environmentId;
+    expect(registry.get(publishingAtom).get(secondaryId)).toBe(true);
+
+    // Seamless takeover without going offline: transportSession changes to secondSession before
+    // secondaryLinkAtom marks the old success as waiting.
+    const secondaryDisabled = makeSecondary(false);
+    registry.set(
+      transportSessions.get(secondaryId)!,
+      AsyncResult.success(Option.some(secondSession)),
+    );
+    registry.set(
+      presentationsAtom,
+      new Map([
+        [primary.environmentId, primary],
+        [secondaryId, secondaryDisabled],
+      ]),
+    );
+    expect(registry.get(publishingAtom).has(secondaryId)).toBe(false);
+    const targetsWhileNonWaiting = phoneAlertHoldTargets(
+      [primary, secondaryDisabled],
+      () => true,
+      mSource,
+      (id) => registry.get(publishingAtom).get(id),
+    );
+    expect(scopedSwitch(targetsWhileNonWaiting, mSource)).toMatchObject({
+      value: true,
+      mixed: false,
+    });
+    expect(
+      scopedSwitch(targetsWhileNonWaiting, mSource)
+        .writes(false)
+        .map(({ environmentId }) => environmentId),
+    ).toEqual([primary.environmentId]);
+
+    // Once the link atom flips to waiting, the old true must still not be retained for secondSession.
+    registry.set(secondaryLinkAtom, AsyncResult.waiting(secondaryFirstLink));
+    expect(registry.get(publishingAtom).has(secondaryId)).toBe(false);
+
+    // Confirm false for secondSession, then test the reverse transition (false -> true on thirdSession).
+    const secondarySecondLink = tracker.link(false, secondSession);
+    registry.set(secondaryLinkAtom, secondarySecondLink);
+    expect(registry.get(publishingAtom).get(secondaryId)).toBe(false);
+
+    const secondaryEnabled = makeSecondary(true);
+    registry.set(
+      transportSessions.get(secondaryId)!,
+      AsyncResult.success(Option.some(thirdSession)),
+    );
+    registry.set(
+      presentationsAtom,
+      new Map([
+        [primary.environmentId, primary],
+        [secondaryId, secondaryEnabled],
+      ]),
+    );
+    expect(registry.get(publishingAtom).has(secondaryId)).toBe(false);
+    expect(
+      phoneAlertHoldTargets(
+        [primary, secondaryEnabled],
+        () => true,
+        mSource,
+        (id) => registry.get(publishingAtom).get(id),
+      ).map(({ environment: { environmentId } }) => environmentId),
+    ).toEqual([primary.environmentId, secondaryId]);
+
+    registry.set(secondaryLinkAtom, AsyncResult.waiting(secondarySecondLink));
+    expect(registry.get(publishingAtom).has(secondaryId)).toBe(false);
+
+    registry.set(secondaryLinkAtom, tracker.link(true, thirdSession));
+    expect(registry.get(publishingAtom).get(secondaryId)).toBe(true);
+    stop();
+    registry.dispose();
+  });
+
   it("ignores a stale cached link result when remounted after a reconnect", () => {
+    const tracker = makeLinkTracker();
     const id = EnvironmentId.make("machine");
     const firstSession = { id: "s1" };
     const secondSession = { id: "s2" };
+    const firstLink = tracker.link(true, firstSession);
     const makeEnv = (phase: EnvironmentPresentation["connection"]["phase"], publishing: boolean) =>
       presentation({ id: "machine", phase, agentActivityPublishing: publishing });
     const presentationsAtom = Atom.make(new Map([[id, makeEnv("connected", true)]]));
     const transportSessionAtom = Atom.make<AsyncResult.AsyncResult<Option.Option<object>, unknown>>(
       AsyncResult.success(Option.some(firstSession)),
     );
-    const linkStateAtom = Atom.make<
-      AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>
-    >(link(true));
+    const linkStateAtom =
+      Atom.make<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>(firstLink);
 
     const publishingAtom = createPhoneAlertPublishingAtom({
       presentationsAtom,
       sessionStateAtom: () => Atom.make(session(PHONE)),
       linkStateAtom: () => linkStateAtom,
+      linkResponseSession: tracker.linkResponseSession,
       transportSessionAtom: () => transportSessionAtom,
       cloudConfigured: () => true,
     });
@@ -689,7 +851,7 @@ describe("createPhoneAlertPublishingAtom", () => {
     // Reconnect happens while the screen is closed; link cache is still waiting on its re-read.
     registry.set(presentationsAtom, new Map([[id, makeEnv("offline", true)]]));
     registry.set(transportSessionAtom, AsyncResult.success(Option.none()));
-    registry.set(linkStateAtom, AsyncResult.waiting(link(true)));
+    registry.set(linkStateAtom, AsyncResult.waiting(firstLink));
     registry.set(presentationsAtom, new Map([[id, makeEnv("connected", false)]]));
     registry.set(transportSessionAtom, AsyncResult.success(Option.some(secondSession)));
 

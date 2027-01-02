@@ -2,7 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthRelayReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
-import { type CloudLinkTarget, createCloudLinkStateAtom } from "@t3tools/client-runtime/cloud-link";
+import {
+  cloudLinkResponseSession,
+  type CloudLinkTarget,
+  createCloudLinkStateAtom,
+} from "@t3tools/client-runtime/cloud-link";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { createPhoneAlertPublishingAtom } from "@t3tools/client-runtime/phone-alert-hold";
 import * as Cause from "effect/Cause";
@@ -26,6 +30,7 @@ export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
   presentationsAtom: environmentPresentations.presentationsAtom,
   sessionStateAtom: environmentSession.sessionStateAtom,
   linkStateAtom: cloudLinkStateAtom,
+  linkResponseSession: cloudLinkResponseSession,
   transportSessionAtom: environmentSession.transportSessionAtom,
   cloudConfigured: hasCloudPublicConfig,
 });

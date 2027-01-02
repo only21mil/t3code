@@ -80,6 +80,7 @@ export function createPhoneAlertPublishingAtom(input: {
   readonly linkStateAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentCloudLinkStateResult, unknown>>;
+  readonly linkResponseSession: (link: EnvironmentCloudLinkStateResult) => object | null;
   readonly transportSessionAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<Option.Option<object>, unknown>>;
@@ -112,7 +113,13 @@ export function createPhoneAlertPublishingAtom(input: {
         const linkResult = get(input.linkStateAtom(environmentId));
         if (linkResult._tag === "Failure") continue;
         const link = AsyncResult.getOrElse(linkResult, () => null);
-        if (link !== null && !linkResult.waiting) {
+        // Require the response itself to belong to the active session so a seamless route takeover
+        // cannot stamp the previous connection's answer onto the replacement before revalidation.
+        if (
+          link !== null &&
+          !linkResult.waiting &&
+          input.linkResponseSession(link) === transportSession
+        ) {
           const value = link.linked && link.publishAgentActivity;
           confirmed.set(environmentId, { session: transportSession, value });
           values.set(environmentId, value);

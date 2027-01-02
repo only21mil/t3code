@@ -13,7 +13,11 @@ import {
   tunnelProblems,
 } from "@t3tools/client-runtime/access-settings";
 import type { AccessEnvironment } from "@t3tools/client-runtime/access-matrix";
-import { createCloudLinkCommands, requireRelayClient } from "@t3tools/client-runtime/cloud-link";
+import {
+  cloudLinkResponseSession,
+  createCloudLinkCommands,
+  requireRelayClient,
+} from "@t3tools/client-runtime/cloud-link";
 import { environmentWriteFailure } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { createPhoneAlertPublishingAtom } from "@t3tools/client-runtime/phone-alert-hold";
@@ -45,6 +49,7 @@ export const phoneAlertPublishingAtom = createPhoneAlertPublishingAtom({
   presentationsAtom: environmentPresentations.presentationsAtom,
   sessionStateAtom: environmentSession.sessionStateAtom,
   linkStateAtom: cloudLinkStateAtom,
+  linkResponseSession: cloudLinkResponseSession,
   transportSessionAtom: environmentSession.transportSessionAtom,
   cloudConfigured: hasCloudPublicConfig,
 });

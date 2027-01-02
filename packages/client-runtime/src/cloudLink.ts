@@ -19,6 +19,7 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -456,19 +457,64 @@ type CloudLinkRuntime<R, E> = Atom.AtomRuntime<
   E
 >;
 
+const cloudLinkResponseSessions = new WeakMap<EnvironmentCloudLinkStateResult, object>();
+
+/** The transport session that started the read behind `link`, if read by `createCloudLinkStateAtom`. */
+export const cloudLinkResponseSession = (link: EnvironmentCloudLinkStateResult): object | null =>
+  cloudLinkResponseSessions.get(link) ?? null;
+
+/**
+ * Fails as soon as the supervisor has no live session. Waiting on `supervisor.session` handles
+ * the initial `Option.none()` emitted by `transportSessionAtom` before its stream catches up
+ * without hanging once the environment is actually offline.
+ */
+const failWhenDisconnected = (environmentId: EnvironmentId) =>
+  Effect.flatMap(EnvironmentRegistry.EnvironmentRegistry, (registry) =>
+    registry.run(
+      environmentId,
+      Effect.flatMap(EnvironmentSupervisor.EnvironmentSupervisor, (supervisor) =>
+        SubscriptionRef.changes(supervisor.session).pipe(
+          Stream.filter(Option.isNone),
+          Stream.runHead,
+        ),
+      ),
+    ),
+  ).pipe(
+    Effect.mapError(
+      environmentApiError({
+        message: msg("The environment is not connected."),
+        withDetail: ({ detail }: { detail: string }) =>
+          msg`Could not read environment cloud link state: ${{ detail }}`,
+      }),
+    ),
+    Effect.andThen(
+      Effect.fail(
+        new CloudEnvironmentLinkError({
+          ...translatableMessage(msg("The environment is not connected.")),
+        }),
+      ),
+    ),
+  );
+
 /** An environment's T3 Connect link, which only a session that may read the relay gets. */
 export const createCloudLinkStateAtom = <R, E>(runtime: CloudLinkRuntime<R, E>) => {
   const { transportSessionAtom } = createEnvironmentSessionAtoms(runtime);
   return Atom.family((environmentId: EnvironmentId) =>
     runtime
       .atom((get) => {
-        const connection = AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () =>
-          Option.none(),
+        const connection = Option.getOrNull(
+          AsyncResult.getOrElse(get(transportSessionAtom(environmentId)), () => Option.none()),
         );
-        if (Option.isNone(connection)) {
-          return Effect.never;
+        if (connection === null) {
+          return failWhenDisconnected(environmentId);
         }
-        return readCloudLinkState({ target: { environmentId } });
+        return readCloudLinkState({ target: { environmentId } }).pipe(
+          Effect.tap((link) =>
+            Effect.sync(() => {
+              cloudLinkResponseSessions.set(link, connection);
+            }),
+          ),
+        );
       })
       .pipe(
         Atom.swr({ staleTime: 5_000, revalidateOnMount: true }),
