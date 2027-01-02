@@ -82,7 +82,9 @@ class T3TunnelWebView(context: Context, appContext: AppContext) : ExpoView(conte
         error: WebResourceError
       ) {
         if (request.isForMainFrame) {
-          fail(error.description.toString(), request.url.toString(), listener?.lastFailure)
+          val failedUrl = request.url.toString()
+          val failure = tunnelPort(failedUrl)?.let { listener?.lastFailure(it) }
+          fail(error.description.toString(), failedUrl, failure)
         }
       }
     }

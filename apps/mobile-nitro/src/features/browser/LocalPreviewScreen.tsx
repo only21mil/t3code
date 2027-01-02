@@ -51,10 +51,15 @@ export function LocalPreviewScreen(props?: { readonly inspector?: LocalPreviewIn
   const [requested, setRequested] = useState(initialUrl);
   const [page, setPage] = useState<TunnelNavigation | null>(null);
   const [failed, setFailed] = useState(false);
-  const [disconnected, setDisconnected] = useState(false);
-  const [outdated, setOutdated] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [explicitCause, setExplicitCause] = useState<"environment" | "port" | "outdated" | null>(
+    null,
+  );
   const [debug, setDebug] = useState("");
   const [unsupported, setUnsupported] = useState<string | null>(null);
+  const cause = explicitCause ?? (accessDenied ? "environment" : "port");
+  const disconnected = cause === "environment";
+  const outdated = cause === "outdated";
   // After a failed load the webview reports no URL, so the address stays on the one asked for.
   const current = (!failed && page?.url) || requested;
 
@@ -69,11 +74,13 @@ export function LocalPreviewScreen(props?: { readonly inspector?: LocalPreviewIn
       return;
     }
     setFailed(false);
+    setExplicitCause(null);
     setRequested(next);
     webView.current?.loadUrl(next);
   };
   const retry = () => {
     setFailed(false);
+    setExplicitCause(null);
     webView.current?.reload();
   };
   const pageColor = failed || tunnelOff || unsupported !== null ? null : page?.pageColor || null;
@@ -150,18 +157,20 @@ export function LocalPreviewScreen(props?: { readonly inspector?: LocalPreviewIn
         environmentId={environmentId}
         url={initialUrl}
         onNavigationChange={(next) => {
-          if (next.loading) setFailed(false);
+          if (next.loading) {
+            setFailed(false);
+            setExplicitCause(null);
+          }
           setPage(next);
         }}
-        onAccess={(available) => setDisconnected(!available)}
+        onAccess={(available) => setAccessDenied(!available)}
         onLoadError={(failure) => {
           if (failure.unsupported) return setUnsupported(failure.description);
           // A link to another port fails with that port's address, not the one typed earlier.
           if (failure.url) setRequested(failure.url);
           setDebug(failure.debug);
           // Without a cause, a refused tunnel request reported through onAccess stands in.
-          if (failure.cause) setDisconnected(failure.cause === "environment");
-          setOutdated(failure.cause === "outdated");
+          setExplicitCause(failure.cause ?? null);
           setFailed(true);
         }}
       />

@@ -167,12 +167,13 @@ private class TunnelWebViewHost(context: Context) : FrameLayout(context) {
         if (request.isForMainFrame) {
           val failedUrl = request.url.toString()
           lastFailedUrl = failedUrl
+          val outcome = tunnelPort(failedUrl)?.let { listener?.lastOutcome(it) }
           fail(
             code = error.errorCode,
             description = error.description.toString(),
             url = failedUrl,
-            failure = listener?.lastFailure,
-            debug = listener?.lastDebug.orEmpty(),
+            failure = outcome?.failure,
+            debug = outcome?.debug.orEmpty(),
           )
         }
       }

@@ -32,7 +32,13 @@ final class T3SocksListener {
   }
 
   private func recordOutcome(port: UInt16, sequence: UInt64, failure: T3TunnelFailure?) {
-    if let existing = outcomes[port], existing.sequence > sequence { return }
+    // Allow a late failure from an earlier attempt to replace a newer attempt's success,
+    // because the failing socket sends WebKit a failure reply right after recording it.
+    if let existing = outcomes[port], existing.sequence > sequence,
+      existing.failure != nil || failure == nil
+    {
+      return
+    }
     outcomes[port] = PortOutcome(sequence: sequence, failure: failure)
   }
 
