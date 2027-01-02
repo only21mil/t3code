@@ -6,7 +6,7 @@ import {
   thrownErrorMessage,
   withI18nMessage,
 } from "../errors/translatable.ts";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -69,6 +69,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { threadKey } from "./entities.ts";
 import { groupUpdates, publishWaitingUpdates } from "./groupedUpdates.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
@@ -79,7 +80,6 @@ import {
   indexActiveBackgroundWorkflowsByThread,
   type ThreadBackgroundWorkflow,
   type WorkflowRunNode,
-  type WorkflowRunSnapshotSource,
   workflowRunRefreshKey,
 } from "../workflows.ts";
 import {
@@ -1564,37 +1564,69 @@ export function createServerEnvironmentAtoms<R, E>(
     string,
     ReadonlyArray<ThreadBackgroundWorkflow>
   > = new Map();
+  const cachedBackgroundWorkflowsByThread = new Map<
+    string,
+    ReadonlyArray<ThreadBackgroundWorkflow>
+  >();
   const activeBackgroundWorkflowsForThreadsFamily = Atom.family((key: string) => {
     const [environmentIds, threadIds] = JSON.parse(key) as [EnvironmentId[], string[]];
     if (environmentIds.length === 0 || threadIds.length === 0) {
       return Atom.make(emptyActiveBackgroundWorkflows);
     }
     return Atom.make((get) => {
-      const snapshots: WorkflowRunSnapshotSource[] = [];
+      const merged = new Map<string, ReadonlyArray<ThreadBackgroundWorkflow>>();
       for (const environmentId of environmentIds) {
         const activeResult = get(
           workflowsActiveForThreads({ environmentId, input: { threadIds } }),
         );
         if (activeResult._tag === "Success") {
-          snapshots.push({
-            environmentId,
-            snapshot: {
-              workflows: [],
-              runs: activeResult.value.runs,
-              questions: activeResult.value.questions,
+          const indexed = indexActiveBackgroundWorkflowsByThread([
+            {
+              environmentId,
+              snapshot: {
+                workflows: [],
+                runs: activeResult.value.runs,
+                questions: activeResult.value.questions,
+              },
             },
-          });
+          ]);
+          for (const rawThreadId of threadIds) {
+            const trimmed = rawThreadId.trim();
+            if (trimmed.length === 0) continue;
+            const tKey = threadKey({ environmentId, threadId: ThreadId.make(trimmed) });
+            const entries = indexed.get(tKey);
+            if (entries !== undefined && entries.length > 0) {
+              cachedBackgroundWorkflowsByThread.set(tKey, entries);
+            } else {
+              cachedBackgroundWorkflowsByThread.delete(tKey);
+            }
+          }
+          for (const [tKey, entries] of indexed) merged.set(tKey, entries);
           continue;
         }
-        // Fall back to the bounded live list while loading or against an older server.
-        const fallback = Option.getOrUndefined(
-          AsyncResult.value(get(workflowsLive({ environmentId, input: {} }))),
-        );
-        if (fallback !== undefined) snapshots.push({ environmentId, snapshot: fallback });
+        if (activeResult._tag === "Failure") {
+          // Fall back to the bounded live list only when the targeted stream fails (older server).
+          const fallback = Option.getOrUndefined(
+            AsyncResult.value(get(workflowsLive({ environmentId, input: {} }))),
+          );
+          if (fallback !== undefined) {
+            for (const [tKey, entries] of indexActiveBackgroundWorkflowsByThread([
+              { environmentId, snapshot: fallback },
+            ])) {
+              merged.set(tKey, entries);
+            }
+          }
+          continue;
+        }
+        for (const rawThreadId of threadIds) {
+          const trimmed = rawThreadId.trim();
+          if (trimmed.length === 0) continue;
+          const tKey = threadKey({ environmentId, threadId: ThreadId.make(trimmed) });
+          const cached = cachedBackgroundWorkflowsByThread.get(tKey);
+          if (cached !== undefined) merged.set(tKey, cached);
+        }
       }
-      return snapshots.length === 0
-        ? emptyActiveBackgroundWorkflows
-        : indexActiveBackgroundWorkflowsByThread(snapshots);
+      return merged.size === 0 ? emptyActiveBackgroundWorkflows : merged;
     }).pipe(Atom.withLabel(`environment-data:server:workflows:active-for-threads:${key}`));
   });
   const activeBackgroundWorkflowsForThreads = (environmentIdsKey: string, threadIdsKey: string) =>

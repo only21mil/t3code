@@ -3885,6 +3885,53 @@ it.effect("watchActiveForThreads keeps an older active run past 500 newer thread
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("watchActiveForThreads includes invoked descendants and their open questions", () =>
+  Effect.gen(function* () {
+    const check = workflow(
+      "check",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.map(
+          ask("approve", { title: "Ship?", choices: ["Yes", "No"] }),
+          Option.match({ onNone: () => "none", onSome: (answer) => answer.choice }),
+        ),
+    );
+    const review = workflow(
+      "review",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.map(invoke("check", check, {}), (ended) =>
+          ended.outcome === "completed" ? ended.value : ended.outcome,
+        ),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const root = yield* workflows.start(
+          "review",
+          {},
+          { idempotencyKey: "review-k", ownerThreadId: "lead-owner" },
+        );
+        const snap = Option.getOrThrow(
+          yield* workflows.watchActiveForThreads(["lead-owner"]).pipe(
+            Stream.filter((next) => next.questions.length === 1),
+            Stream.runHead,
+          ),
+        );
+        const child = snap.runs.find((run) => run.parentRunId === root.runId);
+        assert.isDefined(child);
+        assert.isTrue(snap.runs.some((run) => run.runId === root.runId));
+        assert.deepStrictEqual(
+          snap.questions.map((question) => ({ runId: question.runId, name: question.name })),
+          [{ runId: child!.runId, name: "approve" }],
+        );
+      }),
+      [check, review],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a run says what it is about, and is found by it", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();
