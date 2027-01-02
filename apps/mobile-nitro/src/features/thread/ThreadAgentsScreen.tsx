@@ -1,6 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
+  captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
   captainRowThreadKey,
@@ -47,6 +48,7 @@ import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
+  captainRemotePinnedKeysAtom,
   captainRequestsAtom,
   captainRequestThreadsAtom,
   environmentProjects,
@@ -250,6 +252,7 @@ type AgentTreeContext = {
   readonly requestByThread: ReadonlyMap<string, CaptainRequest>;
   readonly canMoveThreads: boolean;
   readonly modelNamedOnce: boolean;
+  readonly remotePinnedKeys: ReadonlySet<string>;
   readonly onOpen: (target: SubagentThreadTarget, title: string) => void;
   readonly onShowRequest: (request: CaptainRequest) => void;
   readonly onOpenPullRequest: (
@@ -435,6 +438,7 @@ function AgentRowBody(props: {
               childShell: row.childShell,
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
+              remotePinnedKeys: tree.remotePinnedKeys,
             }}
           />
         </>
@@ -568,6 +572,9 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       }),
     [descendantShells, excludedChildIds, m, subagentsSource, threadRef.threadId],
   );
+  const remotePinnedKeys = useAtomValue(
+    captainRemotePinnedKeysAtom(isCaptain ? captainRemoteThreadRefs(overview.rows) : []),
+  );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,
   );
@@ -579,10 +586,15 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     () =>
       agentSections(
         isCaptain
-          ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
+          ? orderCaptainRows(
+              overview.rows,
+              requestThreads,
+              threadRef.environmentId,
+              remotePinnedKeys,
+            )
           : overview.rows,
       ),
-    [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
+    [isCaptain, overview.rows, remotePinnedKeys, requestThreads, threadRef.environmentId],
   );
   const reachSubagents = useMemo(
     () => [
@@ -676,6 +688,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     requestByThread,
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
+    remotePinnedKeys,
     onOpen: open,
     onOpenPullRequest: (pr, projectId) => {
       const target = {

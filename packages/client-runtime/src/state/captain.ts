@@ -1021,38 +1021,120 @@ function captainThreadGroup(
 export type CaptainRowLeadKind = "pinned" | "takenOver" | null;
 
 type CaptainLeadSubagent = {
-  readonly remoteChild?: { readonly claimId?: string | undefined } | undefined;
+  readonly remoteChild?:
+    | {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly claimId?: string | undefined;
+      }
+    | undefined;
+};
+
+type CaptainLeadRow = {
+  readonly childShell: Pick<
+    OrchestrationV2ThreadShell,
+    "pinnedAt" | "takenOverByCaptain" | "lineage" | "creationSource" | "forkedFrom"
+  > | null;
+  readonly subagent?: CaptainLeadSubagent | null;
+  readonly rawSubagent?: CaptainLeadSubagent | null;
+};
+
+const EMPTY_PINNED_KEYS: ReadonlySet<string> = new Set();
+
+const remoteLeadThreadKey = (row: CaptainLeadRow): string | null => {
+  if (row.childShell !== null) return null;
+  const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
+  return remote === undefined
+    ? null
+    : threadKey({ environmentId: remote.environmentId, threadId: remote.threadId });
+};
+
+/** Unique remote thread references represented by rows without a local child shell. */
+export function captainRemoteThreadRefs(
+  rows: ReadonlyArray<CaptainLeadRow>,
+): ReadonlyArray<ScopedThreadRef> {
+  const seen = new Set<string>();
+  const refs: ScopedThreadRef[] = [];
+  for (const row of rows) {
+    if (row.childShell !== null) continue;
+    const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
+    if (remote === undefined) continue;
+    const key = threadKey({ environmentId: remote.environmentId, threadId: remote.threadId });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push({ environmentId: remote.environmentId, threadId: remote.threadId });
+  }
+  return refs;
+}
+
+/** Creates an atom resolving which of the given remote thread keys are pinned on their own machines. */
+export function createCaptainRemotePinnedKeysAtom(
+  quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
+): (refs: ReadonlyArray<ScopedThreadRef>) => Atom.Atom<ReadonlySet<string>> {
+  const emptyAtom = Atom.make<ReadonlySet<string>>(EMPTY_PINNED_KEYS).pipe(
+    Atom.withLabel("captain-remote-pinned-keys:empty"),
+  );
+  const family = Atom.family((serializedKeys: string) => {
+    let previous: ReadonlySet<string> = EMPTY_PINNED_KEYS;
+    const refs = (JSON.parse(serializedKeys) as ReadonlyArray<string>).map(parseThreadKey);
+    return Atom.make((get) => {
+      const next = new Set<string>();
+      for (const ref of refs) {
+        if (get(quietThreadShellAtom(ref))?.pinnedAt != null) {
+          next.add(threadKey(ref));
+        }
+      }
+      if (next.size === 0) {
+        previous = EMPTY_PINNED_KEYS;
+        return EMPTY_PINNED_KEYS;
+      }
+      if (previous.size === next.size && [...next].every((key) => previous.has(key))) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel("captain-remote-pinned-keys"));
+  });
+  return (refs) => {
+    if (refs.length === 0) return emptyAtom;
+    const keys = [...new Set(refs.map(threadKey))].sort();
+    return family(JSON.stringify(keys));
+  };
+}
+
+const isCaptainPinnedRow = (row: CaptainLeadRow, pinnedKeys?: ReadonlySet<string>): boolean => {
+  if (row.childShell?.pinnedAt != null) return true;
+  if (pinnedKeys === undefined || pinnedKeys.size === 0) return false;
+  const key = remoteLeadThreadKey(row);
+  return key !== null && pinnedKeys.has(key);
 };
 
 /**
  * Identifies a captain row that stands for a persistent thread rather than an ephemeral
  * `delegate_task` helper: a pinned thread, or a thread claimed or moved in from the user.
  */
-export function captainRowLeadKind(row: {
-  readonly childShell: Pick<
-    OrchestrationV2ThreadShell,
-    "pinnedAt" | "createdBy" | "creationSource"
-  > | null;
-  readonly subagent?: CaptainLeadSubagent | null;
-  readonly rawSubagent?: CaptainLeadSubagent | null;
-}): CaptainRowLeadKind {
-  if (row.childShell?.pinnedAt != null) return "pinned";
+export function captainRowLeadKind(
+  row: CaptainLeadRow,
+  pinnedKeys?: ReadonlySet<string>,
+): CaptainRowLeadKind {
+  if (isCaptainPinnedRow(row, pinnedKeys)) return "pinned";
   const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
   if (remote?.claimId !== undefined) return "takenOver";
   const shell = row.childShell;
+  if (shell === null) return null;
+  if (shell.takenOverByCaptain === true) return "takenOver";
+  // Older servers omit `takenOverByCaptain` on shells; every non-native delegated task forks from a node.
   if (
-    shell !== null &&
-    shell.createdBy === "user" &&
-    shell.creationSource !== "mcp" &&
-    shell.creationSource !== "provider"
+    shell.takenOverByCaptain === undefined &&
+    shell.lineage.relationshipToParent === "subagent" &&
+    shell.lineage.workflowStep !== true &&
+    !isProviderNativeSubagentThread(shell) &&
+    shell.forkedFrom?.type !== "node"
   ) {
     return "takenOver";
   }
   return null;
 }
-
-const isCaptainPinnedRow = (row: Pick<ThreadSubagentOverviewRow, "childShell">): boolean =>
-  row.childShell?.pinnedAt != null;
 
 /**
  * Sorts a captain's threads by what the user should know about them first. Of the threads those
@@ -1063,6 +1145,7 @@ export function groupCaptainThreads(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
+  pinnedKeys?: ReadonlySet<string>,
 ): ReadonlyMap<CaptainThreadGroup, ReadonlyArray<ThreadSubagentOverviewRow>> {
   const needsYou = threadKeys(requestThreads);
   const groups = new Map<CaptainThreadGroup, ThreadSubagentOverviewRow[]>();
@@ -1081,7 +1164,10 @@ export function groupCaptainThreads(
     if (group === "needsYou") continue;
     groups
       .get(group)!
-      .sort((a, b) => Number(isCaptainPinnedRow(b)) - Number(isCaptainPinnedRow(a)));
+      .sort(
+        (a, b) =>
+          Number(isCaptainPinnedRow(b, pinnedKeys)) - Number(isCaptainPinnedRow(a, pinnedKeys)),
+      );
   }
   return groups;
 }
@@ -1091,6 +1177,7 @@ export function orderCaptainRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
+  pinnedKeys?: ReadonlySet<string>,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
   const trees: {
@@ -1099,12 +1186,10 @@ export function orderCaptainRows(
     readonly pinned: boolean;
   }[] = [];
   for (const row of rows) {
-    const group = captainThreadGroup(row, needsYou, environmentId);
-    if (row.depth > 0 && (group === "done" || group === "stopped")) continue;
-    const rank = CAPTAIN_THREAD_GROUPS.indexOf(group);
+    const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {
-      trees.push({ rows: [row], rank, pinned: isCaptainPinnedRow(row) });
+      trees.push({ rows: [row], rank, pinned: isCaptainPinnedRow(row, pinnedKeys) });
       continue;
     }
     tree.rows.push(row);
