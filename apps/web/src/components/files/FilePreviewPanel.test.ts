@@ -1358,6 +1358,27 @@ describe("document preview contents", () => {
     );
   });
 
+  it("keeps ODT body list continuation separate from a text box list with the same style", async () => {
+    const ns =
+      'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"';
+    const list = (attrs: string, ...items: string[]) =>
+      `<text:list text:style-name="L"${attrs}>${items.map((item) => `<text:list-item><text:p>${item}</text:p></text:list-item>`).join("")}</text:list>`;
+    const box = `<draw:frame><draw:text-box>${list(' xml:id="boxed"', "Boxed")}</draw:text-box></draw:frame>`;
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content ${ns}><office:automatic-styles><text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1"/></text:list-style></office:automatic-styles><office:body><office:text>${list(' xml:id="first"', "One", "Two")}<text:p>Break${box}</text:p>${list(' text:continue-numbering="true"', "Three")}${list(' text:continue-list="first"', "After first")}${list(' text:continue-list="boxed"', "After box")}</office:text></office:body></office:document-content>`,
+    );
+    const result = await openDocument(archive, "odt");
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(
+      "<ol><li><p>One</p></li><li><p>Two</p></li></ol>" +
+        "<p>Break<ol><li><p>Boxed</p></li></ol></p>" +
+        '<ol start="3"><li><p>Three</p></li></ol>' +
+        '<ol start="3"><li><p>After first</p></li></ol>' +
+        '<ol start="2"><li><p>After box</p></li></ol>',
+    );
+  });
+
   it("hides markers on an ODT list level whose number format is empty, but not on its sub-levels", async () => {
     const ns =
       'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"';

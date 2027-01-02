@@ -513,7 +513,8 @@ async function odfHtml(
         ? repeat(node.attrs["table:number-columns-repeated"], TABLE_PREVIEW_MAX_COLUMNS)
         : 1;
   // A list split by a paragraph continues the one it names, or the last one in its style and level.
-  const styleKey = `${nextList[0]}\n${nextList[1]}`;
+  // Keep automatic continuation keys for text boxes and shapes separate from body lists.
+  const styleKey = `${subLists === boxLists ? "\nbox\n" : ""}${nextList[0]}\n${nextList[1]}`;
   const odpList = odfSlide > 0 && node.name === "text:list" && nextList[1] === 1;
   const odpKey = `${odpRun}${["style:num-format", "style:num-prefix", "style:num-suffix"].map((name) => numberStyle?.attrs[name]).join("\n")}\n${odfListStart(numberStyle) ?? 1}`;
   const continueNumbering = node.attrs["text:continue-numbering"];
