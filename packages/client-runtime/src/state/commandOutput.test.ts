@@ -35,4 +35,21 @@ describe("applyCommandOutputFrame", () => {
       expect(applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, other).output.text).toBe(plain);
     }
   });
+
+  it("moves to the right column after a wide label across frames", () => {
+    let view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "运行: FAIL\u001b[7G",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("运行: FAIL");
+    view = applyCommandOutputFrame(view, {
+      kind: "append",
+      text: "PASS\n",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("运行: PASS\n");
+  });
 });

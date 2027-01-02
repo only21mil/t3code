@@ -1,3 +1,5 @@
+import { eastAsianWidth } from "get-east-asian-width";
+
 /** Command output as chat shows it: colours, and lines that redraw in place. Like other agent
  * clients, this is not a terminal: escapes that move between rows or address the screen are dropped. */
 
@@ -51,6 +53,21 @@ const TAB_WIDTH = 8;
 /** Pending on a redrawn line whose cursor is at its end. Erasing there changes nothing, but keeps
  * later tabs moving the cursor. */
 const REDRAWN = `${ESC}[K`;
+const ZERO_WIDTH = /[\p{Mark}\p{Default_Ignorable_Code_Point}]/u;
+// Redraws re-measure the same glyphs on every overwrite; cache non-ASCII lookups.
+const nonAsciiWidths = new Map<number, number>();
+
+function characterWidth(character: string): number {
+  const code = character.codePointAt(0)!;
+  if (code < 128) return 1;
+  let width = nonAsciiWidths.get(code);
+  if (width === undefined) {
+    width = ZERO_WIDTH.test(character) ? 0 : eastAsianWidth(code);
+    if (nonAsciiWidths.size >= 4_096) nonAsciiWidths.clear();
+    nonAsciiWidths.set(code, width);
+  }
+  return width;
+}
 
 function simplifyControl(sequence: string, unfinishedString?: string, escape = ""): string {
   if (unfinishedString !== undefined) return unfinishedString + escape;
@@ -74,10 +91,21 @@ function foldLine(raw: string, linePen: Pen) {
   let style = penSgr(pen);
   let written = style;
   let column = 0;
+  let lastBase = -1;
   const padTo = (width: number) => {
     for (let blank = characters.length; blank < width; blank += 1) {
       characters[blank] = " ";
       styles[blank] = PLAIN_SGR;
+    }
+  };
+  // Wide glyphs occupy two column slots: the character and an empty continuation marker.
+  const clearWideHalf = (index: number) => {
+    if (index >= characters.length) return;
+    if (characters[index] === "") {
+      if (index > 0) characters[index - 1] = " ";
+      characters[index] = " ";
+    } else if (characters[index + 1] === "") {
+      characters[index + 1] = " ";
     }
   };
   for (const [token, param = "", final] of line.matchAll(LINE_TOKEN)) {
@@ -86,33 +114,57 @@ function foldLine(raw: string, linePen: Pen) {
       pen = applySgr(pen, token);
       style = penSgr(pen);
     } else if (final === "K") {
+      lastBase = -1;
       if (Number(param) === 1) {
-        characters.fill(" ", 0, column + 1);
-        styles.fill(PLAIN_SGR, 0, column + 1);
+        const stop = Math.min(characters.length, column + 1);
+        if (stop > 0 && characters[stop] === "") characters[stop] = " ";
+        characters.fill(" ", 0, stop);
+        styles.fill(PLAIN_SGR, 0, stop);
       } else {
-        characters.length = Number(param) === 0 ? Math.min(characters.length, column) : 0;
+        const end = Number(param) === 0 ? Math.min(characters.length, column) : 0;
+        if (end > 0 && characters[end] === "") characters[end - 1] = " ";
+        characters.length = end;
       }
-    } else if (token === "\r") column = 0;
-    else if (token === "\b") column = Math.max(0, column - 1);
-    else if (token === "\t") {
+    } else if (token === "\r") {
+      column = 0;
+      lastBase = -1;
+    } else if (token === "\b") {
+      column = Math.max(0, column - 1);
+      lastBase = -1;
+    } else if (token === "\t") {
       column += TAB_WIDTH - (column % TAB_WIDTH);
       // Blanks written past the line's end keep the cursor on text, so the next chunk can find it.
       padTo(column);
+      lastBase = -1;
     } else if (final !== undefined) {
       const target =
         final === "G" ? count - 1 : final === "C" ? column + count : Math.max(0, column - count);
       column = Math.min(target, Math.max(characters.length, MAX_COLUMN));
+      lastBase = -1;
     } else {
-      padTo(column);
       for (const character of token) {
+        const width = characterWidth(character);
+        if (width === 0) {
+          if (lastBase !== -1) characters[lastBase] += character;
+          continue;
+        }
+        padTo(column);
+        clearWideHalf(column);
+        if (width === 2) clearWideHalf(column + 1);
         characters[column] = character;
         styles[column] = style;
-        column += 1;
+        lastBase = column;
+        if (width === 2) {
+          characters[column + 1] = "";
+          styles[column + 1] = style;
+        }
+        column += width;
       }
     }
   }
   let text = "";
   for (const [index, character] of characters.entries()) {
+    if (character === "") continue;
     if (styles[index] !== written) text += written = styles[index]!;
     text += character;
   }

@@ -48,6 +48,19 @@ describe("appendTerminalOutput", () => {
     ["interrupted escape", "a\u001b[1;\u001b[32mb\u001b[0m", "a\u001b[32mb\u001b[0m"],
     ["redraw inside a cut-off escape", "50%\u001b[1\r\u001b]0;zsh\u0007\u001b[K100%\n", "100%\n"],
     ["cursor movement between rows", "a: 10%\n\u001b[1A\u001b[2Ka: 90%\n", "a: 10%\na: 90%\n"],
+    ["wide label status redraw", "运行: FAIL\u001b[7GPASS\n", "运行: PASS\n"],
+    ["wide emoji overwritten on left half", "🚀 ready\rX\n", "X  ready\n"],
+    ["wide glyph overwritten on right half", "a运b\u001b[3G行", "a 行"],
+    ["wide glyph straddled by wide write", "运行\u001b[2G中", " 中 "],
+    ["erase to end through wide glyph", "运b\u001b[2G\u001b[0K", " "],
+    ["erase to start through wide glyph", "运b\u001b[1G\u001b[1K", "  b"],
+    ["wide glyph followed by tab redraw", "运行\u001b[1G运行\tOK", "运行    OK"],
+    ["combining mark does not take a column", "e\u0301: FAIL\u001b[4GPASS", "e\u0301: PASS"],
+    [
+      "wide label redraw with combining mark",
+      "运\u0301行: FAIL\u001b[7GPASS\n",
+      "运\u0301行: PASS\n",
+    ],
   ])("shows a %s the same however it is split into chunks", (_name, input, expected) => {
     expect(feed([input]).text).toBe(expected);
     expect(feed([...input]).text).toBe(expected);
@@ -146,6 +159,11 @@ describe("terminalOutputPlainText", () => {
   it("leaves latin-1 letters in the 8-bit control range alone", () => {
     const series = "0 Bo\u009eena\n1 Anna\n2 c\u009cur\n3 x";
     expect(terminalOutputPlainText(series)).toBe(series);
+  });
+
+  it("counts wide characters as two terminal columns when redrawing", () => {
+    expect(terminalOutputPlainText("运行: FAIL\u001b[7GPASS\n")).toBe("运行: PASS\n");
+    expect(terminalOutputPlainText("🚀 ready\rX\n")).toBe("X  ready\n");
   });
 });
 
