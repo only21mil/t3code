@@ -67,7 +67,8 @@ export function TextSettingSheet(props: {
   const save = useSettingsSave();
   // A save that failed may have reached some environments, so even the first text needs saving then.
   const [tried, setTried] = useState(false);
-  const changed = edited && (tried || text.trim() !== opened.saved);
+  const nextValue = multiline ? text.trim() : text;
+  const changed = edited && (tried || nextValue !== opened.saved);
 
   const submit = async () => {
     if (saving) return;
@@ -87,7 +88,7 @@ export function TextSettingSheet(props: {
     setTried(true);
     setProblem(null);
     const failure = await save(shown, (current) =>
-      planServerSettingsWrites(current, props.projectSelected, { [setting]: text.trim() }),
+      planServerSettingsWrites(current, props.projectSelected, { [setting]: nextValue }),
     );
     setSaving(false);
     if (failure === null) setOpen(false);

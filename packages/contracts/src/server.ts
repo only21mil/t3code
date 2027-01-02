@@ -10,6 +10,7 @@ import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts"
 import {
   ForwardCompatibleArray,
   IsoDateTime,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -1281,7 +1282,7 @@ export const ServerConfig = Schema.Struct({
   /** T3's own projects folder. Older clients take any project directly inside it as a new one. */
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /** Where New project creates folders. Older servers omit it and use `newProjectsRoot`. */
-  newProjectDestination: Schema.optionalKey(TrimmedNonEmptyString),
+  newProjectDestination: Schema.optionalKey(NonBlankString),
   /**
    * The latest stall long enough to notice, sent only for a few minutes after
    * it. A client that reconnects reads it to say why the host stopped

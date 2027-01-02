@@ -242,11 +242,10 @@ export function getBrowseDirectoryPath(currentPath: string): string {
 }
 
 export function ensureBrowseDirectoryPath(currentPath: string): string {
-  const trimmed = currentPath.trim();
-  if (trimmed.length === 0 || hasTrailingPathSeparator(trimmed)) {
-    return trimmed;
+  if (currentPath.length === 0 || hasTrailingPathSeparator(currentPath)) {
+    return currentPath;
   }
-  return `${trimmed}${preferredPathSeparator(trimmed)}`;
+  return `${currentPath}${preferredPathSeparator(currentPath)}`;
 }
 
 export function getBrowseParentPath(currentPath: string): string | null {

@@ -9,7 +9,7 @@ import {
   isExplicitRelativePath,
   isWindowsAbsolutePath,
   newProjectFolderName,
-  normalizeProjectPathForComparison,
+  trimTrailingPathSeparators,
 } from "@t3tools/shared/path";
 import { namedProjectId } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
@@ -159,9 +159,11 @@ export function resolveNamedProjectsRoot(
   const root = isAbsolutePath(folder)
     ? path.resolve(folder)
     : path.resolve(path.join(home, folder === "~" ? "" : folder.replace(/^~\//, "")));
-  return normalizeProjectPathForComparison(root) === normalizeProjectPathForComparison(defaultRoot)
-    ? defaultRoot
-    : root;
+  const comparableRoot = (value: string) => {
+    const trimmed = trimTrailingPathSeparators(value);
+    return isWindowsAbsolutePath(trimmed) ? trimmed.replaceAll("/", "\\").toLowerCase() : trimmed;
+  };
+  return comparableRoot(root) === comparableRoot(defaultRoot) ? defaultRoot : root;
 }
 
 export class ManagedProjectFolders extends Context.Service<

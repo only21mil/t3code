@@ -8,11 +8,13 @@ import * as Option from "effect/Option";
 
 import {
   findExistingAddProject,
+  getAddProjectInitialQuery,
   getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
   getCloneDirectoryLeafName,
   getCloneDirectoryName,
   getCloneDirectoryPath,
+  getNewProjectPathPreview,
   type KnownSourceControlHosts,
   normalizePastedCloneUrl,
   projectSubdirectory,
@@ -438,5 +440,20 @@ describe("resolveAddProjectEnvironment", () => {
     };
     expect(resolveAddProjectEnvironment([offline, connected], offline.environmentId)).toBeNull();
     expect(resolveAddProjectEnvironment([offline, connected], null)).toBe(connected);
+  });
+});
+
+describe("projects folder whitespace handling", () => {
+  it("preserves edge whitespace for browse queries and new project path previews", () => {
+    expect(getAddProjectInitialQuery("")).toBe("~/");
+    expect(getAddProjectInitialQuery(null)).toBe("~/");
+    expect(getAddProjectInitialQuery(undefined)).toBe("~/");
+    expect(getAddProjectInitialQuery("/tmp/Projects ")).toBe("/tmp/Projects /");
+    expect(getAddProjectInitialQuery(" /tmp/Projects")).toBe("~/ /tmp/Projects/");
+    expect(getAddProjectInitialQuery("~/Projects ")).toBe("~/Projects /");
+    expect(getAddProjectInitialQuery("~\\Projects ")).toBe("~/Projects /");
+    expect(getNewProjectPathPreview("/tmp/Projects ", "Pinball Stats")).toBe(
+      "/tmp/Projects /pinball-stats",
+    );
   });
 });

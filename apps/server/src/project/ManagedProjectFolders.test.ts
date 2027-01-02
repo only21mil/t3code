@@ -606,6 +606,45 @@ it.effect("starts named projects in the chosen projects folder only while it exi
   ),
 );
 
+it.effect("preserves trailing spaces in the chosen projects folder", () =>
+  withScratch(({ baseDir }) =>
+    withGitEnv(
+      TEST_IDENTITY,
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const customRoot = path.join(baseDir, "Projects ");
+        const siblingRoot = path.join(baseDir, "Projects");
+        yield* fileSystem.makeDirectory(customRoot);
+        yield* fileSystem.makeDirectory(siblingRoot);
+
+        yield* settings.updateSettings({ addProjectBaseDirectory: customRoot });
+        assert.equal((yield* settings.getSettings).addProjectBaseDirectory, customRoot);
+
+        const created = yield* folders
+          .createNamedProject({ name: "Pinball Stats", useProjectsFolder: true })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, baseDir));
+        assert.equal(created.workspaceRoot, path.join(customRoot, "pinball-stats"));
+        assert.isFalse(yield* fileSystem.exists(path.join(siblingRoot, "pinball-stats")));
+
+        const defaultSibling = `${folders.namedProjectsRoot} `;
+        assert.equal(
+          ManagedProjectFolders.resolveNamedProjectsRoot(
+            defaultSibling,
+            folders.namedProjectsRoot,
+            path,
+            baseDir,
+          ),
+          defaultSibling,
+        );
+      }),
+    ),
+  ),
+);
+
 it.effect("keeps a named project and reports why when Git cannot commit", () =>
   withScratch(({ baseDir }) =>
     withGitEnv(

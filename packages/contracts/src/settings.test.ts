@@ -12,6 +12,8 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  decodeSparseServerSettings,
+  encodeSparseServerSettings,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -403,3 +405,19 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("addProjectBaseDirectory", () => {
+  it("preserves edge whitespace while allowing empty to mean default", () => {
+    for (const value of ["", "/tmp/Projects ", " /tmp/Projects", "   "]) {
+      expect(decodeServerSettingsPatch({ addProjectBaseDirectory: value })).toEqual({
+        addProjectBaseDirectory: value,
+      });
+      const decoded = decodeServerSettings({ addProjectBaseDirectory: value });
+      expect(decoded.addProjectBaseDirectory).toBe(value);
+      expect(encodeServerSettings(decoded).addProjectBaseDirectory).toBe(value);
+      const sparse = encodeSparseServerSettings(decoded);
+      expect(decodeSparseServerSettings(sparse).addProjectBaseDirectory).toBe(value);
+    }
+    expect(decodeServerSettings({}).addProjectBaseDirectory).toBe("");
+  });
+});

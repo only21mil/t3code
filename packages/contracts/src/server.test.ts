@@ -17,6 +17,7 @@ import {
   expandSnapshotUnchangedConfig,
   resolveEnvironmentMachineKind,
   type ServerConfig,
+  ServerConfig as ServerConfigSchema,
   ServerConfigProviderStatusDeltasPayload,
   ServerConfigStreamEvent,
   ServerProvider,
@@ -1032,5 +1033,17 @@ describe("sparse ServerSettings wire encoding", () => {
       usageLimits: { checkedAt: "2026-06-01T12:10:00.000Z" },
       versionAdvisory: { checkedAt: null },
     });
+  });
+
+  it("preserves edge whitespace in newProjectDestination while rejecting blank values", () => {
+    const schema = ServerConfigSchema.fields.newProjectDestination;
+    const decode = Schema.decodeUnknownSync(schema);
+    const encode = Schema.encodeSync(schema);
+    for (const value of ["/tmp/Projects ", " /tmp/Projects", "   /tmp/Projects   "]) {
+      expect(decode(value)).toBe(value);
+      expect(encode(value)).toBe(value);
+    }
+    expect(() => decode("")).toThrow();
+    expect(() => decode("   ")).toThrow();
   });
 });

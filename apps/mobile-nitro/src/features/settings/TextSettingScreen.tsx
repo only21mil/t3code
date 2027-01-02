@@ -48,7 +48,8 @@ export function TextSettingScreen() {
   const [problem, setProblem] = useState<string | null>(null);
   // A save that failed may have reached some environments, so even the first text needs saving then.
   const [tried, setTried] = useState(draft?.tried ?? false);
-  const changed = edited && (tried || text.trim() !== opened.saved);
+  const nextValue = multiline ? text.trim() : text;
+  const changed = edited && (tried || nextValue !== opened.saved);
   const leavingRef = useRef(false);
 
   useLayoutEffect(() => {
@@ -96,7 +97,7 @@ export function TextSettingScreen() {
       setTried(true);
       setProblem(null);
       const failure = await saveSettingsWrites(shown, (current) =>
-        planServerSettingsWrites(current, projectSelected, { [setting]: text.trim() }),
+        planServerSettingsWrites(current, projectSelected, { [setting]: nextValue }),
       );
       setSaving(false);
       if (failure !== null) {
