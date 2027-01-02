@@ -226,12 +226,20 @@ const make = Effect.gen(function* () {
       if (taken === undefined) {
         return yield* moveError("refused", "The thread's machine did not hand it over.");
       }
-      const { modelSelection, runs, title } = taken;
+      const { modelSelection, pinned, runs, title } = taken;
       yield* record(
         captainThreadId,
         {
           type: "add",
-          linked: { claimId, environmentId, threadId, label, title, modelSelection },
+          linked: {
+            claimId,
+            environmentId,
+            threadId,
+            label,
+            title,
+            modelSelection,
+            ...(pinned === undefined ? {} : { pinned }),
+          },
           runs,
         },
         { byCaptain, releasedAt, workedUntil },
@@ -321,6 +329,7 @@ const make = Effect.gen(function* () {
       taken: {
         title: shell.title,
         modelSelection: shell.modelSelection,
+        pinned: shell.pinnedAt != null,
         runs: runs.map((run) => ({ runId: run.id, queued: run.status === "queued" })),
       },
     };

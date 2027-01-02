@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   CAPTAIN_THREAD_GROUPS,
+  captainLinkedPinnedKeys,
   captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
@@ -288,7 +289,10 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     resolve: m,
   });
   const remotePinnedKeys = useAtomValue(
-    captainRemotePinnedKeysAtom(captainRemoteThreadRefs(overview.rows)),
+    captainRemotePinnedKeysAtom(
+      captainRemoteThreadRefs(overview.rows),
+      captainLinkedPinnedKeys(projection?.thread.linkedThreads),
+    ),
   );
   const listed = groupCaptainThreads(
     overview.rows,

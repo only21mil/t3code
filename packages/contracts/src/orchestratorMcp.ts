@@ -1068,6 +1068,8 @@ export const OrchestratorMcpCaptainClaimResult = Schema.Struct({
     Schema.Struct({
       title: TrimmedNonEmptyString,
       modelSelection: ModelSelection,
+      /** Whether the thread is pinned there when taken over. Absent from older servers. */
+      pinned: Schema.optional(Schema.Boolean),
       /** The work under way here, which reports to the captain. */
       runs: Schema.Array(Schema.Struct({ runId: RunId, queued: Schema.Boolean })),
     }),
