@@ -156,6 +156,12 @@ describe("toolCallDiff", () => {
       "a.ts",
       "b.ts",
     ]);
+    // Quoted unified headers keep leading whitespace in the filename after stripping the workspace root.
+    for (const name of [" leading.ts", " ", "\u00a0leading.ts"]) {
+      const fileName = `/repo/${name}`;
+      const diffStr = `--- "${fileName}"\n+++ "${fileName}"\n${hunk}`;
+      expect(paths(toolCallDiff({ fileName, diffStr }, "/repo").patch)).toEqual([name]);
+    }
     // Windows line endings: the same headers change, and every line keeps its CRLF.
     for (const diffStr of [twoFiles, acp]) {
       const crlf = (text: string | undefined) => text?.replaceAll("\n", "\r\n");

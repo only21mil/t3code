@@ -1749,7 +1749,9 @@ type AcpDiffPatch =
 
 function quoteAcpUnifiedPath(path: string): string {
   const quoted = quoteGitPatchPath(path);
-  return quoted.startsWith('"') || (path.length > 0 && !/^\s/.test(path)) ? quoted : `"${quoted}"`;
+  return quoted.startsWith('"') || (path.length > 0 && !/(^|[\\/])\s/.test(path))
+    ? quoted
+    : `"${quoted}"`;
 }
 
 export function acpToolCallDiffPatch(content: unknown): string | undefined {

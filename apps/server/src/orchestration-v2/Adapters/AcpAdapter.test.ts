@@ -582,7 +582,16 @@ describe("acpToolCallDiffPatch", () => {
   });
 
   it("quotes whitespace and control-character paths in generated file headers", () => {
-    for (const filePath of [" leading.ts", " ", "   ", "\u00a0leading.ts"]) {
+    for (const filePath of [
+      " leading.ts",
+      " ",
+      "   ",
+      "\u00a0leading.ts",
+      "/repo/ leading.ts",
+      "/repo/ ",
+      "/repo/\u00a0leading.ts",
+      "/repo/sub/ leading.ts",
+    ]) {
       assert.equal(
         acpToolCallDiffPatch([{ type: "diff", path: filePath, oldText: "a\n", newText: "b\n" }]),
         `--- "${filePath}"\n+++ "${filePath}"\n@@ -1,1 +1,1 @@\n-a\n+b\n`,
