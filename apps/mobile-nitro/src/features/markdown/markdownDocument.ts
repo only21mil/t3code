@@ -124,12 +124,17 @@ export function androidMathJson(markdown: string): string {
   return mayContainMath(markdown) ? formulaRangesJson(markdown) : "";
 }
 
-function closingBacktickRun(text: string, afterOpen: number, ticks: number): number {
+function closingBacktickRun(
+  text: string,
+  afterOpen: number,
+  ticks: number,
+  limit = text.length,
+): number {
   const delim = "`".repeat(ticks);
   let searchFrom = afterOpen;
-  while (searchFrom < text.length) {
+  while (searchFrom < limit) {
     const candidate = text.indexOf(delim, searchFrom);
-    if (candidate < 0) return -1;
+    if (candidate < 0 || candidate + ticks > limit) return -1;
     if (
       (candidate === afterOpen || text[candidate - 1] !== "`") &&
       text[candidate + ticks] !== "`"
@@ -143,6 +148,7 @@ function closingBacktickRun(text: string, afterOpen: number, ticks: number): num
 
 // Start only at the beginning of a backtick run; matches multiline code spans including blockquote `>`.
 const INLINE_CODE_SOURCE_CONTINUATION = /(?:\r\n|[\r\n])(?:[ \t]*>[ \t]?)*/g;
+const PARAGRAPH_BREAK = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*>)*[ \t]*(?:\r\n|[\r\n])/g;
 
 const multilineFileLinksByPattern = new Map<RegExp, (markdown: string) => string>();
 
@@ -165,8 +171,8 @@ export function markdownWithMultilineFileLinks(
 }
 
 /**
- * `closed` is whether the text is known to leave no code span or fence open. The scan pairs
- * backticks past blank lines, so text after an open one cannot be scanned apart from it.
+ * `closed` is whether the text is known to leave no code span or fence open. Matching stops at
+ * blank lines, so only an unclosed span in the final paragraph or an open fence affects later text.
  */
 function multilineFileLinks(
   markdown: string,
@@ -216,6 +222,7 @@ function multilineFileLinks(
   let out = "";
   let cursor = 0;
   let pos = 0;
+  let paraEnd = -1;
   while (pos < markdown.length) {
     const tickStart = markdown.indexOf("`", pos);
     if (tickStart < 0) break;
@@ -230,10 +237,16 @@ function multilineFileLinks(
     }
     let ticks = 1;
     while (tickStart + ticks < markdown.length && markdown[tickStart + ticks] === "`") ticks += 1;
-    const close = closingBacktickRun(markdown, tickStart + ticks, ticks);
+    const afterOpen = tickStart + ticks;
+    if (afterOpen > paraEnd) {
+      PARAGRAPH_BREAK.lastIndex = afterOpen;
+      const breakMatch = PARAGRAPH_BREAK.exec(markdown);
+      paraEnd = breakMatch ? breakMatch.index : markdown.length;
+    }
+    const close = closingBacktickRun(markdown, afterOpen, ticks, paraEnd);
     if (close < 0) {
-      closed = false;
-      pos = tickStart + ticks;
+      if (paraEnd === markdown.length) closed = false;
+      pos = afterOpen;
       continue;
     }
     const raw = markdown.slice(tickStart + ticks, close);

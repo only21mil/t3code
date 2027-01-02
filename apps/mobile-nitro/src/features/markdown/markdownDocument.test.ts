@@ -631,6 +631,32 @@ describe("markdownLinksJson", () => {
       "Use \\` literal\n\nOpen [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
     );
 
+    const escapedCodeBeforeReal =
+      "Example: \\`code`.\n\nOpen `/Users/me/Mobile\nDocuments/spec.md`";
+    const expectedCodeBeforeReal =
+      "Example: \\`code`.\n\nOpen [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)";
+    expect(markdownWithMultilineFileLinks(escapedCodeBeforeReal)).toBe(expectedCodeBeforeReal);
+    expect([...markdownLinkUrls(escapedCodeBeforeReal)]).toEqual([
+      "/Users/me/Mobile Documents/spec.md",
+    ]);
+    for (const nativeAutolinks of [true, false]) {
+      const prepared = preparedMarkdown(escapedCodeBeforeReal, nativeAutolinks);
+      expect(prepared).toBe(expectedCodeBeforeReal);
+      expect([...markdownLinkUrls(prepared)]).toEqual(["/Users/me/Mobile Documents/spec.md"]);
+    }
+
+    const escapedCodeInBlockquote =
+      "> Example: \\`code`.\n>\n> Open `/Users/me/Mobile\n> Documents/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedCodeInBlockquote)).toBe(
+      "> Example: \\`code`.\n>\n> Open [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
+    const escapedCodeCrlf =
+      "Example: \\`code`.\r\n\r\nOpen `/Users/me/Mobile\r\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedCodeCrlf)).toBe(
+      "Example: \\`code`.\r\n\r\nOpen [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
     const escapedBackslashBeforeOpen = "Run \\\\`/Users/me/Mobile\nDocuments/spec.md`";
     expect(markdownWithMultilineFileLinks(escapedBackslashBeforeOpen)).toBe(
       "Run \\\\[/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
@@ -647,17 +673,19 @@ describe("markdownLinksJson", () => {
     );
 
     const streaming =
-      "Use \\` literal\n\nOpen `/Users/me/Mobile\nDocuments/spec.md`\n\nNext `src/app.ts`";
-    expect(preparedMarkdown(streaming, false)).toBe(
-      markdownWithProseFileLinks(
-        markdownWithMultilineFileLinks(markdownWithoutFileLinks(streaming, false)),
-      ),
-    );
+      "Example: \\`code`.\n\nOpen `/Users/me/Mobile\nDocuments/spec.md`\n\nNext `src/app.ts`";
+    for (const nativeAutolinks of [true, false]) {
+      expect(preparedMarkdown(streaming, nativeAutolinks)).toBe(
+        markdownWithProseFileLinks(
+          markdownWithMultilineFileLinks(markdownWithoutFileLinks(streaming, nativeAutolinks)),
+        ),
+      );
+    }
     expect([...markdownLinkUrls(streaming)]).toEqual([
       "/Users/me/Mobile Documents/spec.md",
       "src/app.ts",
     ]);
-    const finished = "Use \\` literal\n\nOpen `src/index.ts`\n\n";
+    const finished = "Example: \\`code`.\n\nOpen `src/index.ts`\n\n";
     const urls = markdownLinkUrls(`${finished}Next`);
     expect(markdownLinkUrls(`${finished}Next more`)).toBe(urls);
   });
