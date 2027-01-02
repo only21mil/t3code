@@ -22,6 +22,22 @@ export function parseFetchRemotes(
     .map((match) => ({ name: match[1]!, url: match[2]! }));
 }
 
+function selectMarkedRepository(
+  repositories: ReadonlyMap<string, { readonly owner: string; readonly name: string }>,
+  resolved: string,
+): { readonly owner: string; readonly name: string } | null | undefined {
+  const marks = resolved
+    .split("\n")
+    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
+    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
+  if (marks.length > 1) return null;
+  const [mark] = marks;
+  if (!mark) return undefined;
+  if (mark[2] === "base") return repositories.get(mark[1]!) ?? null;
+  const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
+  return owner && name && rest.length === 0 ? { owner, name } : null;
+}
+
 /** gh priority: marked default, upstream/github/origin, sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
@@ -39,17 +55,8 @@ export function selectGitHubBaseRepository(input: {
     if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }
-  const marks = input.resolved
-    .split("\n")
-    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
-    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
-  if (marks.length > 1) return null;
-  const [mark] = marks;
-  if (mark) {
-    if (mark[2] === "base") return repositories.get(mark[1]!) ?? null;
-    const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
-    return owner && name && rest.length === 0 ? { owner, name } : null;
-  }
+  const marked = selectMarkedRepository(repositories, input.resolved);
+  if (marked !== undefined) return marked;
   // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
   const score = (remoteName: string) =>
     ["origin", "github", "upstream"].indexOf(remoteName.toLowerCase()) + 1;
@@ -97,9 +104,16 @@ export function resolveGitHubRepository(input: {
       const r = rank(right.name);
       return (l === -1 ? 99 : l) - (r === -1 ? 99 : r);
     });
+  const eligibleRepositories = new Map<string, { readonly owner: string; readonly name: string }>();
   for (const remote of candidates) {
     const [owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/").slice(1);
-    if (owner && name && rest.length === 0) return { host, locator: { host, owner, name } };
+    if (owner && name && rest.length === 0) eligibleRepositories.set(remote.name, { owner, name });
+  }
+  const marked = selectMarkedRepository(eligibleRepositories, input.resolved);
+  if (marked) return { host, locator: { host, ...marked } };
+  for (const remote of candidates) {
+    const repository = eligibleRepositories.get(remote.name);
+    if (repository !== undefined) return { host, locator: { host, ...repository } };
   }
   return { host, locator: null };
 }
