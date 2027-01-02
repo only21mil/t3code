@@ -7783,7 +7783,6 @@
   "e5b72721f81ce828": "Kunde inte läsa gränserna",
   "b75cd15ebeeef2b5": "Senast kända värdversion",
   "3945bcdfea44d57c": "T3 Connect kan vara långsamt just nu, eller så kanske ditt nätverk blockerar det. Försök igen om några minuter eller prova ett annat nätverk.",
-  "49bebc42afdc9546": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
   "1ffd2114f5398807": "T3 Connect-sessionen är inte tillgänglig.",
   "e48dba0e71d104c4": [["minutes", "plural", { "other": ["Snoozad, ", ["remaining"], " kvar"] }]],
   "1b43172eb12c288d": [["hours", "plural", { "other": ["Snoozad, ", ["remaining"], " kvar"] }]],

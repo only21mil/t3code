@@ -9,7 +9,6 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPaletteHost";
-import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -215,7 +214,7 @@ async function submitProjectAdd(source: string, input: string, draftId?: DraftId
 
 const environmentId = EnvironmentId.make("local");
 
-it("rejects a picked POSIX folder whose name ends in a space instead of adding its sibling", async () => {
+it("adds a picked POSIX folder whose name ends in a space without opening its sibling", async () => {
   setup();
   scopes.projects = [
     {
@@ -234,7 +233,6 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
     pickFolder: async () => "/workspace/demo ",
   });
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-  using toast = vi.spyOn(toastManager, "add");
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText("Local folder", { exact: true }).click();
   await act(() =>
@@ -242,16 +240,12 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
   );
 
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
+    expect(scopes.addProject).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "error",
-        description:
-          "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+        input: expect.objectContaining({ workspaceRoot: "/workspace/demo " }),
       }),
     ),
   );
-  expect(scopes.addProject).not.toHaveBeenCalled();
-  expect(scopes.openDraft).not.toHaveBeenCalled();
 });
 
 it.each([

@@ -59,7 +59,7 @@ export function trimTrailingPathSeparators(value: string): string {
 }
 
 export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
+  return trimTrailingPathSeparators(value);
 }
 
 export function normalizeProjectPathForComparison(value: string): string {

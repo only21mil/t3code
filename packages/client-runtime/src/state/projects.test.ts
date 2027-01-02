@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  hasUnrepresentableProjectPathWhitespace,
+  ensureBrowseDirectoryPath,
+  findProjectByPath,
   inferProjectTitleFromPath,
   resolveFolderPickerInitialPath,
   resolveProjectPathForDispatch,
@@ -26,34 +27,30 @@ describe("resolveProjectPathForDispatch", () => {
   });
 });
 
-describe("hasUnrepresentableProjectPathWhitespace", () => {
-  it("rejects paths that would lose whitespace from the final folder name", () => {
-    for (const path of [
+describe("edge whitespace in project paths", () => {
+  it("preserves trailing whitespace when normalizing and matching project paths", () => {
+    expect(resolveProjectPathForDispatch("/workspace/demo ", null, "Linux")).toBe(
       "/workspace/demo ",
-      "/workspace/demo /",
-      "/workspace/demo /child/..",
-      "demo /.",
-    ]) {
-      expect(hasUnrepresentableProjectPathWhitespace(path, "Linux"), path).toBe(true);
-    }
-    expect(hasUnrepresentableProjectPathWhitespace("./demo /.", "Linux", "/workspace")).toBe(true);
-  });
-
-  it("rejects Windows paths whose folder name ends in whitespace Windows keeps", () => {
-    for (const path of [
+    );
+    expect(resolveProjectPathForDispatch("/workspace/demo /", null, "Linux")).toBe(
+      "/workspace/demo ",
+    );
+    expect(resolveProjectPathForDispatch("/workspace/demo /child/..", null, "Linux")).toBe(
+      "/workspace/demo ",
+    );
+    expect(resolveProjectPathForDispatch("./demo /.", "/workspace", "Linux")).toBe(
+      "/workspace/demo ",
+    );
+    expect(resolveProjectPathForDispatch("C:\\Users\\me\\inbox\u3000\\", null, "Win32")).toBe(
       "C:\\Users\\me\\inbox\u3000",
-      "C:\\Users\\me\\inbox\u3000\\",
-      "C:\\Users\\me\\inbox\u3000\\child\\..",
-      "inbox\u3000\\.",
-      "C:\\Users\\me\\inbox \\",
-    ]) {
-      expect(hasUnrepresentableProjectPathWhitespace(path, "Win32"), path).toBe(true);
-    }
-  });
-
-  it("allows a normal folder with a trailing slash and whitespace in a parent folder", () => {
-    expect(hasUnrepresentableProjectPathWhitespace("/workspace/demo /child/", "Linux")).toBe(false);
-    expect(hasUnrepresentableProjectPathWhitespace("C:\\demo\u3000\\child\\", "Win32")).toBe(false);
+    );
+    expect(ensureBrowseDirectoryPath("/workspace/demo ")).toBe("/workspace/demo /");
+    expect(
+      findProjectByPath([{ workspaceRoot: "/workspace/demo" }], "/workspace/demo "),
+    ).toBeUndefined();
+    expect(
+      findProjectByPath([{ workspaceRoot: "/workspace/demo " }], "/workspace/demo ")?.workspaceRoot,
+    ).toBe("/workspace/demo ");
   });
 });
 

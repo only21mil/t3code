@@ -1,7 +1,6 @@
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
   hasTrailingPathSeparator,
-  hasUnrepresentableProjectPathWhitespace,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
@@ -15,8 +14,7 @@ export function trackedFolderDisplayPath(path: string, workspaceRoot: string): s
 
 /**
  * The folder a typed path adds. A listing resolves `~/` and names the directory exactly; without
- * one, only an absolute path is safe to send. Saving trims the path, so a folder whose name ends
- * in whitespace is reported instead of adding its sibling.
+ * one, only an absolute path is safe to send.
  */
 export function resolveTrackedFolderInput(input: {
   readonly query: string;
@@ -25,18 +23,9 @@ export function resolveTrackedFolderInput(input: {
   readonly platform: string;
   /** What the listing resolves a relative path against. */
   readonly workspaceRoot: string;
-}): ProjectTrackedFolder | "ends-in-whitespace" | null {
+}): ProjectTrackedFolder | null {
   const query = input.query.trim();
   if (query.length === 0) return null;
-  if (
-    hasUnrepresentableProjectPathWhitespace(
-      input.exactEntryPath ?? query,
-      input.platform,
-      input.workspaceRoot,
-    )
-  ) {
-    return "ends-in-whitespace";
-  }
   const rawPath =
     input.exactEntryPath ??
     (hasTrailingPathSeparator(query) && input.listedDirectoryPath !== null

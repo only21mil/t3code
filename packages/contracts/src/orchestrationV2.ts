@@ -4151,7 +4151,7 @@ export const OrchestrationV2Command = Schema.Union([
     projectId: ProjectId,
     snapshotSequence: NonNegativeInt,
     expected: Schema.Struct({
-      workspaceRoot: TrimmedNonEmptyString,
+      workspaceRoot: NonBlankString,
       branch: Schema.NullOr(GitRefName),
       worktreePath: Schema.NullOr(TrimmedNonEmptyString),
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),

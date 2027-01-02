@@ -8017,7 +8017,6 @@
   "e5b72721f81ce828": "No se pudieron leer los límites",
   "b75cd15ebeeef2b5": "Última versión conocida del host",
   "3945bcdfea44d57c": "Puede que T3 Connect vaya lento en este momento o que tu red lo esté bloqueando. Vuelve a intentarlo en unos minutos o prueba con otra red.",
-  "49bebc42afdc9546": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla.",
   "1ffd2114f5398807": "La sesión de T3 Connect no está disponible.",
   "e48dba0e71d104c4": [["minutes", "plural", { "one": ["Pospuesto, queda ", ["remaining"]], "other": ["Pospuesto, quedan ", ["remaining"]] }]],
   "1b43172eb12c288d": [["hours", "plural", { "one": ["Pospuesto, queda ", ["remaining"]], "other": ["Pospuesto, quedan ", ["remaining"]] }]],

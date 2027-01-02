@@ -2,7 +2,6 @@ import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
 } from "@t3tools/client-runtime/state/filesystem";
-import { projectPathWhitespaceMessage } from "@t3tools/client-runtime/operations/projects";
 import {
   appendBrowsePathSegment,
   ensureBrowseDirectoryPath,
@@ -274,7 +273,6 @@ function AddTrackedFolderDialog(props: {
   // `props.busy` is also true while the folder list refreshes, which must not lock the path field.
   const [submitting, setSubmitting] = useState(false);
   const busy = submitting || props.busy;
-  const m = useMessages();
   // Repositories next to the project folder are the common case, so the listing starts there.
   const [query, setQuery] = useState(
     () =>
@@ -293,15 +291,13 @@ function AddTrackedFolderDialog(props: {
     browseQuery.data?.entries ?? [],
     browsePath.filterQuery,
   );
-  const resolved = resolveTrackedFolderInput({
+  const folder = resolveTrackedFolderInput({
     query,
     listedDirectoryPath: browseQuery.data?.parentPath ?? null,
     exactEntryPath: exactEntry?.fullPath ?? null,
     platform: props.platform,
     workspaceRoot: props.workspaceRoot,
   });
-  const endsInWhitespace = resolved === "ends-in-whitespace";
-  const folder = endsInWhitespace ? null : resolved;
   const parentPath = browsePath.canBrowseUp ? browsePath.parentPath : null;
   const hiddenCount = Math.max(0, visibleEntries.length - BROWSE_SUGGESTION_LIMIT);
   const rowClassName =
@@ -376,11 +372,7 @@ function AddTrackedFolderDialog(props: {
                   </span>
                 </button>
               ))}
-              {endsInWhitespace ? (
-                <p role="alert" className="px-2 py-1.5 text-sm text-muted-foreground">
-                  {m(projectPathWhitespaceMessage)}
-                </p>
-              ) : browseQuery.error ? (
+              {browseQuery.error ? (
                 <p role="alert" className="px-2 py-1.5 text-sm text-muted-foreground">
                   {browseQuery.error}
                 </p>

@@ -1016,6 +1016,32 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("lists directories whose names end in whitespace", () =>
+      Effect.gen(function* () {
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-space-" });
+        yield* writeTextFile(cwd, "Projects/readme.md", "plain");
+        yield* writeTextFile(cwd, "Projects /readme.md", "spaced");
+        const cwdWithSeparator = yield* appendSeparator(cwd);
+
+        const directoryResult = yield* workspaceEntries.browse({
+          partialPath: cwdWithSeparator,
+        });
+        const prefixResult = yield* workspaceEntries.browse({
+          partialPath: `${cwdWithSeparator}Projects `,
+        });
+
+        expect(directoryResult.entries).toEqual([
+          { name: "Projects", fullPath: path.join(cwd, "Projects") },
+          { name: "Projects ", fullPath: path.join(cwd, "Projects ") },
+        ]);
+        expect(prefixResult.entries).toEqual([
+          { name: "Projects ", fullPath: path.join(cwd, "Projects ") },
+        ]);
+      }),
+    );
+
     it.effect("lists symlinks to directories under their link path", () =>
       Effect.gen(function* () {
         if ((yield* HostProcess.Platform) === "win32") return;

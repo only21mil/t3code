@@ -1,17 +1,70 @@
 import { assert, it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell } from "./orchestrationProject.ts";
-
 import {
+  ApplicationProjectCreatedPayload,
+  ApplicationProjectMetaUpdatedPayload,
+} from "./applicationEvent.ts";
+import { DesktopAppActivationRequest } from "./desktopAppActivation.ts";
+import { LaunchEditorInput } from "./editor.ts";
+import { FilesystemBrowseError, FilesystemBrowseInput } from "./filesystem.ts";
+import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import {
+  Project,
+  ProjectCreateNewResult,
+  ProjectCreatePayload,
   ProjectFaviconPath,
   ProjectListIgnoredFilesInput,
   ProjectReadFileInput,
   ProjectSearchContentsInput,
   ProjectSearchEntriesInput,
+  ProjectUpdatePayload,
   ProjectWriteFileInput,
   ReceivedProjectIcon,
 } from "./project.ts";
+import { PullRequestDetail, PullRequestRoutingResult } from "./pullRequest.ts";
+import {
+  TaskFolder,
+  WorkspaceScannedFolder,
+  WorkspaceScanFoldersInput,
+  WorkspaceScanFoldersResult,
+  WorkspaceTaskFolderInput,
+} from "./workspaceFolders.ts";
+
+effectIt("project workspace roots and related paths keep edge spaces", () => {
+  const spaced = "/tmp/Projects ";
+  const leadingSpaced = "/tmp/ Projects";
+  for (const candidate of [spaced, leadingSpaced]) {
+    for (const schema of [
+      Project.fields.workspaceRoot,
+      ProjectCreatePayload.fields.workspaceRoot,
+      ProjectUpdatePayload.fields.workspaceRoot,
+      ProjectCreateNewResult.fields.workspaceRoot,
+      OrchestrationProjectShell.fields.workspaceRoot,
+      ApplicationProjectCreatedPayload.fields.workspaceRoot,
+      ApplicationProjectMetaUpdatedPayload.fields.workspaceRoot,
+      WorkspaceScanFoldersInput.fields.workspaceRoot,
+      WorkspaceScanFoldersResult.fields.workspaceRoot,
+      WorkspaceScannedFolder.fields.path,
+      TaskFolder.fields.root,
+      TaskFolder.fields.projectRoot,
+      TaskFolder.fields.anchor,
+      TaskFolder.fields.projectPath,
+      WorkspaceTaskFolderInput.fields.worktreePath,
+      FilesystemBrowseInput.fields.partialPath,
+      FilesystemBrowseError.fields.partialPath,
+      PullRequestRoutingResult.fields.workspaceRoot,
+      PullRequestDetail.fields.workspaceRoot,
+      DesktopAppActivationRequest.fields.workspaceRoot,
+      LaunchEditorInput.fields.projectRoot,
+    ]) {
+      const codec = Schema.toCodecJson(schema);
+      assert.strictEqual(Schema.decodeSync(codec)(candidate), candidate);
+      assert.strictEqual(Schema.encodeSync(codec)(candidate), candidate);
+      assert.throws(() => Schema.decodeSync(codec)("   "));
+    }
+  }
+});
 
 effectIt("file and search requests keep the exact folder listed by the client", () => {
   const cwd = "/workspace/subrepo ";

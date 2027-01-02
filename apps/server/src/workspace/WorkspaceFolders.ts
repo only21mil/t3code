@@ -327,9 +327,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const { exists, realPath, classify, stat, gitEntry, ownsHistory, readEntries, declared } =
     yield* folderProbes(discovery?.declaredSubmodules);
   const ignored = discovery?.ignored ?? [];
-  const root = path.resolve(
-    expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
-  );
+  const root = path.resolve(expandHomePath(input.workspaceRoot, yield* HostProcess.HomeDirectory));
   const entries = yield* readEntries(root).pipe(
     Effect.mapError(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
@@ -521,7 +519,7 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   });
   const declaredSubmodules: DeclaredSubmodules = (filePath) => Cache.get(declarations, filePath);
   const { realPath, ownsHistory } = yield* folderProbes(declaredSubmodules);
-  const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
+  const root = path.resolve(expandHomePath(workspaceRoot, yield* HostProcess.HomeDirectory));
   const ignored = (
     parseT3ProjectFile(
       yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(

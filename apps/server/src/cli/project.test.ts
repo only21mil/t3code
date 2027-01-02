@@ -479,6 +479,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           );
           assert.isNull((yield* readNativeThreadState(baseDir, threadId)).thread.deletedAt);
           assert.equal(result._tag, "Failure");
+
+          yield* runCli(["project", "add", sibling, "--base-dir", baseDir]);
+          const projects = (yield* readProjects(baseDir)).projects.filter(
+            (entry) => entry.deletedAt === null,
+          );
+          assert.deepEqual(
+            projects.map((entry) => entry.workspaceRoot).toSorted(),
+            [workspaceRoot, sibling].toSorted(),
+          );
         }),
     );
 

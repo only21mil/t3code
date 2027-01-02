@@ -27,6 +27,11 @@ describe("path helpers", () => {
       normalizeProjectPathForComparison("C:\\"),
     );
     expect(normalizeProjectPathForDispatch("C:\\repo\\")).toBe("C:\\repo");
+    expect(normalizeProjectPathForDispatch("/tmp/Projects ")).toBe("/tmp/Projects ");
+    expect(normalizeProjectPathForDispatch("/tmp/Projects /")).toBe("/tmp/Projects ");
+    expect(normalizeProjectPathForComparison("/tmp/Projects ")).not.toBe(
+      normalizeProjectPathForComparison("/tmp/Projects"),
+    );
   });
 
   it("names a new project's folder from any typed name", () => {

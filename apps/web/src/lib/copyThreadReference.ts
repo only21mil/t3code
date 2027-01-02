@@ -256,8 +256,8 @@ export function resolveActiveReferenceCopyTarget(
         break;
       }
       case "files": {
-        const workspaceRoot = input.workspaceRoot?.trim() ?? "";
-        if (workspaceRoot.length > 0) {
+        const workspaceRoot = input.workspaceRoot ?? "";
+        if (workspaceRoot.trim().length > 0) {
           const value = formatFilePathForClipboard(workspaceRoot);
           return {
             kind: "folder",
