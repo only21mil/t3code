@@ -1311,8 +1311,10 @@ function stripEmphasis(text: string): string {
       if (certain || !/\s/.test(inner) || aroundPath) {
         if (!certain && aroundPath) pathPairs.push(opener.index, index);
         else removed.add(opener.index).add(index);
-        if (opener.end - opener.index === 3 && end - index === 2) {
-          (leftoverStars ??= new Set()).add(opener.index);
+        if (opener.end - opener.index === 3) {
+          leftoverStars ??= new Set();
+          leftoverStars.add(opener.index);
+          if (end - index === 3) leftoverStars.add(index);
         }
         openers.pop();
         continue;

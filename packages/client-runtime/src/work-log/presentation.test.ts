@@ -76,6 +76,7 @@ describe("liveThoughtLine", () => {
     ["***Checking the schema**", "Checking the schema"],
     ["***bold* and more**", "bold and more"],
     ["Compare ***`*.ts` and `src/*`", "Compare *.ts and src/*"],
+    ["Compare ***`*.ts` and `src/*`***", "Compare *.ts and src/*"],
   ])("strips bold markers and keeps literal double asterisks in %j", (thought, expected) => {
     expect(liveThoughtLine(thought)).toBe(expected);
   });
