@@ -21,11 +21,9 @@ import {
   type RuntimeSubagent,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
-  deriveSubagentParentFoldState,
+  deriveCollapsibleSubagentParentKeys,
   deriveThreadSubagentsOverview,
   filterVisibleSubagentOverviewRows,
-  isSubagentParentExpanded,
-  type SubagentRowFoldInfo,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -125,11 +123,11 @@ interface PanelCtxValue {
   >;
   readonly stoppingId: string | null;
   readonly expandedWorkflows: ReadonlyMap<string, boolean>;
-  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
-  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
+  readonly collapsibleParentKeys: ReadonlySet<string>;
+  readonly collapsedParentKeys: ReadonlySet<string>;
   readonly openPhases: ReadonlyMap<string, ReadonlyMap<number, boolean>>;
   readonly setWorkflowExpanded: (rowKey: string, expanded: boolean) => void;
-  readonly setParentExpanded: (rowKey: string, expanded: boolean) => void;
+  readonly toggleParentCollapsed: (rowKey: string) => void;
   readonly setPhaseOpen: (rowKey: string, phaseIndex: number, open: boolean) => void;
   readonly canOperate: boolean;
   readonly canOperateWorkflow: boolean;
@@ -457,7 +455,7 @@ function RemoteSubagentRow(props: {
 function SubagentRowItem(props: {
   readonly row: ThreadSubagentOverviewRow;
   readonly depthOverride?: number;
-  readonly foldInfoOverride?: SubagentRowFoldInfo | null;
+  readonly isCollapsibleParentOverride?: boolean;
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
@@ -468,24 +466,19 @@ function SubagentRowItem(props: {
   const depth = props.depthOverride ?? row.depth;
   const workflowExpanded =
     ctx.expandedWorkflows.get(row.key) ?? (workflowGroup !== null && row.subtreeActive);
-  const parentFoldInfo =
-    props.foldInfoOverride !== undefined
-      ? props.foldInfoOverride
-      : (ctx.parentFoldState.get(row.key) ?? null);
-  const parentExpanded =
-    parentFoldInfo !== null
-      ? isSubagentParentExpanded(row.key, parentFoldInfo, ctx.parentExpandedChoices)
-      : false;
+  const isCollapsibleParent =
+    props.isCollapsibleParentOverride ?? ctx.collapsibleParentKeys.has(row.key);
+  const parentExpanded = isCollapsibleParent && !ctx.collapsedParentKeys.has(row.key);
   const toggle =
     workflowGroup !== null
       ? {
           expanded: workflowExpanded,
           onToggle: () => ctx.setWorkflowExpanded(row.key, !workflowExpanded),
         }
-      : parentFoldInfo !== null
+      : isCollapsibleParent
         ? {
             expanded: parentExpanded,
-            onToggle: () => ctx.setParentExpanded(row.key, !parentExpanded),
+            onToggle: () => ctx.toggleParentCollapsed(row.key),
           }
         : null;
   const phaseOpen = ctx.openPhases.get(row.key);
@@ -580,15 +573,11 @@ function SubagentRowItem(props: {
         );
         const descendants =
           memberThreadId !== null ? (ctx.workflowMemberDescendants.get(memberThreadId) ?? []) : [];
-        const descendantsFoldState =
-          descendants.length > 0 ? deriveSubagentParentFoldState(descendants) : null;
+        const descendantsParentKeys =
+          descendants.length > 0 ? deriveCollapsibleSubagentParentKeys(descendants) : null;
         const visibleDescendants =
-          descendantsFoldState !== null
-            ? filterVisibleSubagentOverviewRows(
-                descendants,
-                ctx.parentExpandedChoices,
-                descendantsFoldState,
-              )
+          descendantsParentKeys !== null && descendantsParentKeys.size > 0
+            ? filterVisibleSubagentOverviewRows(descendants, ctx.collapsedParentKeys)
             : descendants;
         return (
           <Fragment key={member.id}>
@@ -672,7 +661,7 @@ function SubagentRowItem(props: {
                 key={descendant.key}
                 row={descendant}
                 depthOverride={depth + 1 + descendant.depth}
-                foldInfoOverride={descendantsFoldState?.get(descendant.key) ?? null}
+                isCollapsibleParentOverride={descendantsParentKeys?.has(descendant.key) ?? false}
               />
             ))}
           </Fragment>
@@ -925,8 +914,8 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const [expandedWorkflows, setExpandedWorkflows] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
-  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
+  const [collapsedParentKeys, setCollapsedParentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
   const [openPhases, setOpenPhases] = useState<ReadonlyMap<string, ReadonlyMap<number, boolean>>>(
     () => new Map(),
@@ -943,12 +932,8 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
-  const parentFoldState = deriveSubagentParentFoldState(overview.rows);
-  const visibleRows = filterVisibleSubagentOverviewRows(
-    overview.rows,
-    parentExpandedChoices,
-    parentFoldState,
-  );
+  const collapsibleParentKeys = deriveCollapsibleSubagentParentKeys(overview.rows);
+  const visibleRows = filterVisibleSubagentOverviewRows(overview.rows, collapsedParentKeys);
 
   // A workflow starts expanded when it is active as its row first appears, and stays as it is
   // from then on, whether or not its row has been scrolled into view yet.
@@ -1054,13 +1039,17 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           workflowMemberDescendants: overview.workflowMemberDescendants,
           stoppingId,
           expandedWorkflows,
-          parentFoldState,
-          parentExpandedChoices,
+          collapsibleParentKeys,
+          collapsedParentKeys,
           openPhases,
           setWorkflowExpanded: (rowKey, expanded) =>
             setExpandedWorkflows((current) => new Map(current).set(rowKey, expanded)),
-          setParentExpanded: (rowKey, expanded) =>
-            setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
+          toggleParentCollapsed: (rowKey) =>
+            setCollapsedParentKeys((current) => {
+              const next = new Set(current);
+              if (!next.delete(rowKey)) next.add(rowKey);
+              return next;
+            }),
           setPhaseOpen: (rowKey, phaseIndex, open) =>
             setOpenPhases((current) =>
               new Map(current).set(rowKey, new Map(current.get(rowKey)).set(phaseIndex, open)),

@@ -2624,11 +2624,16 @@ it("collapses and expands parent rows in the Subagents panel while keeping manua
 
   const panel = page.getByTestId("thread-subagents-panel");
   const activeToggle = panel.getByRole("button", { name: "Collapse Thread lead-active" });
-  const idleToggle = panel.getByRole("button", { name: "Expand Thread lead-idle" });
+  const idleToggle = panel.getByRole("button", { name: "Collapse Thread lead-idle" });
   await expect.element(activeToggle).toHaveAttribute("aria-expanded", "true");
   await expect.element(panel.getByText("Thread worker-live")).toBeVisible();
-  await expect.element(idleToggle).toHaveAttribute("aria-expanded", "false");
-  await expect.element(panel.getByText("Thread worker-done")).not.toBeInTheDocument();
+  await expect.element(idleToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
+
+  startThread(doneChild.id);
+  finishThread(doneChild.id);
+  await expect.element(idleToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
 
   await activeToggle.click();
   const collapsedActiveToggle = panel.getByRole("button", { name: "Expand Thread lead-active" });
@@ -2649,12 +2654,13 @@ it("collapses and expands parent rows in the Subagents panel while keeping manua
   await expect.element(panel.getByText("Thread worker-live")).not.toBeInTheDocument();
 
   await idleToggle.click();
-  const expandedIdleToggle = panel.getByRole("button", { name: "Collapse Thread lead-idle" });
-  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
-  await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
+  const collapsedIdleToggle = panel.getByRole("button", { name: "Expand Thread lead-idle" });
+  await expect.element(collapsedIdleToggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread worker-done")).not.toBeInTheDocument();
   startThread(doneChild.id);
-  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
-  finishThread(doneChild.id);
-  await expect.element(expandedIdleToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(collapsedIdleToggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread worker-done")).not.toBeInTheDocument();
+  await collapsedIdleToggle.click();
+  await expect.element(idleToggle).toHaveAttribute("aria-expanded", "true");
   await expect.element(panel.getByText("Thread worker-done")).toBeVisible();
 });

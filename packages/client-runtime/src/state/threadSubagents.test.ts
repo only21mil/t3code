@@ -8,11 +8,10 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 
 import {
-  deriveSubagentParentFoldState,
+  deriveCollapsibleSubagentParentKeys,
   deriveThreadSubagentsOverview,
   filterVisibleSubagentOverviewRows,
   hasAnyThreadSubagents,
-  isSubagentParentExpanded,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
 
@@ -414,188 +413,83 @@ describe("subagent parent fold helpers", () => {
   const foldRow = (
     key: string,
     depth: number,
-    options: { readonly subtreeActive?: boolean; readonly isWorkflow?: boolean } = {},
+    options: { readonly isWorkflow?: boolean } = {},
   ) => ({
     key,
     depth,
     workflowGroup: options.isWorkflow ? ({} as never) : null,
-    subtreeActive: options.subtreeActive ?? false,
   });
 
-  it("defaults parents expanded when any descendant is active and folded when all are settled", () => {
+  it("identifies non-workflow parent rows and leaves all rows expanded by default", () => {
     const rows = [
-      foldRow("lead-active", 0, { subtreeActive: true }),
-      foldRow("mid-idle", 1, { subtreeActive: false }),
-      foldRow("mid-with-live-child", 1, { subtreeActive: true }),
-      foldRow("grandchild-live", 2, { subtreeActive: true }),
-      foldRow("lead-self-active-only", 0, { subtreeActive: true }),
-      foldRow("settled-child", 1, { subtreeActive: false }),
-      foldRow("lead-idle", 0, { subtreeActive: false }),
-      foldRow("idle-child", 1, { subtreeActive: false }),
-      foldRow("workflow", 0, { isWorkflow: true, subtreeActive: true }),
-      foldRow("workflow-child", 1, { subtreeActive: false }),
-      foldRow("leaf", 0, { subtreeActive: false }),
+      foldRow("lead-active", 0),
+      foldRow("mid-idle", 1),
+      foldRow("mid-with-child", 1),
+      foldRow("grandchild-settled-waiting", 2),
+      foldRow("lead-idle", 0),
+      foldRow("failed-child", 1),
+      foldRow("workflow", 0, { isWorkflow: true }),
+      foldRow("workflow-child", 1),
+      foldRow("leaf", 0),
     ];
 
-    const foldState = deriveSubagentParentFoldState(rows);
-    expect(foldState.get("lead-active")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: true,
-    });
-    expect(foldState.get("mid-with-live-child")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: true,
-    });
-    expect(foldState.get("lead-self-active-only")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: false,
-    });
-    expect(foldState.get("lead-idle")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: false,
-    });
-    expect(foldState.has("mid-idle")).toBe(false);
-    expect(foldState.has("grandchild-live")).toBe(false);
-    expect(foldState.has("workflow")).toBe(false);
-    expect(foldState.has("leaf")).toBe(false);
-
-    expect(
-      filterVisibleSubagentOverviewRows(rows, new Map(), foldState).map((row) => row.key),
-    ).toEqual([
-      "lead-active",
-      "mid-idle",
-      "mid-with-live-child",
-      "grandchild-live",
-      "lead-self-active-only",
-      "lead-idle",
-      "workflow",
-      "workflow-child",
-      "leaf",
-    ]);
+    const collapsible = deriveCollapsibleSubagentParentKeys(rows);
+    expect([...collapsible]).toEqual(["lead-active", "mid-with-child", "lead-idle"]);
+    expect(filterVisibleSubagentOverviewRows(rows, new Set())).toBe(rows);
   });
 
-  it("preserves manual expand and collapse choices across live status transitions", () => {
-    const manualChoices = new Map<string, boolean>([
-      ["lead-a", false],
-      ["lead-b", true],
-    ]);
-    const activeRows = [
-      foldRow("lead-a", 0, { subtreeActive: true }),
-      foldRow("child-a", 1, { subtreeActive: true }),
-      foldRow("lead-b", 0, { subtreeActive: true }),
-      foldRow("child-b", 1, { subtreeActive: true }),
-    ];
-    const settledRows = [
-      foldRow("lead-a", 0, { subtreeActive: false }),
-      foldRow("child-a", 1, { subtreeActive: false }),
-      foldRow("lead-b", 0, { subtreeActive: false }),
-      foldRow("child-b", 1, { subtreeActive: false }),
-    ];
-
-    const activeFold = deriveSubagentParentFoldState(activeRows);
-    const settledFold = deriveSubagentParentFoldState(settledRows);
-    expect(isSubagentParentExpanded("lead-a", activeFold.get("lead-a")!, manualChoices)).toBe(
-      false,
-    );
-    expect(isSubagentParentExpanded("lead-b", settledFold.get("lead-b")!, manualChoices)).toBe(
-      true,
-    );
-    expect(
-      filterVisibleSubagentOverviewRows(activeRows, manualChoices, activeFold).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["lead-a", "lead-b", "child-b"]);
-    expect(
-      filterVisibleSubagentOverviewRows(settledRows, manualChoices, settledFold).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["lead-a", "lead-b", "child-b"]);
-  });
-
-  it("hides multi-level descendants under a collapsed ancestor and keeps nested choices", () => {
+  it("hides multi-level descendants only under explicitly collapsed parents", () => {
     const rows = [
       foldRow("root", 0),
       foldRow("branch", 1),
       foldRow("grandchild", 2),
       foldRow("sibling", 0),
     ];
-    const foldState = deriveSubagentParentFoldState(rows);
 
     expect(
-      filterVisibleSubagentOverviewRows(rows, new Map([["branch", true]]), foldState).map(
-        (row) => row.key,
-      ),
+      filterVisibleSubagentOverviewRows(rows, new Set(["root"])).map((row) => row.key),
     ).toEqual(["root", "sibling"]);
 
     expect(
-      filterVisibleSubagentOverviewRows(
-        rows,
-        new Map([
-          ["root", true],
-          ["branch", true],
-        ]),
-        foldState,
-      ).map((row) => row.key),
-    ).toEqual(["root", "branch", "grandchild", "sibling"]);
+      filterVisibleSubagentOverviewRows(rows, new Set(["root", "branch"])).map((row) => row.key),
+    ).toEqual(["root", "sibling"]);
 
     expect(
-      filterVisibleSubagentOverviewRows(
-        rows,
-        new Map([
-          ["root", true],
-          ["branch", false],
-        ]),
-        foldState,
-      ).map((row) => row.key),
+      filterVisibleSubagentOverviewRows(rows, new Set(["branch"])).map((row) => row.key),
     ).toEqual(["root", "branch", "sibling"]);
   });
 
-  it("returns the input array unchanged when no rows are hidden", () => {
+  it("keeps workflow rows expanded even if their key is in the collapsed set", () => {
     const rows = [
-      foldRow("lead", 0, { subtreeActive: true }),
-      foldRow("child", 1, { subtreeActive: true }),
+      foldRow("workflow", 0, { isWorkflow: true }),
+      foldRow("workflow-child", 1),
+      foldRow("lead", 0),
+      foldRow("lead-child", 1),
     ];
-    const foldState = deriveSubagentParentFoldState(rows);
-    expect(filterVisibleSubagentOverviewRows(rows, new Map(), foldState)).toBe(rows);
+
+    expect(
+      filterVisibleSubagentOverviewRows(rows, new Set(["workflow"])).map((row) => row.key),
+    ).toEqual(["workflow", "workflow-child", "lead", "lead-child"]);
   });
 
-  it("propagates active descendants from grandchildren under a non-active middle parent", () => {
-    const rows = [
-      foldRow("grandparent", 0, { subtreeActive: true }),
-      foldRow("parent", 1, { subtreeActive: true }),
-      foldRow("workflow-child", 2, { isWorkflow: true, subtreeActive: true }),
-      foldRow("sibling-leaf", 1, { subtreeActive: false }),
-    ];
-    const foldState = deriveSubagentParentFoldState(rows);
-    expect(foldState.get("parent")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: true,
-    });
-    expect(foldState.get("grandparent")).toEqual({
-      hasChildren: true,
-      hasActiveDescendant: true,
-    });
+  it("ignores collapsed keys for rows that no longer own descendants", () => {
+    const rows = [foldRow("lead", 0), foldRow("sibling", 0)];
+
     expect(
-      filterVisibleSubagentOverviewRows(rows, new Map([["parent", false]]), foldState).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["grandparent", "parent", "sibling-leaf"]);
+      filterVisibleSubagentOverviewRows(rows, new Set(["lead"])).map((row) => row.key),
+    ).toEqual(["lead", "sibling"]);
   });
 
   it("works on workflow member descendant slices starting above depth zero", () => {
     const rows = [
-      foldRow("member-child", 1, { subtreeActive: false }),
-      foldRow("member-grandchild", 2, { subtreeActive: false }),
-      foldRow("member-child-2", 1, { subtreeActive: false }),
+      foldRow("member-child", 1),
+      foldRow("member-grandchild", 2),
+      foldRow("member-child-2", 1),
     ];
-    const foldState = deriveSubagentParentFoldState(rows);
+    expect([...deriveCollapsibleSubagentParentKeys(rows)]).toEqual(["member-child"]);
+    expect(filterVisibleSubagentOverviewRows(rows, new Set())).toBe(rows);
     expect(
-      filterVisibleSubagentOverviewRows(rows, new Map(), foldState).map((row) => row.key),
+      filterVisibleSubagentOverviewRows(rows, new Set(["member-child"])).map((row) => row.key),
     ).toEqual(["member-child", "member-child-2"]);
-    expect(
-      filterVisibleSubagentOverviewRows(rows, new Map([["member-child", true]]), foldState).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["member-child", "member-grandchild", "member-child-2"]);
   });
 });

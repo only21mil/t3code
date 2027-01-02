@@ -17,13 +17,11 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
-  deriveSubagentParentFoldState,
+  deriveCollapsibleSubagentParentKeys,
   deriveThreadSubagentsOverview,
   filterVisibleSubagentOverviewRows,
   hasAnyThreadSubagents,
-  isSubagentParentExpanded,
   subagentThreadTarget,
-  type SubagentRowFoldInfo,
   type SubagentThreadTarget,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -414,8 +412,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const [selectedPhaseByWorkflow, setSelectedPhaseByWorkflow] = useState<
     Readonly<Record<string, string | null>>
   >({});
-  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
+  const [collapsedParentKeys, setCollapsedParentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
 
   const canMoveThreads = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
@@ -433,12 +431,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const orderedRows = captain
     ? orderCaptainRows(overview.rows, requestThreads, target.environmentId)
     : overview.rows;
-  const parentFoldState = deriveSubagentParentFoldState(orderedRows);
-  const visibleRows = filterVisibleSubagentOverviewRows(
-    orderedRows,
-    parentExpandedChoices,
-    parentFoldState,
-  );
+  const collapsibleParentKeys = deriveCollapsibleSubagentParentKeys(orderedRows);
+  const visibleRows = filterVisibleSubagentOverviewRows(orderedRows, collapsedParentKeys);
   const tree: AgentTreeContext = {
     environmentId: target.environmentId,
     reach,
@@ -448,12 +442,16 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     shellsById,
     projectsById,
     requestByThread,
-    parentFoldState,
-    parentExpandedChoices,
+    collapsibleParentKeys,
+    collapsedParentKeys,
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
-    onToggleParentExpanded: (rowKey, expanded) =>
-      setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
+    onToggleParentCollapsed: (rowKey) =>
+      setCollapsedParentKeys((current) => {
+        const next = new Set(current);
+        if (!next.delete(rowKey)) next.add(rowKey);
+        return next;
+      }),
     onOpen: openChildThread,
     onOpenPullRequest: (url, projectId) => {
       const open = () =>
@@ -511,17 +509,16 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
                 }
                 memberDescendants={overview.workflowMemberDescendants}
                 renderDescendants={(rows) => {
-                  const descendantsFoldState = deriveSubagentParentFoldState(rows);
-                  const visibleDescendants = filterVisibleSubagentOverviewRows(
-                    rows,
-                    parentExpandedChoices,
-                    descendantsFoldState,
-                  );
+                  const descendantsParentKeys = deriveCollapsibleSubagentParentKeys(rows);
+                  const visibleDescendants =
+                    descendantsParentKeys.size > 0
+                      ? filterVisibleSubagentOverviewRows(rows, collapsedParentKeys)
+                      : rows;
                   return (
                     <AgentBranches
                       nodes={nestAgentRows(visibleDescendants)}
                       level={1}
-                      tree={{ ...tree, parentFoldState: descendantsFoldState }}
+                      tree={{ ...tree, collapsibleParentKeys: descendantsParentKeys }}
                     />
                   );
                 }}
@@ -601,9 +598,9 @@ type AgentTreeContext = {
   readonly projectsById: ReadonlyMap<ProjectId, OrchestrationProjectShell>;
   /** What a captain's threads need from the user. */
   readonly requestByThread: ReadonlyMap<string, CaptainRequest>;
-  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
-  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
-  readonly onToggleParentExpanded: (rowKey: string, expanded: boolean) => void;
+  readonly collapsibleParentKeys: ReadonlySet<string>;
+  readonly collapsedParentKeys: ReadonlySet<string>;
+  readonly onToggleParentCollapsed: (rowKey: string) => void;
   readonly onOpen: (child: SubagentThreadTarget, title: string | null) => void;
   readonly onShowRequest: (request: CaptainRequest) => void;
   readonly onOpenPullRequest: (url: string, projectId: ProjectId) => void;
@@ -747,11 +744,8 @@ function AgentRowBody(props: {
     ? presentThreadLinkedPullRequests(row.childShell?.pullRequests ?? [], messages)
     : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
-  const foldInfo = tree.parentFoldState.get(row.key) ?? null;
-  const parentExpanded =
-    foldInfo !== null
-      ? isSubagentParentExpanded(row.key, foldInfo, tree.parentExpandedChoices)
-      : false;
+  const isCollapsibleParent = tree.collapsibleParentKeys.has(row.key);
+  const parentExpanded = isCollapsibleParent && !tree.collapsedParentKeys.has(row.key);
   const presentation =
     request === undefined
       ? tree.parentShell?.captain && own.tone !== "failed"
@@ -859,14 +853,14 @@ function AgentRowBody(props: {
       }
       stop={props.stop}
       toggle={
-        foldInfo === null
+        !isCollapsibleParent
           ? null
           : {
               expanded: parentExpanded,
               accessibilityLabel: parentExpanded
                 ? gt`Collapse ${{ label: presentation.title }}`
                 : gt`Expand ${{ label: presentation.title }}`,
-              onPress: () => tree.onToggleParentExpanded(row.key, !parentExpanded),
+              onPress: () => tree.onToggleParentCollapsed(row.key),
             }
       }
       menuActions={[

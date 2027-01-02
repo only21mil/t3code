@@ -16,12 +16,10 @@ import {
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
-  deriveSubagentParentFoldState,
+  deriveCollapsibleSubagentParentKeys,
   deriveThreadSubagentsOverview,
   filterVisibleSubagentOverviewRows,
   hasAnyThreadSubagents,
-  isSubagentParentExpanded,
-  type SubagentRowFoldInfo,
   type SubagentThreadTarget,
   subagentThreadTarget,
   type ThreadSubagentOverviewRow,
@@ -252,9 +250,9 @@ type AgentTreeContext = {
   readonly projectsById: ReadonlyMap<ProjectId, OrchestrationProjectShell>;
   /** What a captain's threads need from the user. */
   readonly requestByThread: ReadonlyMap<string, CaptainRequest>;
-  readonly parentFoldState: ReadonlyMap<string, SubagentRowFoldInfo>;
-  readonly parentExpandedChoices: ReadonlyMap<string, boolean>;
-  readonly onToggleParentExpanded: (rowKey: string, expanded: boolean) => void;
+  readonly collapsibleParentKeys: ReadonlySet<string>;
+  readonly collapsedParentKeys: ReadonlySet<string>;
+  readonly onToggleParentCollapsed: (rowKey: string) => void;
   readonly canMoveThreads: boolean;
   readonly modelNamedOnce: boolean;
   readonly onOpen: (target: SubagentThreadTarget, title: string) => void;
@@ -393,11 +391,8 @@ function AgentRowBody(props: {
       ? threadPrBadge({ environmentId, pullRequests: row.childShell.pullRequests ?? [] })
       : null;
   const own = resolveSubagentRowPresentation(displaySubagent, target !== null, m);
-  const foldInfo = tree.parentFoldState.get(row.key) ?? null;
-  const parentExpanded =
-    foldInfo !== null
-      ? isSubagentParentExpanded(row.key, foldInfo, tree.parentExpandedChoices)
-      : false;
+  const isCollapsibleParent = tree.collapsibleParentKeys.has(row.key);
+  const parentExpanded = isCollapsibleParent && !tree.collapsedParentKeys.has(row.key);
   const presentation =
     request === undefined
       ? tree.parentShell?.captain && own.tone !== "failed"
@@ -491,14 +486,14 @@ function AgentRowBody(props: {
       }
       stop={props.stop}
       toggle={
-        foldInfo === null
+        !isCollapsibleParent
           ? null
           : {
               expanded: parentExpanded,
               accessibilityTitle: parentExpanded
                 ? m(msg`Collapse ${{ label: presentation.title }}`)
                 : m(msg`Expand ${{ label: presentation.title }}`),
-              onPress: () => tree.onToggleParentExpanded(row.key, !parentExpanded),
+              onPress: () => tree.onToggleParentCollapsed(row.key),
             }
       }
       menuActions={[
@@ -598,8 +593,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     isCaptain ? captainRequestThreadsAtom(threadRef) : NO_REQUEST_THREADS_ATOM,
   );
   const requestByThread = useMemo(() => captainRequestsByThread(requests), [requests]);
-  const [parentExpandedChoices, setParentExpandedChoices] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
+  const [collapsedParentKeys, setCollapsedParentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
   const orderedRows = useMemo(
     () =>
@@ -608,10 +603,13 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         : overview.rows,
     [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
   );
-  const parentFoldState = useMemo(() => deriveSubagentParentFoldState(orderedRows), [orderedRows]);
+  const collapsibleParentKeys = useMemo(
+    () => deriveCollapsibleSubagentParentKeys(orderedRows),
+    [orderedRows],
+  );
   const visibleRows = useMemo(
-    () => filterVisibleSubagentOverviewRows(orderedRows, parentExpandedChoices, parentFoldState),
-    [orderedRows, parentExpandedChoices, parentFoldState],
+    () => filterVisibleSubagentOverviewRows(orderedRows, collapsedParentKeys),
+    [orderedRows, collapsedParentKeys],
   );
   const sections = useMemo(() => agentSections(visibleRows), [visibleRows]);
   const reachSubagents = useMemo(
@@ -704,10 +702,14 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     shellsById,
     projectsById,
     requestByThread,
-    parentFoldState,
-    parentExpandedChoices,
-    onToggleParentExpanded: (rowKey, expanded) =>
-      setParentExpandedChoices((current) => new Map(current).set(rowKey, expanded)),
+    collapsibleParentKeys,
+    collapsedParentKeys,
+    onToggleParentCollapsed: (rowKey) =>
+      setCollapsedParentKeys((current) => {
+        const next = new Set(current);
+        if (!next.delete(rowKey)) next.add(rowKey);
+        return next;
+      }),
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
     onOpen: open,
@@ -788,17 +790,16 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
                     }
                     memberDescendants={overview.workflowMemberDescendants}
                     renderDescendants={(rows) => {
-                      const descendantsFoldState = deriveSubagentParentFoldState(rows);
-                      const visibleDescendants = filterVisibleSubagentOverviewRows(
-                        rows,
-                        parentExpandedChoices,
-                        descendantsFoldState,
-                      );
+                      const descendantsParentKeys = deriveCollapsibleSubagentParentKeys(rows);
+                      const visibleDescendants =
+                        descendantsParentKeys.size > 0
+                          ? filterVisibleSubagentOverviewRows(rows, collapsedParentKeys)
+                          : rows;
                       return (
                         <AgentBranches
                           nodes={nestAgentRows(visibleDescendants)}
                           level={1}
-                          tree={{ ...tree, parentFoldState: descendantsFoldState }}
+                          tree={{ ...tree, collapsibleParentKeys: descendantsParentKeys }}
                         />
                       );
                     }}

@@ -1135,87 +1135,31 @@ export function deriveThreadSubagentsOverview(input: {
   };
 }
 
-export interface SubagentRowFoldInfo {
-  readonly hasChildren: boolean;
-  readonly hasActiveDescendant: boolean;
-}
+type SubagentFoldRow = Pick<ThreadSubagentOverviewRow, "key" | "depth" | "workflowGroup">;
 
-type SubagentFoldRow = Pick<
-  ThreadSubagentOverviewRow,
-  "key" | "depth" | "workflowGroup" | "subtreeActive"
->;
+/** Returns the keys of non-workflow parent rows that own nested child rows. */
+export function deriveCollapsibleSubagentParentKeys(
+  rows: ReadonlyArray<SubagentFoldRow>,
+): ReadonlySet<string> {
+  const parents = new Set<string>();
+  for (let i = 0; i + 1 < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.workflowGroup === null && rows[i + 1]!.depth > row.depth) {
+      parents.add(row.key);
+    }
+  }
+  return parents;
+}
 
 /**
- * Summarizes which non-workflow parent rows own nested child rows in a parent-first flattened
- * overview list, and whether any descendant in each parent's subtree is active.
+ * Filters out descendants hidden beneath explicitly collapsed non-workflow parent rows.
+ * Parents default to expanded so settled or user-blocked descendants stay visible on open.
  */
-export function deriveSubagentParentFoldState(
-  rows: ReadonlyArray<SubagentFoldRow>,
-): ReadonlyMap<string, SubagentRowFoldInfo> {
-  const result = new Map<string, SubagentRowFoldInfo>();
-  const stack: Array<{
-    readonly key: string;
-    readonly depth: number;
-    readonly collapsible: boolean;
-    hasChildren: boolean;
-    hasActiveDescendant: boolean;
-  }> = [];
-
-  const popFrame = () => {
-    const frame = stack.pop()!;
-    if (frame.collapsible && frame.hasChildren) {
-      result.set(frame.key, {
-        hasChildren: true,
-        hasActiveDescendant: frame.hasActiveDescendant,
-      });
-    }
-    const parent = stack.at(-1);
-    if (parent !== undefined && frame.hasActiveDescendant) {
-      parent.hasActiveDescendant = true;
-    }
-  };
-
-  for (const row of rows) {
-    while (stack.length > 0 && stack.at(-1)!.depth >= row.depth) {
-      popFrame();
-    }
-    const parent = stack.at(-1);
-    if (parent !== undefined) {
-      parent.hasChildren = true;
-      if (row.subtreeActive) {
-        parent.hasActiveDescendant = true;
-      }
-    }
-    stack.push({
-      key: row.key,
-      depth: row.depth,
-      collapsible: row.workflowGroup === null,
-      hasChildren: false,
-      hasActiveDescendant: false,
-    });
-  }
-  while (stack.length > 0) {
-    popFrame();
-  }
-  return result;
-}
-
-/** Whether a collapsible parent row is expanded, preserving explicit user toggles. */
-export function isSubagentParentExpanded(
-  rowKey: string,
-  info: SubagentRowFoldInfo,
-  expandedChoices: ReadonlyMap<string, boolean>,
-): boolean {
-  return expandedChoices.get(rowKey) ?? info.hasActiveDescendant;
-}
-
-/** Filters out descendants hidden beneath collapsed non-workflow parent rows. */
 export function filterVisibleSubagentOverviewRows<Row extends SubagentFoldRow>(
   rows: ReadonlyArray<Row>,
-  expandedChoices: ReadonlyMap<string, boolean>,
-  foldState: ReadonlyMap<string, SubagentRowFoldInfo> = deriveSubagentParentFoldState(rows),
+  collapsedParentKeys: ReadonlySet<string>,
 ): ReadonlyArray<Row> {
-  if (foldState.size === 0) return rows;
+  if (collapsedParentKeys.size === 0) return rows;
   let collapsedDepth: number | null = null;
   let visible: Row[] | null = null;
   for (let i = 0; i < rows.length; i += 1) {
@@ -1228,8 +1172,7 @@ export function filterVisibleSubagentOverviewRows<Row extends SubagentFoldRow>(
       collapsedDepth = null;
     }
     visible?.push(row);
-    const info = foldState.get(row.key);
-    if (info !== undefined && !isSubagentParentExpanded(row.key, info, expandedChoices)) {
+    if (row.workflowGroup === null && collapsedParentKeys.has(row.key)) {
       collapsedDepth = row.depth;
     }
   }
