@@ -182,14 +182,17 @@ export const definition = defineSourceControl({
   checkoutChangeRequestHost: (identity) => projectChangeRequestHost(identity, KIND),
   changeRequestHeadRef: (number) => `refs/pull/${number}/head`,
   // `*.ghe.com` is GitHub Enterprise Cloud with data residency, one subdomain per enterprise.
+  // GitHub.com also serves SSH on port 443 from `ssh.github.com`.
   recognizeRemote: ({ host, hostname }) =>
-    isGitHubHost(hostname)
-      ? {
-          kind: KIND,
-          name: hostname === "github.com" ? "GitHub" : "GitHub Self-Hosted",
-          baseUrl: `https://${host}`,
-        }
-      : null,
+    hostname === "ssh.github.com"
+      ? { kind: KIND, name: "GitHub", baseUrl: "https://github.com" }
+      : isGitHubHost(hostname)
+        ? {
+            kind: KIND,
+            name: hostname === "github.com" ? "GitHub" : "GitHub Self-Hosted",
+            baseUrl: `https://${host}`,
+          }
+        : null,
   isChangeRequestInRepository: (identity, link) =>
     isChangeRequestInProjectRepository(projectChangeRequestHost(identity, KIND), identity, link),
   canReadChangeRequestOnHost: (identity, link) =>

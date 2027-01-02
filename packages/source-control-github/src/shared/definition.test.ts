@@ -106,6 +106,28 @@ describe("GitHub remotes", () => {
       name: "GitHub",
       baseUrl: "https://github.com",
     });
+    for (const remoteUrl of [
+      "ssh://git@ssh.github.com:443/owner/repo.git",
+      "git@ssh.github.com:owner/repo.git",
+      "https://ssh.github.com/owner/repo.git",
+    ]) {
+      expect(recognize(remoteUrl), remoteUrl).toEqual({
+        kind: "github",
+        name: "GitHub",
+        baseUrl: "https://github.com",
+      });
+    }
+    expect(
+      definition.recognizeRemote({
+        host: "ssh.github.com:443",
+        hostname: "ssh.github.com",
+        remoteUrl: "ssh://git@ssh.github.com:443/owner/repo.git",
+      }),
+    ).toEqual({
+      kind: "github",
+      name: "GitHub",
+      baseUrl: "https://github.com",
+    });
     expect(recognize("https://acme.ghe.com/owner/repo.git")).toEqual({
       kind: "github",
       name: "GitHub Self-Hosted",
