@@ -15200,7 +15200,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         ...task,
         remoteChild: { ...task.remoteChild, pinned: command.pinned },
-        updatedAt: now,
       },
     });
   });

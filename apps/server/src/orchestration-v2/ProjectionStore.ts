@@ -1247,6 +1247,15 @@ export interface ProjectionStoreV2Shape {
     }>,
     ProjectionStoreV2Error
   >;
+  /** Ordinary remote delegated task rows (no takeover claim) owned by one undeleted captain thread. */
+  readonly listCaptainRemoteChildren: (captainThreadId: ThreadId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly captainThreadId: ThreadId;
+      readonly taskId: NodeId;
+      readonly remoteChild: OrchestrationV2RemoteTaskChild;
+    }>,
+    ProjectionStoreV2Error
+  >;
   /**
    * Which of `childThreadIds` a task of this parent runs in. Null when that cannot be told: the
    * parent is missing or deleted, or one of its task rows cannot be read.
@@ -16116,6 +16125,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         return captains;
       }).pipe(Effect.mapError(shellSnapshotReadError));
 
+    const decodeRemoteChildren = (
+      rows: ReadonlyArray<{
+        readonly thread_id: string;
+        readonly subagent_id: string;
+        readonly remote_child: string | null;
+      }>,
+    ) => {
+      const children: Array<{
+        readonly captainThreadId: ThreadId;
+        readonly taskId: NodeId;
+        readonly remoteChild: OrchestrationV2RemoteTaskChild;
+      }> = [];
+      for (const row of rows) {
+        const decoded = decodeRemoteTaskChild(row.remote_child);
+        if (Option.isNone(decoded) || decoded.value.claimId !== undefined) continue;
+        children.push({
+          captainThreadId: ThreadId.make(row.thread_id),
+          taskId: NodeId.make(row.subagent_id),
+          remoteChild: decoded.value,
+        });
+      }
+      return children;
+    };
+
     const listCaptainsWithRemoteChildren: ProjectionStoreV2Shape["listCaptainsWithRemoteChildren"] =
       Effect.gen(function* () {
         const rows = yield* sql<{
@@ -16135,22 +16168,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_type(s.payload_json, '$.remoteChild') = 'object'
             AND json_type(s.payload_json, '$.remoteChild.claimId') IS NULL
         `;
-        const children: Array<{
-          readonly captainThreadId: ThreadId;
-          readonly taskId: NodeId;
-          readonly remoteChild: OrchestrationV2RemoteTaskChild;
-        }> = [];
-        for (const row of rows) {
-          const decoded = decodeRemoteTaskChild(row.remote_child);
-          if (Option.isNone(decoded) || decoded.value.claimId !== undefined) continue;
-          children.push({
-            captainThreadId: ThreadId.make(row.thread_id),
-            taskId: NodeId.make(row.subagent_id),
-            remoteChild: decoded.value,
-          });
-        }
-        return children;
+        return decodeRemoteChildren(rows);
       }).pipe(Effect.mapError(shellSnapshotReadError));
+
+    const listCaptainRemoteChildren: ProjectionStoreV2Shape["listCaptainRemoteChildren"] =
+      Effect.fn("ProjectionStore.listCaptainRemoteChildren")(function* (captainThreadId) {
+        const rows = yield* sql<{
+          readonly thread_id: string;
+          readonly subagent_id: string;
+          readonly remote_child: string | null;
+        }>`
+          SELECT s.thread_id, s.subagent_id, json_extract(s.payload_json, '$.remoteChild') AS remote_child
+          FROM orchestration_v2_projection_subagents s
+          JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+          WHERE s.thread_id = ${captainThreadId}
+            AND t.deleted_at IS NULL
+            AND json_type(t.payload_json, '$.captain') = 'object'
+            AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
+            AND s.origin = 'app_owned'
+            AND s.child_thread_id IS NULL
+            AND json_valid(s.payload_json)
+            AND json_type(s.payload_json, '$.remoteChild') = 'object'
+            AND json_type(s.payload_json, '$.remoteChild.claimId') IS NULL
+        `;
+        return decodeRemoteChildren(rows);
+      }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
       "ProjectionStore.listActiveThreadPage",
@@ -16699,6 +16741,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listCaptainsWithRemoteChildren: listCaptainsWithRemoteChildren.pipe(
         NodeSqliteClient.readOnly,
       ),
+      listCaptainRemoteChildren: (captainThreadId) =>
+        listCaptainRemoteChildren(captainThreadId).pipe(NodeSqliteClient.readOnly),
       findRecordedRemoteChildren: independent(findRecordedRemoteChildren),
       hasRecoveredDelegationClaims: independent(hasRecoveredDelegationClaims),
       markDelegationClaimsRecovered,

@@ -1121,6 +1121,14 @@ export const OrchestratorMcpCaptainClaimPinsResult = Schema.Struct({
       }),
     ),
   ),
+  lostClaims: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        claimId: TrimmedNonEmptyString,
+      }),
+    ),
+  ),
   timedOut: Schema.Boolean,
 });
 export type OrchestratorMcpCaptainClaimPinsResult =
