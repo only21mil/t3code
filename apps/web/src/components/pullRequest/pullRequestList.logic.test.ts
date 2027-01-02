@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestAction, PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
@@ -34,7 +35,7 @@ import {
   withDiffStat,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
-import { pullRequestGroups } from "./pullRequestListGroups.logic";
+import { pullRequestGroups, resolveSelectedPullRequestHost } from "./pullRequestListGroups.logic";
 
 const VIEWERS = { "github.com": "Bilal" } as const;
 
@@ -749,5 +750,87 @@ describe("isPullRequestSearchShortcut", () => {
     ],
   ] as const)("%s", (_, event, expected) => {
     expect(isPullRequestSearchShortcut(event)).toBe(expected);
+  });
+});
+
+describe("resolveSelectedPullRequestHost", () => {
+  it("resolves the unique matching host when selected.host is undefined", () => {
+    const groups = [{ key: "others" as const, label: "", entries: [entry({ number: 42 })] }];
+    expect(
+      resolveSelectedPullRequestHost(groups, {
+        environmentId: "env-1",
+        repository: "pingdotgg/t3code",
+        host: undefined,
+        number: 42,
+      }),
+    ).toBe("github.com");
+  });
+
+  it("returns null when selected.host is undefined and multiple hosts share the PR", () => {
+    const filler = Array.from({ length: 24 }, (_, index) => entry({ number: 100 + index }));
+    const groups = [
+      {
+        key: "others" as const,
+        label: "",
+        entries: [
+          entry({ number: 42, host: "github.com" }),
+          ...filler,
+          entry({ number: 42, host: "gitlab.com" }),
+        ],
+      },
+    ];
+    expect(
+      resolveSelectedPullRequestHost(groups, {
+        environmentId: "env-1",
+        repository: "pingdotgg/t3code",
+        host: undefined,
+        number: 42,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps the unique host when the same PR appears in multiple groups or projects", () => {
+    const groups = [
+      {
+        key: "authored" as const,
+        label: "",
+        entries: [entry({ number: 42, projectId: ProjectId.make("p1") })],
+      },
+      {
+        key: "others" as const,
+        label: "",
+        entries: [entry({ number: 42, projectId: ProjectId.make("p2") })],
+      },
+    ];
+    expect(
+      resolveSelectedPullRequestHost(groups, {
+        environmentId: "env-1",
+        repository: "pingdotgg/t3code",
+        host: undefined,
+        number: 42,
+      }),
+    ).toBe("github.com");
+  });
+
+  it("preserves explicit selected.host case-insensitively and returns null for null selection", () => {
+    const groups = [
+      {
+        key: "others" as const,
+        label: "",
+        entries: [
+          entry({ number: 42, host: "github.com" }),
+          entry({ number: 42, host: "gitlab.com" }),
+        ],
+      },
+    ];
+    expect(
+      resolveSelectedPullRequestHost(groups, {
+        environmentId: "env-1",
+        repository: "pingdotgg/t3code",
+        host: "GitHub.com",
+        number: 42,
+      }),
+    ).toBe("github.com");
+    expect(resolveSelectedPullRequestHost(groups, null)).toBeNull();
   });
 });

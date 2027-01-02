@@ -12,6 +12,7 @@ import {
   scorePullRequestMatch,
   type PullRequestGroup,
 } from "./pullRequestList.logic";
+import { resolveSelectedPullRequestHost } from "./pullRequestListGroups.logic";
 import { PullRequestRow, type PullRequestRowTarget } from "./PullRequestRow";
 import {
   PullRequestSpeedModeProvider,
@@ -76,12 +77,7 @@ export function PullRequestListGroups({
   /** Only when rows come from more than one server, so each says which. */
   environmentLabels: ReadonlyMap<EnvironmentId, string> | null;
   query: string;
-  selected: {
-    readonly environmentId: string | undefined;
-    readonly repository: string;
-    readonly host: string | undefined;
-    readonly number: number;
-  } | null;
+  selected: Parameters<typeof resolveSelectedPullRequestHost>[1];
   showProvider: boolean;
   statsRef: RefCallback<HTMLDivElement>;
   onSelect: (entry: PullRequestRowTarget) => void;
@@ -96,6 +92,7 @@ export function PullRequestListGroups({
   // opening the page from blocking on the whole list.
   const shownGroups = useDeferredValue(groups, firstPaintGroups(groups));
   const counts = new Map(groups.map((group) => [group.key, group.entries.length]));
+  const selectedHost = resolveSelectedPullRequestHost(groups, selected);
   return (
     <PullRequestSpeedModeProvider>
       <div className={cn("space-y-3", sweepingKeys.size > 0 && "**:pointer-events-none")}>
@@ -127,7 +124,7 @@ export function PullRequestListGroups({
                     selected={
                       selected?.environmentId === entry.environmentId &&
                       selected.repository === entry.repository &&
-                      selected.host?.toLowerCase() === entry.host.toLowerCase() &&
+                      selectedHost === entry.host.toLowerCase() &&
                       selected.number === entry.number
                     }
                     onSelect={onSelect}

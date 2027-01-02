@@ -126,6 +126,7 @@ import {
   selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
+  withPullRequestUrlHost,
   type PullRequestSurface,
   type RightPanelSurface,
 } from "~/rightPanelStore";
@@ -1210,7 +1211,7 @@ export function PullRequestsPage() {
           number: activePullRequestSurface.number,
           projectId: activePullRequestSurface.projectId as ProjectId,
           host:
-            activePullRequestSurface.host ??
+            withPullRequestUrlHost(activePullRequestSurface).host ??
             (selectedProject?.repositoryIdentity
               ? sourceControlClients.changeRequestHost(
                   selectedProject.repositoryIdentity,
