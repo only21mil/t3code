@@ -1125,18 +1125,23 @@ function useChatMarkdownState(
       return result;
     });
   };
-  const openMarkdownFileInPreview = (path: string) => {
+  const openMarkdownFileInPreview = async (resolveFilePath: () => Promise<string>) => {
     const preparedConnection = threadRef ? readPreparedConnection(threadRef.environmentId) : null;
     if (!threadRef || !canOperatePreview || preparedConnection === null) {
-      return Promise.resolve(
-        AsyncResult.failure<void, BrowserPreviewUnavailableError>(
-          Cause.fail(
-            new BrowserPreviewUnavailableError({
-              message: gt`Environment is not connected.`,
-            }),
-          ),
+      return AsyncResult.failure<void, BrowserPreviewUnavailableError>(
+        Cause.fail(
+          new BrowserPreviewUnavailableError({
+            message: gt`Environment is not connected.`,
+          }),
         ),
       );
+    }
+    const hostRef = rightPanelHostRef(threadRef);
+    const userActionRevision = useRightPanelStore.getState().markUserAction(hostRef);
+    const openPanel = startPanelOpen();
+    const path = await resolveFilePath();
+    if (useRightPanelStore.getState().getUserActionRevision(hostRef) !== userActionRevision) {
+      return AsyncResult.failure<void, never>(Cause.interrupt());
     }
     return openFileInPreview({
       threadRef,
@@ -1145,6 +1150,8 @@ function useChatMarkdownState(
       httpBaseUrl: preparedConnection.httpBaseUrl,
       createAssetUrl,
       openPreview,
+      hostRef,
+      openPanel,
     });
   };
   const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
@@ -1406,7 +1413,7 @@ function useChatMarkdownState(
         }
         onOpenInBrowser={
           canPreviewFiles && isBrowserPreviewFile(fileLinkMeta.filePath)
-            ? () => openMarkdownFileInPreview(fileLinkMeta.filePath)
+            ? () => openMarkdownFileInPreview(async () => (await resolveHostPath()).absolutePath)
             : undefined
         }
       >

@@ -124,6 +124,8 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
     readonly input: { readonly resource: AssetResource };
   }) => Promise<AtomCommandResult<AssetCreateUrlResult, AssetError>>;
   readonly openPreview: OpenPreviewMutation<PreviewError>;
+  readonly hostRef?: ScopedThreadRef;
+  readonly openPanel?: ReturnType<typeof startPanelOpen>;
 }): Promise<
   AtomCommandResult<
     void,
@@ -141,8 +143,8 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       ),
     );
   }
-  const hostRef = rightPanelHostRef(input.threadRef);
-  const openPanel = startPanelOpen();
+  const hostRef = input.hostRef ?? rightPanelHostRef(input.threadRef);
+  const openPanel = input.openPanel ?? startPanelOpen();
   const insideWorkspace =
     mediaFileReference(input.filePath, input.workspaceRoot).relativePath !== undefined;
   const assetResult = await input.createAssetUrl({

@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { readAloudText } from "@t3tools/shared/read-aloud";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type ReactElement } from "react";
 import { createPortal } from "react-dom";
@@ -106,6 +107,14 @@ vi.mock(import("../state/server"), async (original) => {
   };
   return {
     ...actual,
+    environmentServerConfigsAtom: Atom.make(
+      new Map([
+        [
+          EnvironmentId.make("browser-preview"),
+          { environment: { capabilities: { serverBrowser: true } } } as never,
+        ],
+      ]),
+    ),
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((environmentId: string) =>
@@ -125,7 +134,9 @@ vi.mock(import("../state/session"), async (original) => {
     useEnvironmentScope: hasScope as never,
     readEnvironmentScope: hasScope as never,
     readPreparedConnection: ((environmentId: unknown) =>
-      environmentId === "media" ? { httpBaseUrl: "http://media.test" } : null) as never,
+      environmentId === "media" || environmentId === "browser-preview"
+        ? { httpBaseUrl: "http://media.test" }
+        : null) as never,
   };
 });
 const deniedEnvironmentId = vi.hoisted(() => "denied-environment");
@@ -1082,6 +1093,88 @@ describe("ChatMarkdown media previews", () => {
         input: { resource: expect.objectContaining({ path: "/agent/shot.png" }) },
       }),
     );
+  });
+
+  it("opens HTML/PDF markdown links in the integrated browser using resolved workspace and agent-directory paths", async () => {
+    setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("browser-preview"),
+      threadId: ThreadId.make("t"),
+    };
+    const assetRequests: Array<{ _tag: string; path: string }> = [];
+    workspaceSearch.mockImplementation(
+      async ({
+        input,
+      }: {
+        input: { resource?: { _tag: string; path: string }; query?: string };
+      }) => {
+        if (input.resource) {
+          assetRequests.push({ _tag: input.resource._tag, path: input.resource.path });
+          return AsyncResult.failure(Cause.fail(new Error("stop")));
+        }
+        return AsyncResult.success({
+          entries:
+            input.query === "index.html" ? [{ path: "apps/web/index.html", kind: "file" }] : [],
+        });
+      },
+    );
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) =>
+          path === "/agent/report.pdf" ? { kind: "file" } : null,
+        ),
+      }),
+    );
+    await using screen = await renderText("[Index](index.html) and [Report](report.pdf)", {
+      cwd: "/repo",
+      threadRef,
+      agentDirectories: () => ({ worked: [() => ["/agent"]] }),
+    });
+    contextMenuChoice.value = "open-in-browser";
+    const links = [...screen.container.querySelectorAll("a")];
+    for (const [index, link] of links.entries()) {
+      await act(async () =>
+        link.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      await vi.waitFor(() => expect(assetRequests).toHaveLength(index + 1));
+    }
+
+    expect(assetRequests).toEqual([
+      { _tag: "workspace-file", path: "/repo/apps/web/index.html" },
+      { _tag: "media-file", path: "/agent/report.pdf" },
+    ]);
+
+    // A newer panel action while resolving cancels the stale browser open.
+    const pendingSearch =
+      Promise.withResolvers<
+        AsyncResult.AsyncResult<{ entries: Array<{ path: string; kind: "file" }> }>
+      >();
+    workspaceSearch.mockImplementation(
+      async ({
+        input,
+      }: {
+        input: { resource?: { _tag: string; path: string }; query?: string };
+      }) => {
+        if (input.resource) {
+          assetRequests.push({ _tag: input.resource._tag, path: input.resource.path });
+          return AsyncResult.failure(Cause.fail(new Error("stop")));
+        }
+        return pendingSearch.promise;
+      },
+    );
+    await act(async () =>
+      links[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+    await vi.waitFor(() => expect(workspaceSearch).toHaveBeenCalled());
+    useRightPanelStore.getState().markUserAction(threadRef);
+    pendingSearch.resolve(
+      AsyncResult.success({ entries: [{ path: "apps/web/index.html", kind: "file" }] }),
+    );
+    await act(async () => {
+      await pendingSearch.promise;
+      await Promise.resolve();
+    });
+    expect(assetRequests).toHaveLength(2);
   });
 
   it("names a linked audio file by its decoded filename and plays the escaped URL", async () => {
