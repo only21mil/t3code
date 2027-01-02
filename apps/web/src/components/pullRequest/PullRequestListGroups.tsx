@@ -1,7 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
 import {
-  resolveSelectedPullRequestListKey,
   selectedPullRequestListKey,
   type PullRequestListSelection,
 } from "@t3tools/client-runtime/pull-request-list";
@@ -96,15 +95,7 @@ export function PullRequestListGroups({
   // opening the page from blocking on the whole list.
   const shownGroups = useDeferredValue(groups, firstPaintGroups(groups));
   const counts = new Map(groups.map((group) => [group.key, group.entries.length]));
-  const selectedKey =
-    selected === null
-      ? null
-      : selected.host !== undefined
-        ? selectedPullRequestListKey(selected)
-        : resolveSelectedPullRequestListKey(
-            groups.flatMap((group) => group.entries),
-            selected,
-          );
+  const selectedKey = selectedPullRequestListKey(selected);
   return (
     <PullRequestSpeedModeProvider>
       <div className={cn("space-y-3", sweepingKeys.size > 0 && "**:pointer-events-none")}>
@@ -133,7 +124,9 @@ export function PullRequestListGroups({
                       query.length > 0 &&
                       scorePullRequestMatch(entry, query) <= MATCHED_ELSEWHERE_SCORE
                     }
-                    selected={selectedKey === selectedPullRequestListKey(entry)}
+                    selected={
+                      selectedKey !== null && selectedKey === selectedPullRequestListKey(entry)
+                    }
                     onSelect={onSelect}
                     onIntent={onIntent}
                     hostActions={hostActionsOf(entry)}

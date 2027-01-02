@@ -7,7 +7,6 @@ import {
   pullRequestListRowsAreEqual,
   pullRequestProjectChoices,
   pullRequestViewMatches,
-  resolveSelectedPullRequestListKey,
   selectedPullRequestListKey,
   withoutScratchProjectScope,
 } from "@t3tools/client-runtime/pull-request-list";
@@ -187,25 +186,19 @@ export function PullRequestsScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
-  const selectedPullRequest =
+  const selectedPrKey =
     splitRole === "sidebar" &&
     selectedSplitDetail?.name === "PullRequest" &&
     typeof selectedSplitDetail.params.environmentId === "string" &&
+    typeof selectedSplitDetail.params.host === "string" &&
     typeof selectedSplitDetail.params.repository === "string" &&
     typeof selectedSplitDetail.params.number === "number"
-      ? {
+      ? selectedPullRequestListKey({
           environmentId: selectedSplitDetail.params.environmentId,
-          projectId:
-            typeof selectedSplitDetail.params.projectId === "string"
-              ? selectedSplitDetail.params.projectId
-              : undefined,
-          host:
-            typeof selectedSplitDetail.params.host === "string"
-              ? selectedSplitDetail.params.host
-              : undefined,
+          host: selectedSplitDetail.params.host,
           repository: selectedSplitDetail.params.repository,
           number: selectedSplitDetail.params.number,
-        }
+        })
       : null;
   const environments = useAtomValue(forgeEnvironmentsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -274,13 +267,6 @@ export function PullRequestsScreen() {
           ),
     [connectedIds, controls, coveredRepositories, listing, query],
   );
-
-  const selectedPrKey =
-    selectedPullRequest === null
-      ? null
-      : selectedPullRequest.host !== undefined
-        ? selectedPullRequestListKey(selectedPullRequest)
-        : resolveSelectedPullRequestListKey(listing?.entries ?? entries, selectedPullRequest);
 
   // Labels and authors seen in this environment scope stay offered after the rows that carried
   // them filter away, like apps/mobile's known facets.

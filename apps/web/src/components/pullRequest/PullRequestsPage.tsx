@@ -1,5 +1,4 @@
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
-import { resolveSelectedPullRequestHost } from "@t3tools/client-runtime/pull-request-list";
 import {
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
@@ -1199,13 +1198,16 @@ export function PullRequestsPage() {
     setMaximized(true);
   };
   const onGuideShown = () => setMaximized(true);
-  // updateSearch leaves selectedUrl out, so a reload does not reveal the link again.
-  const consumeLinkedUrl = useEffectEvent(() => updateSearch({}));
+  // updateSearch leaves selectedUrl out, so a reload does not reveal the link again; persist the
+  // host inferred from that URL so the next render and reload keep the same tab.
+  const consumeLinkedUrl = useEffectEvent((host: string | undefined) =>
+    updateSearch(host !== undefined && !search.selectedHost ? { selectedHost: host } : {}),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the URL-linked pull request in the right panel store
   useEffect(() => {
     if (!pullRequestsSupported || rightPanelRef === null || linkedSelection === null) return;
     useRightPanelStore.getState().openPullRequest(rightPanelRef, linkedSelection);
-    if (linkedSelection.revealUrl !== undefined) consumeLinkedUrl();
+    if (linkedSelection.revealUrl !== undefined) consumeLinkedUrl(linkedSelection.host);
   }, [linkedSelection, pullRequestsSupported, rightPanelRef]);
 
   const activeEnvironmentId =
@@ -1235,7 +1237,7 @@ export function PullRequestsPage() {
     activePanelSummary === null || activePullRequestTarget === null
       ? undefined
       : withPullRequestUrlHost({ ...activePullRequestTarget, url: activePanelSummary.url }).host;
-  const selectedBase =
+  const selected =
     rightPanelState.isOpen && activePullRequestTarget !== null
       ? {
           environmentId: activePullRequestTarget.environmentId,
@@ -1253,18 +1255,6 @@ export function PullRequestsPage() {
               : undefined),
         }
       : null;
-  const resolvedSelectedHost =
-    selectedBase === null
-      ? null
-      : selectedBase.host !== undefined
-        ? selectedBase.host.trim().toLowerCase() || null
-        : baselineQuery.data !== null
-          ? resolveSelectedPullRequestHost(baselineQuery.data.entries, selectedBase)
-          : null;
-  const selected =
-    selectedBase === null || resolvedSelectedHost === null
-      ? null
-      : { ...selectedBase, host: resolvedSelectedHost };
 
   const selectSurfaceInUrl = (surface: PullRequestSurface | null) =>
     updateSearch(

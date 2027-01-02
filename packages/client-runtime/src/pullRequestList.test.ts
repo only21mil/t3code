@@ -6,8 +6,6 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   DEFAULT_PR_LIST_CONTROLS,
   filterPullRequestList,
-  resolveSelectedPullRequestHost,
-  resolveSelectedPullRequestListKey,
   selectedPullRequestListKey,
   type PullRequestListControls,
 } from "./pullRequestList.ts";
@@ -128,74 +126,14 @@ describe("pull request list selection identity", () => {
         number: 42,
       }),
     ).toBeNull();
-  });
-
-  it("resolves a missing host only from matching environment and project ownership", () => {
-    const projectA = ProjectId.make("project-a");
-    const projectB = ProjectId.make("project-b");
-    const github = scoped(42, { projectId: projectA, host: "github.com", repository: "Org/Repo" });
-    const gitlab = scoped(42, { projectId: projectB, host: "gitlab.com", repository: "org/repo" });
-
-    // Only another project's GitLab row remains (e.g. after search): leave selection unset.
     expect(
-      resolveSelectedPullRequestListKey([gitlab], {
-        environmentId: "env-1",
-        projectId: projectA,
-        host: undefined,
+      selectedPullRequestListKey({
+        environmentId: undefined,
+        host: "github.com",
         repository: "org/repo",
         number: 42,
       }),
     ).toBeNull();
-
-    // Unknown project ownership never guesses from the lone remaining row.
-    expect(
-      resolveSelectedPullRequestHost([github], {
-        environmentId: "env-1",
-        host: undefined,
-        repository: "org/repo",
-        number: 42,
-      }),
-    ).toBeNull();
-
-    // Authoritative row for the selected project resolves its host even with another project's row present.
-    expect(
-      resolveSelectedPullRequestListKey([github, gitlab], {
-        environmentId: "env-1",
-        projectId: projectA,
-        host: undefined,
-        repository: "org/repo",
-        number: 42,
-      }),
-    ).toBe("env-1:github.com:org/repo:42");
-
-    // Multiple hosts owned by the same project remain ambiguous.
-    expect(
-      resolveSelectedPullRequestHost(
-        [github, scoped(42, { projectId: projectA, host: "gitlab.com", repository: "org/repo" })],
-        {
-          environmentId: "env-1",
-          projectId: projectA,
-          host: undefined,
-          repository: "org/repo",
-          number: 42,
-        },
-      ),
-    ).toBeNull();
-  });
-
-  it("preserves explicit host case-insensitively and returns null for null selection", () => {
-    const entries = [
-      scoped(42, { host: "github.com", repository: "org/repo" }),
-      scoped(42, { host: "gitlab.com", repository: "org/repo" }),
-    ];
-    expect(
-      resolveSelectedPullRequestHost(entries, {
-        environmentId: "env-1",
-        host: "GitHub.com",
-        repository: "org/repo",
-        number: 42,
-      }),
-    ).toBe("github.com");
-    expect(resolveSelectedPullRequestHost(entries, null)).toBeNull();
+    expect(selectedPullRequestListKey(null)).toBeNull();
   });
 });
