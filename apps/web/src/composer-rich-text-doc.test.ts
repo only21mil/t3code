@@ -26,6 +26,7 @@ import {
   markdownToFlat,
   pmToFlat,
   serializeEditorDoc,
+  serializedMarkdownOffset,
   serializeSelection,
   skillChipReplacements,
   stepCaretAcrossStyledEdge,
@@ -450,6 +451,32 @@ describe("composer rich text document model", () => {
       expect(roundTrip(value).value).toBe(value);
     },
   );
+
+  it.each([
+    ["text\n---", ["paragraph", "horizontalRule"], "text\n\n---"],
+    ["text\n\n---", ["paragraph", "horizontalRule"], "text\n\n---"],
+    ["text\n\n\n---", ["paragraph", "paragraph", "horizontalRule"], "text\n\n\n---"],
+    ["text\n\n- - -", ["paragraph", "paragraph", "horizontalRule"], "text\n\n- - -"],
+  ])("preserves spacing for dash rules on round-trip: %j", (input, expectedTypes, expected) => {
+    const skillLabelFor = (name: string) => ({ label: name, description: null });
+    expect(buildTiptapContent(input, skillLabelFor).map((block) => block.type)).toEqual(
+      expectedTypes,
+    );
+    const serialized = roundTrip(input).value;
+    expect(serialized).toBe(expected);
+    expect(buildDocJson(serialized, skillLabelFor)).toEqual(buildDocJson(input, skillLabelFor));
+    expect(endsWithDividerOrClosedCodeBlock(serialized)).toBe(true);
+  });
+
+  it("maps offsets across the blank line inserted before a dash rule", () => {
+    const input = "text\n---";
+    const serialized = roundTrip(input).value;
+    expect(
+      Array.from({ length: input.length + 1 }, (_, offset) =>
+        serializedMarkdownOffset(input, serialized, offset),
+      ),
+    ).toEqual([0, 1, 2, 3, 4, 5, 7, 8, 9]);
+  });
 
   it("keeps a rule when a chip is inserted on the empty line below it", () => {
     const skillLabelFor = (name: string) => ({ label: name, description: null });

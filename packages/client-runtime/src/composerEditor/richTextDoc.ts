@@ -75,6 +75,7 @@ interface ChipResolver {
 }
 
 const NO_MODELS: IsKnownModel = () => false;
+const DASH_RULE = /^-+[ \t]*\r?$/;
 
 const MARK_NESTING_ORDER: RichTextMark[] = ["strike", "bold", "italic", "code"];
 
@@ -1248,7 +1249,7 @@ export function buildTiptapContent(
     }
     // The serializer separates a quote or list from the prose after it with one blank line; it is not an empty paragraph.
     // After a list it precedes any empty paragraphs the user left, so those survive.
-    // Markdown reads a numbered item that does not start at 1 straight after a line as more of that line.
+    // Markdown reads a numbered item not starting at 1 or a dash rule straight after a line as part of it.
     const afterProse = isProseLine(entries[entryIndex - 1], false) && isProseLine(entry, true);
     let proseIndex = entryIndex + 1;
     if (afterProse || (openQuote === null && rootLists.length > 0 && isProseLine(entry, true))) {
@@ -1265,8 +1266,10 @@ export function buildTiptapContent(
       "line" in next &&
       next.line.list?.kind === "ordered" &&
       Number.parseInt(next.line.list.marker, 10) !== 1;
+    const dashRuleSeparator =
+      afterProse && next !== undefined && "rule" in next && DASH_RULE.test(next.rule);
     flushQuote();
-    if (blockSeparator || laterListSeparator) {
+    if (blockSeparator || laterListSeparator || dashRuleSeparator) {
       flushLists();
       continue;
     }
@@ -1447,15 +1450,14 @@ function needsBlankLineBetween(blocks: readonly ProseMirrorNode[], index: number
   if (previous.type.name === "paragraph" && previous.content.size > 0) {
     let next = index;
     while (isEmptyParagraph(blocks[next])) next += 1;
-    const marker = String(blocks[next]?.firstChild?.attrs.marker ?? "");
-    if (blocks[next]?.type.name === "orderedList" && Number.parseInt(marker, 10) !== 1) return true;
+    const following = blocks[next];
+    const marker = String(following?.firstChild?.attrs.marker ?? "");
+    if (following?.type.name === "orderedList" && Number.parseInt(marker, 10) !== 1) return true;
+    return (
+      following?.type.name === "horizontalRule" && DASH_RULE.test(horizontalRuleSource(following))
+    );
   }
-  return (
-    block.type.name === "horizontalRule" &&
-    previous.type.name === "paragraph" &&
-    previous.content.size > 0 &&
-    /^-+[ \t]*\r?$/.test(horizontalRuleSource(block))
-  );
+  return false;
 }
 
 // Blank-line runs own no document characters; offsets clamp to the start of the next block.
