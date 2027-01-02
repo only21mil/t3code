@@ -498,6 +498,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     // The service holds a fenced link to the threads it started.
     { linkedCallers: "allowed" },
   ),
+  t3_thread_captain_claim_pins: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const claims = yield* CaptainClaims.CaptainClaims;
+      return yield* claims.watchPins(input);
+    }),
+  ),
   t3_queue: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>

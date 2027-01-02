@@ -1068,7 +1068,7 @@ export const OrchestratorMcpCaptainClaimResult = Schema.Struct({
     Schema.Struct({
       title: TrimmedNonEmptyString,
       modelSelection: ModelSelection,
-      /** Whether the thread is pinned there when taken over. Absent from older servers. */
+      /** Whether the thread is pinned there. Absent from older servers. */
       pinned: Schema.optional(Schema.Boolean),
       /** The work under way here, which reports to the captain. */
       runs: Schema.Array(Schema.Struct({ runId: RunId, queued: Schema.Boolean })),
@@ -1076,6 +1076,35 @@ export const OrchestratorMcpCaptainClaimResult = Schema.Struct({
   ),
 });
 export type OrchestratorMcpCaptainClaimResult = typeof OrchestratorMcpCaptainClaimResult.Type;
+
+export const MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS = 200;
+
+/** Watches pin state for threads the calling environment holds under active captain claims. */
+export const OrchestratorMcpCaptainClaimPinsInput = Schema.Struct({
+  claims: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      claimId: TrimmedNonEmptyString,
+      /** Pin state currently recorded by the caller. Absent when unknown. */
+      pinned: Schema.optional(Schema.Boolean),
+    }),
+  ).check(Schema.isMaxLength(MAX_CAPTAIN_CLAIM_PIN_WATCH_CLAIMS)),
+  timeoutMs: Schema.optional(PositiveInt),
+});
+export type OrchestratorMcpCaptainClaimPinsInput = typeof OrchestratorMcpCaptainClaimPinsInput.Type;
+
+export const OrchestratorMcpCaptainClaimPinsResult = Schema.Struct({
+  updates: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      claimId: TrimmedNonEmptyString,
+      pinned: Schema.Boolean,
+    }),
+  ),
+  timedOut: Schema.Boolean,
+});
+export type OrchestratorMcpCaptainClaimPinsResult =
+  typeof OrchestratorMcpCaptainClaimPinsResult.Type;
 
 export const OrchestratorMcpThreadHandoffInput = Schema.Struct({
   environmentId: Schema.optional(
