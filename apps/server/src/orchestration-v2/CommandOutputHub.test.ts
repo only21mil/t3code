@@ -446,6 +446,35 @@ layer("CommandOutputHub", (it) => {
           truncated: false,
           running: false,
         });
+
+        // An exact-limit folded recovery body preserves its first line across replace and settle.
+        const exactThread = yield* seedThread;
+        yield* writeCommandItem(exactThread, { status: "running" });
+        const exactOkCrlf = "OK\r\n".repeat(21_843);
+        const exactExpected = `FAILED\n${"OK\n".repeat(21_843)}`;
+        yield* hub.append({
+          threadId: exactThread,
+          itemId: ITEM_ID,
+          chunk: "Plot:\n\u001bPq~-\nFAILED\n",
+        });
+        yield* hub.append({ threadId: exactThread, itemId: ITEM_ID, chunk: exactOkCrlf });
+        const exactStream = yield* subscribeFrames(exactThread);
+        const exactReplace = yield* takeFrame(exactStream);
+        assert.equal(exactReplace.truncated, false);
+        const exactClient = applyFrame(EMPTY_TERMINAL_OUTPUT, exactReplace);
+        assert.equal(exactClient.sixelTail, `\n${exactExpected}`);
+        yield* hub.finish({ threadId: exactThread, itemId: ITEM_ID });
+        assert.deepInclude(yield* hub.withLiveOutput({ ...running, threadId: exactThread }), {
+          output: exactExpected,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* writeCommandItem(exactThread, { status: "interrupted" });
+        assert.deepEqual(yield* takeFrame(exactStream), {
+          kind: "replace",
+          text: exactExpected,
+          truncated: true,
+          running: false,
+        });
       }),
   );
 });

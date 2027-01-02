@@ -82,14 +82,13 @@ function foldSixelTail(
   readonly sixelPending: string;
   readonly sixelTruncated: boolean;
 } {
-  const bodyMaxChars = Math.max(0, maxChars - 1);
   const existingBody = existingText === "" ? "" : existingText.slice(1);
   const settled = existingBody.lastIndexOf("\n") + 1;
   const folded = foldTerminalOutput(existingBody.slice(settled), existingPending, addition, {});
   const full = existingBody.slice(0, settled) + folded.text;
-  const { text, truncated } = keepTail(full, bodyMaxChars);
+  const { text, truncated } = keepTail(full, maxChars);
   const oversized = addition.length > 2 * maxChars;
-  // Keep a leading newline so running replace frames preserve the recovery boundary.
+  // Keep a leading newline outside maxChars so running replace frames preserve the boundary.
   return {
     sixelTail: oversized ? copyTail(`\n${text}`) : `\n${text}`,
     sixelPending: oversized ? copyTail(folded.pending) : folded.pending,
@@ -109,7 +108,7 @@ function encodeSixelTailForReplace(sixelTail: string, sixelPending: string): str
   if (left !== null) {
     const column = Math.max(0, openLine.length - Number(left[1]));
     const reencoded = `${sixelTail}\r${openLine.slice(0, column)}`;
-    if (reencoded.length <= 2 * TERMINAL_OUTPUT_TAIL_CHARS) return reencoded;
+    if (reencoded.length <= 2 * TERMINAL_OUTPUT_TAIL_CHARS + 1) return reencoded;
   }
   return sixelTail;
 }
@@ -249,10 +248,10 @@ function foldTerminalOutput(
       );
     }
     const recovered = foldTerminalOutput(
-      line,
-      prefix,
-      priorSixelTail + priorSixelPending + body,
-      linePen,
+      priorSixelTruncated ? "" : line,
+      priorSixelTruncated ? "" : prefix,
+      (priorSixelTruncated ? priorSixelTail.slice(1) : priorSixelTail) + priorSixelPending + body,
+      priorSixelTruncated ? {} : linePen,
       "",
       "",
       false,
@@ -392,7 +391,7 @@ export function appendTerminalOutput(
     state.sixelTruncated === true,
     maxChars,
   );
-  const full = state.text.slice(0, settled) + folded.text;
+  const full = folded.recoveredTruncated ? folded.text : state.text.slice(0, settled) + folded.text;
   const { text, truncated } = keepTail(full, maxChars);
   const oversized = chunk.length > 2 * maxChars;
   return {
@@ -424,22 +423,23 @@ export function finishTerminalOutput(
 ): { readonly text: string; readonly truncated: boolean } {
   if (!state.sixelTail) return { text: state.text, truncated: state.truncated };
   const settled = state.text.lastIndexOf("\n") + 1;
+  const dropPrefix = state.sixelTruncated === true;
   const { prefix } = stripPendingSixelOpener(state.pending);
   const folded = foldTerminalOutput(
-    state.text.slice(settled),
-    prefix,
-    state.sixelTail + (state.sixelPending ?? ""),
-    state.linePen,
+    dropPrefix ? "" : state.text.slice(settled),
+    dropPrefix ? "" : prefix,
+    (dropPrefix ? state.sixelTail.slice(1) : state.sixelTail) + (state.sixelPending ?? ""),
+    dropPrefix ? {} : state.linePen,
     "",
     "",
     false,
     maxChars,
   );
-  const full = state.text.slice(0, settled) + folded.text;
+  const full = dropPrefix ? folded.text : state.text.slice(0, settled) + folded.text;
   const { text, truncated } = keepTail(full, maxChars);
   return {
     text,
-    truncated: state.truncated || truncated || state.sixelTruncated === true,
+    truncated: state.truncated || truncated || dropPrefix,
   };
 }
 
@@ -493,11 +493,15 @@ export class TerminalOutputBuffer {
       } else {
         const sixelState = this.sixelBuffer.read();
         this.sixelBuffer = undefined;
-        this.hasDropped ||= sixelState.truncated;
+        const dropPrefix = sixelState.truncated;
+        if (dropPrefix) {
+          this.replaceText("");
+          this.hasDropped = true;
+        }
         folded = foldTerminalOutput(
           this.line,
-          prefix,
-          `\n${sixelState.text}${sixelState.pending}${body}`,
+          dropPrefix ? "" : prefix,
+          `${dropPrefix ? "" : "\n"}${sixelState.text}${sixelState.pending}${body}`,
           this.linePen,
           "",
           "",
@@ -553,7 +557,7 @@ export class TerminalOutputBuffer {
       this.sixelBuffer = undefined;
       return;
     }
-    const buffer = new TerminalOutputBuffer(Math.max(0, this.maxChars - 1));
+    const buffer = new TerminalOutputBuffer(this.maxChars);
     buffer.replaceText(folded.sixelTail.slice(1));
     buffer.pending = folded.sixelPending;
     buffer.hasDropped = folded.sixelTruncated;

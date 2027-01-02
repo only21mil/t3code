@@ -201,13 +201,77 @@ describe("appendTerminalOutput", () => {
     expect(redrawnEndReplaced).toEqual(redrawnEnd);
     expect(appendTerminalOutput(redrawnEndReplaced, "\tX\n").text).toBe("Plot:\n\n123     X\n");
 
-    // When folded Sixel recovery data still exceeds the limit, truncation starts on a newline.
+    // An exact-limit folded body keeps its leading line and round-trips through running replace.
+    const exactChunks = ["Plot:\n\u001bPq~-\nFAILED\n", "OK\r\n".repeat(21_843)];
+    const expectedExact = `FAILED\n${"OK\n".repeat(21_843)}`;
+    const exactState = feed(exactChunks);
+    expect(exactState.truncated).toBe(false);
+    expect(exactState.sixelTruncated).toBeUndefined();
+    expect(exactState.sixelTail).toBe(`\n${expectedExact}`);
+    expect(feed([terminalOutputReplaceText(exactState)])).toEqual(exactState);
+    expect(finishTerminalOutput(exactState)).toEqual({ text: expectedExact, truncated: true });
+    expect(normalizeTerminalOutput(exactChunks.join(""))).toEqual({
+      text: expectedExact,
+      truncated: true,
+    });
+    expect(appendTerminalOutput(exactState, "\u001b[?25h")).toEqual(
+      feed([`${exactChunks.join("")}\u001b[?25h`]),
+    );
+    const exactBuffer = new TerminalOutputBuffer();
+    for (const chunk of exactChunks) exactBuffer.append(chunk);
+    expect(finishTerminalOutput(exactBuffer.read())).toEqual({
+      text: expectedExact,
+      truncated: true,
+    });
+    exactBuffer.append("\u001b[?25h");
+    expect(exactBuffer.read()).toEqual(feed([`${exactChunks.join("")}\u001b[?25h`]));
+
+    // A full-limit open line with cursor-left redraw preserves its cursor across running replace.
+    const fullOpen = feed(["Plot:\n\u001bPq~-\n", "a".repeat(65_536) + "\r" + "b".repeat(65_535)]);
+    expect(fullOpen.sixelPending).toBe("\u001b[1D");
+    expect(feed([terminalOutputReplaceText(fullOpen)])).toEqual(fullOpen);
+
+    // When folded Sixel recovery data still exceeds the limit, truncation starts on a newline
+    // and discards the stale prefix text before the dropped lines.
     const overflow = feed(["Plot:\n\u001bPq~-\nFAILED\n", "OK\r\n".repeat(25_000)]);
+    const expectedOverflow = "OK\n".repeat(21_845);
     expect(overflow.truncated).toBe(false);
     expect(overflow.sixelTruncated).toBe(true);
     expect(overflow.sixelTail?.startsWith("\nOK\n")).toBe(true);
-    expect(finishTerminalOutput(overflow).truncated).toBe(true);
-    expect(finishTerminalOutput(overflow).text.startsWith("\nOK\n")).toBe(true);
+    expect(finishTerminalOutput(overflow)).toEqual({ text: expectedOverflow, truncated: true });
+    expect(appendTerminalOutput(overflow, "\u001b[?25h")).toEqual({
+      text: expectedOverflow,
+      pending: "",
+      truncated: true,
+      linePen: {},
+    });
+
+    const droppedLongLine = feed([
+      "Plot:\n\u001bPq~-\n" + "X".repeat(1_000) + "\n",
+      "OK\r\n".repeat(21_600),
+    ]);
+    const expectedDropped = "OK\n".repeat(21_600);
+    expect(droppedLongLine.sixelTruncated).toBe(true);
+    expect(finishTerminalOutput(droppedLongLine)).toEqual({
+      text: expectedDropped,
+      truncated: true,
+    });
+    expect(appendTerminalOutput(droppedLongLine, "\u001b[?25h")).toEqual({
+      text: expectedDropped,
+      pending: "",
+      truncated: true,
+      linePen: {},
+    });
+    const droppedBuffer = new TerminalOutputBuffer();
+    droppedBuffer.append("Plot:\n\u001bPq~-\n" + "X".repeat(1_000) + "\n");
+    droppedBuffer.append("OK\r\n".repeat(21_600));
+    droppedBuffer.append("\u001b[?25h");
+    expect(droppedBuffer.read()).toEqual({
+      text: expectedDropped,
+      pending: "",
+      truncated: true,
+      linePen: {},
+    });
   });
 
   it("keeps a bounded tail that starts on a fresh line and never inside an escape", () => {
