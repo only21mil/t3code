@@ -1529,6 +1529,121 @@ describe("pending mobile thread moves", () => {
         null,
       ),
     ).toEqual(["A", "ZC"]);
+
+    // Returning a settled captain onto either half of its active member when an offline captain
+    // group sits above with higher keys rekeys only the writable promoted group.
+    const offlineCaptainGroup = { id: "g-offline-captain", name: "Offline captain" };
+    const offlineD = row("D", "x", {
+      group: offlineCaptainGroup,
+      captain: true,
+      env: offlineEnv,
+    });
+    const offlineE = row("E", "y", { group: offlineCaptainGroup, env: offlineEnv });
+    const withOfflineOrdered = getThreadListOrderedSection({
+      threads: [offlineD, offlineE, activeMember, returningCaptain],
+      section: "active",
+      now: NOW,
+    });
+    expect(withOfflineOrdered.map((item) => item.id)).toEqual(["D", "E", "A"]);
+    const withOfflinePlanner = createThreadMovePlanner({
+      ordered: withOfflineOrdered,
+      allThreads: [offlineD, offlineE, activeMember, returningCaptain],
+      section: "active",
+      now: NOW,
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    const beforeDrop = withOfflinePlanner(`${environmentId}:C`, {
+      section: "active",
+      targetId: `${environmentId}:A`,
+      placement: "before",
+    })!;
+    expect(beforeDrop).toEqual([
+      { id: `${environmentId}:C`, orderKey: "z" },
+      { id: `${environmentId}:A`, orderKey: "zn" },
+    ]);
+    expect(
+      layout(
+        apply(
+          [offlineD, offlineE, activeMember, { ...returningCaptain, settledOverride: null }],
+          beforeDrop,
+        ),
+        null,
+      ),
+    ).toEqual(["D", "E", "C", "A"]);
+    const beforePreview = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: withOfflineOrdered },
+      threads: [offlineD, offlineE, activeMember, returningCaptain],
+      source: returningCaptain,
+      section: "active",
+      keys: new Map(beforeDrop.map(({ id, orderKey }) => [id, orderKey])),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 48,
+    })!;
+    expect(beforePreview.get(`${offlineEnv}:D`)).toBe(64);
+    expect(beforePreview.get(`${offlineEnv}:E`)).toBe(112);
+    expect(beforePreview.get(`${environmentId}:C`)).toBe(160);
+    expect(beforePreview.get(`${environmentId}:A`)).toBe(208);
+
+    const afterDrop = withOfflinePlanner(`${environmentId}:C`, {
+      section: "active",
+      targetId: `${environmentId}:A`,
+      placement: "after",
+    })!;
+    expect(afterDrop).toEqual([
+      { id: `${environmentId}:A`, orderKey: "z" },
+      { id: `${environmentId}:C`, orderKey: "zn" },
+    ]);
+    expect(
+      layout(
+        apply(
+          [offlineD, offlineE, activeMember, { ...returningCaptain, settledOverride: null }],
+          afterDrop,
+        ),
+        null,
+      ),
+    ).toEqual(["D", "E", "A", "C"]);
+    const afterPreview = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [], followers: [], active: withOfflineOrdered },
+      threads: [offlineD, offlineE, activeMember, returningCaptain],
+      source: returningCaptain,
+      section: "active",
+      keys: new Map(afterDrop.map(({ id, orderKey }) => [id, orderKey])),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 48,
+    })!;
+    expect(afterPreview.get(`${offlineEnv}:D`)).toBe(64);
+    expect(afterPreview.get(`${offlineEnv}:E`)).toBe(112);
+    expect(afterPreview.get(`${environmentId}:A`)).toBe(160);
+    expect(afterPreview.get(`${environmentId}:C`)).toBe(208);
+
+    // If the promoted group member itself is offline, do not rewrite offline rows.
+    const offlineMember = row("OA", "m", { group: returningGroup, env: offlineEnv });
+    const offlineMemberOrdered = getThreadListOrderedSection({
+      threads: [offlineD, offlineE, offlineMember, returningCaptain],
+      section: "active",
+      now: NOW,
+    });
+    expect(
+      createThreadMovePlanner({
+        ordered: offlineMemberOrdered,
+        allThreads: [offlineD, offlineE, offlineMember, returningCaptain],
+        section: "active",
+        now: NOW,
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(`${environmentId}:C`, {
+        section: "active",
+        targetId: `${offlineEnv}:OA`,
+        placement: "before",
+      }),
+    ).toBeNull();
   });
 });
 

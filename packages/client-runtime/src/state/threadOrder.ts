@@ -156,6 +156,7 @@ interface ActiveTiers {
     readonly OrderRow[], // loose ordinary
   ];
   readonly rankOf: (row: OrderRow) => 0 | 1 | 2 | 3;
+  readonly promotedGroupId: string | null;
 }
 
 function activeTierRank(isLead: boolean, isGrouped: boolean): 0 | 1 | 2 | 3 {
@@ -205,12 +206,16 @@ function activeTiers(
     anyCaptain = true;
     if (row.group) captainGroupIds.add(row.group.id);
   }
+  let promotedGroupId: string | null = null;
   const movedRow = options?.movedRow;
   if (movedRow) {
     if (movedRow.captain) {
       anyCaptain = true;
       // Moving a captain into Active promotes its group before existing members are ranked.
-      if (movedRow.group) captainGroupIds.add(movedRow.group.id);
+      if (movedRow.group && !captainGroupIds.has(movedRow.group.id)) {
+        captainGroupIds.add(movedRow.group.id);
+        promotedGroupId = movedRow.group.id;
+      }
     }
     if (movedRow.group) anyGroup = true;
     // A cross-section group move can bring unpinned captain followers back to Active.
@@ -227,6 +232,7 @@ function activeTiers(
         ) {
           anyCaptain = true;
           captainGroupIds.add(movedGroupId);
+          promotedGroupId = movedGroupId;
         }
       }
     }
@@ -240,7 +246,7 @@ function activeTiers(
   const ordered = captainsFirst(adjacentGroupMembers(rows, true), true);
   const tiers: [OrderRow[], OrderRow[], OrderRow[], OrderRow[]] = [[], [], [], []];
   for (const row of ordered) tiers[rankOf(row)].push(row);
-  return { ordered, tiers, rankOf };
+  return { ordered, tiers, rankOf, promotedGroupId };
 }
 
 function resolveActiveMoveInTier(
@@ -307,6 +313,80 @@ function buildKeysById(input: {
   return keysById;
 }
 
+function promotedGroupSlice(
+  orderedIds: readonly string[],
+  rowById: ReadonlyMap<string, OrderRow>,
+  groupId: string,
+): readonly [number, number] | null {
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i < orderedIds.length; i += 1) {
+    if (rowById.get(orderedIds[i]!)?.group?.id !== groupId) continue;
+    if (start === -1) start = i;
+    else if (i !== end + 1) return null;
+    end = i;
+  }
+  return start === -1 ? null : [start, end];
+}
+
+function isSliceOrdered(
+  orderedIds: readonly string[],
+  keysById: ReadonlyMap<string, string | null>,
+  assigned: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+  start: number,
+  end: number,
+): boolean {
+  const assignedKeys = new Map(assigned.map(({ id, orderKey }) => [id, orderKey]));
+  const keyAt = (index: number) => {
+    const id = orderedIds[index]!;
+    return assignedKeys.get(id) ?? keysById.get(id) ?? null;
+  };
+  for (let i = Math.max(1, start); i <= Math.min(orderedIds.length - 1, end + 1); i += 1) {
+    const prev = keyAt(i - 1);
+    const curr = keyAt(i);
+    if (prev === null || curr === null || prev >= curr) return false;
+  }
+  return true;
+}
+
+function rekeyPromotedGroup(input: {
+  readonly orderedIds: readonly string[];
+  readonly keysById: ReadonlyMap<string, string | null>;
+  readonly writableIds: ReadonlySet<string>;
+  readonly start: number;
+  readonly end: number;
+  readonly topKey: string | null;
+}): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> | null {
+  const { orderedIds, keysById, writableIds, start, end, topKey } = input;
+  for (let i = start; i <= end; i += 1) {
+    if (!writableIds.has(orderedIds[i]!)) return null;
+  }
+  const lower = start > 0 ? (keysById.get(orderedIds[start - 1]!) ?? null) : null;
+  const upper = end + 1 < orderedIds.length ? (keysById.get(orderedIds[end + 1]!) ?? null) : null;
+  if (start > 0 && lower === null) return null;
+  if (end + 1 < orderedIds.length && upper === null) return null;
+  if (lower !== null && upper !== null && lower >= upper) return null;
+  const visibleIds = new Set(orderedIds);
+  const reservedKeys = new Set<string>();
+  keysById.forEach((key, id) => {
+    if (key != null && !visibleIds.has(id)) reservedKeys.add(key);
+  });
+  const assignments: Array<{ readonly id: string; readonly orderKey: string }> = [];
+  let cursor = lower;
+  for (let i = start; i <= end; i += 1) {
+    const floor =
+      cursor === null && topKey !== null && (upper === null || topKey < upper) ? topKey : cursor;
+    let orderKey = pinOrderKeyBetween(floor, upper);
+    while (orderKey !== null && reservedKeys.has(orderKey)) {
+      orderKey = pinOrderKeyBetween(orderKey, upper);
+    }
+    if (orderKey === null) return null;
+    assignments.push({ id: orderedIds[i]!, orderKey });
+    cursor = orderKey;
+  }
+  return assignments;
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
@@ -323,6 +403,9 @@ export function createThreadMovePlanner(input: {
   const writableIds = new Set(
     allRows.filter((row) => input.reorderableEnvironmentIds.has(row.environmentId)).map(rowId),
   );
+  const isWritablePlan = (
+    plan: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+  ) => plan.length > 0 && plan.every((assignment) => writableIds.has(assignment.id));
   return (movedId: string, direction: ThreadMoveDestination) => {
     if (!writableIds.has(movedId)) return null;
     const movedRow = rowById.get(movedId);
@@ -337,18 +420,37 @@ export function createThreadMovePlanner(input: {
     if (step === null) return null;
     const nextIds = threadOrderAfterMove(planIds, step.movedId, step.destination);
     if (nextIds === null) return null;
+    // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
+    const topKey = input.section === "active" ? activeOrderKeyAt(Date.now()) : null;
     const assignments = planPinnedReorder({
       orderedIds: nextIds,
       keysById,
       movedId: step.movedId,
-      // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
-      topKey: input.section === "active" ? activeOrderKeyAt(Date.now()) : null,
+      topKey,
     });
-    return assignments === null ||
-      assignments.length === 0 ||
-      assignments.some((assignment) => !writableIds.has(assignment.id))
-      ? null
-      : assignments;
+    const promotedGroupId = tier?.promotedGroupId ?? null;
+    if (promotedGroupId !== null) {
+      const slice = promotedGroupSlice(nextIds, rowById, promotedGroupId);
+      if (
+        slice !== null &&
+        (!isWritablePlan(assignments) ||
+          assignments.length > 1 ||
+          !isSliceOrdered(nextIds, keysById, assignments, slice[0], slice[1]))
+      ) {
+        // Promoting an ordinary group into tier 0 can place its old key after a higher captain
+        // group's keys; rekey just the writable promoted group instead of offline anchors.
+        const groupPlan = rekeyPromotedGroup({
+          orderedIds: nextIds,
+          keysById,
+          writableIds,
+          start: slice[0],
+          end: slice[1],
+          topKey,
+        });
+        if (groupPlan !== null && isWritablePlan(groupPlan)) return groupPlan;
+      }
+    }
+    return isWritablePlan(assignments) ? assignments : null;
   };
 }
 
