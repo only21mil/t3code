@@ -217,6 +217,66 @@ describe("deriveThreadSubagentsOverview", () => {
     expect(derive(false).totalCount).toBe(3);
   });
 
+  it("hides an excluded child whose older pending record precedes a newer settled record", () => {
+    const childId = ThreadId.make("child-settled-after-pending");
+    const runs = [run("run-1", "completed")];
+    const settledAfterPending = {
+      currentThreadId: parentId,
+      projection: {
+        runs,
+        subagents: [
+          subagent({
+            id: "older-pending",
+            childThreadId: childId,
+            status: "pending",
+            startedAt: at("2026-06-20T00:00:00.000Z"),
+            updatedAt: at("2026-06-20T00:00:01.000Z"),
+          }),
+          subagent({
+            id: "newer-completed",
+            childThreadId: childId,
+            status: "completed",
+            startedAt: at("2026-06-20T00:00:02.000Z"),
+            completedAt: at("2026-06-20T00:00:03.000Z"),
+            updatedAt: at("2026-06-20T00:00:03.000Z"),
+          }),
+        ],
+      },
+      shells: [],
+      excludedChildIds: new Set([childId]),
+    };
+
+    expect(deriveThreadSubagentsOverview(settledAfterPending).rows).toEqual([]);
+    expect(hasAnyThreadSubagents(settledAfterPending)).toBe(false);
+
+    const pendingAfterSettled = {
+      ...settledAfterPending,
+      projection: {
+        runs,
+        subagents: [
+          subagent({
+            id: "older-completed",
+            childThreadId: childId,
+            status: "completed",
+            startedAt: at("2026-06-20T00:00:00.000Z"),
+            completedAt: at("2026-06-20T00:00:01.000Z"),
+            updatedAt: at("2026-06-20T00:00:01.000Z"),
+          }),
+          subagent({
+            id: "newer-pending",
+            childThreadId: childId,
+            status: "pending",
+            startedAt: at("2026-06-20T00:00:02.000Z"),
+            updatedAt: at("2026-06-20T00:00:03.000Z"),
+          }),
+        ],
+      },
+    };
+
+    expect(deriveThreadSubagentsOverview(pendingAfterSettled).rows).toHaveLength(1);
+    expect(hasAnyThreadSubagents(pendingAfterSettled)).toBe(true);
+  });
+
   it("lists a captain's threads on other machines while it has them, with or without a task", () => {
     const linked = (claimId: string) => ({
       claimId,

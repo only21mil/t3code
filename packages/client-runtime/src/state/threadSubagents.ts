@@ -428,15 +428,27 @@ export function hasAnyThreadSubagents(input: {
         rolledBackRunIds.add(run.id);
       }
     }
-    let shellIds: Set<ThreadId> | null = null;
-    const shown = projection.subagents.filter(
-      (subagent) => subagent.runId === null || rolledBackRunIds?.has(subagent.runId) !== true,
+    const excludedChildIds = input.excludedChildIds;
+    const eligible = withLinkedThreads(
+      projection.subagents.filter(
+        (subagent) => subagent.runId === null || rolledBackRunIds?.has(subagent.runId) !== true,
+      ),
+      projection.thread,
     );
-    for (const subagent of withLinkedThreads(shown, projection.thread)) {
-      // Matches deriveThreadSubagentsOverview.
-      if (input.excludedChildIds != null) {
+    let shellIds: Set<ThreadId> | null = null;
+    let latestByChildThread: Map<ThreadId, Subagent> | null = null;
+    for (const subagent of eligible) {
+      // Matches deriveThreadSubagentsOverview: judge excluded children by their latest record.
+      if (
+        excludedChildIds != null &&
+        excludedChildIds.size > 0 &&
+        subagent.childThreadId !== null &&
+        excludedChildIds.has(subagent.childThreadId)
+      ) {
         shellIds ??= new Set(input.shells.map((shell) => shell.id));
-        if (isGoneChildSubagent(subagent, input.excludedChildIds, shellIds)) continue;
+        latestByChildThread ??= selectLatestSubagentsByChildThread(eligible);
+        const latest = latestByChildThread.get(subagent.childThreadId) ?? subagent;
+        if (isGoneChildSubagent(latest, excludedChildIds, shellIds)) continue;
       }
       return true;
     }
