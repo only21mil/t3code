@@ -1,3 +1,4 @@
+import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { useAtomValue } from "@effect/atom-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -626,13 +627,11 @@ function ScheduledTaskEditor(props: {
   };
 
   const save = async () => {
-    const currentSession = readScheduledTaskEditorSession();
-    const currentDraft = currentSession?.key === sessionKey ? currentSession.draft : draft;
-    const currentEnvId =
-      currentSession?.key === sessionKey ? currentSession.environmentId : environmentId;
-    // A thread bound elsewhere during the edit is not the user's to drop.
-    const savedThreadId =
-      currentSession?.key === sessionKey ? currentSession.base.threadId : (task?.threadId ?? null);
+    const latest = readScheduledTaskEditorSession();
+    const currentSession = latest?.key === sessionKey ? latest : activeSession;
+    const currentDraft = currentSession?.draft ?? draft;
+    const currentBase = currentSession?.base ?? base;
+    const currentEnvId = currentSession?.environmentId ?? environmentId;
     if (
       !canOperate ||
       submissionPending.current ||
@@ -642,7 +641,7 @@ function ScheduledTaskEditor(props: {
     )
       return;
     const sendWebhookSettings = cannotInheritWebhookSettings(
-      (currentSession?.key === sessionKey ? currentSession.base : currentDraft).schedule.mode,
+      currentBase.schedule.mode,
       task?.schedule.type,
     );
     // Preserve signatures edited on other clients by sending the task's current value.
@@ -730,8 +729,7 @@ function ScheduledTaskEditor(props: {
         currentDraft.modelSelection,
         config?.providers ?? [],
       ),
-      threadId: currentDraft.threadId,
-      ...(currentDraft.threadId === null && savedThreadId !== null ? { unbindThread: true } : {}),
+      ...scheduledTaskThreadInput(currentDraft, task ? currentBase : null, currentSession?.kept),
       ...(offersThreadModes ? { threadMode: currentDraft.threadMode } : {}),
       // Only an edited mode is sent, so a stale form keeps a mode changed elsewhere.
       ...(currentDraft.sendMode === (task?.sendMode ?? "queue")

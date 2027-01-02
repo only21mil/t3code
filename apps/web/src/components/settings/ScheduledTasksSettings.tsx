@@ -4,7 +4,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
-import type { RebasedDraft } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+import {
+  type RebasedDraft,
+  scheduledTaskThreadInput,
+} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
@@ -1925,9 +1928,7 @@ function ScheduledTaskEditorForm({
       enabled: draft.enabled,
       schedule,
       projectId: selectedProjectId as ProjectId,
-      threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
-      // A thread bound elsewhere during the edit is not the user's to drop.
-      ...(draft.threadId === "" && base.threadId !== "" ? { unbindThread: true } : {}),
+      ...scheduledTaskThreadInput(draft, draft.editingId ? base : null, session.kept),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       // Only an edited mode is sent, so a stale form keeps a mode changed elsewhere.
       ...(draft.sendMode === (liveTask?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),

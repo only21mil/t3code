@@ -1,3 +1,4 @@
+import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { getMessages, msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
@@ -798,7 +799,8 @@ function TaskForm({
     const current = readEditor();
     if (!current || current.environmentId !== environmentId) return;
     const draft = current.draft;
-    const base = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.initial?.draft;
+    const session = appAtomRegistry.get(scheduledTaskEditorSessionAtom);
+    const base = session?.initial?.draft;
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
@@ -882,9 +884,7 @@ function TaskForm({
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
-      threadId: draft.threadId,
-      // A thread bound elsewhere during the edit is not the user's to drop.
-      ...(draft.threadId === null && base?.threadId != null ? { unbindThread: true } : {}),
+      ...scheduledTaskThreadInput(draft, draft.task ? (base ?? draft.task) : null, session?.kept),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       ...(draft.sendMode === (draft.task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy:

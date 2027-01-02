@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
 import {
   webhookFilterDraftsChanged,
@@ -88,6 +89,17 @@ type TaskDestination = {
   readonly threadId: string | null;
   readonly threadMode: ScheduledTaskThreadMode;
 };
+
+/** An inherited thread may have changed again by the time the server receives this edit. */
+export function scheduledTaskThreadInput(
+  draft: TaskDestination,
+  base: Pick<TaskDestination, "threadId"> | null,
+  kept?: ReadonlySet<PropertyKey>,
+) {
+  if (base && draft.threadId === base.threadId && !kept?.has("threadId")) return {};
+  if (draft.threadId) return { threadId: ThreadId.make(draft.threadId) };
+  return base ? { unbindThread: true } : {};
+}
 
 /** Merges a live task update into a draft: what the user changed stays, the rest follows. */
 export function rebaseScheduledTaskFields<T extends TaskDestination>(

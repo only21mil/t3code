@@ -1,3 +1,4 @@
+import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import {
   EnvironmentId,
   ProjectId,
@@ -174,10 +175,17 @@ it("follows the first run's thread while switching how sessions start in it", ()
   const draft = { ...base, threadMode: "fresh_session" } as const;
   const updated = rebaseTaskDraft({ base, draft }, bound);
   expect(updated.draft).toMatchObject({ threadId: bound.threadId, threadMode: "fresh_session" });
-  expect(updated.base.threadId).toBe(bound.threadId);
+  expect(scheduledTaskThreadInput(updated.draft, updated.base, updated.kept)).toEqual({});
+  const cleared = { ...updated.draft, threadId: "" };
+  expect(scheduledTaskThreadInput(cleared, updated.base)).toEqual({ unbindThread: true });
 
   const chosen = { ...draft, threadId: "chosen" };
-  expect(rebaseTaskDraft({ base, draft: chosen }, bound).draft.threadId).toBe("chosen");
+  const local = rebaseTaskDraft({ base, draft: chosen }, bound);
+  expect(scheduledTaskThreadInput(local.draft, local.base, local.kept)).toEqual({
+    threadId: "chosen",
+  });
+  expect(scheduledTaskThreadInput(cleared, local.base, local.kept)).toEqual({ unbindThread: true });
+
   const separate = { ...draft, threadMode: "new_thread" } as const;
   expect(rebaseTaskDraft({ base, draft: separate }, bound).draft.threadId).toBe("");
 });
