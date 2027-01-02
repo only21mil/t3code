@@ -7913,6 +7913,57 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
             }),
           );
         }
+
+        // Preserve leading and trailing whitespace in Claude tool file paths
+        for (const row of [
+          {
+            id: "toolu_01EditEdgeWhitespace",
+            toolName: "Edit",
+            toolInput: {
+              file_path: " trailing.ts ",
+              old_string: "a",
+              new_string: "b",
+            },
+            expectedFileName: " trailing.ts ",
+          },
+          {
+            id: "toolu_01NotebookEdgeWhitespace",
+            toolName: "NotebookEdit",
+            toolInput: {
+              notebook_path: " notes.ipynb ",
+              new_source: "1",
+            },
+            expectedFileName: " notes.ipynb ",
+          },
+          {
+            id: "toolu_01BlankPathFallsBack",
+            toolName: "Write",
+            toolInput: {
+              file_path: "   ",
+              path: " fallback.ts ",
+              content: "x",
+            },
+            expectedFileName: " fallback.ts ",
+          },
+        ]) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness();
+              yield* h.startTurn("Edit whitespace path.");
+              yield* h.claude.emitAll([
+                F.assistantToolUse({ id: row.id, name: row.toolName, input: row.toolInput }),
+                F.toolResult({ toolUseId: row.id, content: "Updated." }),
+                F.result({ result: "Done." }),
+              ]);
+              yield* h.awaitTerminal(1);
+              const item = h.harness.turnItems().find((i) => i.nativeItemRef?.nativeId === row.id);
+              assert.deepInclude(item, {
+                type: "file_change",
+                fileName: row.expectedFileName,
+              });
+            }),
+          );
+        }
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

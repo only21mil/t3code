@@ -5119,17 +5119,24 @@ function inputRecordValue(input: ClaudeNativeToolInput, key: string): unknown {
   return input.type === "record" ? input.value[key] : undefined;
 }
 
-function firstStringInputField(
+function firstNonBlankStringInputField(
   input: ClaudeNativeToolInput,
   keys: ReadonlyArray<string>,
 ): string | undefined {
   for (const key of keys) {
     const value = inputRecordValue(input, key);
     if (typeof value === "string" && value.trim().length > 0) {
-      return value.trim();
+      return value;
     }
   }
   return undefined;
+}
+
+function firstStringInputField(
+  input: ClaudeNativeToolInput,
+  keys: ReadonlyArray<string>,
+): string | undefined {
+  return firstNonBlankStringInputField(input, keys)?.trim();
 }
 
 function jsonStringifyForTool(value: unknown): string {
@@ -5322,7 +5329,13 @@ function fileNameFromClaudeTool(
   status?: OrchestrationV2TurnItem["status"],
 ): string {
   return (
-    firstStringInputField(input, ["file_path", "notebook_path", "path", "filename", "fileName"]) ??
+    firstNonBlankStringInputField(input, [
+      "file_path",
+      "notebook_path",
+      "path",
+      "filename",
+      "fileName",
+    ]) ??
     (status === "running" && input.type === "record" && Object.keys(input.value).length === 0
       ? "file"
       : `${toolName} result`)
@@ -5671,7 +5684,7 @@ function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInp
   if (command !== undefined) {
     return `${toolName}: ${withoutTrailingHighSurrogate(command.slice(0, 400))}`;
   }
-  const path = firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
+  const path = firstNonBlankStringInputField(input, ["file_path", "path", "filename", "fileName"]);
   if (path !== undefined) {
     return `${toolName}: ${withoutTrailingHighSurrogate(path.slice(0, 400))}`;
   }
@@ -9904,7 +9917,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             completedAt,
           };
           const readPath = ["read", "read file"].includes(input.classification.normalizedName)
-            ? firstStringInputField(input.toolInput, ["file_path", "path"])?.trim()
+            ? firstNonBlankStringInputField(input.toolInput, ["file_path", "path"])
             : undefined;
           const nativeToolInput = claudeNativeToolInputValue(input.toolInput);
           const searchTitle = ["grep", "glob", "ls"].includes(input.classification.normalizedName)

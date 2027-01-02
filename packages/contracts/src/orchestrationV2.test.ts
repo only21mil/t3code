@@ -64,6 +64,38 @@ describe("orchestration V2 contracts", () => {
     expect(encode(decode(strategy))).toEqual(strategy);
   });
 
+  it("preserves edge whitespace in file_change fileName on the wire and in JSON", () => {
+    const item = {
+      type: "file_change",
+      id: "item-1",
+      threadId: "thread-1",
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: "provider-thread-1",
+      providerTurnId: "provider-turn-1",
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed",
+      title: null,
+      fileName: " trailing.ts ",
+      startedAt: DateTime.formatIso(now),
+      completedAt: DateTime.formatIso(now),
+      updatedAt: DateTime.formatIso(now),
+    };
+    const wireCodec = Schema.toCodecJson(OrchestrationV2TurnItem);
+    const decoded = decodeOrchestrationV2TurnItemJson(item);
+    expect(decoded).toMatchObject({ type: "file_change", fileName: " trailing.ts " });
+    expect(encodeOrchestrationV2TurnItemJson(decoded)).toMatchObject({
+      type: "file_change",
+      fileName: " trailing.ts ",
+    });
+    expect(Schema.encodeSync(wireCodec)(decoded)).toMatchObject({
+      type: "file_change",
+      fileName: " trailing.ts ",
+    });
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
