@@ -735,7 +735,7 @@ private constructor(
     private val HEADING_RE = Regex("^(#{1,6})\\s+(.+?)\\s*#*$")
     private val HR_RE = Regex("^(\\s*[-*_]\\s*){3,}$")
     private val UL_RE = Regex("^(\\s*)[-*+]\\s+(.*)$")
-    private val OL_RE = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
+    private val OL_RE = Regex("^(\\s*)(\\d{1,9})[.)]\\s+(.*)$")
     private val TASK_RE = Regex("^\\[([ xX])]\\s+(.*)$")
     private val TABLE_SEP_RE = Regex("^\\|?(\\s*:?-+:?\\s*\\|)+(\\s*:?-+:?\\s*)?\\|?$")
     private val ESCAPE_RE = Regex("\\\\([!-/:-@\\[-`{-~])")
@@ -1579,30 +1579,67 @@ private constructor(
       var bestDistance = Int.MAX_VALUE
       var skipUntil = 0
       var fenceQuoted = false
+      var inParagraph = false
+      var inTable = false
+      var prevQuoteDepth = 0
       for (at in source.indices) {
         val line = source[at]
         val body = lines[at].trim()
         val open = fence
         if (at < skipUntil) {
-          // Inside an HTML block, which draws no task.
+          // Inside an HTML block or a table's separator row, which draws no task.
         } else if (open != null) {
           val inFence = if (fenceQuoted) body else line.trim()
           if (inFence.length >= open.length && inFence.all { it == open[0] }) fence = null
-        } else if (fenceOpening(body)) {
-          fence = body.takeWhile { it == body[0] }
-          fenceQuoted = lines[at] !== line
-        } else if (body.startsWith("<") && (at == 0 || lines[at - 1].isBlank()) && htmlBlockEnd(lines, at) > at) {
-          skipUntil = htmlBlockEnd(lines, at)
+          inParagraph = false
         } else {
-          val match = TASK_LINE_RE.find(line)
-          if (match != null) {
-            val box = match.groups[2]!!
-            val distance = abs(seen - index)
-            if ((box.value != " ") == checked && match.groupValues[3].trim() == text && distance < bestDistance) {
-              best = offset + box.range.first
-              bestDistance = distance
+          val quoteDepth = QUOTE_PREFIX_RE.find(line)?.value?.count { it == '>' } ?: 0
+          if (quoteDepth != prevQuoteDepth) {
+            inParagraph = false
+            inTable = false
+            prevQuoteDepth = quoteDepth
+          }
+          if (body.isEmpty()) {
+            inParagraph = false
+            inTable = false
+          } else if (fenceOpening(body)) {
+            fence = body.takeWhile { it == body[0] }
+            fenceQuoted = lines[at] !== line
+            inParagraph = false
+            inTable = false
+          } else {
+            if (inTable && endsTable(lines, at)) inTable = false
+            if (inTable) {
+              // A table body row draws no task.
+            } else if (body.startsWith("<") && !inParagraph && htmlBlockEnd(lines, at) > at) {
+              skipUntil = htmlBlockEnd(lines, at)
+              inParagraph = false
+            } else if (
+              !inParagraph &&
+              body.contains("|") &&
+              at + 1 < lines.size &&
+              TABLE_SEP_RE.matches(lines[at + 1].trim())
+            ) {
+              inTable = true
+              inParagraph = false
+              skipUntil = at + 2
+            } else if (HEADING_RE.matches(body) || HR_RE.matches(body) || (inParagraph && SETEXT_RE.matches(lines[at]))) {
+              inParagraph = false
+            } else {
+              val match = TASK_LINE_RE.find(line)
+              if (match != null) {
+                val box = match.groups[2]!!
+                val distance = abs(seen - index)
+                if ((box.value != " ") == checked && match.groupValues[3].trim() == text && distance < bestDistance) {
+                  best = offset + box.range.first
+                  bestDistance = distance
+                }
+                seen++
+                inParagraph = false
+              } else {
+                inParagraph = !UL_RE.matches(lines[at]) && !OL_RE.matches(lines[at])
+              }
             }
-            seen++
           }
         }
         offset += line.length + 1

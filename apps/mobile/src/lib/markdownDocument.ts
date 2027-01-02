@@ -1239,6 +1239,26 @@ function transformNativeMarkdown(
             content: `${markers.trimEnd()}${ending}${markers}`,
           });
         }
+        // md4c continues a table past ATX headings, code fences and HTML blocks.
+        if (
+          breakTables &&
+          previous?.type === "table" &&
+          (child.type === "heading" || child.type === "code" || child.type === "html") &&
+          start?.offset !== undefined &&
+          previous.position?.end.line === start.line - 1
+        ) {
+          let lineStart = start.offset;
+          while (lineStart > 0 && !/[\r\n]/.test(source[lineStart - 1]!)) lineStart -= 1;
+          const ending =
+            lineStart >= 2 && source[lineStart - 2] === "\r" && source[lineStart - 1] === "\n"
+              ? "\r\n"
+              : lineStart > 0 && source[lineStart - 1] === "\r"
+                ? "\r"
+                : "\n";
+          const prefix = source.slice(lineStart, start.offset);
+          const markers = prefix.includes(">") ? prefix.slice(0, prefix.lastIndexOf(">") + 1) : "";
+          edits.push({ start: lineStart, end: lineStart, content: `${markers}${ending}` });
+        }
         const urlEdit =
           linkUrls && !inMath && child.type === "link"
             ? nativeAutolinkEdit(child, node.children[index + 1], source)
@@ -1271,8 +1291,19 @@ function isTableDelimiterRow(line: string): boolean {
 function mayHaveTableUnderText(markdown: string): boolean {
   if (!markdown.includes("|")) return false;
   const lines = markdown.split(/\r\n|\r|\n/);
-  for (let index = 2; index < lines.length; index += 1) {
-    if (isTableDelimiterRow(lines[index]!) && /[^\s>]/.test(lines[index - 2]!)) return true;
+  let inTable = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const content = line.replace(/^[ \t>]+/, "");
+    if (content.trim() === "") {
+      inTable = false;
+      continue;
+    }
+    if (inTable && /^(?:#{1,6}(?:[ \t]|$)|`{3}|~{3}|<)/.test(content)) return true;
+    if (isTableDelimiterRow(line)) {
+      if (index >= 2 && /[^\s>]/.test(lines[index - 2]!)) return true;
+      inTable = index >= 1 && /[^\s>]/.test(lines[index - 1]!);
+    }
   }
   return false;
 }

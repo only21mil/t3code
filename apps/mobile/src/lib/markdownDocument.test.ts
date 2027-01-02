@@ -7,6 +7,7 @@ import {
   markdownForNativeParsing,
   markdownForNativeRendering,
   markdownWithInlineFileLinks,
+  markdownWithTableBreaks,
 } from "./markdownDocument";
 import { parseEnrichedMarkdown } from "./parseEnrichedMarkdown.test-support";
 
@@ -125,5 +126,67 @@ describe("ruby annotations inside emphasis", () => {
     ["~~<ruby>茶<rt>ちゃ</rt></ruby>~~", "~~茶 (ちゃ)​~~"],
   ])("keep the closing delimiter able to close: %s", (markdown, expected) => {
     expect(render(markdown)).toBe(expected);
+  });
+});
+
+describe("blocks immediately after a table", () => {
+  it.each([
+    [
+      "h | i\n--- | ---\nz | y\n## Next | step\n\nBody",
+      "h | i\n--- | ---\nz | y\n\n## Next | step\n\nBody",
+      ["Table", "Heading", "Paragraph"],
+    ],
+    [
+      "Item | Value\n--- | ---\n## A | B",
+      "Item | Value\n--- | ---\n\n## A | B",
+      ["Table", "Heading"],
+    ],
+    [
+      "h | i\n--- | ---\nz | y\n## Next\n\nBody",
+      "h | i\n--- | ---\nz | y\n\n## Next\n\nBody",
+      ["Table", "Heading", "Paragraph"],
+    ],
+    [
+      "h | i\n--- | ---\nz | y\n```ts\nconst x = 1;\n```",
+      "h | i\n--- | ---\nz | y\n\n```ts\nconst x = 1;\n```",
+      ["Table", "CodeBlock"],
+    ],
+  ])("inserts a blank line for md4c in %j", async (markdown, expected, expectedTypes) => {
+    const rendered = render(markdown);
+    expect(rendered).toBe(expected);
+    const tree = await parseEnrichedMarkdown(rendered, { permissiveAutolinks: true });
+    expect(tree.children?.map((node) => node.type)).toEqual(expectedTypes);
+  });
+
+  it("separates an HTML block directly after a table before HTML normalization", async () => {
+    const markdown = "h | i\n--- | ---\nz | y\n<div> | x";
+    const broken = markdownWithTableBreaks(markdown);
+    expect(broken).toBe("h | i\n--- | ---\nz | y\n\n<div> | x");
+    const tree = await parseEnrichedMarkdown(broken, { permissiveAutolinks: true });
+    expect(tree.children?.map((node) => node.type)).toEqual(["Table"]);
+  });
+
+  it("keeps container markers when separating blocks inside a blockquote", async () => {
+    const markdown = "> h | i\n> --- | ---\n> z | y\n> ## Next | step";
+    const rendered = render(markdown);
+    expect(rendered).toBe("> h | i\n> --- | ---\n> z | y\n>\n> ## Next | step");
+    const tree = await parseEnrichedMarkdown(rendered, { permissiveAutolinks: true });
+    expect(tree.children).toMatchObject([
+      {
+        type: "Blockquote",
+        children: [{ type: "Table" }, { type: "Heading" }],
+      },
+    ]);
+  });
+
+  it("leaves rows with 10-digit numbers or inline HTML inside the table", () => {
+    for (const markdown of [
+      "Item | Value\n--- | ---\n1234567890. credit | ok\nnext | two",
+      "h | i\n--- | ---\nz | y\n<span>x</span>",
+      "h | i\n--- | ---\nz | y\n<custom-el> | x",
+      "h | i\n--- | ---\nz | y\n####### not heading",
+    ]) {
+      expect(markdownWithTableBreaks(markdown)).toBe(markdown);
+    }
   });
 });

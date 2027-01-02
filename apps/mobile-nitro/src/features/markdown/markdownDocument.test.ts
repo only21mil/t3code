@@ -763,3 +763,64 @@ describe("a streaming reply", () => {
     ]);
   });
 });
+
+describe("blocks immediately after a table on iOS", () => {
+  it.each([
+    [
+      "h | i\n--- | ---\nz | y\n## Next | step\n\nBody",
+      "h | i\n--- | ---\nz | y\n\n## Next | step\n\nBody",
+    ],
+    ["Item | Value\n--- | ---\n## A | B", "Item | Value\n--- | ---\n\n## A | B"],
+    ["h | i\n--- | ---\nz | y\n## Next\n\nBody", "h | i\n--- | ---\nz | y\n\n## Next\n\nBody"],
+    [
+      "h | i\n--- | ---\nz | y\n```ts\nconst x = 1;\n```",
+      "h | i\n--- | ---\nz | y\n\n```ts\nconst x = 1;\n```",
+    ],
+    [
+      "h | i\n--- | ---\nz | y\n~~~ts\nconst x = 1;\n~~~",
+      "h | i\n--- | ---\nz | y\n\n~~~ts\nconst x = 1;\n~~~",
+    ],
+    ["h | i\n--- | ---\nz | y\n<div> | x", "h | i\n--- | ---\nz | y\n\n<div> | x"],
+    [
+      "Item | Value\n--- | ---\n<!-- draft | notes\n- [ ] Ship\n-->\n\n- [ ] Ship",
+      "Item | Value\n--- | ---\n\n<!-- draft | notes\n- [ ] Ship\n-->\n\n- [ ] Ship",
+    ],
+    [
+      "> h | i\n> --- | ---\n> z | y\n> ## Next | step",
+      "> h | i\n> --- | ---\n> z | y\n>\n> ## Next | step",
+    ],
+    [
+      "- item\n\n  h | i\n  --- | ---\n  z | y\n  ## Next | step",
+      "- item\n\n  h | i\n  --- | ---\n  z | y\n\n  ## Next | step",
+    ],
+    [
+      "- > h | i\n  > --- | ---\n  > z | y\n  > ## Next | step",
+      "- > h | i\n  > --- | ---\n  > z | y\n  >\n  > ## Next | step",
+    ],
+    [
+      "h | i\r\n--- | ---\r\nz | y\r\n## Next | step",
+      "h | i\r\n--- | ---\r\nz | y\r\n\r\n## Next | step",
+    ],
+  ])("inserts a blank line for md4c in %j", (markdown, expected) => {
+    expect(preparedMarkdown(markdown, true)).toBe(expected);
+    expect(markdownWithoutFileLinks(markdown, true)).toBe(expected);
+    expect(preparedMarkdown(markdown, false)).toBe(markdown);
+  });
+
+  it("leaves table rows, code blocks, HTML blocks and container boundaries unchanged", () => {
+    for (const markdown of [
+      "Item | Value\n--- | ---\n1234567890. credit | ok\nnext | two",
+      "h | i\n--- | ---\nz | y\n<span>x</span>",
+      "h | i\n--- | ---\nz | y\n<custom-el> | x",
+      "h | i\n--- | ---\nz | y\n####### not heading",
+      "h | i\n--- | ---\nz | y\n    ## Not a heading",
+      "h | i\n--- | ---\nz | y\n> ## Inside quote",
+      "```\nh | i\n--- | ---\nz | y\n## Next\n```",
+      "<!--\nh | i\n--- | ---\nz | y\n## Next\n-->",
+      "h | i\n--- | ---\nz | y\n- item",
+      "h | i\n--- | ---\nz | y\n1. item",
+    ]) {
+      expect(preparedMarkdown(markdown, true)).toBe(markdown);
+    }
+  });
+});

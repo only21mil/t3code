@@ -13,6 +13,7 @@ import {
   INLINE_CODE_FILE_LINK_REGEX,
   inlineCodeFileLinkRegexFor,
   isInlineCodeFileLink,
+  isTableDelimiter,
   markdownLinkDestinationScanner,
   maskMultilineCodeSpans,
   normalizeMarkdownLinkDestination,
@@ -1571,11 +1572,286 @@ const wholeWithInertLinkLabels = cached(withInertLinkLabels);
 /** For the iOS renderer, whose md4c reads display math only inside a paragraph. */
 export const markdownWithWholeMath = cached((text) => markdownWithWholeDisplayMath(text, true));
 
+const TABLE_END_MAYBE = /^(?:#{1,6}(?:[ \t]|$)|`{3}|~{3}|<)/;
+const TABLE_END_ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
+const TABLE_END_FENCE_OPENER = /^(`{3,}(?![^`]*`)|~{3,})/;
+const TABLE_END_FENCE_CLOSER = /^(`{3,}|~{3,})[ \t]*$/;
+const TABLE_END_LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const TABLE_END_RULE = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const TABLE_END_HTML_RAW_OPEN = /^<(script|pre|style|textarea)(?:[ \t>]|$)/i;
+const TABLE_END_HTML_BLOCK =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
+const TABLE_END_HTML_TAG_LINE =
+  /^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*$/;
+
+function tableEndHtmlCloser(content: string): string | null | undefined {
+  if (content[0] !== "<") return undefined;
+  const raw = TABLE_END_HTML_RAW_OPEN.exec(content);
+  if (raw) return `</${raw[1]!.toLowerCase()}>`;
+  if (content.startsWith("<!--")) return "-->";
+  if (content.startsWith("<?")) return "?>";
+  if (content.startsWith("<![CDATA[")) return "]]>";
+  if (/^<![A-Z]/.test(content)) return ">";
+  if (TABLE_END_HTML_BLOCK.test(content) || TABLE_END_HTML_TAG_LINE.test(content)) return null;
+  return undefined;
+}
+
+function expandLineTabs(line: string): string {
+  if (!line.includes("\t")) return line;
+  let column = 0;
+  return line.replace(/\t|[^\t]+/g, (part) => {
+    const expanded = part === "\t" ? " ".repeat(4 - (column % 4)) : part;
+    column += expanded.length;
+    return expanded;
+  });
+}
+
+function leadingSpaces(source: string, position: number): number {
+  let indent = 0;
+  while (source[position + indent] === " ") indent += 1;
+  return indent;
+}
+
+function mayHaveBlockAfterTable(markdown: string): boolean {
+  if (!markdown.includes("|")) return false;
+  const lines = markdown.split(/\r\n|\r|\n/);
+  let inTable = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const content = lines[index]!.replace(/^[ \t>]+/, "");
+    if (content.trim() === "") {
+      inTable = false;
+      continue;
+    }
+    if (inTable && TABLE_END_MAYBE.test(content)) return true;
+    if (
+      index >= 1 &&
+      content.includes("-") &&
+      isTableDelimiter(lines[index - 1]!.replace(/^[ \t>]+/, ""), content)
+    ) {
+      inTable = /[^\s>]/.test(lines[index - 1]!);
+    }
+  }
+  return false;
+}
+
+/**
+ * md4c continues a table past ATX headings, code fences and HTML blocks instead of ending it
+ * like GFM. Insert the blank line md4c needs so iOS matches Android and web.
+ */
+function markdownWithTableEndBreaks(markdown: string): string {
+  if (!mayHaveBlockAfterTable(markdown)) return markdown;
+  const containers: number[] = [];
+  let fence: { char: string; length: number } | null = null;
+  let htmlBlock: { closer: string | null; depth: number } | null = null;
+  let table: { depth: number; header?: string } | undefined;
+  let paragraph = false;
+  let emptyItemDepth = 0;
+  const insertions: Array<{ offset: number; content: string }> = [];
+
+  let lineStart = 0;
+  while (lineStart < markdown.length) {
+    const match = /\r\n|\r|\n/.exec(markdown.slice(lineStart));
+    const lineEnd = match ? lineStart + match.index : markdown.length;
+    const ending = match ? match[0] : "\n";
+    const line = markdown.slice(lineStart, lineEnd);
+    const source = expandLineTabs(line);
+    const previousTable = table;
+    table = undefined;
+    const containerCount = containers.length;
+    let position = 0;
+    let matched = 0;
+    let blockquoteCount = 0;
+    for (const container of containers) {
+      const indent = leadingSpaces(source, position);
+      const first = source[position + indent];
+      if (container === 0) {
+        if (indent > 3 || first !== ">") break;
+        blockquoteCount += 1;
+        position += indent + (source[position + indent + 1] === " " ? 2 : 1);
+      } else if (first === undefined) {
+        if (matched === emptyItemDepth - 1) break;
+      } else if (indent >= container) {
+        position += container;
+      } else {
+        break;
+      }
+      matched += 1;
+    }
+    emptyItemDepth = 0;
+    let indent = leadingSpaces(source, position);
+    let content = source.slice(position + indent);
+
+    const insertBreak = () => {
+      let markers = "";
+      if (blockquoteCount > 0) {
+        let seenQuotes = 0;
+        let rawEnd = 0;
+        while (rawEnd < line.length && seenQuotes < blockquoteCount) {
+          if (line[rawEnd] === ">") seenQuotes += 1;
+          rawEnd += 1;
+        }
+        markers = line.slice(0, rawEnd);
+      }
+      const breakEnding =
+        lineStart >= 2 && markdown[lineStart - 2] === "\r" && markdown[lineStart - 1] === "\n"
+          ? "\r\n"
+          : lineStart > 0 && markdown[lineStart - 1] === "\r"
+            ? "\r"
+            : "\n";
+      insertions.push({ offset: lineStart, content: `${markers}${breakEnding}` });
+    };
+
+    if (htmlBlock !== null) {
+      if (matched < htmlBlock.depth) {
+        htmlBlock = null;
+      } else if (htmlBlock.closer === null) {
+        if (content === "") {
+          htmlBlock = null;
+          paragraph = false;
+          lineStart = lineEnd + ending.length;
+          continue;
+        }
+        lineStart = lineEnd + ending.length;
+        continue;
+      } else {
+        if (content.toLowerCase().includes(htmlBlock.closer)) htmlBlock = null;
+        lineStart = lineEnd + ending.length;
+        continue;
+      }
+    }
+
+    if (fence !== null) {
+      if (matched === containers.length) {
+        if (indent <= 3 && content[0] === fence.char) {
+          const closer = TABLE_END_FENCE_CLOSER.exec(content)?.[1];
+          if (closer && closer.length >= fence.length) {
+            fence = null;
+            paragraph = false;
+          }
+        }
+        lineStart = lineEnd + ending.length;
+        continue;
+      }
+      fence = null;
+      paragraph = false;
+    }
+
+    if (matched < containers.length) {
+      containers.length = matched;
+      paragraph = false;
+    }
+    const closedContainer = matched < containerCount;
+    const isTableBody = () =>
+      previousTable?.header === undefined &&
+      previousTable !== undefined &&
+      previousTable.depth === containers.length &&
+      !closedContainer;
+
+    for (;;) {
+      if (content === "" || indent >= 4) {
+        paragraph = false;
+        break;
+      }
+      const first = content[0];
+      if (first === ">") {
+        containers.push(0);
+        blockquoteCount += 1;
+        position += indent + (source[position + indent + 1] === " " ? 2 : 1);
+        paragraph = false;
+        indent = leadingSpaces(source, position);
+        content = source.slice(position + indent);
+        continue;
+      }
+      if ((first === "-" || first === "*" || first === "_") && TABLE_END_RULE.test(content)) {
+        paragraph = false;
+        break;
+      }
+      const item =
+        first === "-" ||
+        first === "+" ||
+        first === "*" ||
+        (first !== undefined && first >= "0" && first <= "9")
+          ? TABLE_END_LIST_MARKER.exec(content)
+          : null;
+      const emptyItem = item !== null && item[0].length === content.length;
+      if (
+        item &&
+        !(
+          paragraph &&
+          (emptyItem || (item[0][0]! >= "0" && item[0][0]! <= "9" && parseInt(item[0], 10) !== 1))
+        )
+      ) {
+        const trailing = item[0].length - item[0].trimEnd().length;
+        const width = item[0].length - trailing + (emptyItem || trailing > 4 ? 1 : trailing);
+        containers.push(indent + width);
+        if (emptyItem) emptyItemDepth = containers.length;
+        position += indent + width;
+        paragraph = false;
+        indent = leadingSpaces(source, position);
+        content = source.slice(position + indent);
+        continue;
+      }
+      const opener =
+        first === "`" || first === "~" ? TABLE_END_FENCE_OPENER.exec(content)?.[1] : undefined;
+      if (opener) {
+        if (isTableBody()) insertBreak();
+        fence = { char: opener[0]!, length: opener.length };
+        paragraph = false;
+        break;
+      }
+      if (first === "#" && TABLE_END_ATX_HEADING.test(content)) {
+        if (isTableBody()) insertBreak();
+        paragraph = false;
+        break;
+      }
+      const htmlCloser = tableEndHtmlCloser(content);
+      if (
+        htmlCloser !== undefined &&
+        !(htmlCloser === null && paragraph && !TABLE_END_HTML_BLOCK.test(content))
+      ) {
+        if (isTableBody()) insertBreak();
+        const selfClosed =
+          htmlCloser !== null &&
+          content.toLowerCase().includes(htmlCloser, htmlCloser === ">" ? 1 : 0);
+        if (!selfClosed) htmlBlock = { closer: htmlCloser, depth: containers.length };
+        paragraph = false;
+        break;
+      }
+      if (
+        previousTable?.depth === containers.length &&
+        !closedContainer &&
+        (previousTable.header === undefined || isTableDelimiter(previousTable.header, content))
+      ) {
+        table = { depth: containers.length };
+        paragraph = false;
+      } else {
+        table = { depth: containers.length, header: content };
+        paragraph = true;
+      }
+      break;
+    }
+
+    lineStart = lineEnd + ending.length;
+    if (!match) break;
+  }
+
+  if (insertions.length === 0) return markdown;
+  let out = "";
+  let cursor = 0;
+  for (const { offset, content } of insertions) {
+    out += markdown.slice(cursor, offset) + content;
+    cursor = offset;
+  }
+  return out + markdown.slice(cursor);
+}
+
 export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean) {
   const markdown = wholeWithInertLinkLabels(
     markdownWithHtmlImages(markdownWithHtmlScriptNumbers(text)),
   );
-  return nativeAutolinks ? markdownWithNativeAutolinks(markdown) : markdown;
+  return nativeAutolinks
+    ? markdownWithNativeAutolinks(markdownWithTableEndBreaks(markdown))
+    : markdown;
 }
 
 function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: boolean) {
@@ -1583,8 +1859,9 @@ function streamedPreparedMarkdown(nativeAutolinks: boolean, windowsDrivePaths?: 
   const prepared = (source: string) => {
     const scripted = htmlScriptNumbers(source);
     const block = withInertLinkLabels(scripted.markdown);
+    const separated = nativeAutolinks ? markdownWithTableEndBreaks(block) : block;
     const linked = multilineFileLinks(
-      nativeAutolinks ? wrapNativeAutolinks(block) : block,
+      nativeAutolinks ? wrapNativeAutolinks(separated) : separated,
       fileLink,
     );
     return {
