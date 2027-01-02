@@ -4490,6 +4490,219 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("resolves an unrequested qualified org/team for the target repository owner", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation((call) =>
+        call.kind === "graphql"
+          ? Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    repository: {
+                      assignableUsers: { pageInfo: { hasNextPage: false }, nodes: [] },
+                      pullRequest: {
+                        author: { __typename: "User", login: "bilal" },
+                        reviewRequests: { nodes: [] },
+                      },
+                    },
+                  },
+                }),
+              ),
+            )
+          : Effect.succeed(
+              output(
+                encodeJson({
+                  slug: "core",
+                  name: "Core",
+                  organization: { login: "acme", avatar_url: "https://avatars/acme" },
+                }),
+              ),
+            ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const list = yield* cli.listReviewerCandidates({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        query: "ACME/Core",
+      });
+
+      assert.strictEqual(mockedExecute.mock.calls.length, 2);
+      expect(callAt(1)).toMatchObject({ kind: "rest", path: "orgs/acme/teams/Core" });
+      expect(list.candidates).toEqual([
+        {
+          id: "core",
+          kind: "team",
+          login: "acme/core",
+          name: "Core",
+          avatarUrl: "https://avatars/acme",
+          isRequested: false,
+        },
+      ]);
+      expect(list.truncated).toBe(false);
+    }),
+  );
+
+  it.effect("returns an already-requested qualified team without calling the team endpoint", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValue(
+        Effect.succeed(
+          output(
+            encodeJson({
+              data: {
+                repository: {
+                  assignableUsers: { pageInfo: { hasNextPage: false }, nodes: [] },
+                  pullRequest: {
+                    author: { __typename: "User", login: "bilal" },
+                    reviewRequests: {
+                      nodes: [
+                        {
+                          requestedReviewer: {
+                            __typename: "Team",
+                            slug: "core",
+                            combinedSlug: "acme/core",
+                            teamName: "Core",
+                            teamAvatarUrl: "https://avatars/acme",
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const list = yield* cli.listReviewerCandidates({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        query: "acme/core",
+      });
+
+      assert.strictEqual(mockedExecute.mock.calls.length, 1);
+      expect(list.candidates).toEqual([
+        {
+          id: "core",
+          kind: "team",
+          login: "acme/core",
+          name: "Core",
+          avatarUrl: "https://avatars/acme",
+          isRequested: true,
+        },
+      ]);
+    }),
+  );
+
+  it.effect("does not query teams for another org, missing teams, or malformed team queries", () =>
+    Effect.gen(function* () {
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const emptyGraphql = () =>
+        Effect.succeed(
+          output(
+            encodeJson({
+              data: {
+                repository: {
+                  assignableUsers: { pageInfo: { hasNextPage: false }, nodes: [] },
+                  pullRequest: {
+                    author: { __typename: "User", login: "bilal" },
+                    reviewRequests: { nodes: [] },
+                  },
+                },
+              },
+            }),
+          ),
+        );
+
+      for (const query of ["other/core", "acme/", "/core", "acme/a/b", "acme/..", "octocat"]) {
+        mockedExecute.mockReset();
+        mockedExecute.mockImplementation(emptyGraphql);
+        const list = yield* cli.listReviewerCandidates({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+          query,
+        });
+        assert.strictEqual(mockedExecute.mock.calls.length, 1);
+        expect(list.candidates).toEqual([]);
+      }
+
+      mockedExecute.mockReset();
+      mockedExecute.mockImplementation((call) =>
+        call.kind === "graphql"
+          ? emptyGraphql()
+          : Effect.fail(
+              new GitHubRequestPolicy.GitHubApiNotFoundError({
+                host: "github.com",
+                operation: "listReviewerCandidates",
+              }),
+            ),
+      );
+      const missing = yield* cli.listReviewerCandidates({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        query: "acme/missing",
+      });
+      assert.strictEqual(mockedExecute.mock.calls.length, 2);
+      expect(pathAt(1)).toBe("orgs/acme/teams/missing");
+      expect(missing.candidates).toEqual([]);
+    }),
+  );
+
+  it.effect("propagates forbidden team lookups instead of reporting the team missing", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation((call) =>
+        call.kind === "graphql"
+          ? Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    repository: {
+                      assignableUsers: { pageInfo: { hasNextPage: false }, nodes: [] },
+                      pullRequest: {
+                        author: { __typename: "User", login: "bilal" },
+                        reviewRequests: { nodes: [] },
+                      },
+                    },
+                  },
+                }),
+              ),
+            )
+          : Effect.fail(
+              new GitHubRequestPolicy.GitHubApiResponseError({
+                host: "github.com",
+                operation: "listReviewerCandidates",
+                status: 403,
+                githubErrors: ["Resource not accessible by integration"],
+              }),
+            ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const failure = yield* cli
+        .listReviewerCandidates({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+          query: "acme/core",
+        })
+        .pipe(Effect.flip);
+
+      expect(failure._tag).toBe("GitHubApiResponseError");
+      expect(pathAt(1)).toBe("orgs/acme/teams/core");
+    }),
+  );
+
   it.effect("takes labels off one at a time, naming each in the path encoded", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValue(Effect.succeed(output("[]")));

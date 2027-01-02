@@ -136,8 +136,11 @@ import {
   toPullRequestRows,
   toPullRequestSummary,
   toPullRequestWatchFingerprint,
+  decodeGitHubTeamJson,
+  parseQualifiedTeamQuery,
   toReviewDismissalsPage,
   toReviewerCandidates,
+  toTeamReviewerCandidate,
   toReviewThreadCommentsPage,
   toLaterReviewThreadPage,
   toReviewThreadPage,
@@ -3578,13 +3581,40 @@ export const make = Effect.gen(function* () {
         const operation = "listReviewerCandidates";
         const legacy = yield* isLegacy(input.host);
         const variables = { owner, name, number: input.number, query: input.query ?? null };
-        return yield* (
+        const listed = yield* (
           legacy ? client.ReviewerCandidatesLegacy(variables) : client.ReviewerCandidates(variables)
         ).pipe(
           graphql({ ...input, operation, allowReserve: true }),
           Effect.map((result) => toReviewerCandidates(result, input.query)),
           Effect.flatMap(found({ ...input, operation })),
         );
+        const teamQuery = parseQualifiedTeamQuery(input.query, owner);
+        if (teamQuery === null) return listed;
+        const wanted = `${teamQuery.org}/${teamQuery.slug}`.toLowerCase();
+        if (
+          listed.candidates.some(
+            (candidate) => candidate.kind === "team" && candidate.login.toLowerCase() === wanted,
+          )
+        ) {
+          return listed;
+        }
+        const team = yield* restRead({
+          cwd: input.cwd,
+          host: input.host,
+          operation,
+          path: `orgs/${encodeURIComponent(teamQuery.org)}/teams/${encodeURIComponent(teamQuery.slug)}`,
+          decode: decodeGitHubTeamJson,
+          allowReserve: true,
+        }).pipe(
+          Effect.catchTags({
+            GitHubApiNotFoundError: () => Effect.succeed(null),
+          }),
+        );
+        if (team === null) return listed;
+        return {
+          candidates: [...listed.candidates, toTeamReviewerCandidate(team, teamQuery.org)],
+          truncated: listed.truncated,
+        };
       },
     ),
 

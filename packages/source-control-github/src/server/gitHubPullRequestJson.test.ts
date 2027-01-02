@@ -997,6 +997,46 @@ describe("reviewer candidate decoding", () => {
     ]);
     expect(list.truncated).toBe(false);
   });
+
+  it("keeps a requested team when a nonblank query matches its org/slug, and drops unrelated teams", () => {
+    const requested = [
+      { slug: "core", combinedSlug: "acme/core", teamName: "Core" },
+      { slug: "design", combinedSlug: "acme/design", teamName: "Design" },
+    ];
+    const teamResult = expectSuccess(
+      through(
+        ReviewerCandidates.result,
+        (result) => result,
+      )(candidatesJson({ assignable: [], requested })),
+    );
+    const userResult = expectSuccess(
+      through(
+        ReviewerCandidates.result,
+        (result) => result,
+      )(candidatesJson({ assignable: [{ login: "octocat", name: "The Octocat" }], requested })),
+    );
+
+    expect(toReviewerCandidates(teamResult, "ACME/Core")?.candidates).toEqual([
+      {
+        id: "core",
+        kind: "team",
+        login: "acme/core",
+        name: "Core",
+        avatarUrl: null,
+        isRequested: true,
+      },
+    ]);
+    expect(toReviewerCandidates(userResult, "octo")?.candidates).toEqual([
+      {
+        id: "octocat",
+        kind: "user",
+        login: "octocat",
+        name: "The Octocat",
+        avatarUrl: null,
+        isRequested: false,
+      },
+    ]);
+  });
 });
 
 describe("review submission payload", () => {
