@@ -6038,6 +6038,55 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps a queued mid-turn model switch when a steer updates same-model options", () =>
+    Effect.gen(function* () {
+      const opus: ModelSelection = {
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const opusLow: ModelSelection = {
+        ...opus,
+        options: [{ id: "effort", value: "low" }],
+      };
+      const sonnet: ModelSelection = {
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        model: "claude-sonnet-4-6",
+      };
+
+      const h = yield* makeClaudeHarness({ modelSelection: opus });
+      const turn = yield* h.startTurn("Kick off.");
+      yield* h.runtime.applyModelSelection!({
+        providerThread: h.providerThread,
+        modelSelection: sonnet,
+      });
+      assert.deepEqual(h.claude.selectionWrites(), []);
+
+      yield* h.steerTurn(turn, "Use less effort.", { modelSelection: opusLow });
+      assert.deepEqual(h.claude.selectionWrites(), [
+        { effortLevel: "low", fastMode: false, ultracode: null },
+      ]);
+
+      yield* h.claude.emitAll([
+        wakeTaskStarted,
+        wakeNotification,
+        F.assistantText("Kicked off.", { model: "claude-opus-5-5" }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAndWait(wakeTurnInit);
+      yield* h.claude.emitAndWait(
+        F.assistantText(WAKE_ASSISTANT_TEXT, { model: "claude-sonnet-4-6" }),
+      );
+      yield* h.awaitContinuation(1);
+      assert.deepEqual(h.claude.selectionWrites(), [
+        { effortLevel: "low", fastMode: false, ultracode: null },
+        { model: "claude-sonnet-4-6" },
+        { effortLevel: "high", fastMode: null, ultracode: null },
+      ]);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

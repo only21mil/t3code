@@ -17607,8 +17607,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLiveUnlocked = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
+          options?: { readonly preservePendingSelection?: boolean },
         ) {
-          live.pendingSelection = undefined;
+          if (
+            options?.preservePendingSelection !== true ||
+            live.selection.apiModelId !== selection.apiModelId
+          ) {
+            live.pendingSelection = undefined;
+          }
           if (selection.settings.fastMode !== true) {
             // Claude can answer at standard speed before it acknowledges the change.
             const running = yield* Ref.get(activeTurn);
@@ -17640,7 +17646,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLive = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
-        ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+          options?: { readonly preservePendingSelection?: boolean },
+        ) =>
+          selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection, options));
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
         // The cleared identity makes the next turn retry.
@@ -19383,7 +19391,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (direct) passClaudeBlockedCalls(currentTurn);
             };
             if (liveSteerSelection !== undefined) {
-              yield* applySelectionLive(existing, liveSteerSelection);
+              yield* applySelectionLive(existing, liveSteerSelection, {
+                preservePendingSelection: true,
+              });
             }
             const messageId = turnInput.message.messageId;
             const requeuedIfUnread = turnInput.requeuedIfUnread === true;
