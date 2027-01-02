@@ -1,12 +1,16 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -17,6 +21,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import {
@@ -507,4 +513,184 @@ it.effect("a gate that fails after the clock steps back does not reopen its slot
       );
     }).pipe(Effect.provide(gatedLayer));
   }),
+);
+
+it.effect(
+  "does not deliver to a new project using the old project's gate result after moving a bound thread",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+      const projectA = ProjectId.make("project-gate-a");
+      const projectB = ProjectId.make("project-gate-b");
+      const threadId = ThreadId.make("thread-gate-move");
+      const gateEntered = yield* Deferred.make<void>();
+      const releaseGate = yield* Deferred.make<void>();
+      const gateCwds = yield* Queue.unbounded<string | undefined>();
+      const dirARef = yield* Ref.make("");
+      const projectBExit = yield* Ref.make(1);
+      const sent = yield* Queue.unbounded<{
+        readonly projectId: ProjectId;
+        readonly threadId: ThreadId;
+      }>();
+      const gatedLayer = makeScheduledTaskServiceLayer({
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+        }),
+        decorateThreadManagement: (real) => ({
+          ...real,
+          sendToThread: (request) =>
+            real.getThreadShell(request.threadId).pipe(
+              Effect.flatMap((shell) =>
+                shell === null || shell.projectId !== request.projectId
+                  ? Effect.fail(
+                      new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                        threadId: request.threadId,
+                        projectId: request.projectId,
+                      }),
+                    )
+                  : Queue.offer(sent, {
+                      projectId: request.projectId,
+                      threadId: request.threadId,
+                    }).pipe(Effect.andThen(Effect.die("synthetic send"))),
+              ),
+            ),
+        }),
+        processRunner: {
+          run: ({ cwd }) =>
+            Queue.offer(gateCwds, cwd).pipe(
+              Effect.andThen(Ref.get(dirARef)),
+              Effect.flatMap((dirA) =>
+                cwd === dirA
+                  ? Deferred.succeed(gateEntered, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseGate)),
+                      Effect.as(processRunOutput(0)),
+                    )
+                  : Ref.get(projectBExit).pipe(Effect.map(processRunOutput)),
+              ),
+            ),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gate-move-" });
+        const rawDirA = path.join(root, "project-a");
+        const rawDirB = path.join(root, "project-b");
+        yield* fs.makeDirectory(rawDirA);
+        yield* fs.makeDirectory(rawDirB);
+        const dirA = yield* fs.realPath(rawDirA);
+        const dirB = yield* fs.realPath(rawDirB);
+        yield* Ref.set(dirARef, dirA);
+        const sql = yield* SqlClient.SqlClient;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = DateTime.makeUnsafe("2026-11-01T08:00:00.000Z");
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectA,
+          title: "Project A",
+          workspace_root: dirA,
+          scripts_json: "[]",
+          created_at: "2026-11-01T08:00:00.000Z",
+          updated_at: "2026-11-01T08:00:00.000Z",
+        })}`;
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: projectB,
+          title: "Project B",
+          workspace_root: dirB,
+          scripts_json: "[]",
+          created_at: "2026-11-01T08:00:00.000Z",
+          updated_at: "2026-11-01T08:00:00.000Z",
+        })}`;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("seed:thread-gate-move"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: threadId,
+                projectId: projectA,
+                title: "Moved gated thread",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  rootThreadId: threadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+                forkedFrom: null,
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: now,
+                updatedAt: now,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            },
+          ],
+        });
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert(
+          yield* decodeInput({
+            ...input,
+            projectId: projectA,
+            threadId,
+            gateScript: "test -f ready",
+            schedule: { type: "interval", everyMs: 60_000 },
+          }),
+        );
+
+        yield* TestClock.adjust("66 seconds");
+        yield* Deferred.await(gateEntered);
+        expect(yield* Queue.take(gateCwds)).toBe(dirA);
+
+        yield* orchestrator.dispatch({
+          type: "thread.workspace.move",
+          commandId: CommandId.make("move-thread-gate"),
+          threadId,
+          projectId: projectB,
+          worktreePath: null,
+          expectedProjectId: projectA,
+          expectedWorktreePath: null,
+        });
+        yield* service.moveThreadTasks({ threadIds: [threadId], projectId: projectB });
+
+        const moved = (yield* service.list()).tasks[0];
+        expect(moved?.projectId).toBe(projectB);
+
+        yield* Deferred.succeed(releaseGate, undefined);
+        let nextCwd: Option.Option<string | undefined> = Option.none();
+        for (let tick = 0; tick < 5 && Option.isNone(nextCwd); tick += 1) {
+          yield* TestClock.adjust("5 seconds");
+          nextCwd = yield* Queue.poll(gateCwds);
+        }
+        expect(yield* Queue.clear(sent)).toEqual([]);
+        expect(moved?.updatedAt).not.toBe(task.updatedAt);
+        expect(Option.getOrUndefined(nextCwd)).toBe(dirB);
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
+          Stream.runHead,
+        );
+        expect(yield* Queue.clear(sent)).toEqual([]);
+
+        yield* Ref.set(projectBExit, 0);
+        let retryCwd: Option.Option<string | undefined> = Option.none();
+        for (let tick = 0; tick < 15 && Option.isNone(retryCwd); tick += 1) {
+          yield* TestClock.adjust("5 seconds");
+          retryCwd = yield* Queue.poll(gateCwds);
+        }
+        expect(Option.getOrUndefined(retryCwd)).toBe(dirB);
+        expect(yield* Queue.take(sent)).toEqual({ projectId: projectB, threadId });
+      }).pipe(Effect.provide(gatedLayer), Effect.scoped, Effect.provide(NodeServices.layer));
+    }),
 );

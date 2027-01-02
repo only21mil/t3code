@@ -1807,12 +1807,12 @@ export const layer = Layer.effect(
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
-        // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
-        if (
-          (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
-          (yield* findTask(active.id))?.updatedAt !== active.updatedAt
-        ) {
-          return { task: active, threadId: null, dispatchFailed: false };
+        // A pause, edit or project move while the checks above awaited wins; the next poll reads the saved task.
+        if (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) {
+          const latest = yield* findTask(active.id);
+          if (latest?.updatedAt !== active.updatedAt || latest.projectId !== active.projectId) {
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
         if (webhook !== undefined) {
@@ -2882,8 +2882,10 @@ export const layer = Layer.effect(
       "ScheduledTaskService.moveThreadTasks",
     )(function* (input) {
       if (input.threadIds.length === 0) return;
+      const now = yield* localNow;
       const moved = yield* sql<{ task_id: ScheduledTaskId }>`
-        UPDATE scheduled_tasks SET project_id = ${input.projectId}
+        UPDATE scheduled_tasks
+        SET project_id = ${input.projectId}, updated_at = ${iso(now)}
         WHERE project_id != ${input.projectId} AND thread_id IN ${sql.in(input.threadIds)}
         RETURNING task_id
       `.pipe(
