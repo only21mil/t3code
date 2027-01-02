@@ -27,6 +27,7 @@ import type {
   DesktopSnapShotId,
 } from "@t3tools/contracts/ipc";
 import {
+  missingWorkspaceMessage,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
@@ -37,6 +38,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
+  encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import {
   HTML_RENDER_SELECTION_SCRIPT,
@@ -72,7 +74,8 @@ import {
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
-import { buildMessageContext } from "~/lib/composerContextRecords";
+import { attachmentContextRecord, buildMessageContext } from "~/lib/composerContextRecords";
+import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
 import {
   forgetVoiceRecording,
   readVoiceRecording,
@@ -100,6 +103,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
@@ -930,6 +934,15 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       "/side what is this?",
     ]),
   );
+
+  // Typing continues at the end of the restored draft, not before the newer draft.
+  await userEvent.keyboard("!");
+  await vi.waitFor(() =>
+    expect((editor.element() as HTMLElement).innerText.split("\n").filter(Boolean)).toEqual([
+      "next draft",
+      "/side what is this?!",
+    ]),
+  );
 });
 
 it("/fork from the command menu leaves a draft with an image alone, as sending /fork does", async () => {
@@ -1073,6 +1086,51 @@ it("returns focus to the pop-out composer when one of its menus closes", async (
   await vi.waitFor(() =>
     expect(popout.activeElement?.getAttribute("contenteditable")).toBe("true"),
   );
+});
+
+it("picks several suggestions in a thread pop-out while the main window draws no frames", async () => {
+  const thread = threadWithHistory("file-suggestions-popout", 1);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _search = answerRpc(WS_METHODS.projectsSearchEntries, () =>
+    Effect.succeed({
+      entries: ["a.ts", "b.ts"].map((path) => ({ path, kind: "file" })),
+      truncated: false,
+    }),
+  );
+  using _environment = installFakeEnvironment([thread]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  expect(await openThreadPopout(threadRef, () => import("./threadPopoutChat"))).toBe(true);
+  const popout = threadPopoutWindow(threadRef)!.document;
+  const editor = await vi.waitFor(() => {
+    const element = popout.querySelector<HTMLElement>('[contenteditable="true"]');
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  const pick = async (file: string) => {
+    await act(async () => {
+      editor.focus();
+      popout.getSelection()!.selectAllChildren(editor);
+      popout.getSelection()!.collapseToEnd();
+    });
+    await act(async () => {
+      popout.execCommand("insertText", false, " @");
+    });
+    const option = await vi.waitFor(() => {
+      const row = popout.querySelector<HTMLElement>(`[data-composer-item-id="path:file:${file}"]`);
+      expect(row).not.toBeNull();
+      return row!;
+    });
+    await act(async () => option.click());
+  };
+
+  // A Wayland compositor sends no frames to a window on a hidden workspace.
+  using _frames = stubGlobal("requestAnimationFrame", () => 0);
+  await pick("a.ts");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toContain("[a.ts](a.ts)"));
+  await pick("b.ts");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toContain("[b.ts](b.ts)"));
 });
 
 it("copies selected Markdown and user context chips in a thread pop-out", async () => {
@@ -1916,6 +1974,104 @@ it("folds large logs containing thread links in both focused and redirected past
   expect(editor.element().textContent).not.toContain("retrying build job");
 });
 
+async function draftEndingInCodeBlock(editor: ReturnType<typeof page.getByTestId>) {
+  await userEvent.click(editor);
+  await userEvent.keyboard("```ts{Enter}");
+  await insertText("const a = 1;");
+  expect(editor.element().querySelector("pre")?.textContent).toBe("const a = 1;");
+}
+
+it("folds a large paste after a trailing code block while unfocused", async () => {
+  const thread = threadWithHistory("paste-fold-code-block", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using _uploads = acceptAttachmentUploads();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await draftEndingInCodeBlock(editor);
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", "retrying build job\n".repeat(2_000));
+  (editor.element() as HTMLElement).blur();
+  document.body.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+  await expect.element(page.getByText("pasted-text.txt")).toBeVisible();
+  expect(editor.element().querySelector("pre")?.textContent).toBe("const a = 1;");
+  expect(editor.element().textContent).not.toContain("retrying build job");
+  await userEvent.click(editor);
+  await userEvent.keyboard(" check");
+  expect(
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+      ?.files.map((file) => file.name),
+  ).toEqual(["pasted-text.txt"]);
+  await expect.element(editor.getByText("pasted-text.txt")).toBeVisible();
+});
+
+it("keeps a copied file and comment after a trailing code block when pasting unfocused", async () => {
+  const thread = threadWithHistory("paste-context-code-block", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using _uploads = acceptAttachmentUploads();
+  const sourceEnvironment = EnvironmentId.make("paste-context-source");
+  rememberCopiedComposerAttachments(
+    sourceEnvironment,
+    new Map([["copied-notes", new File(["notes"], "notes.txt", { type: "text/plain" })]]),
+  );
+  using _copy = {
+    [Symbol.dispose]: () => rememberCopiedComposerAttachments(sourceEnvironment, new Map()),
+  };
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await draftEndingInCodeBlock(editor);
+  const commentRecord = buildMessageContext({
+    terminalContexts: [],
+    reviewComments: [
+      {
+        id: "comment-1",
+        sectionId: "file-1",
+        sectionTitle: "File comment",
+        filePath: "src/a.ts",
+        startIndex: 0,
+        endIndex: 0,
+        rangeLabel: "L1",
+        text: "Rename this",
+        diff: "const a = 1;",
+      },
+    ],
+    previewAnnotations: [],
+  })!.records[0]!;
+  const fileRecord = attachmentContextRecord({
+    attachment: {
+      type: "file",
+      id: "copied-notes",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+    },
+    attachmentId: "copied-notes",
+  });
+  const clipboardData = new DataTransfer();
+  clipboardData.setData(
+    "text/plain",
+    `Check ${formatComposerContextReference(fileRecord)} and ${formatComposerContextReference(commentRecord)}`,
+  );
+  clipboardData.setData(
+    COMPOSER_CONTEXT_CLIPBOARD_MIME,
+    encodeComposerContextFragment({
+      version: 1,
+      source: { environmentId: sourceEnvironment, threadId: thread.id },
+      records: [fileRecord, commentRecord],
+    })!,
+  );
+  (editor.element() as HTMLElement).blur();
+  document.body.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+  await expect.element(editor.getByText("notes.txt")).toBeVisible();
+  await expect.element(editor.getByText("a.ts L1")).toBeVisible();
+  expect(editor.element().querySelector("pre")?.textContent).toBe("const a = 1;");
+});
+
 // ChatView calls this once per render, so its calls count the screen's renders.
 vi.mock(import("~/components/ChatView.logic"), async (original) => {
   const logic = await original();
@@ -2172,6 +2328,62 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
 });
 
+it("a side chat with a missing folder offers no project-less move on a server that refuses it", async () => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("parent-missing-folder", 1);
+  const history = threadWithHistory("side-missing-folder", 1);
+  const run = history.runs[0]!;
+  const sideChat: FakeThread = {
+    ...history,
+    sideChatOf: parent.id,
+    runs: [{ ...run, status: "failed" }],
+    items: [
+      history.items[0]!,
+      {
+        id: TurnItemId.make("side-missing-folder-error"),
+        threadId: history.id,
+        runId: run.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "failed",
+        title: null,
+        startedAt: run.startedAt,
+        completedAt: run.completedAt,
+        updatedAt: run.requestedAt,
+        type: "error",
+        failure: {
+          class: "provider_error",
+          message: missingWorkspaceMessage("/workspace/render"),
+          code: null,
+          retryable: null,
+        },
+      },
+    ],
+  };
+  // Server 0.1.18 advertises threadWorkspaceMoves but refuses "scratch" for every side chat.
+  using _environment = installFakeEnvironment([parent, sideChat], { threadWorkspaceMoves: true });
+  using _metadata = answerRpc(WS_METHODS.filesystemGetMetadata, () =>
+    Effect.succeed({ entries: [null] }),
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() =>
+    useRightPanelStore
+      .getState()
+      .openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), sideChat.id),
+  );
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane.getByRole("button", { name: "Change project folder" })).toBeVisible();
+  // regression: #71690
+  await expect
+    .element(pane.getByRole("button", { name: "Continue without project" }))
+    .not.toBeInTheDocument();
+});
+
 it("keeps an unused side chat with an unsent draft when closing its tab", async () => {
   await page.viewport(1400, 900);
   const parent = threadWithHistory("parent-draft", 1);
@@ -2377,6 +2589,72 @@ it("a captain's thread list counts the thread moved to it, not that thread's old
   const list = page.getByTestId("captain-threads");
   await expect.element(list.getByText("Thread moved")).toBeVisible();
   await expect.element(list.getByRole("heading")).toHaveTextContent("1 thread");
+});
+
+// regression: #71889
+it("a captain whose newest rows are all hidden work opens with the last message", async () => {
+  const captain = {
+    ...threadWithHistory("busy-captain", 1),
+    captain: true as const,
+    earlierItems: 1,
+  };
+  using _environment = installFakeEnvironment([captain]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await expect.element(page.getByText("busy-captain: question 0")).toBeVisible();
+});
+
+// regression: #71667
+it("a captain's turn end is announced, and its steps are not at the default level", async () => {
+  const history = threadWithHistory("heard-captain", 1);
+  const captain = {
+    ...history,
+    captain: true as const,
+    working: true as const,
+    runs: [{ ...history.runs[0]!, status: "running" as const, completedAt: null }],
+  };
+  using _environment = installFakeEnvironment([captain]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-captain-status=working]")).not.toBeNull(),
+  );
+  const event = {
+    threadId: captain.id,
+    occurredAt: history.items[0]!.updatedAt,
+  };
+  pushThreadEvent({
+    ...event,
+    id: EventId.make("event-step"),
+    type: "turn-item.updated",
+    payload: {
+      ...history.items[0]!,
+      id: TurnItemId.make("step"),
+      ordinal: 2,
+      status: "running",
+      completedAt: null,
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__t3_thread_send",
+      input: { threadId: "worker", message: "Add tests" },
+    } as never,
+  } as never);
+  const step = page.getByText("Messaging a thread", { exact: true });
+  await expect.element(step).toBeVisible();
+  expect
+    .soft(step.element().closest("[role=status], [aria-live]"), "the step is in a live region")
+    .toBeNull();
+
+  pushThreadEvent({
+    ...event,
+    id: EventId.make("event-run"),
+    type: "run.updated",
+    payload: history.runs[0]!,
+  } as never);
+  finishThread(captain.id);
+  await expect.element(step).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(
+      [...document.querySelectorAll("[aria-live=polite]")].map((region) => region.textContent),
+    ).toContain("Done"),
+  );
 });
 
 it("a group folded in a captain's thread list stays folded while its threads start and finish", async () => {

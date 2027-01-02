@@ -5,11 +5,13 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentSnapshotAtom } from "./shell";
 import { serverEnvironment } from "./server";
+import { startupScratchRootsAtom } from "./startup-shells";
 
 export const environmentProjects = createEnvironmentProjectAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: environmentSnapshotAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
+  startupScratchRootsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
 });
 export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRuntime, {

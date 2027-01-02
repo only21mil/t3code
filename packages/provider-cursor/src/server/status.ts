@@ -19,7 +19,6 @@ import {
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import packageJson from "../../package.json" with { type: "json" };
 
 const CURSOR_PRESENTATION = {
   displayName: "Grok Build",
@@ -40,7 +39,6 @@ const CURSOR_SLASH_COMMANDS = [
 ];
 
 const CURSOR_SDK_CATALOG_TIMEOUT_MS = 15_000;
-const CURSOR_SDK_VERSION = packageJson.dependencies["@cursor/sdk"];
 
 export const buildInitialCursorProviderSnapshot = Effect.fn(
   "CursorProviderStatus.buildInitialCursorProviderSnapshot",
@@ -377,7 +375,7 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
     slashCommands: CURSOR_SLASH_COMMANDS,
     probe: {
       installed: true,
-      version: CURSOR_SDK_VERSION,
+      version: CursorSdkCatalog.CURSOR_SDK_VERSION,
       status: hasNoModels ? "warning" : "ready",
       auth: {
         ...cursorSdkAuth(snapshot.user, authenticationType),

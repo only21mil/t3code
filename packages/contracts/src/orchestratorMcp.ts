@@ -623,6 +623,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  /** Pending requests the turn does not wait on, such as a captain's question. Only for clients outside a thread; absent when none. */
+  nonBlockingRequestCount: Schema.optional(NonNegativeInt),
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,

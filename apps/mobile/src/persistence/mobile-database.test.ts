@@ -171,7 +171,7 @@ describe("startup cache rows", () => {
       const row = {
         environmentId: first,
         payload: `home of ${first}`,
-        listSettings: '[true,["private"],null,[{"kind":"after","minutes":45}]]',
+        listSettings: '[true,["private"],null,[{"kind":"after","minutes":45}],null]',
         configDigest: null,
       };
       expect(MobileDatabase.readHomeRowsSync([first], 1, 1, openSync).rows).toEqual([row]);

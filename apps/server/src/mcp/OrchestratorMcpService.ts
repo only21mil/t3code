@@ -144,6 +144,7 @@ import {
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
+  isPullRequestUpdate,
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
@@ -1491,6 +1492,12 @@ function threadDetail(
   nowMs: number,
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
+  const pendingRequests = projection.runtimeRequests.filter(
+    (request) => request.status === "pending",
+  );
+  const nonBlockingRequestCount = pendingRequests.filter(
+    (request) => request.responseCapability.type === "message",
+  ).length;
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
@@ -1543,9 +1550,10 @@ function threadDetail(
       : { delegatedFrom: projection.thread.delegatedFrom }),
     runCount,
     itemCount,
-    pendingRequestCount: projection.runtimeRequests.filter(
-      (request) => request.status === "pending",
-    ).length,
+    pendingRequestCount: pendingRequests.length,
+    ...(scope.thread !== undefined || nonBlockingRequestCount === 0
+      ? {}
+      : { nonBlockingRequestCount }),
     ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
@@ -2744,7 +2752,7 @@ const make = Effect.gen(function* () {
       task.result === null &&
       taskResultRun !== undefined &&
       runsNeedingText.some((run) => run.id === taskResultRun.id)
-        ? delegatedTaskReportRuns(childControls, taskResultRun)
+        ? delegatedTaskReportRuns(childControls, taskResultRun, true)
         : [];
     const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
     const resultRecords =
@@ -2913,7 +2921,7 @@ const make = Effect.gen(function* () {
     const waited = yield* restore(
       waitForTask(scope, taskId, timeoutMs).pipe(
         Effect.raceFirst(
-          Effect.as(threadManagement.awaitUserSteer(scope.thread.threadId), Option.none()),
+          Effect.as(threadManagement.awaitUserSteer(scope.thread.threadId, taskId), Option.none()),
         ),
       ),
     ).pipe(
@@ -3565,7 +3573,7 @@ const make = Effect.gen(function* () {
             // Closing leaves an answered card as it is, so the loop above still reads the answer.
             Effect.raceFirst(
               threadManagement
-                .awaitUserSteer(threadId)
+                .awaitUserSteer(threadId, null)
                 .pipe(Effect.andThen(closeCard), Effect.andThen(Effect.never)),
             ),
             Effect.timeoutOption(
@@ -4139,16 +4147,20 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-      // An answer to the open original task's question starts a run without a task id.
+      // An answer to the open original task's question, or a pull request update it waits for,
+      // starts a run without a task id.
       const isTaskRun = (
-        child: Pick<OrchestrationV2ThreadProjection, "thread">,
+        child: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
         run: OrchestrationV2Run,
       ) =>
         run.delegatedTaskId === input.taskId ||
         run.id === current.childRunId ||
         (!isTerminalTaskStatus(current.status) &&
           run.delegatedTaskId === undefined &&
-          run.userMessageId.startsWith("async-answer:") &&
+          (run.userMessageId.startsWith("async-answer:") ||
+            child.messages.some(
+              (message) => message.id === run.userMessageId && isPullRequestUpdate(message),
+            )) &&
           child.thread.forkedFrom?.type === "node" &&
           child.thread.forkedFrom.nodeId === input.taskId);
       const stopChild = Effect.gen(function* () {
@@ -4202,7 +4214,7 @@ const make = Effect.gen(function* () {
         for (const run of stopped.runs) {
           if (
             run.status !== "queued" ||
-            (!isTaskRun(stopped, run) && !parentMessageIds.has(run.userMessageId))
+            (!isTaskRun({ ...stopped, messages }, run) && !parentMessageIds.has(run.userMessageId))
           )
             continue;
           // Stop preserves the queue for Resume. Cancelling a task must also
@@ -4282,11 +4294,19 @@ const make = Effect.gen(function* () {
       const child = yield* loadThreadRecords(childThreadId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
       });
+      const queued = child.runs.filter((run) => run.status === "queued");
+      const { messages } =
+        queued.length === 0
+          ? { messages: [] }
+          : yield* loadThreadRecords(childThreadId, ["messages"], {
+              messageIds: queued.map((run) => run.userMessageId),
+              messageRoles: ["user"],
+            });
       if (
         !current.hasPendingQuestion &&
         current.workState !== "waiting_for_children" &&
         ThreadManagementService.latestActiveRun(child) === undefined &&
-        !child.runs.some((run) => run.status === "queued" && isTaskRun(child, run))
+        !queued.some((run) => isTaskRun({ ...child, messages }, run))
       ) {
         if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
         return yield* failure(
@@ -4385,19 +4405,43 @@ const make = Effect.gen(function* () {
                 title: request.title,
                 index,
               });
+              const messageId = stableMessageId({
+                scope,
+                requestKey: key,
+                index,
+              });
+              const dispatchCommandId = stableCommandId({
+                scope,
+                requestKey: key,
+                operation: "dispatch-thread",
+                index,
+              });
               const initialMessage =
                 request.prompt === undefined
                   ? undefined
                   : {
                       senderThreadId: scope.thread.threadId,
-                      messageId: stableMessageId({
-                        scope,
-                        requestKey: key,
-                        index,
-                      }),
+                      messageId,
                       text: request.prompt,
                       attachments: [],
                     };
+              const promptReplayConflict = () =>
+                failure(
+                  "invalid_request",
+                  `clientRequestId ${input.clientRequestId} was already used for a different prompt. Use a new clientRequestId to create other threads.`,
+                );
+              // Compare with what the first call stored, not the message a user may since have
+              // edited; with its events pruned, the replay stands.
+              const replaysOtherPrompt = (
+                result: Effect.Success<ReturnType<typeof threadManagement.dispatch>>,
+              ) =>
+                result.replayed === true &&
+                result.storedEvents.some(
+                  ({ event }) =>
+                    event.type === "message.updated" &&
+                    event.payload.id === messageId &&
+                    event.payload.text !== request.prompt,
+                );
               const created = yield* SpawnGroup.besideLinkedLaunches(
                 threadManagement,
                 scope.thread.threadId,
@@ -4436,17 +4480,19 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
+              if (
+                replaysOtherPrompt(created) ||
+                (created.replayed === true &&
+                  request.prompt === undefined &&
+                  (yield* threadManagement.hasAcceptedReceipt(dispatchCommandId)))
+              ) {
+                return yield* promptReplayConflict();
+              }
               // A replayed creation that carried no prompt has no run yet.
               if (
                 initialMessage !== undefined &&
                 !created.storedEvents.some(({ event }) => event.type === "run.created")
               ) {
-                const dispatchCommandId = stableCommandId({
-                  scope,
-                  requestKey: key,
-                  operation: "dispatch-thread",
-                  index,
-                });
                 // A receipt can appear after target resolution. Start only the committed selection.
                 const resolvedModelSelection = (yield* loadThreadRecords(threadId, [])).thread
                   .modelSelection;
@@ -4471,7 +4517,7 @@ const make = Effect.gen(function* () {
                 }
                 const currentParent = (yield* loadThreadRecords(scope.thread.threadId, [])).thread;
                 const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-                yield* threadManagement
+                const dispatched = yield* threadManagement
                   .dispatch({
                     ...initialMessage,
                     type: "message.dispatch",
@@ -4511,6 +4557,7 @@ const make = Effect.gen(function* () {
                       ),
                     ),
                   );
+                if (replaysOtherPrompt(dispatched)) return yield* promptReplayConflict();
               }
               // Later messages can queue other runs, or restart this one as their own.
               const projection = yield* loadThreadRecords(
@@ -5031,7 +5078,7 @@ const make = Effect.gen(function* () {
           timeoutMs,
           ...(scope.thread === undefined
             ? {}
-            : { giveUp: threadManagement.awaitUserSteer(scope.thread.threadId) }),
+            : { giveUp: threadManagement.awaitUserSteer(scope.thread.threadId, input.threadId) }),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })

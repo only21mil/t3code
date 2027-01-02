@@ -17,6 +17,10 @@ export const startupListSettingsAtom = Atom.make(new Map<EnvironmentId, ThreadLi
   Atom.keepAlive,
   Atom.withLabel("mobile-startup-list-settings"),
 );
+/** Each environment's folder for No project, while its config is not read. */
+export const startupScratchRootsAtom = Atom.make<ReadonlyMap<EnvironmentId, string>>(
+  new Map(),
+).pipe(Atom.keepAlive, Atom.withLabel("mobile-startup-scratch-roots"));
 
 export function showStartupShells(shells: HomeShells): void {
   if (shells.size === 0) return;
@@ -25,6 +29,16 @@ export function showStartupShells(shells: HomeShells): void {
     appAtomRegistry.set(
       startupListSettingsAtom,
       new Map(Array.from(shells).flatMap(([id, home]) => (home ? [[id, home.settings]] : []))),
+    );
+    appAtomRegistry.set(
+      startupScratchRootsAtom,
+      new Map(
+        Array.from(shells).flatMap(([id, home]) =>
+          home?.settings.scratchWorkspaceRoot === undefined
+            ? []
+            : [[id, home.settings.scratchWorkspaceRoot]],
+        ),
+      ),
     );
     appAtomRegistry.set(
       startupShellsAtom,
@@ -53,5 +67,6 @@ export function dropStartupShells(environmentId?: EnvironmentId): void {
   Atom.batch(() => {
     appAtomRegistry.update(startupShellsAtom, without);
     appAtomRegistry.update(startupListSettingsAtom, without);
+    appAtomRegistry.update(startupScratchRootsAtom, without);
   });
 }

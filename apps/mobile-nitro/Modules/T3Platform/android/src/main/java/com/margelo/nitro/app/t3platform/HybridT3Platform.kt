@@ -397,14 +397,16 @@ class HybridT3Platform : HybridT3PlatformSpec() {
       addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
     }
 
-  override fun copyText(text: String) {
+  override fun copyText(text: String): Boolean {
+    val allowed = canWriteClipboard(AndroidHost.context)
     mainHandler.post {
       val manager = AndroidHost.context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
       manager?.setPrimaryClip(ClipData.newPlainText("T3 Code", text))
-      if (!canWriteClipboard(AndroidHost.context)) return@post
+      if (!allowed) return@post
       val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post
       activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
+    return allowed
   }
 
   override fun pastedText(): Promise<String?> =
@@ -771,7 +773,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     fun isDeepLinkForegroundSuppressed(deepLink: String?): Boolean {
       if (deepLink.isNullOrEmpty()) return false
       if (AndroidDeviceSignals.appState != "active") return false
-      return AndroidAppEvents.suppressedDeepLink == deepLink
+      // "*" is In-app notifications off.
+      val suppressed = AndroidAppEvents.suppressedDeepLink
+      return suppressed == "*" || suppressed == deepLink
     }
 
     private fun documentFile(name: String): File {

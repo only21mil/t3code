@@ -827,6 +827,20 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
 });
 
 /**
+ * A captain's question does not pause its turn. But a run cut by a restart
+ * (`interrupted` if it also lost background work) can stay open until its
+ * question is answered, so there every request blocks.
+ */
+const needsAnswer = (
+  thread: Pick<OrchestratorMcpThreadDetail, "pendingRequestCount" | "nonBlockingRequestCount">,
+  runStatus: OrchestratorMcpThreadStatus | undefined,
+) =>
+  thread.pendingRequestCount >
+  (runStatus === "cancelled" || runStatus === "interrupted"
+    ? 0
+    : (thread.nonBlockingRequestCount ?? 0));
+
+/**
  * Waits for this exact run, following a restart to its continuation, so a
  * message another client sends meanwhile cannot stand in for its result.
  * With `followWakes`, a completed run is followed further to the runs its
@@ -867,7 +881,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
         { threadId, limit: 1, runLimit: 1 },
         OrchestratorMcpThreadReadResult,
       );
-      if (thread.pendingRequestCount > 0) {
+      if (needsAnswer(thread, waited.status)) {
         // The count is thread-wide: if this run ended since the slice, the
         // request belongs to a later run.
         const recheck = yield* waitSlice(1);
@@ -920,7 +934,10 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       OrchestratorMcpThreadReadResult,
     );
     // Earlier runs have ended, so the request is on a run this one's work woke.
-    if (thread.pendingRequestCount > 0) return { type: "needs_input" } satisfies WaitOutcome;
+    // Runs are listed newest first.
+    if (needsAnswer(thread, after.later[0]?.status)) {
+      return { type: "needs_input" } satisfies WaitOutcome;
+    }
   }
 });
 

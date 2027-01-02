@@ -27,6 +27,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
+  OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
@@ -118,11 +119,17 @@ const makeServerConfig = (
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
   peerLinks = false,
+  threadWorkspaceMoves = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues, peerLinks },
+      capabilities: {
+        ...descriptor.capabilities,
+        issues: supportsIssues,
+        peerLinks,
+        threadWorkspaceMoves,
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -267,6 +274,8 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   /** An item of another thread shows as inherited, as in a fork of that thread. */
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  /** How many of the first items the opening window leaves out; one history page returns them. */
+  readonly earlierItems?: number;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
 }
 
@@ -409,6 +418,18 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   };
 }
 
+function openingProjectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+  const projection = projectionOf(thread);
+  const earlier = thread.earlierItems ?? 0;
+  return {
+    ...projection,
+    turnItems: projection.turnItems.slice(earlier),
+    visibleTurnItems: projection.visibleTurnItems.slice(earlier),
+  };
+}
+
+const encodeHistoryPage = Schema.encodeSync(OrchestrationV2ThreadHistoryPage);
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -527,7 +548,12 @@ const handlers: Record<string, RpcHandler> = {
     if (!thread) return Stream.never;
     return subscribe<OrchestrationV2ThreadStreamItem>(
       [
-        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        {
+          kind: "snapshot",
+          snapshotSequence: sequence,
+          projection: openingProjectionOf(thread),
+          ...(thread.earlierItems ? { historyCursor: "earlier", hasMoreHistory: true } : {}),
+        },
         { kind: "synchronized" },
       ],
       (queue) => {
@@ -642,6 +668,8 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** Lets threads move to linked machines. */
     readonly peerLinks?: boolean;
+    /** Lets threads change their folder or project. */
+    readonly threadWorkspaceMoves?: boolean;
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
@@ -654,6 +682,7 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
       options?.peerLinks,
+      options?.threadWorkspaceMoves,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
@@ -681,6 +710,21 @@ export function installFakeEnvironment(
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
+    }
+    const paged = threads.find(
+      (thread) =>
+        thread.earlierItems &&
+        url.pathname === `/api/orchestration/threads/${encodeURIComponent(thread.id)}/history`,
+    );
+    if (paged) {
+      return json(
+        encodeHistoryPage({
+          snapshotSequence: sequence,
+          items: projectionOf(paged).visibleTurnItems.slice(0, paged.earlierItems),
+          nextCursor: null,
+          hasMoreHistory: false,
+        }),
+      );
     }
     // Snapshot endpoints fall back to the socket, which serves the same fixtures.
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);

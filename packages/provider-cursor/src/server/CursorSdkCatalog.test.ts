@@ -120,6 +120,27 @@ describe("CursorSdkCatalog", () => {
       }),
   );
 
+  // Cursor leaves models out of /v1/models for requests that do not name an SDK version.
+  it.effect("discovers models Cursor lists only for a known SDK version", () =>
+    Effect.gen(function* () {
+      const gated = { ...model, id: "composer-2", displayName: "Composer 2" };
+      const client = HttpClient.make((request) => {
+        const versioned = /^sdk-\d/.test(request.headers["x-cursor-client-version"] ?? "");
+        const body = request.url.endsWith("/me")
+          ? user
+          : { items: versioned ? [model, gated] : [model] };
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+        ),
+      );
+      const { models } = yield* catalog.read("test-key");
+      expect(models.map(({ id }) => id)).toEqual(["claude-opus-4-8", "composer-2"]);
+    }),
+  );
+
   it.effect("does not cache failed or empty model discovery", () =>
     Effect.gen(function* () {
       let modelCalls = 0;
