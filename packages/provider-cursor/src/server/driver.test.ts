@@ -499,4 +499,180 @@ it.layer(layerTest)("CursorDriver", (it) => {
       });
     }),
   );
+
+  it.effect("gates AvailableModels on the instance CURSOR_BACKEND_URL override", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requestedUrls.push(request.url);
+        if (request.url === "https://cursor-proxy.example/v1/me") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                apiKeyName: "proxy-key",
+                createdAt: "2026-01-01T00:00:00.000Z",
+              }),
+            ),
+          );
+        }
+        if (request.url === "https://cursor-proxy.example/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ items: [{ id: "proxy-model", displayName: "Proxy Model" }] }),
+            ),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 })),
+        );
+      });
+      const instance = yield* CursorDriver.create({
+        instanceId: ProviderInstanceId.make("cursor-instance-proxy"),
+        displayName: "Proxy Cursor",
+        enabled: true,
+        environment: [
+          { name: "CURSOR_API_KEY", value: "proxy-test-key", sensitive: true },
+          { name: "CURSOR_BACKEND_URL", value: "https://cursor-proxy.example", sensitive: false },
+        ],
+        config: CursorDriver.defaultConfig(),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+      const refreshed = yield* instance.snapshot.refresh;
+      expect(refreshed.status).toBe("ready");
+      expect(refreshed.auth).toMatchObject({
+        status: "authenticated",
+        endpoint: "https://cursor-proxy.example",
+      });
+      expect(refreshed.models.map((entry) => entry.slug)).toEqual(["proxy-model"]);
+      expect(requestedUrls).toContain("https://cursor-proxy.example/v1/me");
+      expect(requestedUrls).toContain("https://cursor-proxy.example/v1/models");
+      expect(requestedUrls).not.toContain(
+        "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels",
+      );
+    }),
+  );
+
+  it.effect(
+    "retains early-access models and parameters when a later AvailableModels refresh returns 503",
+    () =>
+      Effect.gen(function* () {
+        let availableStatus = 200;
+        const client = HttpClient.make((request) => {
+          if (request.url === "https://api.cursor.com/v1/me") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  apiKeyName: "T3 Code",
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                }),
+              ),
+            );
+          }
+          if (request.url === "https://api.cursor.com/v1/models") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  items: [{ id: "claude-opus-4-8", displayName: "Opus 4.8" }],
+                }),
+              ),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+            if (availableStatus !== 200) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ error: { message: "unavailable" } }, { status: availableStatus }),
+                ),
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  useModelParameters: true,
+                  models: [
+                    {
+                      name: "grok-5-beta",
+                      clientDisplayName: "Grok 5 Beta",
+                      parameterDefinitions: [
+                        {
+                          id: "effort",
+                          name: "Effort",
+                          parameterType: {
+                            enumParameter: {
+                              values: [
+                                { value: "medium", displayName: "Medium" },
+                                { value: "high", displayName: "High" },
+                              ],
+                            },
+                          },
+                        },
+                      ],
+                      variants: [
+                        {
+                          parameterValues: [{ id: "effort", value: "high" }],
+                          displayName: "High",
+                          isDefaultNonMaxConfig: true,
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 })),
+          );
+        });
+        const instance = yield* CursorDriver.create({
+          instanceId: ProviderInstanceId.make("cursor-retain-early-access"),
+          displayName: "Grok Build",
+          enabled: true,
+          environment: [{ name: "CURSOR_API_KEY", value: "retain-key", sensitive: true }],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+        const first = yield* instance.snapshot.refresh;
+        expect(first.status).toBe("ready");
+        expect(first.models.find((entry) => entry.slug === "grok-5-beta")).toMatchObject({
+          slug: "grok-5-beta",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "effort",
+                type: "select",
+                currentValue: "high",
+              },
+            ],
+          },
+        });
+
+        availableStatus = 503;
+        const second = yield* instance.snapshot.refresh;
+        expect(second.status).toBe("ready");
+        expect(second.models.find((entry) => entry.slug === "grok-5-beta")).toMatchObject({
+          slug: "grok-5-beta",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "effort",
+                type: "select",
+                currentValue: "high",
+              },
+            ],
+          },
+        });
+      }),
+  );
 });

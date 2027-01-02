@@ -205,6 +205,11 @@ export const CursorDriver: ProviderDriver<
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
 
+    const availableModelsCache = CursorSdkCatalog.makeAvailableModelsCache();
+    const hasBackendUrl =
+      processEnv.CURSOR_BACKEND_URL !== undefined ||
+      (environment?.some((variable) => variable.name.toUpperCase() === "CURSOR_BACKEND_URL") ??
+        false);
     let catalogModels: ReadonlyArray<ServerProviderModel> = [];
     let catalogSdkModels: ReadonlyArray<SDKModel> = [];
     // The status check needs api.cursor.com, so a failure Cursor did not answer with a 4xx
@@ -332,7 +337,12 @@ export const CursorDriver: ProviderDriver<
           }),
         ),
       ),
-      Effect.provide(CursorSdkCatalog.layer),
+      Effect.provide(
+        CursorSdkCatalog.makeLayer({
+          availableModelsCache,
+          ...(hasBackendUrl ? { backendUrl: processEnv.CURSOR_BACKEND_URL } : {}),
+        }),
+      ),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
 

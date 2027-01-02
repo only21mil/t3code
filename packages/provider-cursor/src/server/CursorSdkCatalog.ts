@@ -155,21 +155,63 @@ const isCatalogError = Schema.is(CursorSdkCatalogError);
 const CURSOR_BACKEND_URL = "https://api.cursor.com";
 const AVAILABLE_MODELS_PATH = "/aiserver.v1.AiService/AvailableModels";
 const NO_REDIRECT: RequestInit = { redirect: "error" };
+const MAX_CACHED_KEYS = 32;
 
 interface ParsedAvailableModels {
   readonly models: ReadonlyArray<SDKModel>;
   readonly hasAutoSmart: boolean;
 }
 
+interface AvailableModelsLookup {
+  readonly available: ParsedAvailableModels;
+  readonly ok: boolean;
+}
+
+interface CatalogModelsResult {
+  readonly models: ReadonlyArray<SDKModel>;
+  readonly complete: boolean;
+}
+
+export interface AvailableModelsCache {
+  readonly entries: Map<string, ParsedAvailableModels>;
+}
+
+export interface CursorSdkCatalogLiveOptions {
+  /** Effective backend URL for a provider instance. Overrides host `CURSOR_BACKEND_URL`. */
+  readonly backendUrl?: string | undefined;
+  /** Retains each API key's last successful `AvailableModels` response across refreshes. */
+  readonly availableModelsCache?: AvailableModelsCache | undefined;
+}
+
 const EMPTY_AVAILABLE_MODELS: ParsedAvailableModels = { models: [], hasAutoSmart: false };
+
+export function makeAvailableModelsCache(): AvailableModelsCache {
+  return { entries: new Map() };
+}
+
+function rememberAvailableModels(
+  cache: AvailableModelsCache,
+  apiKey: string,
+  value: ParsedAvailableModels,
+): void {
+  cache.entries.delete(apiKey);
+  cache.entries.set(apiKey, value);
+  while (cache.entries.size > MAX_CACHED_KEYS) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+}
+
+function normalizeBackendUrl(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return CURSOR_BACKEND_URL;
+  return URL.parse(trimmed)?.href.replace(/\/+$/, "") ?? trimmed.replace(/\/+$/, "");
+}
 
 function trimNonEmpty(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
-}
-
-function hasModelIdOrAlias(models: ReadonlyArray<SDKModel>, id: string): boolean {
-  return models.some((model) => model.id === id || model.aliases?.includes(id) === true);
 }
 
 function uniqueAliases(...groups: ReadonlyArray<ReadonlyArray<string> | undefined>): Array<string> {
@@ -187,9 +229,15 @@ function uniqueAliases(...groups: ReadonlyArray<ReadonlyArray<string> | undefine
 }
 
 function mergeCatalogModel(existing: SDKModel, incoming: SDKModel): SDKModel {
+  const existingId = existing.id.trim();
+  const incomingId = incoming.id.trim();
   const displayName = trimNonEmpty(existing.displayName) ?? incoming.displayName;
   const description = existing.description ?? incoming.description;
-  const aliases = uniqueAliases(existing.aliases, incoming.aliases);
+  const aliases = uniqueAliases(
+    existing.aliases,
+    incomingId !== existingId ? [incomingId] : undefined,
+    incoming.aliases,
+  ).filter((alias) => alias !== existingId);
   const parameters =
     incoming.parameters !== undefined && incoming.parameters.length > 0
       ? incoming.parameters
@@ -214,25 +262,42 @@ function mergeCatalogModels(
 ): ReadonlyArray<SDKModel> {
   if (available.models.length === 0 && !available.hasAutoSmart) return publicModels;
   const merged: Array<SDKModel> = [];
-  const indexById = new Map<string, number>();
+  const indexByKey = new Map<string, number>();
+  const registerKeys = (index: number, model: SDKModel) => {
+    const id = trimNonEmpty(model.id);
+    if (id !== undefined && !indexByKey.has(id)) indexByKey.set(id, index);
+    for (const alias of uniqueAliases(model.aliases)) {
+      if (!indexByKey.has(alias)) indexByKey.set(alias, index);
+    }
+  };
+  const findExistingIndex = (model: SDKModel): number | undefined => {
+    const id = trimNonEmpty(model.id);
+    if (id !== undefined) {
+      const byId = indexByKey.get(id);
+      if (byId !== undefined) return byId;
+    }
+    for (const alias of uniqueAliases(model.aliases)) {
+      const byAlias = indexByKey.get(alias);
+      if (byAlias !== undefined) return byAlias;
+    }
+    return undefined;
+  };
   const add = (model: SDKModel) => {
-    const id = model.id.trim();
-    if (!id) return;
-    const existingIndex = indexById.get(id);
+    if (trimNonEmpty(model.id) === undefined) return;
+    const existingIndex = findExistingIndex(model);
     if (existingIndex === undefined) {
-      indexById.set(id, merged.length);
+      const index = merged.length;
       merged.push(model);
+      registerKeys(index, model);
       return;
     }
-    merged[existingIndex] = mergeCatalogModel(merged[existingIndex]!, model);
+    const next = mergeCatalogModel(merged[existingIndex]!, model);
+    merged[existingIndex] = next;
+    registerKeys(existingIndex, next);
   };
   for (const model of publicModels) add(model);
   for (const model of available.models) add(model);
-  if (
-    available.hasAutoSmart &&
-    !hasModelIdOrAlias(merged, "default") &&
-    !hasModelIdOrAlias(merged, "auto")
-  ) {
+  if (available.hasAutoSmart && !indexByKey.has("default") && !indexByKey.has("auto")) {
     merged.push({ id: "default", displayName: "Auto", aliases: ["auto"] });
   }
   return merged;
@@ -241,7 +306,7 @@ function mergeCatalogModels(
 function parseAvailableModels(
   response: typeof AvailableModelsResponse.Type,
 ): ParsedAvailableModels {
-  if (response.useModelParameters === false) return EMPTY_AVAILABLE_MODELS;
+  if (response.useModelParameters !== true) return EMPTY_AVAILABLE_MODELS;
   const entries = response.models ?? [];
   if (
     entries.length > 0 &&
@@ -314,12 +379,17 @@ function parseAvailableModels(
 }
 
 // Catalog discovery uses public HTTP routes so signed-in startup does not initialize the agent runtime.
-const makeLiveProbes = Effect.gen(function* () {
+const makeLiveProbes = Effect.fnUntraced(function* (options?: CursorSdkCatalogLiveOptions) {
   const client = yield* HttpClient.HttpClient;
-  const baseUrl = (yield* Config.String("CURSOR_BACKEND_URL").pipe(
-    Config.withDefault(CURSOR_BACKEND_URL),
-    Effect.orDie,
-  )).replace(/\/$/, "");
+  const availableModelsCache = options?.availableModelsCache ?? makeAvailableModelsCache();
+  const baseUrl = normalizeBackendUrl(
+    options !== undefined && "backendUrl" in options
+      ? options.backendUrl
+      : yield* Config.String("CURSOR_BACKEND_URL").pipe(
+          Config.withDefault(CURSOR_BACKEND_URL),
+          Effect.orDie,
+        ),
+  );
   const endpoint =
     baseUrl === CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
   const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
@@ -346,8 +416,10 @@ const makeLiveProbes = Effect.gen(function* () {
     }
     return response;
   });
-  const readAvailableModels = Effect.fn("CursorSdkCatalog.readAvailableModels")(
-    function* (apiKey: string) {
+  const readAvailableModels = Effect.fn("CursorSdkCatalog.readAvailableModels")(function* (
+    apiKey: string,
+  ): Effect.fn.Return<AvailableModelsLookup> {
+    return yield* Effect.gen(function* () {
       const accessToken = yield* exchangeCursorApiKey(apiKey).pipe(
         Effect.provideService(HttpClient.HttpClient, client),
       );
@@ -369,18 +441,21 @@ const makeLiveProbes = Effect.gen(function* () {
       const body = yield* HttpClientResponse.schemaBodyJson(AvailableModelsResponse)(
         yield* HttpClientResponse.filterStatusOk(response),
       );
-      return parseAvailableModels(body);
-    },
-    Effect.timeout("10 seconds"),
-    (effect) =>
-      effect.pipe(
-        Effect.tapError(() => Effect.logDebug("Cursor AvailableModels catalog lookup unavailable")),
-        Effect.orElseSucceed(() => EMPTY_AVAILABLE_MODELS),
-      ),
-  );
+      const available = parseAvailableModels(body);
+      rememberAvailableModels(availableModelsCache, apiKey, available);
+      return { available, ok: true } satisfies AvailableModelsLookup;
+    }).pipe(
+      Effect.timeout("10 seconds"),
+      Effect.tapError(() => Effect.logDebug("Cursor AvailableModels catalog lookup unavailable")),
+      Effect.orElseSucceed((): AvailableModelsLookup => ({
+        available: availableModelsCache.entries.get(apiKey) ?? EMPTY_AVAILABLE_MODELS,
+        ok: false,
+      })),
+    );
+  });
   return {
     ...(endpoint === undefined ? {} : { endpoint }),
-    readUser: (apiKey) =>
+    readUser: (apiKey: string) =>
       request(apiKey, "/v1/me").pipe(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(CatalogUser)),
         Effect.mapError((cause) =>
@@ -389,7 +464,9 @@ const makeLiveProbes = Effect.gen(function* () {
             : new CursorSdkCatalogError({ authenticationFailure: false, cause }),
         ),
       ),
-    readModels: (apiKey) => {
+    readModelsWithStatus: (
+      apiKey: string,
+    ): Effect.Effect<CatalogModelsResult, CursorSdkCatalogError> => {
       const readPublicModels = request(apiKey, "/v1/models").pipe(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(CatalogModels)),
         Effect.map((body) => body.items),
@@ -399,28 +476,39 @@ const makeLiveProbes = Effect.gen(function* () {
             : new CursorSdkCatalogError({ authenticationFailure: false, cause }),
         ),
       );
-      if (endpoint !== undefined) return readPublicModels;
+      if (endpoint !== undefined) {
+        return readPublicModels.pipe(Effect.map((models) => ({ models, complete: true })));
+      }
       // Early-access models can appear in AvailableModels before /v1/models lists them.
       return Effect.all(
         {
           publicModels: readPublicModels,
-          available: readAvailableModels(apiKey),
+          lookup: readAvailableModels(apiKey),
         },
         { concurrency: "unbounded" },
       ).pipe(
-        Effect.map(({ publicModels, available }) => mergeCatalogModels(publicModels, available)),
+        Effect.map(({ publicModels, lookup }) => ({
+          models: mergeCatalogModels(publicModels, lookup.available),
+          complete: lookup.ok,
+        })),
       );
     },
-  } satisfies CursorSdkCatalogProbes;
+  };
 });
 
-export const makeCursorSdkCatalog = Effect.fn("CursorSdkCatalog.make")(function* (
-  probes: CursorSdkCatalogProbes,
-) {
-  const modelCache = yield* Cache.makeWith(probes.readModels, {
-    capacity: 32,
+const makeCursorSdkCatalogFromStatus = Effect.fn("CursorSdkCatalog.make")(function* (probes: {
+  readonly endpoint?: string;
+  readonly readUser: CursorSdkCatalogProbes["readUser"];
+  readonly readModelsWithStatus: (
+    apiKey: string,
+  ) => Effect.Effect<CatalogModelsResult, CursorSdkCatalogError>;
+}) {
+  const modelCache = yield* Cache.makeWith(probes.readModelsWithStatus, {
+    capacity: MAX_CACHED_KEYS,
     timeToLive: (exit) =>
-      Exit.isSuccess(exit) && exit.value.length > 0 ? Duration.minutes(30) : Duration.zero,
+      Exit.isSuccess(exit) && exit.value.complete && exit.value.models.length > 0
+        ? Duration.minutes(30)
+        : Duration.zero,
   });
   return CursorSdkCatalog.of({
     read: Effect.fn("CursorSdkCatalog.read")(function (apiKey) {
@@ -433,7 +521,7 @@ export const makeCursorSdkCatalog = Effect.fn("CursorSdkCatalog.make")(function*
             () => Effect.undefined,
             (error: CursorSdkCatalogError) => Effect.fail(error),
           ),
-          models: Cache.get(modelCache, apiKey),
+          models: Cache.get(modelCache, apiKey).pipe(Effect.map((result) => result.models)),
         },
         { concurrency: "unbounded" },
       ).pipe(
@@ -445,10 +533,24 @@ export const makeCursorSdkCatalog = Effect.fn("CursorSdkCatalog.make")(function*
   });
 });
 
-export const layer = Layer.effect(
-  CursorSdkCatalog,
-  Effect.flatMap(makeLiveProbes, makeCursorSdkCatalog),
-);
+export const makeCursorSdkCatalog = (probes: CursorSdkCatalogProbes) =>
+  makeCursorSdkCatalogFromStatus({
+    ...(probes.endpoint === undefined ? {} : { endpoint: probes.endpoint }),
+    readUser: probes.readUser,
+    readModelsWithStatus: (apiKey) =>
+      probes.readModels(apiKey).pipe(Effect.map((models) => ({ models, complete: true }))),
+  });
+
+export function makeLayer(
+  options?: CursorSdkCatalogLiveOptions,
+): Layer.Layer<CursorSdkCatalog, never, HttpClient.HttpClient> {
+  return Layer.effect(
+    CursorSdkCatalog,
+    Effect.flatMap(makeLiveProbes(options), makeCursorSdkCatalogFromStatus),
+  );
+}
+
+export const layer = makeLayer();
 
 export function layerTest(
   read: CursorSdkCatalog["Service"]["read"],

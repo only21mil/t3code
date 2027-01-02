@@ -322,7 +322,197 @@ describe("CursorSdkCatalog", () => {
     }),
   );
 
-  it.effect("merges duplicate model IDs without dropping metadata or duplicating auto", () =>
+  it.effect(
+    "retains last successful AvailableModels after HTTP 503 without caching the failure",
+    () =>
+      Effect.gen(function* () {
+        const availableModelsCache = CursorSdkCatalog.makeAvailableModelsCache();
+        let phase: "initial" | "outage" | "recovered" = "initial";
+        let availableModelsRequests = 0;
+        const earlyAccessModel = {
+          name: "grok-5-beta",
+          clientDisplayName: "Grok 5 Beta",
+          parameterDefinitions: [
+            {
+              id: "effort",
+              name: "Effort",
+              parameterType: {
+                enumParameter: { values: [{ value: "high", displayName: "High" }] },
+              },
+            },
+          ],
+          variants: [
+            {
+              parameterValues: [{ id: "effort", value: "high" }],
+              displayName: "High",
+              isDefaultNonMaxConfig: true,
+            },
+          ],
+        };
+        const client = HttpClient.make((request) => {
+          if (request.url === "https://api.cursor.com/v1/me") {
+            return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+          }
+          if (request.url === "https://api.cursor.com/v1/models") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+            availableModelsRequests += 1;
+            if (phase === "outage") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ error: { message: "unavailable" } }, { status: 503 }),
+                ),
+              );
+            }
+            const models =
+              phase === "initial"
+                ? [earlyAccessModel]
+                : [
+                    earlyAccessModel,
+                    {
+                      name: "grok-5-ultra",
+                      clientDisplayName: "Grok 5 Ultra",
+                      gatewayPublishedModelId: "grok-5-ultra",
+                    },
+                  ];
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ useModelParameters: true, models }),
+              ),
+            );
+          }
+          return Effect.die(`Unexpected request: ${request.url}`);
+        });
+
+        const readFresh = (apiKey: string) =>
+          CursorSdkCatalog.CursorSdkCatalog.pipe(
+            Effect.flatMap((catalog) => catalog.read(apiKey)),
+            Effect.provide(
+              CursorSdkCatalog.makeLayer({ availableModelsCache }).pipe(
+                Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+              ),
+            ),
+          );
+
+        const initial = yield* readFresh("key-a");
+        expect(initial.models.map((entry) => entry.id)).toEqual(["claude-opus-4-8", "grok-5-beta"]);
+
+        // Simulate a subsequent refresh in a fresh layer during an AvailableModels 503 outage.
+        phase = "outage";
+        const outageCatalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+          Effect.provide(
+            CursorSdkCatalog.makeLayer({ availableModelsCache }).pipe(
+              Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            ),
+          ),
+        );
+        const duringOutage = yield* outageCatalog.read("key-a");
+        expect(duringOutage.models).toEqual([
+          model,
+          {
+            id: "grok-5-beta",
+            displayName: "Grok 5 Beta",
+            parameters: [
+              {
+                id: "effort",
+                displayName: "Effort",
+                values: [{ value: "high", displayName: "High" }],
+              },
+            ],
+            variants: [
+              {
+                params: [{ id: "effort", value: "high" }],
+                displayName: "High",
+                isDefault: true,
+              },
+            ],
+          },
+        ]);
+
+        // A different key must not inherit key-a's cached early-access models.
+        const otherKey = yield* outageCatalog.read("key-b");
+        expect(otherKey.models).toEqual([model]);
+
+        // Outage result was not cached for the 30-minute success TTL, so recovery retries immediately.
+        phase = "recovered";
+        const recovered = yield* outageCatalog.read("key-a");
+        expect(recovered.models.map((entry) => entry.id)).toEqual([
+          "claude-opus-4-8",
+          "grok-5-beta",
+          "grok-5-ultra",
+        ]);
+        expect(availableModelsRequests).toBe(4);
+      }),
+  );
+
+  it.effect("does not cache a first-read AvailableModels failure for the success TTL", () =>
+    Effect.gen(function* () {
+      let availableModelsRequests = 0;
+      const client = HttpClient.make((request) => {
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+          );
+        }
+        availableModelsRequests += 1;
+        if (availableModelsRequests === 1) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ error: { message: "down" } }, { status: 503 }),
+            ),
+          );
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              useModelParameters: true,
+              models: [
+                {
+                  name: "grok-5-beta",
+                  clientDisplayName: "Grok 5 Beta",
+                  gatewayPublishedModelId: "grok-5-beta",
+                },
+              ],
+            }),
+          ),
+        );
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
+        ),
+      );
+
+      expect((yield* catalog.read("test-key")).models).toEqual([model]);
+      expect((yield* catalog.read("test-key")).models.map((entry) => entry.id)).toEqual([
+        "claude-opus-4-8",
+        "grok-5-beta",
+      ]);
+      expect(availableModelsRequests).toBe(2);
+    }),
+  );
+
+  it.effect("merges duplicate and alias-equivalent models without dropping metadata", () =>
     Effect.gen(function* () {
       const publicModels: Array<SDKModel> = [
         {
@@ -334,13 +524,18 @@ describe("CursorSdkCatalog", () => {
           variants: [{ displayName: "300K", params: [{ id: "context", value: "300k" }] }],
         },
         {
-          id: "grok-4.5",
-          displayName: "Grok 4.5",
-          aliases: ["grok"],
+          id: "claude-4.5-sonnet",
+          displayName: "Claude 4.5 Sonnet",
+          aliases: ["claude-4-5-sonnet"],
         },
         {
-          id: "auto",
+          id: "grok-4.5",
+          displayName: "Grok 4.5",
+        },
+        {
+          id: "default",
           displayName: "Auto",
+          aliases: [" auto "],
         },
       ];
       const client = HttpClient.make((request) => {
@@ -371,9 +566,29 @@ describe("CursorSdkCatalog", () => {
                     gatewayPublishedModelId: "claude-opus-4-8",
                   },
                   {
-                    name: "grok-4.5",
+                    name: "claude-4-5-sonnet",
+                    clientDisplayName: "Claude 4.5 Sonnet",
+                    idAliases: ["claude-4.5-sonnet", "sonnet-4-5"],
+                    parameterDefinitions: [
+                      {
+                        id: "effort",
+                        parameterType: {
+                          enumParameter: { values: [{ value: "medium", displayName: "Medium" }] },
+                        },
+                      },
+                    ],
+                    variants: [
+                      {
+                        parameterValues: [{ id: "effort", value: "medium" }],
+                        displayName: "Medium",
+                        isDefaultNonMaxConfig: true,
+                      },
+                    ],
+                  },
+                  {
+                    name: "grok-4-5",
                     clientDisplayName: "Grok 4.5",
-                    idAliases: ["grok-4-5"],
+                    idAliases: [" grok-4.5 "],
                     parameterDefinitions: [
                       {
                         id: "effort",
@@ -389,6 +604,10 @@ describe("CursorSdkCatalog", () => {
                         isDefaultNonMaxConfig: true,
                       },
                     ],
+                  },
+                  {
+                    name: "auto",
+                    clientDisplayName: "Auto",
                   },
                   {
                     name: "auto-smart",
@@ -418,9 +637,22 @@ describe("CursorSdkCatalog", () => {
           variants: [{ displayName: "300K", params: [{ id: "context", value: "300k" }] }],
         },
         {
+          id: "claude-4.5-sonnet",
+          displayName: "Claude 4.5 Sonnet",
+          aliases: ["claude-4-5-sonnet", "sonnet-4-5"],
+          parameters: [{ id: "effort", values: [{ value: "medium", displayName: "Medium" }] }],
+          variants: [
+            {
+              params: [{ id: "effort", value: "medium" }],
+              displayName: "Medium",
+              isDefault: true,
+            },
+          ],
+        },
+        {
           id: "grok-4.5",
           displayName: "Grok 4.5",
-          aliases: ["grok", "grok-4-5"],
+          aliases: ["grok-4-5"],
           parameters: [{ id: "effort", values: [{ value: "high", displayName: "High" }] }],
           variants: [
             {
@@ -431,8 +663,9 @@ describe("CursorSdkCatalog", () => {
           ],
         },
         {
-          id: "auto",
+          id: "default",
           displayName: "Auto",
+          aliases: ["auto"],
         },
         {
           id: "auto-smart",
@@ -464,6 +697,22 @@ describe("CursorSdkCatalog", () => {
         models: [
           {
             name: "legacy-model",
+            parameterDefinitions: [
+              { id: "effort", parameterType: { enumParameter: { values: [{ value: "high" }] } } },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "AvailableModels omits useModelParameters",
+      exchangeStatus: 200,
+      availableStatus: 200,
+      availableBody: {
+        models: [
+          {
+            name: "legacy-model",
+            gatewayPublishedModelId: "legacy-model",
             parameterDefinitions: [
               { id: "effort", parameterType: { enumParameter: { values: [{ value: "high" }] } } },
             ],
@@ -557,6 +806,67 @@ describe("CursorSdkCatalog", () => {
         endpoint: "https://cursor-proxy.example",
       });
       expect(requestedUrls.some((url) => url.includes("api2.cursor.sh"))).toBe(false);
+    }),
+  );
+
+  it.effect("lets an explicit backendUrl override host CURSOR_BACKEND_URL", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requestedUrls.push(request.url);
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+          );
+        }
+        if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                useModelParameters: true,
+                models: [
+                  {
+                    name: "grok-5-beta",
+                    clientDisplayName: "Grok 5 Beta",
+                    gatewayPublishedModelId: "grok-5-beta",
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.makeLayer({ backendUrl: "" }).pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: { CURSOR_BACKEND_URL: "https://cursor-proxy.example" },
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const snapshot = yield* catalog.read("test-key");
+      expect(snapshot.endpoint).toBeUndefined();
+      expect(snapshot.models.map((entry) => entry.id)).toEqual(["claude-opus-4-8", "grok-5-beta"]);
+      expect(requestedUrls).toContain(
+        "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels",
+      );
     }),
   );
 });
