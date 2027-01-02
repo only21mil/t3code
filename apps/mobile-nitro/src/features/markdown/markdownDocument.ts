@@ -148,7 +148,7 @@ function closingBacktickRun(
 
 // Start only at the beginning of a backtick run; matches multiline code spans including blockquote `>`.
 const INLINE_CODE_SOURCE_CONTINUATION = /(?:\r\n|[\r\n])(?:[ \t]*>[ \t]?)*/g;
-const PARAGRAPH_BREAK = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*>)*[ \t]*(?:\r\n|[\r\n])/g;
+const BLANK_LINE_AFTER_PARAGRAPH = /^\n(?:[ \t\r]*>)*[ \t\r]*\n/;
 
 const multilineFileLinksByPattern = new Map<RegExp, (markdown: string) => string>();
 
@@ -172,7 +172,8 @@ export function markdownWithMultilineFileLinks(
 
 /**
  * `closed` is whether the text is known to leave no code span or fence open. Matching stops at
- * blank lines, so only an unclosed span in the final paragraph or an open fence affects later text.
+ * Markdown paragraph boundaries, so only an unclosed span in an open final paragraph or an open
+ * fence affects later text.
  */
 function multilineFileLinks(
   markdown: string,
@@ -181,90 +182,79 @@ function multilineFileLinks(
   if (!markdown.includes("`")) return { markdown, closed: true };
   // One line has no span to rewrite, so it is not scanned for open ones either.
   if (!markdown.includes("\n") && !markdown.includes("\r")) return { markdown, closed: false };
-  let closed = true;
-  // Track fenced code block byte ranges so multiline spans inside fenced code are never rewritten.
-  const fencedRanges: Array<readonly [number, number]> = [];
-  let fence: OpenFence | null = null;
-  let fenceStart = 0;
-  let offset = 0;
-  while (offset <= markdown.length) {
-    let lineEnd = offset;
-    while (lineEnd < markdown.length && markdown[lineEnd] !== "\n" && markdown[lineEnd] !== "\r") {
-      lineEnd += 1;
+  // Normalize lone CR without shifting offsets so visitMarkdownLines sees every line break.
+  const scan = markdown.includes("\r") ? markdown.replace(/\r(?!\n)/g, "\n") : markdown;
+  const paragraphs: Array<readonly [number, number]> = [];
+  let paragraphStart = -1;
+  let paragraphEnd = 0;
+  let lastParagraphClosed = false;
+  const endParagraph = (closedByBlock: boolean) => {
+    if (paragraphStart >= 0) {
+      paragraphs.push([paragraphStart, paragraphEnd]);
+      paragraphStart = -1;
     }
-    const line = markdown.slice(offset, lineEnd);
-    if (fence !== null && fenceSurvives(line, fence) === null) {
-      fencedRanges.push([fenceStart, offset]);
-      fence = null;
+    lastParagraphClosed = closedByBlock;
+  };
+  const openBlock = visitMarkdownLines(scan, (line, start, code, boundary) => {
+    if (code || boundary === "around") {
+      endParagraph(true);
+      return;
     }
-    const marker = fenceMarker(line, fence);
-    if (fence !== null) {
-      if (marker !== undefined) {
-        fencedRanges.push([fenceStart, lineEnd]);
-        fence = null;
-      }
-    } else if (marker !== undefined) {
-      fence = marker;
-      fenceStart = offset;
+    if (boundary === "start") {
+      endParagraph(false);
+      paragraphStart = start;
+    } else if (paragraphStart < 0) {
+      paragraphStart = start;
     }
-    if (lineEnd >= markdown.length) break;
-    offset =
-      markdown[lineEnd] === "\r" && markdown[lineEnd + 1] === "\n" ? lineEnd + 2 : lineEnd + 1;
-  }
-  if (fence !== null) {
-    fencedRanges.push([fenceStart, markdown.length]);
-    closed = false;
-  }
+    paragraphEnd = start + line.length;
+    lastParagraphClosed = false;
+  });
+  endParagraph(lastParagraphClosed);
 
-  const inFence = (index: number) =>
-    fencedRanges.some(([start, end]) => index >= start && index < end);
-
+  let closed = !openBlock;
   let out = "";
   let cursor = 0;
-  let pos = 0;
-  let paraEnd = -1;
-  while (pos < markdown.length) {
-    const tickStart = markdown.indexOf("`", pos);
-    if (tickStart < 0) break;
-    if (inFence(tickStart)) {
-      const range = fencedRanges.find(([start, end]) => tickStart >= start && tickStart < end);
-      pos = range ? range[1] : tickStart + 1;
-      continue;
-    }
-    if (isEscapedAt(markdown, tickStart)) {
-      pos = tickStart + 1;
-      continue;
-    }
-    let ticks = 1;
-    while (tickStart + ticks < markdown.length && markdown[tickStart + ticks] === "`") ticks += 1;
-    const afterOpen = tickStart + ticks;
-    if (afterOpen > paraEnd) {
-      PARAGRAPH_BREAK.lastIndex = afterOpen;
-      const breakMatch = PARAGRAPH_BREAK.exec(markdown);
-      paraEnd = breakMatch ? breakMatch.index : markdown.length;
-    }
-    const close = closingBacktickRun(markdown, afterOpen, ticks, paraEnd);
-    if (close < 0) {
-      if (paraEnd === markdown.length) closed = false;
-      pos = afterOpen;
-      continue;
-    }
-    const raw = markdown.slice(tickStart + ticks, close);
-    const spanEnd = close + ticks;
-    if (/[\r\n]/.test(raw) && !inFence(close)) {
-      const code = raw.replace(INLINE_CODE_SOURCE_CONTINUATION, " ").trim();
-      if (
-        isInlineCodeFileLink(code, fileLink) &&
-        parseMarkdownFileLink(code) !== null &&
-        !/[<>]/.test(code)
-      ) {
-        const escaped = code.replace(/[\\[\]&|]/g, "\\$&");
-        out += markdown.slice(cursor, tickStart);
-        out += `[${escaped}](<${escaped}>)`;
-        cursor = spanEnd;
+  for (const [index, [paraStart, paraEnd]] of paragraphs.entries()) {
+    const paragraphClosed =
+      index < paragraphs.length - 1 ||
+      lastParagraphClosed ||
+      BLANK_LINE_AFTER_PARAGRAPH.test(scan.slice(paraEnd));
+    const nl = scan.indexOf("\n", paraStart);
+    if (paragraphClosed && (nl < 0 || nl >= paraEnd)) continue;
+    let pos = paraStart;
+    while (pos < paraEnd) {
+      const tickStart = markdown.indexOf("`", pos);
+      if (tickStart < 0 || tickStart >= paraEnd) break;
+      if (isEscapedAt(markdown, tickStart)) {
+        pos = tickStart + 1;
+        continue;
       }
+      let ticks = 1;
+      while (tickStart + ticks < paraEnd && markdown[tickStart + ticks] === "`") ticks += 1;
+      const afterOpen = tickStart + ticks;
+      const close = closingBacktickRun(markdown, afterOpen, ticks, paraEnd);
+      if (close < 0) {
+        if (!paragraphClosed) closed = false;
+        pos = afterOpen;
+        continue;
+      }
+      const raw = markdown.slice(afterOpen, close);
+      const spanEnd = close + ticks;
+      if (/[\r\n]/.test(raw)) {
+        const code = raw.replace(INLINE_CODE_SOURCE_CONTINUATION, " ").trim();
+        if (
+          isInlineCodeFileLink(code, fileLink) &&
+          parseMarkdownFileLink(code) !== null &&
+          !/[<>]/.test(code)
+        ) {
+          const escaped = code.replace(/[\\[\]&|]/g, "\\$&");
+          out += markdown.slice(cursor, tickStart);
+          out += `[${escaped}](<${escaped}>)`;
+          cursor = spanEnd;
+        }
+      }
+      pos = spanEnd;
     }
-    pos = spanEnd;
   }
   return { markdown: cursor === 0 ? markdown : out + markdown.slice(cursor), closed };
 }

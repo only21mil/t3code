@@ -651,6 +651,34 @@ describe("markdownLinksJson", () => {
       "> Example: \\`code`.\n>\n> Open [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
     );
 
+    const escapedCodeBeforeBlockquote =
+      "Example: \\`code`.\n> Open `/Users/me/Mobile\n> Documents/spec.md`";
+    const expectedCodeBeforeBlockquote =
+      "Example: \\`code`.\n> Open [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)";
+    expect(markdownWithMultilineFileLinks(escapedCodeBeforeBlockquote)).toBe(
+      expectedCodeBeforeBlockquote,
+    );
+    expect([...markdownLinkUrls(escapedCodeBeforeBlockquote)]).toEqual([
+      "/Users/me/Mobile Documents/spec.md",
+    ]);
+    for (const nativeAutolinks of [true, false]) {
+      const prepared = preparedMarkdown(escapedCodeBeforeBlockquote, nativeAutolinks);
+      expect(prepared).toBe(expectedCodeBeforeBlockquote);
+      expect([...markdownLinkUrls(prepared)]).toEqual(["/Users/me/Mobile Documents/spec.md"]);
+    }
+
+    const escapedCodeBeforeLazyQuote =
+      "Example: \\`code`.\n> Open `/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedCodeBeforeLazyQuote)).toBe(
+      "Example: \\`code`.\n> Open [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
+    const escapedCodeBeforeHeading =
+      "Example: \\`code`.\n# Heading\nOpen `/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedCodeBeforeHeading)).toBe(
+      "Example: \\`code`.\n# Heading\nOpen [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
     const escapedCodeCrlf =
       "Example: \\`code`.\r\n\r\nOpen `/Users/me/Mobile\r\nDocuments/spec.md`";
     expect(markdownWithMultilineFileLinks(escapedCodeCrlf)).toBe(
