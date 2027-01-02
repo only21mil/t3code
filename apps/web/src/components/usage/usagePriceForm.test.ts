@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseUsagePriceForm, usagePriceForm } from "./usagePriceForm.ts";
+import {
+  isUsagePriceEdit,
+  parseUsagePriceForm,
+  parseUsagePriceRate,
+  usagePriceForm,
+} from "./usagePriceForm.ts";
 
 describe("model price entry", () => {
   it("keeps free cache tokens distinct from blank cache prices", () => {
@@ -48,5 +53,18 @@ describe("model price entry", () => {
           .cacheReadCostPerMillionTokens,
       ).toBe(value);
     }
+  });
+
+  it("accepts Persian and Arabic-Indic digits with the Arabic decimal mark", () => {
+    expect(isUsagePriceEdit("", "۲٫۵")).toBe(true);
+    expect(isUsagePriceEdit("", "١٫٥")).toBe(true);
+    expect(isUsagePriceEdit("", "۲٫۵e-۱")).toBe(true);
+    expect(isUsagePriceEdit("", "۲٫۵٫")).toBe(false);
+    expect(isUsagePriceEdit("۲٫۵", "۲٫")).toBe(true);
+    expect(parseUsagePriceRate("۲٫۵")).toBe(2.5);
+    expect(parseUsagePriceRate("١٫٥")).toBe(1.5);
+    expect(parseUsagePriceRate(" ۲,۵ ")).toBe(2.5);
+    expect(parseUsagePriceRate("۱e-۳۲۴")).toBeNull();
+    expect(parseUsagePriceRate("۱٫۲٫۳")).toBeNull();
   });
 });
