@@ -21,12 +21,10 @@ export async function runCliCommand() {
     const { lowerRemovalWorkerPriority, removeWorktreeContents } =
       await import("./vcs/worktreeContentsWorker.ts");
     lowerRemovalWorkerPriority();
-    removeWorktreeContents(
-      process.argv[3]!,
-      process.argv[4]!,
-      Number(process.argv[5]),
-      process.argv[6],
-    );
+    const args = process.argv.slice(3);
+    const force = args[0] === "--force";
+    if (force) args.shift();
+    removeWorktreeContents(args[0]!, args[1]!, Number(args[2]), args[3], force);
   } else if (command === "__remove-rebuildable-folders") {
     const { removeRebuildableFolders } = await import("./vcs/worktreeContentsWorker.ts");
     const { text } = await import("node:stream/consumers");
