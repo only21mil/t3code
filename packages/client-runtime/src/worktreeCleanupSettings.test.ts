@@ -6,6 +6,7 @@ import { expect, it } from "vite-plus/test";
 
 import {
   environmentWorktreeCleanupPatch,
+  parseWorktreeCleanupAge,
   projectWorktreeCleanupOverride,
 } from "./worktreeCleanupSettings.ts";
 
@@ -41,4 +42,18 @@ it("changes one cleanup rule and keeps the others in effect", () => {
       rules: { worktreeOnDelete: true },
     }),
   ).toMatchObject({ rules: { worktreeAfterDays: 30, worktreeOnDelete: true } });
+});
+
+it("parses Persian and Arabic-Indic digits for cleanup ages", () => {
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "۷")).toBe(7);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "٧")).toBe(7);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "  ۱۴  ")).toBe(14);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "۱4")).toBe(14);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "۰")).toBe(1);
+  expect(parseWorktreeCleanupAge("worktreeSettledAfterDays", "۰")).toBe(0);
+  expect(parseWorktreeCleanupAge("worktreeSettledAfterDays", "٠")).toBe(0);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "۳۶۵۱")).toBe(3650);
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "۷.۵")).toBeNull();
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "-۷")).toBeNull();
+  expect(parseWorktreeCleanupAge("worktreeAfterDays", "   ")).toBeNull();
 });

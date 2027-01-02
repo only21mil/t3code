@@ -11,6 +11,7 @@ import {
   resolveWorktreeCleanup,
 } from "@t3tools/shared/projectSettings";
 import { msg, type Msg, part, plural } from "gt-i18n";
+import { toAsciiDigits } from "./asciiDigits.ts";
 
 /** What cleanup leaves alone. */
 export const WORKTREE_KEEP_WHEN: Readonly<
@@ -65,8 +66,9 @@ export function worktreeCleanupAgeLabel(days: number | null): string | Msg {
 
 /** The age someone typed, or null when it is not a number of days. */
 export function parseWorktreeCleanupAge(rule: WorktreeCleanupAgeRule, text: string): number | null {
-  if (!/^\d+$/.test(text.trim())) return null;
-  return Math.min(MAXIMUM_AGE_DAYS, Math.max(AGE_RULES[rule].minimum, Number(text.trim())));
+  const digits = toAsciiDigits(text.trim());
+  if (!/^\d+$/.test(digits)) return null;
+  return Math.min(MAXIMUM_AGE_DAYS, Math.max(AGE_RULES[rule].minimum, Number(digits)));
 }
 
 /**
