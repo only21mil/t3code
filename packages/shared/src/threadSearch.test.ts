@@ -100,15 +100,45 @@ it("finds both spellings of all Unicode NFC composition exclusions", () => {
       decomposed.length + 1,
     ]);
   }
-  // Partially composed 3-part exclusions match symmetrically and reject shorter prefixes.
-  const shinDageshDot = "\ufb2c \ufb49\u05c1 \ufb2a\u05bc \u05e9\u05bc\u05c1";
+  // Partially composed and reordered 3-part exclusions match symmetrically and reject shorter prefixes.
+  const shinDageshDot = "\ufb2c \ufb49\u05c1 \ufb2a\u05bc \u05e9\u05bc\u05c1 \u05e9\u05c1\u05bc";
   for (const query of shinDageshDot.split(" ")) {
     const lengths: number[] = [];
-    expect(findThreadSearchOccurrences(shinDageshDot, query, lengths)).toEqual([0, 2, 5, 8]);
-    expect(lengths).toEqual([1, 2, 2, 3]);
+    expect(findThreadSearchOccurrences(shinDageshDot, query, lengths)).toEqual([0, 2, 5, 8, 12]);
+    expect(lengths).toEqual([1, 2, 2, 3, 3]);
   }
-  for (const prefix of ["\ufb49", "\u05e9\u05bc", "\ufb2a"]) {
+  for (const prefix of ["\ufb49", "\u05e9\u05bc", "\ufb2a", "\u05e9\u05c1"]) {
     expect(findThreadSearchOccurrences(shinDageshDot, prefix)).toEqual([]);
+  }
+  const shinDageshSinDot = "\ufb2d \ufb49\u05c2 \ufb2b\u05bc \u05e9\u05bc\u05c2 \u05e9\u05c2\u05bc";
+  for (const query of shinDageshSinDot.split(" ")) {
+    const lengths: number[] = [];
+    expect(findThreadSearchOccurrences(shinDageshSinDot, query, lengths)).toEqual([0, 2, 5, 8, 12]);
+    expect(lengths).toEqual([1, 2, 2, 3, 3]);
+  }
+  for (const prefix of ["\ufb49", "\u05e9\u05bc", "\ufb2b", "\u05e9\u05c2"]) {
+    expect(findThreadSearchOccurrences(shinDageshSinDot, prefix)).toEqual([]);
+  }
+  // U+0344 stays equivalent when NFC absorbs its marks into a precomposed character such as ΐ.
+  const greekDialytika = "Μαι\u0308\u0301ου Μαΐου Μαϊ\u0301ου Μαι\u0344ου";
+  for (const query of greekDialytika.split(" ")) {
+    const lengths: number[] = [];
+    expect(findThreadSearchOccurrences(greekDialytika, query, lengths)).toEqual([0, 8, 14, 21]);
+    expect(lengths).toEqual([7, 5, 6, 6]);
+  }
+  // Precomposed characters containing U+0308+U+0301 also match U+0344 at the end of a query.
+  for (const [precomposed, base] of [
+    ["ΐ", "ι"],
+    ["ΰ", "υ"],
+    ["ǘ", "u"],
+    ["ḯ", "i"],
+  ] as const) {
+    const excluded = `${base}\u0344`;
+    const lengths: number[] = [];
+    expect(
+      findThreadSearchOccurrences(`${excluded} ${excluded}\u0323`, precomposed, lengths),
+    ).toEqual([0]);
+    expect(lengths).toEqual([2]);
   }
   const note = "\u{1d160} \u{1d15f}\u{1d16e} \u{1d158}\u{1d165}\u{1d16e}";
   for (const query of note.split(" ")) {

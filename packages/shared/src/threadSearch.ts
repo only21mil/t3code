@@ -59,8 +59,10 @@ const NFC_EXCLUSION_PATTERNS = new Map(
       const reordered = NFC_EXCLUSIONS.get(parts[0]! + parts[2]!);
       if (reordered !== undefined && (parts[0]! + parts[2]! + parts[1]!).normalize("NFD") === nfd) {
         const partial = reordered + parts[1]!;
-        spellings.push(partial);
+        const reorderedNfd = parts[0]! + parts[2]! + parts[1]!;
+        spellings.push(partial, reorderedNfd);
         SPLIT_EXCLUSIONS.add(partial);
+        SPLIT_EXCLUSIONS.add(reorderedNfd);
       }
     }
     spellings.push(nfd);
@@ -91,7 +93,7 @@ const splitsExclusion = (text: string, end: number, next: number) => {
   const tail = text[end]!;
   return (
     SPLIT_EXCLUSIONS.has(text.slice(end - 1, end) + tail) ||
-    ((next === 0x5c1 || next === 0x5c2) &&
+    ((next === 0x5bc || next === 0x5c1 || next === 0x5c2) &&
       end >= 2 &&
       SPLIT_EXCLUSIONS.has(text.slice(end - 2, end) + tail))
   );
@@ -119,10 +121,13 @@ function matchMixedForms(pattern: string): string {
     if (parts.length === 1) return character;
     const end = offset + character.length === pattern.length ? WHOLE_CHARACTER_END : "";
     const spellings = [character];
-    // A prefix may already be composed, as in ê + acute for ế.
+    // A prefix may already be composed, as in ê + acute for ế, and a tail may be an NFC exclusion like U+0344.
     for (let i = 1; i < parts.length; i++) {
       const prefix = parts.slice(0, i).join("").normalize("NFC");
-      spellings.push(escapeRegExp(prefix + parts.slice(i).join("")) + end);
+      const tail = parts.slice(i).join("");
+      spellings.push(escapeRegExp(prefix + tail) + end);
+      const excluded = NFC_EXCLUSIONS.get(tail);
+      if (excluded !== undefined) spellings.push(escapeRegExp(prefix + excluded) + end);
     }
     return `(?:${spellings.join("|")})`;
   });
