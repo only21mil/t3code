@@ -79,7 +79,7 @@ const NFC_EXCLUSION_TAIL_UNITS = new Set(
     return parts[parts.length - 1]!.charCodeAt(0);
   }),
 );
-const SPELLED_CHARACTER = new RegExp(`${NFC_EXCLUSION_NFD.source}|\\P{ASCII}`, "gu");
+const SPELLED_CHARACTER = new RegExp(`${NFC_EXCLUSION_NFD.source}|\\P{ASCII}\\u0301?`, "gu");
 
 const splitsExclusion = (text: string, end: number, next: number) => {
   if (next === 0xd834) {
@@ -117,19 +117,33 @@ function matchMixedForms(pattern: string): string {
   return pattern.replace(SPELLED_CHARACTER, (character: string, offset: number) => {
     const exclusionPattern = NFC_EXCLUSION_PATTERNS.get(character);
     if (exclusionPattern !== undefined) return exclusionPattern;
+    let suffix = "";
+    if (character.length > 1 && character.endsWith("\u0301")) {
+      const base = character.slice(0, -1);
+      if (!base.normalize("NFD").endsWith("\u0308")) {
+        suffix = "\u0301";
+        character = base;
+      }
+    }
     const parts = [...character.normalize("NFD")];
-    if (parts.length === 1) return character;
+    if (parts.length === 1) return character + suffix;
     const end = offset + character.length === pattern.length ? WHOLE_CHARACTER_END : "";
-    const spellings = [character];
+    const spellings = new Set([
+      character + (suffix === "" && /\p{M}$/u.test(character) ? end : ""),
+    ]);
     // A prefix may already be composed, as in ê + acute for ế, and a tail may be an NFC exclusion like U+0344.
     for (let i = 1; i < parts.length; i++) {
-      const prefix = parts.slice(0, i).join("").normalize("NFC");
+      const rawPrefix = parts.slice(0, i).join("");
+      const prefix = rawPrefix.normalize("NFC");
       const tail = parts.slice(i).join("");
-      spellings.push(escapeRegExp(prefix + tail) + end);
+      spellings.add(escapeRegExp(prefix + tail) + end);
       const excluded = NFC_EXCLUSIONS.get(tail);
-      if (excluded !== undefined) spellings.push(escapeRegExp(prefix + excluded) + end);
+      if (excluded !== undefined) {
+        spellings.add(escapeRegExp(prefix + excluded) + end);
+        if (rawPrefix !== prefix) spellings.add(escapeRegExp(rawPrefix + excluded) + end);
+      }
     }
-    return `(?:${spellings.join("|")})`;
+    return `(?:${[...spellings].join("|")})${suffix}`;
   });
 }
 
@@ -149,7 +163,10 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
   if (cachedQuery !== null && cachedQuery.query === query) return cachedQuery;
   const folded = foldThreadSearchCase(query);
   // Lowercasing İ produces i plus a dot, which NFC only recomposes for uppercase I.
-  const composed = foldThreadSearchCase(query.normalize("NFC").replaceAll("i\u0307", "i"));
+  // Re-normalize after lowercasing because Ϊ/Ϋ + acute only compose to ΐ/ΰ once lowercase.
+  const composed = foldThreadSearchCase(
+    query.normalize("NFC").replaceAll("i\u0307", "i"),
+  ).normalize("NFC");
   const decomposed = foldThreadSearchCase(query.normalize("NFD"));
   // Try decomposed first so composed İ matches the full I\u0307 instead of stopping at I.
   const forms = [...new Set([decomposed, folded, composed])];
@@ -167,7 +184,11 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
     const mixed = matchMixedForms(literal);
     if (forms.length > 1) {
       alternatives[forms.indexOf(decomposed)] += WHOLE_CHARACTER_END;
-      if (forms.length > 2) alternatives[forms.indexOf(folded)] += wholeCharacterEndFor(folded);
+      if (folded !== decomposed)
+        alternatives[forms.indexOf(folded)] += wholeCharacterEndFor(folded);
+      if (composed !== decomposed && composed !== folded) {
+        alternatives[forms.indexOf(composed)] += wholeCharacterEndFor(composed);
+      }
       if (mixed !== literal) alternatives.push(mixed);
     } else if (mixed !== literal) {
       alternatives[0] = mixed;

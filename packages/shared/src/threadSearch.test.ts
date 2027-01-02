@@ -126,6 +126,30 @@ it("finds both spellings of all Unicode NFC composition exclusions", () => {
     expect(findThreadSearchOccurrences(greekDialytika, query, lengths)).toEqual([0, 8, 14, 21]);
     expect(lengths).toEqual([7, 5, 6, 6]);
   }
+  // Uppercase Ϊ/Ϋ + acute and composed-prefix + U+0344 forms (ä́, ṏ́) stay equivalent to U+0344.
+  for (const variants of [
+    ["ΜΑΙ\u0308\u0301ΟΥ", "ΜΑΪ\u0301ΟΥ", "ΜΑΙ\u0344ΟΥ", "Μαΐου"],
+    ["ΜΑΥ\u0308\u0301ΟΥ", "ΜΑΫ\u0301ΟΥ", "ΜΑΥ\u0344ΟΥ", "Μαΰου"],
+    ["a\u0308\u0301", "ä\u0301", "a\u0344"],
+    ["o\u0303\u0308\u0301", "õ\u0308\u0301", "õ\u0344", "o\u0303\u0344", "ṏ\u0301"],
+  ]) {
+    const haystack = variants.join(" ");
+    const expectedOffsets: number[] = [];
+    let offset = 0;
+    for (const variant of variants) {
+      expectedOffsets.push(offset);
+      offset += variant.length + 1;
+    }
+    const expectedLengths = variants.map((variant) => variant.length);
+    for (const query of variants) {
+      const lengths: number[] = [];
+      expect(findThreadSearchOccurrences(haystack, query, lengths)).toEqual(expectedOffsets);
+      expect(lengths).toEqual(expectedLengths);
+    }
+  }
+  for (const query of ["ä\u0301", "a\u0308\u0301", "a\u0344"]) {
+    expect(findThreadSearchOccurrences("a\u0344\u0323 ä\u0301\u0323", query)).toEqual([]);
+  }
   // Precomposed characters containing U+0308+U+0301 also match U+0344 at the end of a query.
   for (const [precomposed, base] of [
     ["ΐ", "ι"],
