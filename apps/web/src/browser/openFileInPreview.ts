@@ -72,22 +72,23 @@ export async function openUrlInPreview<E>(input: {
   // Read before any await: a side chat pane that unmounts meanwhile drops its host mapping.
   const threadRef = rightPanelHostRef(input.threadRef);
   const openPanel = input.openPanel ?? startPanelOpen();
+  const cancelIfStale = input.userActionRevision !== undefined;
   const userActionRevision = input.background
     ? undefined
     : (input.userActionRevision ?? useRightPanelStore.getState().markUserAction(threadRef));
+  const isStale = () =>
+    userActionRevision !== undefined &&
+    useRightPanelStore.getState().getUserActionRevision(threadRef) !== userActionRevision;
   const defaults = await resolveBrowserDefaults().catch(
     (cause: unknown) => new BrowserSettingsReadError({ cause }),
   );
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
   }
-  if (
-    input.userActionRevision !== undefined &&
-    userActionRevision !== undefined &&
-    useRightPanelStore.getState().getUserActionRevision(threadRef) !== userActionRevision
-  ) {
+  if (cancelIfStale && isStale()) {
     return AsyncResult.failure<void, never>(Cause.interrupt());
   }
+  const openInBackground = input.background || isStale();
   const runtime = previewRuntimeFor(threadRef.environmentId);
   const previousActiveTabId = readThreadPreviewState(threadRef).activeTabId;
   // The server changes the active tab, not panel selection; selection changes come from the user.
@@ -109,7 +110,7 @@ export async function openUrlInPreview<E>(input: {
   });
   return mapAtomCommandResult(result, (snapshot) => {
     rememberPreviewUrl(threadRef, input.url);
-    if (input.background) {
+    if (openInBackground) {
       updatePreviewServerSnapshot(threadRef, snapshot);
       // Restore focus unless the user picked a tab while opening this one.
       if (
@@ -121,10 +122,7 @@ export async function openUrlInPreview<E>(input: {
       }
       return;
     }
-    if (
-      userActionRevision !== undefined &&
-      useRightPanelStore.getState().getUserActionRevision(threadRef) !== userActionRevision
-    ) {
+    if (isStale()) {
       updatePreviewServerSnapshot(threadRef, snapshot);
       return;
     }
@@ -165,8 +163,11 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
   }
   const hostRef = input.hostRef ?? rightPanelHostRef(input.threadRef);
   const openPanel = input.openPanel ?? startPanelOpen();
+  const cancelIfStale = input.userActionRevision !== undefined;
   const userActionRevision =
     input.userActionRevision ?? useRightPanelStore.getState().markUserAction(hostRef);
+  const isStale = () =>
+    useRightPanelStore.getState().getUserActionRevision(hostRef) !== userActionRevision;
   const insideWorkspace =
     mediaFileReference(input.filePath, input.workspaceRoot).relativePath !== undefined;
   const assetResult = await input.createAssetUrl({
@@ -188,17 +189,23 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       Cause.die(new Error("The environment returned an invalid asset URL.")),
     );
   }
-  if (
-    input.userActionRevision !== undefined &&
-    useRightPanelStore.getState().getUserActionRevision(hostRef) !== userActionRevision
-  ) {
+  if (cancelIfStale && isStale()) {
     return AsyncResult.failure<void, never>(Cause.interrupt());
+  }
+  if (!cancelIfStale && isStale()) {
+    return openUrlInPreview({
+      threadRef: hostRef,
+      url: assetUrl,
+      openPreview: input.openPreview,
+      openPanel,
+      background: true,
+    });
   }
   return openUrlInPreview({
     threadRef: hostRef,
     url: assetUrl,
     openPreview: input.openPreview,
     openPanel,
-    userActionRevision,
+    ...(cancelIfStale ? { userActionRevision } : {}),
   });
 }

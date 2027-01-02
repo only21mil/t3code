@@ -1,3 +1,7 @@
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+} from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -6,7 +10,11 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as browserDefaults from "~/browser/browserDefaults";
-import { BrowserSettingsReadError, openUrlInPreview } from "~/browser/openFileInPreview";
+import {
+  BrowserSettingsReadError,
+  openFileInPreview,
+  openUrlInPreview,
+} from "~/browser/openFileInPreview";
 import * as previewRuntime from "~/browser/previewRuntime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import {
@@ -43,7 +51,11 @@ const snapshot: PreviewSessionSnapshot = {
 
 beforeEach(() => {
   resetPreviewStateForTests();
-  useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+  useRightPanelStore.setState({
+    byThreadKey: {},
+    threadPanelVisibilityByThreadKey: {},
+    userActionRevisionByThreadKey: {},
+  });
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 });
 
@@ -187,5 +199,67 @@ describe("openUrlInPreview from a link", () => {
     const state = readThreadPreviewState(threadRef);
     expect(state.activeTabId).toBe("tab-current");
     expect(Object.keys(state.sessions).toSorted()).toEqual(["tab-1", "tab-current"]);
+  });
+
+  it("preserves an unrevised file open as a background tab when panel focus changes during asset creation", async () => {
+    vi.spyOn(previewRuntime, "isPreviewAvailableFor").mockReturnValue(true);
+    applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-current" });
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-current");
+    const assetResult =
+      Promise.withResolvers<AtomCommandResult<{ relativeUrl: string; expiresAt: number }, never>>();
+    const openPreview = vi.fn(async () =>
+      AsyncResult.success({
+        ...snapshot,
+        tabId: "tab-file",
+        navStatus: {
+          _tag: "Loading" as const,
+          url: "http://127.0.0.1:4321/assets?path=%2Ftmp%2Fpage.html",
+          title: "",
+        },
+      }),
+    );
+
+    const openPromise = openFileInPreview({
+      threadRef,
+      filePath: "/tmp/page.html",
+      workspaceRoot: undefined,
+      httpBaseUrl: "http://127.0.0.1:4321",
+      createAssetUrl: () => assetResult.promise,
+      openPreview,
+    });
+    useRightPanelStore.getState().open(threadRef, "diff");
+    assetResult.resolve(
+      AsyncResult.success({ relativeUrl: "/assets?path=%2Ftmp%2Fpage.html", expiresAt: 0 }),
+    );
+
+    const result = await openPromise;
+
+    expect(result._tag).toBe("Success");
+    expect(openPreview).toHaveBeenCalledTimes(1);
+    const previewState = readThreadPreviewState(threadRef);
+    expect(previewState.activeTabId).toBe("tab-current");
+    expect(Object.keys(previewState.sessions).toSorted()).toEqual(["tab-current", "tab-file"]);
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.kind,
+    ).toBe("diff");
+  });
+
+  it("interrupts an unstarted addBrowserSurface when a newer action arrives during settings lookup", async () => {
+    const defaults = Promise.withResolvers<ReturnType<typeof browserDefaults.getBrowserDefaults>>();
+    vi.spyOn(browserDefaults, "resolveBrowserDefaults").mockReturnValue(defaults.promise);
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+
+    const openPromise = addBrowserSurface({ threadRef, openPreview });
+    useRightPanelStore.getState().open(threadRef, "diff");
+    defaults.resolve(browserDefaults.getBrowserDefaults());
+
+    const result = await openPromise;
+
+    expect(result._tag).toBe("Failure");
+    expect(isAtomCommandInterrupted(result)).toBe(true);
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.kind,
+    ).toBe("diff");
   });
 });

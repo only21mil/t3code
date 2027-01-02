@@ -15,7 +15,12 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { BrowserSettingsReadError, isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
-import { applyPreviewServerSnapshot, rememberPreviewUrl } from "~/previewStateStore";
+import {
+  applyPreviewServerSnapshot,
+  rememberPreviewUrl,
+  updatePreviewServerSnapshot,
+} from "~/previewStateStore";
+import { rightPanelHostRef, useRightPanelStore } from "~/rightPanelStore";
 
 interface OpenPreviewSessionInput<E> {
   openPreview: (input: {
@@ -29,17 +34,26 @@ interface OpenPreviewSessionInput<E> {
   zoomFactor?: PreviewZoomFactor;
   colorScheme?: PreviewAppearancePreference;
   runtime?: PreviewRuntime;
+  /** From `markUserAction`, when the open began before this call. */
+  userActionRevision?: number;
 }
 
 export async function openPreviewSession<E>(
   input: OpenPreviewSessionInput<E>,
 ): Promise<AtomCommandResult<PreviewSessionSnapshot, E | BrowserSettingsReadError>> {
+  const hostRef = rightPanelHostRef(input.threadRef);
+  const isStale = () =>
+    input.userActionRevision !== undefined &&
+    useRightPanelStore.getState().getUserActionRevision(hostRef) !== input.userActionRevision;
   // Wait for settings hydration so new tabs cannot retain uncorrected schema defaults.
   const defaults = await resolveBrowserDefaults().catch(
     (cause: unknown) => new BrowserSettingsReadError({ cause }),
   );
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
+  }
+  if (isStale()) {
+    return AsyncResult.failure<PreviewSessionSnapshot, never>(Cause.interrupt());
   }
   const runtime = input.runtime ?? previewRuntimeFor(input.threadRef.environmentId);
   const result = await input.openPreview({
@@ -62,7 +76,11 @@ export async function openPreviewSession<E>(
     return result;
   }
   const snapshot = result.value;
-  applyPreviewServerSnapshot(input.threadRef, snapshot);
+  if (isStale()) {
+    updatePreviewServerSnapshot(input.threadRef, snapshot);
+  } else {
+    applyPreviewServerSnapshot(input.threadRef, snapshot);
+  }
   if (input.url !== undefined) {
     rememberPreviewUrl(
       input.threadRef,

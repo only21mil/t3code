@@ -12,6 +12,7 @@ import { act, render } from "../../test/render";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
+import { addBrowserSurface } from "./preview/addBrowserSurface";
 import {
   hostRightPanel,
   selectActiveRightPanelSurface,
@@ -1319,6 +1320,93 @@ describe("ChatMarkdown media previews", () => {
       expect(
         selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.id,
       ).toBe("browser:tab-second");
+    });
+  });
+
+  it("does not let an add-menu blank browser completion cancel a newer markdown PDF open", async () => {
+    setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("browser-preview"),
+      threadId: ThreadId.make("t-add-browser-race"),
+    };
+    const blankPreview = Promise.withResolvers<AsyncResult.AsyncResult<Record<string, unknown>>>();
+    const pdfMetadata =
+      Promise.withResolvers<AsyncResult.AsyncResult<{ entries: Array<{ kind: string } | null> }>>();
+    const openedUrls: Array<string | undefined> = [];
+    workspaceSearch.mockImplementation(
+      async ({ input }: { input: { resource?: { _tag: string; path: string } } }) => {
+        if (input.resource) {
+          return AsyncResult.success({
+            relativeUrl: `/assets?path=${encodeURIComponent(input.resource.path)}`,
+          });
+        }
+        return AsyncResult.success({ entries: [] });
+      },
+    );
+    filesystemMetadata.mockImplementation(async () => pdfMetadata.promise);
+    previewOpen.mockImplementation(
+      async ({ input }: { input: { url?: string; threadId: ThreadId } }) => {
+        openedUrls.push(input.url);
+        if (openedUrls.length === 1) return blankPreview.promise;
+        return AsyncResult.success({
+          threadId: input.threadId,
+          tabId: "tab-pdf",
+          navStatus: { _tag: "Loading", url: input.url ?? "", title: "" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2027-01-02T00:00:01.000Z",
+        });
+      },
+    );
+    const blankOpenPromise = addBrowserSurface({
+      threadRef,
+      openPreview: previewOpen,
+    });
+    await vi.waitFor(() => expect(openedUrls).toHaveLength(1));
+
+    await using screen = await renderText("[Report](report.pdf)", {
+      cwd: "/repo",
+      threadRef,
+    });
+    contextMenuChoice.value = "open-in-browser";
+    await act(async () =>
+      screen.container
+        .querySelector("a")!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+    await vi.waitFor(() => expect(filesystemMetadata).toHaveBeenCalledTimes(1));
+    const revisionBeforeBlankCompletes = useRightPanelStore
+      .getState()
+      .getUserActionRevision(threadRef);
+
+    blankPreview.resolve(
+      AsyncResult.success({
+        threadId: threadRef.threadId,
+        tabId: "tab-blank",
+        navStatus: { _tag: "Idle" },
+        canGoBack: false,
+        canGoForward: false,
+        updatedAt: "2027-01-02T00:00:00.000Z",
+      }),
+    );
+    await act(async () => {
+      await blankOpenPromise;
+      await Promise.resolve();
+    });
+    expect(useRightPanelStore.getState().getUserActionRevision(threadRef)).toBe(
+      revisionBeforeBlankCompletes,
+    );
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.id,
+    ).not.toBe("browser:tab-blank");
+
+    pdfMetadata.resolve(AsyncResult.success({ entries: [{ kind: "file" }] }));
+    await vi.waitFor(() => expect(openedUrls).toHaveLength(2));
+    expect(openedUrls[1]).toContain(encodeURIComponent("/repo/report.pdf"));
+    await vi.waitFor(() => {
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef)?.id,
+      ).toBe("browser:tab-pdf");
     });
   });
 

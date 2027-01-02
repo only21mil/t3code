@@ -6,7 +6,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 
 import type { BrowserSettingsReadError, OpenPreviewMutation } from "~/browser/openFileInPreview";
-import { selectThreadRightPanelState, startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
+import {
+  rightPanelHostRef,
+  selectThreadRightPanelState,
+  startPanelOpen,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 
 import { openPreviewSession } from "./openPreviewSession";
 
@@ -17,10 +22,13 @@ export async function addBrowserSurface<E>(input: {
   readonly duplicateFrom?: PreviewSessionSnapshot;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
   const source = input.duplicateFrom;
+  const hostRef = rightPanelHostRef(input.threadRef);
   const openPanel = startPanelOpen();
+  const userActionRevision = useRightPanelStore.getState().markUserAction(hostRef);
   const result = await openPreviewSession({
     openPreview: input.openPreview,
     threadRef: input.threadRef,
+    userActionRevision,
     ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
     ...(source === undefined
       ? {}
@@ -34,6 +42,9 @@ export async function addBrowserSurface<E>(input: {
         }),
   });
   return mapAtomCommandResult(result, (snapshot) => {
+    if (useRightPanelStore.getState().getUserActionRevision(hostRef) !== userActionRevision) {
+      return;
+    }
     openPanel(() => useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId));
     if (source) {
       const panels = useRightPanelStore.getState();
