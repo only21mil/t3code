@@ -1632,6 +1632,7 @@ export const select = async (
             readonly host?: unknown;
           };
           type MinimalView = {
+            readonly Node?: { readonly prototype: object };
             readonly ShadowRoot?: ShadowRootConstructor;
             getComputedStyle?(node: MinimalNode): { readonly visibility: string };
           };
@@ -1676,6 +1677,15 @@ export const select = async (
           if (!isVisible(selectElement)) {
             return { status: "hidden" as const };
           }
+          const view =
+            selectElement.ownerDocument?.defaultView ?? (globalThis as unknown as MinimalView);
+          const parentElementGetter = view.Node
+            ? Object.getOwnPropertyDescriptor(view.Node.prototype, "parentElement")?.get
+            : undefined;
+          const parentElementOf = (node: MinimalNode): MinimalNode | null =>
+            typeof parentElementGetter === "function"
+              ? ((parentElementGetter.call(node) as MinimalNode | null) ?? null)
+              : node.parentElement;
           const isDisabled = (node: MinimalNode) => {
             if (node.hasAttribute("disabled")) return true;
             if (node.tagName === "OPTION" && node.closest("OPTGROUP[DISABLED]") !== null) {
@@ -1685,21 +1695,19 @@ export const select = async (
             while (fieldset !== null) {
               const legend = fieldset.querySelector(":scope > LEGEND");
               if (legend === null || !legend.contains(node)) return true;
-              fieldset = fieldset.parentElement?.closest("FIELDSET[DISABLED]") ?? null;
+              fieldset = parentElementOf(fieldset)?.closest("FIELDSET[DISABLED]") ?? null;
             }
             let current: MinimalNode | null = node;
             while (current !== null) {
               const ariaDisabled = (current.getAttribute("aria-disabled") ?? "").toLowerCase();
               if (ariaDisabled === "true") return true;
               if (ariaDisabled === "false") return false;
-              const parent: MinimalNode | null = current.parentElement;
+              const parent: MinimalNode | null = parentElementOf(current);
               if (parent !== null) {
                 current = parent;
               } else {
                 const root: unknown = current.getRootNode?.();
-                const shadowRoot: ShadowRootConstructor | undefined = (
-                  current.ownerDocument?.defaultView ?? (globalThis as unknown as MinimalView)
-                ).ShadowRoot;
+                const shadowRoot: ShadowRootConstructor | undefined = view.ShadowRoot;
                 current =
                   typeof shadowRoot === "function" && root instanceof shadowRoot
                     ? ((root.host as MinimalNode | null) ?? null)

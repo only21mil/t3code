@@ -792,6 +792,31 @@ describe("server browser element refs", () => {
     expect(await page.evaluate("document.querySelector('select').value")).toBe("b");
   });
 
+  it("selects when a form control shadows parentElement without hanging", async () => {
+    await page.setContent(
+      '<form name="host"><select name="parentElement"><option>a</option><option>b</option></select></form>',
+    );
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["b"], timeoutMs: 1_000 }),
+    ).resolves.toEqual({ selected: ["b"] });
+    expect(await page.evaluate("document.querySelector('select').value")).toBe("b");
+  });
+
+  it("respects aria-disabled on a shadow host when a form control shadows parentElement", async () => {
+    await page.setContent('<div id="h" aria-disabled="true"></div>');
+    await page.evaluate(`(() => {
+      const shadow = document.getElementById("h").attachShadow({ mode: "open" });
+      shadow.innerHTML =
+        '<form name="host"><select name="parentElement"><option>a</option><option>b</option></select></form>';
+    })()`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["b"], timeoutMs: 150 }),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      message: expect.stringContaining("enabled"),
+    });
+  });
+
   it("respects aria-disabled on a shadow host", async () => {
     await page.setContent('<div id="h" aria-disabled="true"></div>');
     await page.evaluate(`(() => {
