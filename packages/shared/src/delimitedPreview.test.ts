@@ -151,6 +151,27 @@ describe("delimited file previews", () => {
       ["Bob", "green", "London"],
     ]);
     expect(
+      parseDelimitedPreview(
+        'Contacts; Europe\nNotes\nAlice,red;blue,12 Main St\nBob,green,"45 Park Rd\nLeeds"',
+        ",",
+      ).rows,
+    ).toEqual([
+      ["Contacts; Europe"],
+      ["Notes"],
+      ["Alice", "red;blue", "12 Main St"],
+      ["Bob", "green", "45 Park Rd\nLeeds"],
+    ]);
+    expect(
+      parseDelimitedPreview(
+        'id;cities;note\n1;["New York","Los Angeles","San Francisco"];x\n2;["Rome","Oslo","Bern"];y',
+        ",",
+      ).rows,
+    ).toEqual([
+      ["id", "cities", "note"],
+      ["1", '["New York","Los Angeles","San Francisco"]', "x"],
+      ["2", '["Rome","Oslo","Bern"]', "y"],
+    ]);
+    expect(
       parseDelimitedPreview("Contacts; Europe; 2026\nNotes\nAlice,red;blue,12 Main St", ",").rows,
     ).toEqual([["Contacts; Europe; 2026"], ["Notes"], ["Alice", "red;blue", "12 Main St"]]);
     expect(parseDelimitedPreview("Title; Subtitle\n1,2\n3,4", ",").rows).toEqual([

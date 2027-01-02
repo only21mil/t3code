@@ -131,6 +131,7 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
   let number: "none" | "integer" | "comma" | "fraction" = "none";
   let inHeader = true;
   let dataRecords = 0;
+  let skipped = false;
   let hasContent = false;
   let quote: "plain" | "quoted" | "closed" = "plain";
   let fieldSeparator: "," | ";" | undefined;
@@ -158,12 +159,18 @@ export function createCsvPreviewDetector({ stripBom = true } = {}) {
     }
     dataRecords++;
     // A row with neither separator cannot distinguish comma from semicolon CSV.
-    if (recordCommas === 0 && recordSemicolons === 0) return;
+    if (recordCommas === 0 && recordSemicolons === 0) {
+      skipped = true;
+      return;
+    }
     // A comma-free header and a record that both hold semicolons are a ragged semicolon file, not
     // one column. Commas outside numbers mean a comma table under a title line with semicolons.
     if (recordSemicolons !== headerSemicolons)
       return headerCommas === 0 && recordSemicolons > 0 && onlyDecimalCommas ? ";" : ",";
-    if (headerCommas === 0 || recordCommas !== headerCommas) return quotedDelimiter ?? ";";
+    if (headerCommas === 0 || recordCommas !== headerCommas) {
+      if (skipped && headerCommas === 0 && !onlyDecimalCommas) return;
+      return (skipped ? quotedDelimiter : undefined) ?? ";";
+    }
   }
 
   return {
