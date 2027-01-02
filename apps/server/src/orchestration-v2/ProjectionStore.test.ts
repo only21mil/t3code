@@ -2429,6 +2429,297 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "SQL shells ignore older pending subagent tasks for archived or deleted children once a newer record settles",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const t0 = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+      const t1 = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
+      const t2 = DateTime.makeUnsafe("2026-06-20T00:00:02.000Z");
+      const t3 = DateTime.makeUnsafe("2026-06-20T00:00:03.000Z");
+      const projectId = ProjectId.make("project:stale-pending-subagent-shell");
+      const parentId = ThreadId.make("thread:stale-pending-subagent-shell:parent");
+      const rootNodeId = NodeId.make("node:stale-pending-subagent-shell:root");
+      const completedRunId = RunId.make("run:stale-pending-subagent-shell:completed");
+      const rolledBackRunId = RunId.make("run:stale-pending-subagent-shell:rolled-back");
+
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:stale-pending:parent",
+          makeThread(parentId, t0, { projectId, title: "Parent" }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:stale-pending:run-completed",
+          "run.created",
+          makeRun(parentId, completedRunId, t0, {
+            ordinal: 2,
+            rootNodeId,
+            status: "completed",
+            completedAt: t3,
+          }),
+          t3,
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "event:stale-pending:run-rolled-back",
+          "run.created",
+          makeRun(parentId, rolledBackRunId, t0, {
+            ordinal: 1,
+            rootNodeId,
+            status: "rolled_back",
+            completedAt: t3,
+          }),
+          t3,
+        ),
+      );
+
+      let seq = 0;
+      const addChild = (id: string, state: "active" | "archived" | "deleted") => {
+        const childId = ThreadId.make(`thread:stale-pending:${id}`);
+        return store.apply(
+          threadCreatedEvent(
+            `event:stale-pending:child:${seq++}`,
+            makeThread(childId, t0, {
+              projectId,
+              title: id,
+              archivedAt: state === "archived" ? t3 : null,
+              deletedAt: state === "deleted" ? t3 : null,
+              lineage: {
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+                rootThreadId: parentId,
+              },
+            }),
+          ),
+        );
+      };
+      const addTask = Effect.fnUntraced(function* (input: {
+        readonly id: string;
+        readonly childId: ThreadId;
+        readonly runId: RunId;
+        readonly status: "pending" | "running" | "completed";
+        readonly startedAt: DateTime.Utc;
+        readonly completedAt?: DateTime.Utc | null;
+      }) {
+        const nodeId = NodeId.make(`node:stale-pending:${input.id}`);
+        const updatedAt = input.completedAt ?? input.startedAt;
+        yield* store.apply({
+          id: EventId.make(`event:stale-pending:subagent:${seq++}`),
+          type: "subagent.updated",
+          threadId: parentId,
+          runId: input.runId,
+          occurredAt: updatedAt,
+          payload: {
+            id: nodeId,
+            threadId: parentId,
+            runId: input.runId,
+            parentNodeId: rootNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver,
+            providerInstanceId,
+            providerThreadId: null,
+            childThreadId: input.childId,
+            nativeTaskRef: null,
+            prompt: input.id,
+            title: input.id,
+            model: null,
+            status: input.status,
+            result: input.status === "completed" ? "done" : null,
+            startedAt: input.startedAt,
+            completedAt: input.completedAt ?? null,
+            updatedAt,
+          },
+        });
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `event:stale-pending:item:${seq++}`,
+            makeTurnItem(parentId, TurnItemId.make(`item:stale-pending:${input.id}`), updatedAt, {
+              runId: input.runId,
+              nodeId,
+              type: "subagent",
+              subagentId: nodeId,
+              origin: "app_owned",
+              driver,
+              providerInstanceId,
+              childThreadId: input.childId,
+              prompt: input.id,
+              result: input.status === "completed" ? "done" : null,
+              status: input.status,
+              startedAt: input.startedAt,
+              completedAt: input.completedAt ?? null,
+            }),
+          ),
+        );
+      });
+      const assertCounts = Effect.fnUntraced(function* (
+        expectedCount: number | undefined,
+        expectedTaskIds: ReadonlyArray<string>,
+      ) {
+        const fromGet = yield* store.getThreadShell(parentId);
+        const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
+          (row) => row.id === parentId,
+        );
+        for (const shell of [fromGet, fromSnapshot]) {
+          assert.equal(shell?.status, "completed");
+          assert.equal(shell?.runningSubagentCount, expectedCount);
+          assert.deepEqual(
+            (shell?.pendingBackgroundTasks ?? [])
+              .filter((task) => task.kind === "subagent")
+              .map((task) => task.taskId)
+              .toSorted(),
+            [...expectedTaskIds].toSorted(),
+          );
+        }
+      });
+
+      const archivedChild = ThreadId.make("thread:stale-pending:archived");
+      yield* addChild("archived", "active");
+      yield* addTask({
+        id: "archived-pending-1",
+        childId: archivedChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t0,
+      });
+      yield* addTask({
+        id: "archived-pending-2",
+        childId: archivedChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t1,
+      });
+      yield* addTask({
+        id: "archived-completed",
+        childId: archivedChild,
+        runId: completedRunId,
+        status: "completed",
+        startedAt: t2,
+        completedAt: t3,
+      });
+      // Active child keeps its pending follow-up counted.
+      yield* assertCounts(1, ["node:stale-pending:archived-pending-1"]);
+
+      // Archiving the child clears both superseded pending records from shell counts.
+      yield* store.apply({
+        id: EventId.make(`event:stale-pending:archive:${seq++}`),
+        type: "thread.archived",
+        threadId: archivedChild,
+        providerInstanceId,
+        occurredAt: t3,
+        payload: makeThread(archivedChild, t3, {
+          projectId,
+          title: "archived",
+          archivedAt: t3,
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+        }),
+      });
+      yield* assertCounts(undefined, []);
+
+      // Deleted child with an older pending and newer completed task is also cleared.
+      const deletedChild = ThreadId.make("thread:stale-pending:deleted");
+      yield* addChild("deleted", "deleted");
+      yield* addTask({
+        id: "deleted-pending",
+        childId: deletedChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t0,
+      });
+      yield* addTask({
+        id: "deleted-completed",
+        childId: deletedChild,
+        runId: completedRunId,
+        status: "completed",
+        startedAt: t2,
+        completedAt: t3,
+      });
+      yield* assertCounts(undefined, []);
+
+      // A newer pending task after a completed task stays counted even when archived.
+      const pendingLastChild = ThreadId.make("thread:stale-pending:pending-last");
+      yield* addChild("pending-last", "archived");
+      yield* addTask({
+        id: "pending-last-completed",
+        childId: pendingLastChild,
+        runId: completedRunId,
+        status: "completed",
+        startedAt: t0,
+        completedAt: t1,
+      });
+      yield* addTask({
+        id: "pending-last-pending",
+        childId: pendingLastChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t2,
+      });
+      yield* assertCounts(1, ["node:stale-pending:pending-last-pending"]);
+
+      // A rolled-back newer completed record does not supersede an earlier pending record.
+      const rolledBackSettledChild = ThreadId.make("thread:stale-pending:rolled-back-settled");
+      yield* addChild("rolled-back-settled", "archived");
+      yield* addTask({
+        id: "rb-pending",
+        childId: rolledBackSettledChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t0,
+      });
+      yield* addTask({
+        id: "rb-completed",
+        childId: rolledBackSettledChild,
+        runId: rolledBackRunId,
+        status: "completed",
+        startedAt: t2,
+        completedAt: t3,
+      });
+      yield* assertCounts(2, [
+        "node:stale-pending:pending-last-pending",
+        "node:stale-pending:rb-pending",
+      ]);
+
+      // A running record keeps the archived child counted even when a newer record completed.
+      const runningChild = ThreadId.make("thread:stale-pending:running");
+      yield* addChild("running", "archived");
+      yield* addTask({
+        id: "running-pending",
+        childId: runningChild,
+        runId: completedRunId,
+        status: "pending",
+        startedAt: t0,
+      });
+      yield* addTask({
+        id: "running-active",
+        childId: runningChild,
+        runId: completedRunId,
+        status: "running",
+        startedAt: t1,
+      });
+      yield* addTask({
+        id: "running-completed",
+        childId: runningChild,
+        runId: completedRunId,
+        status: "completed",
+        startedAt: t2,
+        completedAt: t3,
+      });
+      yield* assertCounts(3, [
+        "node:stale-pending:pending-last-pending",
+        "node:stale-pending:rb-pending",
+        "node:stale-pending:running-pending",
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(function* (
   suffix: string,
 ) {

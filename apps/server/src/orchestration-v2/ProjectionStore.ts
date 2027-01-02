@@ -14499,6 +14499,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
         AND (i.run_id IS NULL OR r.status <> 'rolled_back')
         ${threadIds === undefined ? sql`` : sql`AND i.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
+        -- Ignore a stale pending record for an archived or deleted child once its latest
+        -- non-rolled-back record is inactive, matching selectLatestSubagentsByChildThread.
+        AND NOT (
+          i.type = 'subagent'
+          AND i.status = 'pending'
+          AND EXISTS (
+            SELECT 1
+            FROM orchestration_v2_projection_subagents s
+            JOIN orchestration_v2_projection_threads child
+              ON child.thread_id = s.child_thread_id
+            WHERE s.subagent_id = i.node_id
+              AND s.thread_id = i.thread_id
+              AND s.child_thread_id IS NOT NULL
+              AND (child.archived_at IS NOT NULL OR child.deleted_at IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_subagents running
+                LEFT JOIN orchestration_v2_projection_runs running_run
+                  ON running_run.run_id = running.run_id
+                WHERE running.thread_id = s.thread_id
+                  AND running.child_thread_id = child.thread_id
+                  AND (running.run_id IS NULL OR running_run.status <> 'rolled_back')
+                  AND running.status IN ('running', 'waiting')
+              )
+              AND (
+                SELECT latest.status
+                FROM orchestration_v2_projection_subagents latest
+                LEFT JOIN orchestration_v2_projection_runs latest_run
+                  ON latest_run.run_id = latest.run_id
+                WHERE latest.thread_id = s.thread_id
+                  AND latest.child_thread_id = child.thread_id
+                  AND (latest.run_id IS NULL OR latest_run.status <> 'rolled_back')
+                ORDER BY julianday(COALESCE(latest.started_at, latest.updated_at)) DESC,
+                  COALESCE(latest.started_at, '') DESC,
+                  latest.subagent_id DESC
+                LIMIT 1
+              ) IN ('idle', 'completed', 'failed', 'cancelled', 'interrupted')
+          )
+        )
       -- A finished delegate's result commits before its wake run exists, and a delivery run ends
       -- before the next delivery is claimed, so an owed task holds the parent while its open
       -- cohort has a delivery reserved. Without an owning instance it holds completion, not
