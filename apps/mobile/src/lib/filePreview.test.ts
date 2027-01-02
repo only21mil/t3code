@@ -10,7 +10,15 @@ import {
 } from "../features/threads/ThreadMarkdownVideo";
 import { AudioFilePreview } from "../features/files/AudioFilePreview";
 import { MediaVideoPlayer } from "../components/MediaVideoPlayer";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { buildThreadFeed } from "@t3tools/client-runtime/work-log/thread-feed";
+import * as DateTime from "effect/DateTime";
 import { acquireAudioSession, activateAudioSession, releaseAudioSession } from "./audioSession";
 import { ThreadFeed } from "../features/threads/ThreadFeed";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
@@ -56,6 +64,16 @@ const audio = vi.hoisted(() => ({
   videoRequestListeners: new Set<(event: { isPlaybackRequested: boolean }) => void>(),
   navigate: vi.fn(),
   query: vi.fn(),
+  loadWork:
+    vi.fn<
+      (input: {
+        environmentId: EnvironmentId;
+        input: { threadId: ThreadId; workAnchorId: string };
+      }) => Promise<
+        | { _tag: "Success"; value: { _tag: "loaded" | "error" } }
+        | { _tag: "Failure"; cause: unknown }
+      >
+    >(),
 }));
 vi.mock("../features/read-aloud/ReadAloudButton", () => ({
   ReadAloudButton: () => null,
@@ -200,7 +218,10 @@ vi.mock("../state/session", () => ({
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
 }));
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
-vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
+vi.mock("../state/threads", () => ({
+  environmentThreadShells: {},
+  threadEnvironment: { loadEarlierHistory: {} },
+}));
 vi.mock("../features/threads/useThreadChipIcons", () => ({ useThreadChipIcons: () => new Map() }));
 vi.mock("../features/threads/useLiveThreadLinkLabels", () => ({
   useLiveThreadLinkLabels: (text: string) => text,
@@ -219,8 +240,10 @@ vi.mock("../state/presentation", () => ({
   useEnvironmentConnection: () => ({ isReady: true, connection: null }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
-vi.mock("../state/use-atom-command", () => ({}));
-vi.mock("../state/v2-item-support", () => ({}));
+vi.mock("../state/use-atom-command", () => ({
+  useAtomCommand: () => audio.loadWork,
+}));
+vi.mock("../state/v2-item-support", () => ({ useV2ItemSupport: () => ({}) }));
 vi.mock("../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: (props: {
     markdown: string;
@@ -353,7 +376,11 @@ vi.mock("../features/threads/SecretRequestCard", () => ({}));
 vi.mock("../features/threads/LinkRequestCard", () => ({ LinkRequestCard: () => null }));
 vi.mock("../features/threads/worktree-setup-card", () => ({}));
 vi.mock("../features/threads/CopyTextButton", () => ({ CopyTextButton: () => null }));
-vi.mock("../features/threads/thread-work-log", () => ({ THREAD_DISCLOSURE_TRANSITION_MS: 100 }));
+vi.mock("../features/threads/thread-work-log", () => ({
+  THREAD_DISCLOSURE_TRANSITION_MS: 100,
+  ThreadDisclosureChevron: () => null,
+  ThreadWorkLog: () => null,
+}));
 vi.mock("../features/threads/thread-subagent-group", () => ({ ThreadSubagentGroup: () => null }));
 vi.mock("../features/threads/CollapsibleUserMessageBody", () => ({
   CollapsibleUserMessageBody: (props: { children: ReactNode }) => props.children,
@@ -363,7 +390,10 @@ vi.mock("../features/threads/McpAppWebView", () => ({}));
 vi.mock("../features/layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: false } }),
 }));
-vi.mock("../features/threads/thread-workflow-opening", () => ({ useWorkflowOpening: () => null }));
+vi.mock("../features/threads/thread-workflow-opening", () => ({
+  ThreadWorkflowOpening: () => null,
+  useWorkflowOpening: () => null,
+}));
 vi.mock("../features/threads/useFileChipShare", () => ({ useFileChipShare: () => vi.fn() }));
 vi.mock("../features/threads/ZoomableImagePressable", async () => {
   const { Pressable } = await import("react-native");
@@ -675,6 +705,196 @@ describe("ThreadFeed previews", () => {
       expect(preview?.getAttribute("data-gallery")).toBe(
         JSON.stringify(["/repo/./red.png", "/repo/./blue.png"]),
       );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("ignores stale deferred work failures after collapse and clears errors on reload", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const deferred = () => {
+      let resolve!: (
+        value:
+          | { _tag: "Success"; value: { _tag: "loaded" | "error" } }
+          | { _tag: "Failure"; cause: unknown },
+      ) => void;
+      const promise = new Promise<
+        | { _tag: "Success"; value: { _tag: "loaded" | "error" } }
+        | { _tag: "Failure"; cause: unknown }
+      >((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+    const makeDeferredFeed = (anchorId: string, runId: RunId, threadId: ThreadId) => {
+      const at = DateTime.makeUnsafe("2026-10-20T00:00:00.000Z");
+      const base = (id: string, ordinal: number) => ({
+        id: TurnItemId.make(id),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      });
+      return buildThreadFeed([
+        {
+          sourceItemId: TurnItemId.make(`user-${anchorId}`),
+          position: 0,
+          visibility: "local",
+          sourceThreadId: threadId,
+          item: {
+            ...base(`user-${anchorId}`, 0),
+            type: "user_message",
+            messageId: MessageId.make(`msg-user-${anchorId}`),
+            createdBy: "user",
+            creationSource: "mobile",
+            inputIntent: "turn_start",
+            text: "Run a command",
+            attachments: [],
+          },
+        },
+        {
+          sourceItemId: TurnItemId.make(anchorId),
+          position: 1,
+          visibility: "local",
+          sourceThreadId: threadId,
+          item: {
+            ...base(anchorId, 1),
+            type: "command_execution",
+            input: "echo hi",
+            exitCode: 0,
+            output: "hi",
+            deferredWork: { cursor: "cursor-1", itemCount: 5, lastOrdinal: 5, deferredTurn: true },
+          },
+        },
+        {
+          sourceItemId: TurnItemId.make(`assistant-${anchorId}`),
+          position: 2,
+          visibility: "local",
+          sourceThreadId: threadId,
+          item: {
+            ...base(`assistant-${anchorId}`, 6),
+            type: "assistant_message",
+            messageId: MessageId.make(`msg-assistant-${anchorId}`),
+            text: "Done.",
+            streaming: false,
+          },
+        },
+      ]);
+    };
+    const renderFeed = (
+      root: ReturnType<typeof createRoot>,
+      options: {
+        environmentId: EnvironmentId;
+        threadId: ThreadId;
+        anchorId: string;
+      },
+    ) => {
+      const runId = RunId.make("run-1");
+      return act(async () =>
+        root.render(
+          createElement(ThreadFeed, {
+            environmentId: options.environmentId,
+            threadId: options.threadId,
+            detailRef: null,
+            threadTitle: "fold",
+            workspaceRoot: "/repo",
+            feed: makeDeferredFeed(options.anchorId, runId, options.threadId),
+            queuedMessages: [],
+            dispatchingMessageId: null,
+            onEditPendingMessage: null,
+            contentPresentation: { kind: "ready" },
+            latestRun: {
+              runId,
+              status: "completed",
+              startedAt: "2026-10-20T00:00:00.000Z",
+              completedAt: "2026-10-20T00:00:10.000Z",
+            },
+            activeWorkStartedAt: null,
+            listRef: { current: null },
+            freeze: { value: false } as Parameters<typeof ThreadFeed>[0]["freeze"],
+            contentInsetEndAdjustment: { value: 0 } as Parameters<
+              typeof ThreadFeed
+            >[0]["contentInsetEndAdjustment"],
+            anchorMessageId: null,
+            keyboardOffset: 0,
+          }),
+        ),
+      );
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const env1 = EnvironmentId.make("environment-1");
+    const env2 = EnvironmentId.make("environment-2");
+    const thread1 = ThreadId.make("thread-1");
+    const thread2 = ThreadId.make("thread-2");
+    const foldButton = () =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+        button.textContent?.includes("Worked"),
+      );
+    try {
+      // Expand fold, collapse before the failing request settles -> no error on collapsed fold.
+      const first = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(first.promise);
+      await renderFeed(root, { environmentId: env1, threadId: thread1, anchorId: "anchor-1" });
+      expect(foldButton()).toBeDefined();
+      await act(async () => foldButton()!.click());
+      expect(audio.loadWork).toHaveBeenCalledTimes(1);
+      await act(async () => foldButton()!.click());
+      await act(async () => first.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).not.toContain("Couldn't load work");
+
+      // Expand again and let it fail -> error is shown and row is not busy.
+      const failing = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(failing.promise);
+      await act(async () => foldButton()!.click());
+      await act(async () => failing.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).toContain("Couldn't load work");
+      expect(foldButton()?.getAttribute("aria-busy")).toBe("false");
+
+      // Changing anchors while expanded clears stale error immediately and shows busy.
+      const reloadAnchor = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(reloadAnchor.promise);
+      await renderFeed(root, { environmentId: env1, threadId: thread1, anchorId: "anchor-2" });
+      expect(container.textContent).not.toContain("Couldn't load work");
+      expect(foldButton()?.getAttribute("aria-busy")).toBe("true");
+
+      // Switching thread ignores the previous thread's late failure.
+      const reloadThread = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(reloadThread.promise);
+      await renderFeed(root, { environmentId: env1, threadId: thread2, anchorId: "anchor-2" });
+      await act(async () => reloadAnchor.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).not.toContain("Couldn't load work");
+      expect(foldButton()?.getAttribute("aria-busy")).toBe("true");
+
+      // Switching environment ignores the previous environment's late failure.
+      const reloadEnv = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(reloadEnv.promise);
+      await renderFeed(root, { environmentId: env2, threadId: thread2, anchorId: "anchor-2" });
+      await act(async () => reloadThread.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).not.toContain("Couldn't load work");
+      expect(foldButton()?.getAttribute("aria-busy")).toBe("true");
+
+      // Manual retry clears error immediately while loading, and collapsing ignores its failure.
+      await act(async () => reloadEnv.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).toContain("Couldn't load work");
+      const retry = deferred();
+      audio.loadWork.mockReset().mockReturnValueOnce(retry.promise);
+      await act(async () => foldButton()!.click());
+      expect(container.textContent).not.toContain("Couldn't load work");
+      expect(foldButton()?.getAttribute("aria-busy")).toBe("true");
+      await act(async () => foldButton()!.click());
+      await act(async () => retry.resolve({ _tag: "Success", value: { _tag: "error" } }));
+      expect(container.textContent).not.toContain("Couldn't load work");
     } finally {
       await act(async () => root.unmount());
     }
