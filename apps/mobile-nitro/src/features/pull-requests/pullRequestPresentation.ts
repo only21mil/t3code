@@ -359,9 +359,3 @@ export function pullRequestListReview(
 export const pullRequestHasConflict = (
   entry: Pick<PullRequestListEntry, "state" | "isDraft" | "mergeability">,
 ) => entry.state === "open" && !entry.isDraft && entry.mergeability === "conflicting";
-
-export function pullRequestFilesCount(loaded: number, total = 0, more = false, hideTests = false) {
-  const scope = hideTests ? 0 : total;
-  const count = Math.max(scope, loaded);
-  return { count, hasMore: more && (scope === 0 || scope < count) };
-}

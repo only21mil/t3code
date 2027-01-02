@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isViewedPressAnswered } from "@t3tools/client-runtime/pull-request-files-viewed";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import type { PullRequestDetail, PullRequestDiffResult } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useCallback, useMemo, useState } from "react";
@@ -191,4 +191,24 @@ export function withoutTestFiles(parsed: ReviewParsedDiff, hide: boolean): Revie
     additions: files.reduce((total, file) => total + file.additions, 0),
     deletions: files.reduce((total, file) => total + file.deletions, 0),
   };
+}
+
+/** True when `detail.headSha` has moved past the head that `firstPage` was loaded under. */
+export function usePullRequestDiffStale(
+  scopeKey: string,
+  firstPage: PullRequestDiffPage | undefined,
+  headSha: string | undefined,
+): boolean {
+  const result = firstPage?.result ?? null;
+  const [state, setState] = useState<{
+    readonly scopeKey: string;
+    readonly result: PullRequestDiffResult | null;
+    readonly sha: string | null;
+  }>({ scopeKey, result, sha: headSha ?? null });
+  const reset = state.scopeKey !== scopeKey || state.result !== result;
+  const sha = reset ? (headSha ?? null) : (state.sha ?? headSha ?? null);
+  if (reset || (state.sha === null && headSha)) {
+    setState({ scopeKey, result, sha });
+  }
+  return Boolean(sha && headSha && sha !== headSha);
 }

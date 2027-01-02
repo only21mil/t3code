@@ -1,4 +1,5 @@
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { pullRequestFilesCount } from "@t3tools/client-runtime/pull-request-files-count";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -52,6 +53,20 @@ function useChangedFiles(params: PullRequestDiffParams) {
     (detail.data ?? params.initialSummary)?.provider,
   ).changeRequest;
   const diff = usePullRequestDiff(params, terminology);
+  const firstPage = diff.pages[0]?.result ?? null;
+  const scopeKey = params.commit ? "" : JSON.stringify(pullRequestTarget(params));
+  const headSha = pr?.headSha;
+  const [diffHead, setDiffHead] = useState<{
+    readonly scopeKey: string;
+    readonly result: typeof firstPage;
+    readonly sha: string | null;
+  }>({ scopeKey, result: firstPage, sha: headSha ?? null });
+  const resetDiffHead = diffHead.scopeKey !== scopeKey || diffHead.result !== firstPage;
+  const diffSha = resetDiffHead ? (headSha ?? null) : (diffHead.sha ?? headSha ?? null);
+  if (resetDiffHead || (diffHead.sha === null && headSha)) {
+    setDiffHead({ scopeKey, result: firstPage, sha: diffSha });
+  }
+  const staleDiff = Boolean(diffSha && headSha && diffSha !== headSha);
   const viewed = usePullRequestFilesViewed(params, pr);
   const reviewDraft = usePullRequestReviewDraft(params);
   const filter = usePullRequestFileFilter(
@@ -66,6 +81,7 @@ function useChangedFiles(params: PullRequestDiffParams) {
     filter,
     viewed,
     pr,
+    staleDiff,
     terminology,
     parsed,
     loading: diff.isPending && parsed.kind === "empty" && !diff.error,
@@ -80,30 +96,57 @@ function loadingRowCount(files: ChangedFiles) {
 
 function describeFiles(
   parsed: Extract<ReviewParsedDiff, { readonly kind: "files" }>,
-  { filter, viewed }: ChangedFiles,
+  { diff, filter, viewed, pr, staleDiff }: ChangedFiles,
   resolve: MessageResolver,
 ) {
-  const count = parsed.fileCount;
+  const hasHidden = filter.hiddenCount > 0 || filter.hiddenViewedCount > 0;
+  const filesCount = pullRequestFilesCount(
+    parsed.fileCount,
+    staleDiff ? undefined : pr?.changedFiles,
+    diff.nextCursor !== null,
+    filter.hideTestFiles || filter.hideViewedFiles || hasHidden,
+  );
+  const count = filesCount.count;
   return [
-    filter.hiddenCount || filter.hiddenViewedCount
-      ? resolve(
-          msg`${plural(
-            { count },
-            {
-              one: part`${{ count }} visible file`,
-              other: part`${{ count }} visible files`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`${plural(
-            { count },
-            {
-              one: part`${{ count }} changed file`,
-              other: part`${{ count }} changed files`,
-            },
-          )}`,
-        ),
+    hasHidden
+      ? filesCount.hasMore
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }}+ visible files`,
+                other: part`${{ count }}+ visible files`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }} visible file`,
+                other: part`${{ count }} visible files`,
+              },
+            )}`,
+          )
+      : filesCount.hasMore
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }}+ changed files`,
+                other: part`${{ count }}+ changed files`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`${{ count }} changed file`,
+                other: part`${{ count }} changed files`,
+              },
+            )}`,
+          ),
     !viewed.supported
       ? null
       : filter.hideViewedFiles

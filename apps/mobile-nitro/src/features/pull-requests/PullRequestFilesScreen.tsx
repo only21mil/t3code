@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { pullRequestFilesCount } from "@t3tools/client-runtime/pull-request-files-count";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, plural, part } from "gt-i18n";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
@@ -26,10 +27,10 @@ import type { ReviewRenderableFile } from "../review/reviewModel.ts";
 import {
   pullRequestTarget,
   usePullRequestDiff,
+  usePullRequestDiffStale,
   usePullRequestFilesViewed,
   withoutTestFiles,
 } from "./pullRequestDiff.ts";
-import { pullRequestFilesCount } from "./pullRequestPresentation.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
 type Rows = {
@@ -183,6 +184,8 @@ export interface PullRequestFilesInspector {
   readonly params: DetailRoutes["PullRequest"];
   /** The diff's loaded pages, so a file the list shows is one the diff can scroll to. */
   readonly diff?: ReturnType<typeof usePullRequestDiff>;
+  /** Whether the parent diff view knows its loaded pages predate `detail.headSha`. */
+  readonly staleDiff?: boolean;
   readonly selectedPath?: string | null;
   readonly onSelectPath?: (path: string) => void;
   readonly hideTests?: boolean;
@@ -198,12 +201,16 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   const routeParams = useRoute().params as DetailRoutes["PullRequestFiles"];
   const inspector = props?.inspector;
   const params = inspector?.params ?? routeParams;
-  const detail = AsyncResult.getOrElse(
-    useAtomValue(pullRequests.detail(pullRequestTarget(params))),
-    () => null,
-  );
+  const target = pullRequestTarget(params);
+  const detail = AsyncResult.getOrElse(useAtomValue(pullRequests.detail(target)), () => null);
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
+  const ownStaleDiff = usePullRequestDiffStale(
+    JSON.stringify(target),
+    diff.pages[0],
+    detail?.headSha,
+  );
+  const staleDiff = inspector?.staleDiff ?? ownStaleDiff;
   const pull = usePullRefresh(diff.refresh);
   const viewed = usePullRequestFilesViewed(params, detail);
   const [ownHideTests, setOwnHideTests] = useState(false);
@@ -271,7 +278,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
     const filesCount = pullRequestFilesCount(
       parsed.fileCount,
-      detail?.changedFiles,
+      staleDiff ? undefined : detail?.changedFiles,
       diff.nextCursor !== null,
       hideTests,
     );
@@ -322,6 +329,7 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   }, [
     parsed,
     detail?.changedFiles,
+    staleDiff,
     diff.error,
     diff.pending,
     diff.nextCursor,

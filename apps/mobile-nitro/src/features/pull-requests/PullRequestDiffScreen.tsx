@@ -260,7 +260,7 @@ export function PullRequestDiffScreen() {
     : {
         active: "files",
         ...(data.files.length > 0 ? { revealKey: scopeKey } : {}),
-        revision: `${scopeKey}:${hideTests}:${diff.pending}:${diff.nextCursor}:${data.files.map((file) => file.id).join(",")}:${viewedIds.join(",")}:${selectedFileId ?? target?.id ?? ""}`,
+        revision: `${scopeKey}:${hideTests}:${staleDiff}:${diff.pending}:${diff.nextCursor}:${data.files.map((file) => file.id).join(",")}:${viewedIds.join(",")}:${selectedFileId ?? target?.id ?? ""}`,
         panes: [
           {
             key: "files",
@@ -270,6 +270,7 @@ export function PullRequestDiffScreen() {
                 inspector={{
                   params,
                   diff: { ...diff, refresh: reload },
+                  staleDiff,
                   selectedPath:
                     data.files.find((file) => file.id === selectedFileId)?.path ??
                     target?.path ??

@@ -13,6 +13,7 @@ import {
   pullRequestLinkCommit,
   resolvePullRequestAnchorRange,
 } from "@t3tools/shared/pullRequestAnchor";
+import { pullRequestFilesCount } from "@t3tools/client-runtime/pull-request-files-count";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { textDirection } from "~/textDirection";
 import type {
@@ -1545,10 +1546,14 @@ function PullRequestCodeTab({
 
   const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : gt`All commits`;
   const reportedFileCount = selectedCommit ? selectedCommit.changedFiles : detail.changedFiles;
-  const scopeFileCount = hideTestFiles ? 0 : (reportedFileCount ?? 0);
-  const fileCount = Math.max(scopeFileCount, files.length);
-  const fileCountSuffix =
-    nextCursor !== null && (scopeFileCount === 0 || scopeFileCount < fileCount) ? "+" : "";
+  const filesCount = pullRequestFilesCount(
+    files.length,
+    reportedFileCount,
+    nextCursor !== null,
+    hideTestFiles,
+  );
+  const fileCount = filesCount.count;
+  const fileCountSuffix = filesCount.hasMore ? "+" : "";
   const usePullRequestViewedCount =
     viewedFilesStore === "host" &&
     commit === null &&

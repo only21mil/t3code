@@ -1,4 +1,5 @@
 import { pullRequestFallbackEnvironment } from "@t3tools/client-runtime/pull-request-environment-fallback";
+import { pullRequestFilesCount } from "@t3tools/client-runtime/pull-request-files-count";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DEFAULT_ACTIVITY_FILTER,
@@ -117,6 +118,7 @@ import {
 import {
   pullRequestTarget,
   usePullRequestDiff,
+  usePullRequestDiffStale,
   usePullRequestFilesViewed,
   type PullRequestParams,
 } from "./pullRequestDiff.ts";
@@ -905,6 +907,7 @@ export function PullRequestScreen() {
   );
   const [refreshing, setRefreshing] = useState(false);
   const diff = usePullRequestDiff(params);
+  const diffStale = usePullRequestDiffStale(JSON.stringify(target), diff.pages[0], pr?.headSha);
   const viewed = usePullRequestFilesViewed(params, pr);
 
   // Live checks poll on their own clock while the pull request is open and on screen.
@@ -982,14 +985,23 @@ export function PullRequestScreen() {
       const parsed = diff.parsed;
       if (parsed.kind === "files") {
         const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
+        const filesCount = pullRequestFilesCount(
+          parsed.fileCount,
+          diffStale ? undefined : changedFilesCount,
+          diff.nextCursor !== null,
+        );
         items.push({
           type: "filesHeading",
           key: "files-heading",
           data: {
             summary: [
-              m(
-                msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} changed file`, other: part`${{ count: parsed.fileCount }} changed files` })}`,
-              ),
+              filesCount.hasMore
+                ? m(
+                    msg`${plural({ count: filesCount.count }, { one: part`${{ count: filesCount.count }}+ changed files`, other: part`${{ count: filesCount.count }}+ changed files` })}`,
+                  )
+                : m(
+                    msg`${plural({ count: filesCount.count }, { one: part`${{ count: filesCount.count }} changed file`, other: part`${{ count: filesCount.count }} changed files` })}`,
+                  ),
               viewed.supported
                 ? m(
                     msg`${plural({ count: viewedCount }, { one: part`${{ count: viewedCount }} viewed`, other: part`${{ count: viewedCount }} viewed` })}`,
@@ -1164,6 +1176,7 @@ export function PullRequestScreen() {
     diff.nextCursor,
     diff.parsed,
     diff.pending,
+    diffStale,
     expanded,
     filter,
     guideRows,
