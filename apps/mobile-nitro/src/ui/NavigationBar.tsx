@@ -11,6 +11,7 @@ import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-r
 
 import { useMessages } from "../i18n/messages.ts";
 import { useInspectorPane } from "../navigation/splitView.ts";
+import { dispatchNavigationBarAction } from "./navigationBarAction.ts";
 import { useTheme } from "./theme.ts";
 
 interface NativeProps extends SharedViewProps {
@@ -343,9 +344,11 @@ export function NavigationBar(props: {
       confirm?.onPress();
       return;
     }
-    const item = allMenuLookup.find((entry) => entry.id === id);
-    if (item !== undefined) item.onPress();
-    else actions?.onSelect(id);
+    dispatchNavigationBarAction({
+      id,
+      menuItems: allMenuLookup,
+      ...(actions === undefined ? {} : { actions }),
+    });
   };
   const onSearch =
     search === undefined

@@ -652,7 +652,7 @@ private constructor(
     }
     if (signature == lastSignature) return
     lastSignature = signature
-    // An open button menu shows the rows it opened with; a row could then run a newer action.
+    // An open menu shows the rows it opened with; a row could then run a newer action.
     buttonMenu?.dismiss()
 
     val menu = toolbar.menu
@@ -707,7 +707,7 @@ private constructor(
               checked = entry.on,
             )
           }
-          T3Menu.show(segment, listOf(T3MenuSection(title = menuTitle, items = items)), gravity = Gravity.END) { id ->
+          buttonMenu = T3Menu.show(segment, listOf(T3MenuSection(title = menuTitle, items = items)), gravity = Gravity.END) { id ->
             onActionSelected?.callAndForget(id)
           }
         }

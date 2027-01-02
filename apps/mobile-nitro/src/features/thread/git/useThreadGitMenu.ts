@@ -33,6 +33,7 @@ import {
   changeRequestTermKind,
   pullRequestStatus,
 } from "../../pull-requests/pullRequestPresentation.ts";
+import { gitQuickActionMenuId } from "./quickActionMenu.ts";
 import {
   openExistingPullRequest,
   pullThreadBranch,
@@ -322,7 +323,12 @@ export function useThreadGitMenu(input: {
     ...(!repositoriesOnly && !linkedPrPlan.quickActionDuplicatesLinkedPr
       ? [
           {
-            id: "git-quick-action",
+            id: gitQuickActionMenuId({
+              cwd: target?.cwd ?? null,
+              branch: status?.refName,
+              kind: quickAction.kind,
+              action: quickAction.action,
+            }),
             title: quickAction.label,
             icon: quickActionIcon(quickAction.kind, quickAction.action),
             disabled: quickAction.disabled,

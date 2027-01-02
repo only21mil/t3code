@@ -23,6 +23,7 @@ import { useEnvironmentScope } from "../../state/server.ts";
 import { vcsActionManager, vcsEnvironment } from "../../state/vcs.ts";
 import type { HeaderMenu } from "../../ui/NavigationBar.tsx";
 import { alert, showToast } from "../../ui/uikit.ts";
+import { gitQuickActionMenuId } from "../thread/git/quickActionMenu.ts";
 import { openExistingPullRequest } from "../thread/git/threadGit.ts";
 import { compactStatus, quickActionIcon } from "../thread/git/useThreadGitMenu.ts";
 
@@ -156,7 +157,12 @@ export function useDraftGitMenu(
               onPress: () => {},
             },
             {
-              id: "git-quick-action",
+              id: gitQuickActionMenuId({
+                cwd,
+                branch: status?.refName,
+                kind: quickAction.kind,
+                action: quickAction.action,
+              }),
               title: quickAction.label,
               icon: quickActionIcon(quickAction.kind, quickAction.action),
               disabled: quickAction.disabled,
