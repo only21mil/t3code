@@ -638,33 +638,8 @@ const make = Effect.gen(function* () {
     return sender;
   });
 
-  type TypedUserMessage = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
-
-  const isUserTyped = (item: OrchestrationV2TurnItem): item is TypedUserMessage =>
-    item.type === "user_message" &&
-    item.createdBy === "user" &&
-    item.scheduledTaskId === undefined &&
-    item.text.trim() !== "" &&
-    !isCompactionCommandMessage({ role: "user", text: item.text.slice(0, 200_000) });
-
-  const isAutomatedPrompt = (item: OrchestrationV2TurnItem, promotedAtMs: number): boolean =>
-    item.type === "user_message" &&
-    item.text.trim() !== "" &&
-    (item.createdBy !== "user" || item.scheduledTaskId !== undefined) &&
-    !(
-      DateTime.toEpochMillis(item.startedAt ?? item.updatedAt) >= promotedAtMs &&
-      item.createdBy !== "user"
-    );
-
-  const toTypedMessage = (item: TypedUserMessage): OrchestratorMcpImportedMessage => {
-    const context = importableContext(item.context);
-    return {
-      role: "user",
-      text: item.text.slice(0, 200_000),
-      createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
-      ...(context ? { context } : {}),
-    };
-  };
+  const isTyped = (message: OrchestratorMcpImportedMessage) =>
+    message.role === "user" && message.sender === undefined && !isCompactionCommandMessage(message);
 
   /** The conversation the thread shows: with what a fork inherits, without what was rewound. */
   const shownMessages = Effect.fn("ThreadHandoff.shownMessages")(function* (
@@ -676,118 +651,83 @@ const make = Effect.gen(function* () {
     const newestFirst: Array<OrchestratorMcpImportedMessage> = [];
     const titles = new Map<ThreadId, string>();
     const promotedAtMs = captain == null ? Infinity : Date.parse(captain.promotedAt);
-    let hasAutomated = false;
-    let hasTypedInWindow = false;
-    let newestTypedItem: TypedUserMessage | undefined;
-    let oldestTypedItem: TypedUserMessage | undefined;
+    const toMessage = Effect.fnUntraced(function* (
+      item: OrchestrationV2TurnItem,
+    ): Effect.fn.Return<OrchestratorMcpImportedMessage | undefined> {
+      const startedAt = item.startedAt ?? item.updatedAt;
+      if (item.type === "dynamic_tool" && item.status === "completed") {
+        const text = sentMessageFromToolItem(item);
+        return text === undefined
+          ? undefined
+          : { role: "assistant", text, createdAt: DateTime.formatIso(startedAt) };
+      }
+      // The user never saw a captain's own text, nor what woke it.
+      if (
+        DateTime.toEpochMillis(startedAt) >= promotedAtMs &&
+        !(item.type === "user_message" && item.createdBy === "user")
+      )
+        return undefined;
+      if (
+        (item.type !== "user_message" && item.type !== "assistant_message") ||
+        (item.type === "assistant_message" && item.streaming) ||
+        item.text.trim() === ""
+      )
+        return undefined;
+      const context = item.type === "user_message" ? importableContext(item.context) : undefined;
+      const sender =
+        item.type === "user_message" ? yield* senderFor(item, destination, titles) : undefined;
+      return {
+        role: item.type === "user_message" ? "user" : "assistant",
+        text: item.text.slice(0, 200_000),
+        createdAt: DateTime.formatIso(startedAt),
+        ...(context ? { context } : {}),
+        ...(sender ? { sender } : {}),
+      };
+    });
+
     let beforePosition = Number.POSITIVE_INFINITY;
-    let tailBeforePosition: number | undefined;
-    while (true) {
-      const page = yield* threads.getTimelinePage(threadId, {
-        view,
-        beforePosition,
-        limit: 2_000,
-      });
-      if (newestFirst.length < 2_000) {
-        for (const { item } of page.items.toReversed()) {
-          if (newestFirst.length >= 2_000) {
-            if (isUserTyped(item)) {
-              if (!hasTypedInWindow && newestTypedItem === undefined) newestTypedItem = item;
-              oldestTypedItem = item;
-            } else if (!hasAutomated && isAutomatedPrompt(item, promotedAtMs)) {
-              hasAutomated = true;
-            }
-            continue;
-          }
-          const startedAt = item.startedAt ?? item.updatedAt;
-          if (item.type === "dynamic_tool" && item.status === "completed") {
-            const text = sentMessageFromToolItem(item);
-            if (text !== undefined)
-              newestFirst.push({
-                role: "assistant",
-                text,
-                createdAt: DateTime.formatIso(startedAt),
-              });
-            continue;
-          }
-          // The user never saw a captain's own text, nor what woke it.
-          if (
-            DateTime.toEpochMillis(startedAt) >= promotedAtMs &&
-            !(item.type === "user_message" && item.createdBy === "user")
-          )
-            continue;
-          if (
-            (item.type !== "user_message" && item.type !== "assistant_message") ||
-            (item.type === "assistant_message" && item.streaming) ||
-            item.text.trim() === ""
-          )
-            continue;
-          const context =
-            item.type === "user_message" ? importableContext(item.context) : undefined;
-          const sender =
-            item.type === "user_message" ? yield* senderFor(item, destination, titles) : undefined;
-          if (sender !== undefined) hasAutomated = true;
-          if (isUserTyped(item)) hasTypedInWindow = true;
-          newestFirst.push({
-            role: item.type === "user_message" ? ("user" as const) : ("assistant" as const),
-            text: item.text.slice(0, 200_000),
-            createdAt: DateTime.formatIso(startedAt),
-            ...(context ? { context } : {}),
-            ...(sender ? { sender } : {}),
-          });
-        }
-      } else {
-        let newestOnPage: TypedUserMessage | undefined;
-        let oldestOnPage: TypedUserMessage | undefined;
-        for (const { item } of page.items) {
-          if (!isUserTyped(item)) continue;
-          oldestOnPage ??= item;
-          newestOnPage = item;
-        }
-        if (newestOnPage !== undefined) {
-          newestTypedItem = newestOnPage;
-          oldestTypedItem = oldestOnPage;
-        }
+    let hasEarlier = true;
+    while (hasEarlier && newestFirst.length < 2_000) {
+      const page = yield* threads.getTimelinePage(threadId, { view, beforePosition, limit: 2_000 });
+      for (const { item } of page.items.toReversed()) {
+        const message = yield* toMessage(item);
+        if (message !== undefined) newestFirst.push(message);
       }
-      if (!page.hasEarlier || page.items.length === 0) break;
-      beforePosition = page.items[0]!.position;
-      if (newestFirst.length >= 2_000) {
-        if (!hasAutomated) break;
-        if (hasTypedInWindow || newestTypedItem !== undefined) {
-          tailBeforePosition = beforePosition;
-          break;
-        }
+      hasEarlier = page.hasEarlier;
+      if (hasEarlier) beforePosition = page.items[0]!.position;
+    }
+    if (!hasEarlier || !newestFirst.some((message) => message.sender !== undefined))
+      return newestFirst;
+
+    // Automated prompts crowd out what the user typed. Look further back for the last of it, then
+    // from the start for the first, so a long history between the two stays unread.
+    let foundLast = newestFirst.some(isTyped);
+    while (hasEarlier && !foundLast) {
+      const page = yield* threads.getTimelinePage(threadId, { view, beforePosition, limit: 2_000 });
+      hasEarlier = page.hasEarlier;
+      for (const { item, position } of page.items.toReversed()) {
+        beforePosition = position;
+        const message = yield* toMessage(item);
+        if (message === undefined || !isTyped(message)) continue;
+        newestFirst.push(message);
+        foundLast = true;
+        break;
       }
     }
-    if (tailBeforePosition !== undefined) {
-      let afterPosition = -1;
-      while (afterPosition + 1 < tailBeforePosition) {
-        const page = yield* threads.getTimelinePage(threadId, {
-          view,
-          afterPosition,
-          limit: 2_000,
-        });
-        let done = false;
-        for (const row of page.items) {
-          if (row.position >= tailBeforePosition) {
-            done = true;
-            break;
-          }
-          if (isUserTyped(row.item)) {
-            oldestTypedItem = row.item;
-            done = true;
-            break;
-          }
-        }
-        if (done || !page.hasMore || page.items.length === 0) break;
-        afterPosition = page.items.at(-1)!.position;
+    let afterPosition = -1;
+    while (foundLast && afterPosition < beforePosition) {
+      const page = yield* threads.getTimelinePage(threadId, { view, afterPosition, limit: 2_000 });
+      for (const { item, position } of page.items) {
+        afterPosition = position;
+        if (position >= beforePosition) break;
+        const message = yield* toMessage(item);
+        if (message === undefined || !isTyped(message)) continue;
+        newestFirst.push(message);
+        return newestFirst;
       }
+      if (!page.hasMore) break;
     }
-    if (newestTypedItem !== undefined) newestFirst.push(toTypedMessage(newestTypedItem));
-    if (oldestTypedItem !== undefined && oldestTypedItem !== newestTypedItem) {
-      newestFirst.push(toTypedMessage(oldestTypedItem));
-    }
-    return { items: newestFirst, hasAutomated };
+    return newestFirst;
   });
 
   /** Picks the messages a move carries. Without context, its room goes to older messages. */
@@ -797,7 +737,7 @@ const make = Effect.gen(function* () {
     reports: ReadonlyArray<string>,
   ) =>
     shownMessages(thread, destination).pipe(
-      Effect.zipWith(DateTime.now, ({ items, hasAutomated }, now) => (withContext: boolean) => {
+      Effect.zipWith(DateTime.now, (items, now) => (withContext: boolean) => {
         const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
           role: "assistant",
           text,
@@ -809,10 +749,8 @@ const make = Effect.gen(function* () {
         // Automated prompts can fill a move by themselves. Hold room for the instructions the
         // agent's history protects there: the first and the last the user typed.
         const held = new Set<OrchestratorMcpImportedMessage>();
-        if (hasAutomated) {
-          const typed = (item: OrchestratorMcpImportedMessage) =>
-            item.role === "user" && item.sender === undefined && !isCompactionCommandMessage(item);
-          for (const item of [items.find(typed), items.findLast(typed)]) {
+        if (items.some((item) => item.sender !== undefined)) {
+          for (const item of [items.find(isTyped), items.findLast(isTyped)]) {
             if (item === undefined || held.has(item)) continue;
             held.add(item);
             const { context: _context, ...textOnly } = item;
