@@ -115,13 +115,25 @@ export function sourceControlRefFromInput(input: {
   return input.source ?? parseSourceControlOwnerRef(input.headSelector);
 }
 
+const SSH_URL_SCHEME = /^(?:ssh|git\+ssh|ssh\+git):\/\//iu;
+const UNRESERVED_PATH_CHAR = /^[A-Za-z0-9\-._~]$/u;
+
+function decodeUnreservedPercentEscapes(path: string): string {
+  return path.replace(/%([\da-f]{2})/giu, (escape, hex: string) => {
+    const char = String.fromCharCode(Number.parseInt(hex, 16));
+    return UNRESERVED_PATH_CHAR.test(char) ? char : escape;
+  });
+}
+
 export function repositoryPathFromRemoteUrl(url: string | null): string | null {
   const remote = decodeGitRemotePathSeparators(url?.trim() ?? "");
-  const trimmed = /^(?:ssh|git\+ssh|ssh\+git|git):\/\//iu.test(remote)
-    ? remote.split("?", 1)[0]!
-    : /^https?:\/\//iu.test(remote)
-      ? remote.split(/[?#]/u, 1)[0]!
-      : remote;
+  const isSshUrl = SSH_URL_SCHEME.test(remote);
+  const trimmed =
+    isSshUrl || /^git:\/\//iu.test(remote)
+      ? remote.split("?", 1)[0]!
+      : /^https?:\/\//iu.test(remote)
+        ? remote.split(/[?#]/u, 1)[0]!
+        : remote;
   if (trimmed.length === 0) {
     return null;
   }
@@ -132,8 +144,10 @@ export function repositoryPathFromRemoteUrl(url: string | null): string | null {
       trimmed,
     );
   if (!prefix) return null;
+  const rawPath = trimmed.slice(prefix[0].length);
+  const candidate = isSshUrl ? decodeUnreservedPercentEscapes(rawPath) : rawPath;
   const match = /^((?:[^/\s]+(?: +[^/\s]+)*\/)+[^/\s]+?(?: +[^/\s]+?)*)(?:\.git)?\/?$/iu.exec(
-    trimmed.slice(prefix[0].length),
+    candidate,
   );
   const path = match?.[1]?.trim() ?? "";
   return path.length > 0 ? path : null;
