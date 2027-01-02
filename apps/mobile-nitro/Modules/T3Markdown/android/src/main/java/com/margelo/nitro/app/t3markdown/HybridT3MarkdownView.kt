@@ -840,7 +840,6 @@ private constructor(
       val lineHeightPx = ceil(style.bodyLineHeight * density).toInt()
       var taskCount = 0
       var missingImages = false
-      var inTable = false
       val images = HashMap<String, Bitmap>()
 
       /** Changes when the same text would link elsewhere: other reference definitions, other variants. */
@@ -1286,7 +1285,6 @@ private constructor(
           val columns = ArrayList<Layout.Alignment>(header.size)
           for (column in header.indices) columns.add(alignments.getOrNull(column) ?: Layout.Alignment.ALIGN_NORMAL)
           val rows = ArrayList<List<CharSequence>>()
-          context.inTable = true
           rows.add(
             header.map { cell ->
               val text = SpannableStringBuilder()
@@ -1309,7 +1307,6 @@ private constructor(
             )
             i++
           }
-          context.inTable = false
           beginView()
           val tableSource = lines.subList(tableStart, i).joinToString("\n")
           val source = context.math?.restore(tableSource) ?: tableSource
@@ -1820,8 +1817,6 @@ private constructor(
                 density = density,
                 placeholderBg = style.codeBlockBg,
                 placeholderFg = style.blockquoteColor,
-                // A column is as wide as its content, so a cell has no line to fit its image to.
-                inlineLimitPx = if (context.inTable) 280f * density else Float.POSITIVE_INFINITY,
               ),
               start,
               sb.length,
@@ -2394,7 +2389,7 @@ internal class MarkdownImageSpan(
   private val density: Float,
   placeholderBg: Int,
   placeholderFg: Int,
-  private val inlineLimitPx: Float,
+  private val inlineLimitPx: Float = Float.POSITIVE_INFINITY,
 ) : ReplacementSpan() {
   /** What its line loses to the margins around it, and the width its text view was last offered. */
   var leadingPx = 0
@@ -2415,17 +2410,16 @@ internal class MarkdownImageSpan(
     url, alt, bitmap, block, maxHeightPx, inlineSizePx, density, bgPaint.color, textPaint.color, limitPx,
   )
 
-  private fun inlineTop(baseline: Int, paint: Paint, height: Float): Float =
+  private fun inlineTop(baseline: Int, paint: Paint, height: Float = inlineSizePx): Float =
     baseline + (paint.ascent() + paint.descent() - height) / 2f
 
   fun containsPoint(layout: Layout, offset: Int, x: Float, y: Float): Boolean {
     if (!rect.isEmpty) return rect.contains(x, y)
     // A table can rebind between touch events, before its new inline images have drawn.
     val width = displayWidth()
-    val height = displayHeight(width)
     val left = layout.getPrimaryHorizontal(offset) - if (layout.isRtlCharAt(offset)) width.roundToInt() else 0
-    val top = inlineTop(layout.getLineBaseline(layout.getLineForOffset(offset)), layout.paint, height)
-    return x >= left && x < left + width && y >= top && y < top + height
+    val top = inlineTop(layout.getLineBaseline(layout.getLineForOffset(offset)), layout.paint)
+    return x >= left && x < left + width && y >= top && y < top + inlineSizePx
   }
 
   private fun loaded(): Bitmap? = bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
