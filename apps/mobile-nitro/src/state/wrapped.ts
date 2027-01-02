@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createWrappedViewAtom } from "@t3tools/client-runtime/state/wrapped";
+import { useSyncExternalStore } from "react";
 
+import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { environmentPresentations } from "./environments.ts";
 import { environmentSession, serverEnvironment } from "./server.ts";
 
@@ -10,8 +12,14 @@ const wrappedViewAtom = createWrappedViewAtom({
   server: serverEnvironment,
 });
 
-const TIME_ZONE = new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const currentTimeZone = () => new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+const subscribeAppActive = (onActive: () => void) =>
+  onAppStateChange((state) => {
+    if (state === "active") onActive();
+  });
 
 export function useWrapped() {
-  return useAtomValue(wrappedViewAtom(TIME_ZONE));
+  const timeZone = useSyncExternalStore(subscribeAppActive, currentTimeZone);
+  return useAtomValue(wrappedViewAtom(timeZone));
 }
