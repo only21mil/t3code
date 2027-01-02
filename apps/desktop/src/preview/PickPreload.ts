@@ -454,6 +454,80 @@ const establishesFixedContainingBlock = (style: CSSStyleDeclaration): boolean =>
 const isTopLayer = (element: Element): boolean =>
   element.matches(":popover-open, :modal, :fullscreen");
 
+const NON_CLIPPING_DISPLAY_VALUES = new Set([
+  "table-row",
+  "table-row-group",
+  "table-header-group",
+  "table-footer-group",
+]);
+
+type Linear2D = readonly [a: number, b: number, c: number, d: number];
+const IDENTITY_2D: Linear2D = [1, 0, 0, 1];
+
+const multiply2D = (outer: Linear2D, inner: Linear2D): Linear2D => [
+  outer[0] * inner[0] + outer[2] * inner[1],
+  outer[1] * inner[0] + outer[3] * inner[1],
+  outer[0] * inner[2] + outer[2] * inner[3],
+  outer[1] * inner[2] + outer[3] * inner[3],
+];
+
+const parseAngleRad = (value: string): number => {
+  const num = Number.parseFloat(value);
+  if (!Number.isFinite(num)) return 0;
+  if (value.endsWith("deg")) return (num * Math.PI) / 180;
+  if (value.endsWith("turn")) return num * Math.PI * 2;
+  if (value.endsWith("grad")) return (num * Math.PI) / 200;
+  return num;
+};
+
+const linearTransformForStyle = (style: CSSStyleDeclaration): Linear2D => {
+  let m: Linear2D = IDENTITY_2D;
+  if (hasCssValue(style.rotate)) {
+    const parts = style.rotate.trim().split(/\s+/);
+    const rad = parseAngleRad(parts.at(-1) ?? "");
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    if (parts.length === 1 || (parts.length === 2 && parts[0] === "z")) {
+      m = multiply2D(m, [cos, sin, -sin, cos]);
+    } else if (parts.length === 2 && parts[0] === "x") {
+      m = multiply2D(m, [1, 0, 0, cos]);
+    } else if (parts.length === 2 && parts[0] === "y") {
+      m = multiply2D(m, [cos, 0, 0, 1]);
+    }
+  }
+  if (hasCssValue(style.scale)) {
+    const [sx = 1, sy = sx] = style.scale.trim().split(/\s+/).map(Number);
+    if (Number.isFinite(sx) && Number.isFinite(sy)) {
+      m = multiply2D(m, [sx, 0, 0, sy]);
+    }
+  }
+  if (hasCssValue(style.transform)) {
+    const match = style.transform.match(/^matrix(3d)?\(([^)]+)\)$/);
+    if (match?.[2]) {
+      const v = match[2].split(",").map(Number);
+      const is3d = match[1] === "3d";
+      if ((is3d ? v.length === 16 : v.length === 6) && v.every(Number.isFinite)) {
+        const [v0 = 1, v1 = 0, v2 = 0, v3 = 1, v4 = 0, v5 = 0] = v;
+        m = multiply2D(m, is3d ? [v0, v1, v4, v5] : [v0, v1, v2, v3]);
+      }
+    }
+  }
+  return m;
+};
+
+const accumulatedLinearTransform = (
+  element: Element,
+  elementStyle: CSSStyleDeclaration,
+): Linear2D => {
+  let total = linearTransformForStyle(elementStyle);
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const local = linearTransformForStyle(getComputedStyle(node));
+    if (local !== IDENTITY_2D) total = total === IDENTITY_2D ? local : multiply2D(local, total);
+    if (isTopLayer(node)) break;
+  }
+  return total;
+};
+
 function visibleElementRect(element: Element): PreviewAnnotationRect {
   const rect = element.getBoundingClientRect();
   let left = Math.max(0, rect.left);
@@ -481,28 +555,68 @@ function visibleElementRect(element: Element): PreviewAnnotationRect {
         if (isTopLayer(ancestor)) break;
         continue;
       }
-      // Overflow does not apply to inline non-replaced boxes, whose client dimensions are 0.
-      if (style.display !== "inline") {
+      // Overflow does not apply to table row/row-group boxes or inline non-replaced HTML boxes
+      // (whose client dimensions are 0); inline replaced boxes such as <svg> still clip.
+      const clipX = style.overflowX !== "visible";
+      const clipY = style.overflowY !== "visible";
+      const isNonClippingBox =
+        NON_CLIPPING_DISPLAY_VALUES.has(style.display) ||
+        (ancestor instanceof HTMLElement && style.display === "inline");
+      if (!isNonClippingBox && (clipX || clipY)) {
         const bounds = ancestor.getBoundingClientRect();
         if (ancestor instanceof HTMLElement) {
-          const scaleX = ancestor.offsetWidth > 0 ? bounds.width / ancestor.offsetWidth : 1;
-          const scaleY = ancestor.offsetHeight > 0 ? bounds.height / ancestor.offsetHeight : 1;
-          const clipLeft = bounds.left + ancestor.clientLeft * scaleX;
-          const clipTop = bounds.top + ancestor.clientTop * scaleY;
-          if (style.overflowX !== "visible") {
-            left = Math.max(left, clipLeft);
-            right = Math.min(right, clipLeft + ancestor.clientWidth * scaleX);
-          }
-          if (style.overflowY !== "visible") {
-            top = Math.max(top, clipTop);
-            bottom = Math.min(bottom, clipTop + ancestor.clientHeight * scaleY);
+          const w = ancestor.offsetWidth;
+          const h = ancestor.offsetHeight;
+          if (w > 0 && h > 0) {
+            const m = accumulatedLinearTransform(ancestor, style);
+            const axisAligned = Math.abs(m[1]) < 1e-6 && Math.abs(m[2]) < 1e-6;
+            const axesSwapped = Math.abs(m[0]) < 1e-6 && Math.abs(m[3]) < 1e-6;
+            const applyViewportX =
+              (clipX && clipY) || (axisAligned ? clipX : axesSwapped ? clipY : false);
+            const applyViewportY =
+              (clipX && clipY) || (axisAligned ? clipY : axesSwapped ? clipX : false);
+            const hw = w / 2;
+            const hh = h / 2;
+            const px = (x: number, y: number): number => m[0] * x + m[2] * y;
+            const py = (x: number, y: number): number => m[1] * x + m[3] * y;
+            const borderSpanX = Math.max(Math.abs(px(hw, hh)), Math.abs(px(hw, -hh))) * 2;
+            const borderSpanY = Math.max(Math.abs(py(hw, hh)), Math.abs(py(hw, -hh))) * 2;
+            const fitX = borderSpanX > 0 ? bounds.width / borderSpanX : 1;
+            const fitY = borderSpanY > 0 ? bounds.height / borderSpanY : 1;
+            const cx = bounds.left + bounds.width / 2;
+            const cy = bounds.top + bounds.height / 2;
+            const x0 = ancestor.clientLeft - hw;
+            const y0 = ancestor.clientTop - hh;
+            const x1 = x0 + ancestor.clientWidth;
+            const y1 = y0 + ancestor.clientHeight;
+            if (applyViewportX) {
+              const xs = [px(x0, y0), px(x1, y0), px(x1, y1), px(x0, y1)];
+              left = Math.max(left, cx + Math.min(...xs) * fitX);
+              right = Math.min(right, cx + Math.max(...xs) * fitX);
+            }
+            if (applyViewportY) {
+              const ys = [py(x0, y0), py(x1, y0), py(x1, y1), py(x0, y1)];
+              top = Math.max(top, cy + Math.min(...ys) * fitY);
+              bottom = Math.min(bottom, cy + Math.max(...ys) * fitY);
+            }
+          } else {
+            const clipLeft = bounds.left + ancestor.clientLeft;
+            const clipTop = bounds.top + ancestor.clientTop;
+            if (clipX) {
+              left = Math.max(left, clipLeft);
+              right = Math.min(right, clipLeft + ancestor.clientWidth);
+            }
+            if (clipY) {
+              top = Math.max(top, clipTop);
+              bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+            }
           }
         } else {
-          if (style.overflowX !== "visible") {
+          if (clipX) {
             left = Math.max(left, bounds.left);
             right = Math.min(right, bounds.right);
           }
-          if (style.overflowY !== "visible") {
+          if (clipY) {
             top = Math.max(top, bounds.top);
             bottom = Math.min(bottom, bounds.bottom);
           }

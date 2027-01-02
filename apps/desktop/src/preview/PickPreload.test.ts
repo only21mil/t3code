@@ -614,9 +614,106 @@ it("selects visible elements inside non-clipping overflow ancestors during marqu
     ["translate(20px, 320px)", "80px", "40px"],
   ]);
 
+  // Table row and row-group ancestors with overflow:hidden do not clip rowspan cells or row menus.
+  const table = document.body.appendChild(document.createElement("table"));
+  const tbody = table.appendChild(document.createElement("tbody"));
+  tbody.style.overflowX = "hidden";
+  tbody.style.overflowY = "hidden";
+  tbody.getBoundingClientRect = () => new DOMRect(300, 0, 120, 20);
+  using _tbodyWidth = vi.spyOn(tbody, "clientWidth", "get").mockReturnValue(120);
+  using _tbodyHeight = vi.spyOn(tbody, "clientHeight", "get").mockReturnValue(20);
+  const row = tbody.appendChild(document.createElement("tr"));
+  row.style.overflowX = "hidden";
+  row.style.overflowY = "hidden";
+  row.getBoundingClientRect = () => new DOMRect(300, 0, 120, 20);
+  using _rowWidth = vi.spyOn(row, "clientWidth", "get").mockReturnValue(120);
+  using _rowHeight = vi.spyOn(row, "clientHeight", "get").mockReturnValue(20);
+  const spanCell = row.appendChild(document.createElement("td"));
+  spanCell.rowSpan = 3;
+  const groupSpan = spanCell.appendChild(document.createElement("span"));
+  groupSpan.getBoundingClientRect = () => new DOMRect(303, 25, 41, 17);
+  drag(300, 20, 350, 45);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+    ["translate(20px, 150px)", "80px", "30px"],
+    ["translate(20px, 320px)", "80px", "40px"],
+    ["translate(303px, 25px)", "41px", "17px"],
+  ]);
+
+  const menuCell = row.appendChild(document.createElement("td"));
+  menuCell.style.position = "relative";
+  const menuWrap = menuCell.appendChild(document.createElement("div"));
+  menuWrap.style.position = "absolute";
+  const deleteButton = menuWrap.appendChild(document.createElement("button"));
+  deleteButton.getBoundingClientRect = () => new DOMRect(360, 25, 50, 20);
+  drag(355, 20, 415, 50);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+    ["translate(20px, 150px)", "80px", "30px"],
+    ["translate(20px, 320px)", "80px", "40px"],
+    ["translate(303px, 25px)", "41px", "17px"],
+    ["translate(360px, 25px)", "50px", "20px"],
+  ]);
+
+  // Horizontally mirrored overflow:hidden container moves border-left to the right edge in viewport space.
+  const mirrored = document.body.appendChild(document.createElement("div"));
+  mirrored.style.position = "relative";
+  mirrored.style.overflowX = "hidden";
+  mirrored.style.overflowY = "hidden";
+  mirrored.style.transform = "matrix(-1, 0, 0, 1, 0, 0)";
+  mirrored.getBoundingClientRect = () => new DOMRect(500, 0, 240, 100);
+  using _mirroredOffsetWidth = vi.spyOn(mirrored, "offsetWidth", "get").mockReturnValue(240);
+  using _mirroredOffsetHeight = vi.spyOn(mirrored, "offsetHeight", "get").mockReturnValue(100);
+  using _mirroredClientLeft = vi.spyOn(mirrored, "clientLeft", "get").mockReturnValue(40);
+  using _mirroredClientWidth = vi.spyOn(mirrored, "clientWidth", "get").mockReturnValue(200);
+  using _mirroredClientHeight = vi.spyOn(mirrored, "clientHeight", "get").mockReturnValue(100);
+  const mirroredLeaf = mirrored.appendChild(document.createElement("div"));
+  mirroredLeaf.style.position = "absolute";
+  mirroredLeaf.getBoundingClientRect = () => new DOMRect(510, 20, 20, 20);
+  drag(505, 15, 535, 45);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+    ["translate(20px, 150px)", "80px", "30px"],
+    ["translate(20px, 320px)", "80px", "40px"],
+    ["translate(303px, 25px)", "41px", "17px"],
+    ["translate(360px, 25px)", "50px", "20px"],
+    ["translate(510px, 20px)", "20px", "20px"],
+  ]);
+
+  // Inline SVG still clips its descendants to its viewport even inside a larger overflow:hidden div.
+  const svgOuter = document.body.appendChild(document.createElement("div"));
+  svgOuter.style.overflowX = "hidden";
+  svgOuter.style.overflowY = "hidden";
+  svgOuter.getBoundingClientRect = () => new DOMRect(0, 420, 200, 160);
+  using _svgOuterWidth = vi.spyOn(svgOuter, "clientWidth", "get").mockReturnValue(200);
+  using _svgOuterHeight = vi.spyOn(svgOuter, "clientHeight", "get").mockReturnValue(160);
+  const inlineSvg = svgOuter.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "svg"),
+  );
+  inlineSvg.style.display = "inline";
+  inlineSvg.style.overflowX = "hidden";
+  inlineSvg.style.overflowY = "hidden";
+  inlineSvg.getBoundingClientRect = () => new DOMRect(0, 420, 100, 100);
+  const clippedRect = inlineSvg.appendChild(
+    document.createElementNS("http://www.w3.org/2000/svg", "rect"),
+  );
+  clippedRect.getBoundingClientRect = () => new DOMRect(20, 540, 40, 100);
+  drag(10, 545, 70, 575);
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(1);
+  expect(selectionOutlines()).toHaveLength(7);
+
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   paragraph.remove();
   section.remove();
   scroller.remove();
   scaled.remove();
+  table.remove();
+  mirrored.remove();
+  svgOuter.remove();
 });
