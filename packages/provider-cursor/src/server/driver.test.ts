@@ -499,4 +499,103 @@ it.layer(layerTest)("CursorDriver", (it) => {
       });
     }),
   );
+
+  it.effect(
+    "uses each provider entry's CURSOR_BACKEND_URL for catalog checks without falling back to api.cursor.com",
+    () =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; authorization: string | undefined }> = [];
+        const client = HttpClient.make((request) => {
+          requests.push({ url: request.url, authorization: request.headers.authorization });
+          if (request.url.startsWith("https://private-gateway.example.com/")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  request.url.endsWith("/v1/me")
+                    ? {
+                        apiKeyName: "Gateway Key",
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                        userEmail: "gateway@example.com",
+                      }
+                    : { items: [{ id: "private/model-1", displayName: "Private Model 1" }] },
+                ),
+              ),
+            );
+          }
+          if (request.url.startsWith("https://api.cursor.com/")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ error: { message: "Invalid API key" } }, { status: 401 }),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ error: { message: "Not found" } }, { status: 404 }),
+            ),
+          );
+        });
+
+        const gatewayInstance = yield* CursorDriver.create({
+          instanceId: ProviderInstanceId.make("cursor-private-gateway"),
+          displayName: "Private Gateway",
+          enabled: true,
+          environment: [
+            { name: "CURSOR_API_KEY", value: "private-gateway-key", sensitive: true },
+            {
+              name: "CURSOR_BACKEND_URL",
+              value: "https://private-gateway.example.com/",
+              sensitive: false,
+            },
+          ],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+        const gatewaySnapshot = yield* gatewayInstance.snapshot.refresh;
+        expect(gatewaySnapshot).toMatchObject({
+          status: "ready",
+          auth: {
+            status: "authenticated",
+            type: "api-key",
+            endpoint: "https://private-gateway.example.com",
+            email: "gateway@example.com",
+          },
+          models: [{ slug: "private/model-1", isCustom: false }],
+        });
+        expect(requests).toContainEqual({
+          url: "https://private-gateway.example.com/v1/me",
+          authorization: "Bearer private-gateway-key",
+        });
+        expect(requests).toContainEqual({
+          url: "https://private-gateway.example.com/v1/models",
+          authorization: "Bearer private-gateway-key",
+        });
+        expect(requests.some((request) => request.url.startsWith("https://api.cursor.com/"))).toBe(
+          false,
+        );
+
+        requests.length = 0;
+        const defaultInstance = yield* CursorDriver.create({
+          instanceId: ProviderInstanceId.make("cursor-default-backend"),
+          displayName: "Default Cursor",
+          enabled: true,
+          environment: [{ name: "CURSOR_API_KEY", value: "default-key", sensitive: true }],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+        const defaultSnapshot = yield* defaultInstance.snapshot.refresh;
+        expect(defaultSnapshot.auth.status).toBe("unauthenticated");
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/me",
+          authorization: "Bearer default-key",
+        });
+        expect(requests).toContainEqual({
+          url: "https://api.cursor.com/v1/models",
+          authorization: "Bearer default-key",
+        });
+      }),
+  );
 });

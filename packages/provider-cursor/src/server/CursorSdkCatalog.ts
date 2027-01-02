@@ -8,7 +8,9 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
@@ -48,6 +50,7 @@ export class CursorSdkCatalog extends Context.Service<
   {
     readonly read: (
       apiKey: string,
+      backendUrl?: string,
     ) => Effect.Effect<CursorSdkCatalogSnapshot, CursorSdkCatalogError>;
   }
 >()("@t3tools/provider-cursor/server/CursorSdkCatalog") {}
@@ -55,9 +58,14 @@ export class CursorSdkCatalog extends Context.Service<
 export interface CursorSdkCatalogProbes {
   /** See `CursorSdkCatalogSnapshot.endpoint`. */
   readonly endpoint?: string;
-  readonly readUser: (apiKey: string) => Effect.Effect<SDKUser, CursorSdkCatalogError>;
+  readonly defaultBackendUrl?: string;
+  readonly readUser: (
+    apiKey: string,
+    backendUrl?: string,
+  ) => Effect.Effect<SDKUser, CursorSdkCatalogError>;
   readonly readModels: (
     apiKey: string,
+    backendUrl?: string,
   ) => Effect.Effect<ReadonlyArray<SDKModel>, CursorSdkCatalogError>;
 }
 
@@ -110,19 +118,50 @@ const isCatalogError = Schema.is(CursorSdkCatalogError);
 
 const CURSOR_BACKEND_URL = "https://api.cursor.com";
 
+function normalizeBackendUrl(rawUrl: string | undefined): string {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return CURSOR_BACKEND_URL;
+  return trimmed.replace(/\/+$/, "") || CURSOR_BACKEND_URL;
+}
+
+function backendEndpoint(baseUrl: string): string | undefined {
+  return baseUrl === CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
+}
+
+class ModelCacheKey implements Equal.Equal {
+  readonly apiKey: string;
+  readonly backendUrl: string;
+  readonly key: string;
+  constructor(apiKey: string, backendUrl: string) {
+    this.apiKey = apiKey;
+    this.backendUrl = backendUrl;
+    this.key = JSON.stringify([backendUrl, apiKey]);
+  }
+  [Equal.symbol](that: unknown): boolean {
+    return that instanceof ModelCacheKey && this.key === that.key;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.key);
+  }
+}
+
 // Catalog discovery uses public HTTP routes so signed-in startup does not initialize the agent runtime.
 const makeLiveProbes = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
-  const baseUrl = (yield* Config.String("CURSOR_BACKEND_URL").pipe(
-    Config.withDefault(CURSOR_BACKEND_URL),
-    Effect.orDie,
-  )).replace(/\/$/, "");
-  const endpoint =
-    baseUrl === CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
-  const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
+  const defaultBackendUrl = normalizeBackendUrl(
+    yield* Config.String("CURSOR_BACKEND_URL").pipe(
+      Config.withDefault(CURSOR_BACKEND_URL),
+      Effect.orDie,
+    ),
+  );
+  const request = Effect.fn("CursorSdkCatalog.request")(function* (
+    apiKey: string,
+    path: string,
+    backendUrl: string,
+  ) {
     const response = yield* client
       .execute(
-        HttpClientRequest.get(`${baseUrl}${path}`).pipe(HttpClientRequest.bearerToken(apiKey)),
+        HttpClientRequest.get(`${backendUrl}${path}`).pipe(HttpClientRequest.bearerToken(apiKey)),
       )
       .pipe(
         Effect.mapError(
@@ -144,9 +183,9 @@ const makeLiveProbes = Effect.gen(function* () {
     return response;
   });
   return {
-    ...(endpoint === undefined ? {} : { endpoint }),
-    readUser: (apiKey) =>
-      request(apiKey, "/v1/me").pipe(
+    defaultBackendUrl,
+    readUser: (apiKey, backendUrl = defaultBackendUrl) =>
+      request(apiKey, "/v1/me", normalizeBackendUrl(backendUrl)).pipe(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(CatalogUser)),
         Effect.mapError((cause) =>
           isCatalogError(cause)
@@ -154,8 +193,8 @@ const makeLiveProbes = Effect.gen(function* () {
             : new CursorSdkCatalogError({ authenticationFailure: false, cause }),
         ),
       ),
-    readModels: (apiKey) =>
-      request(apiKey, "/v1/models").pipe(
+    readModels: (apiKey, backendUrl = defaultBackendUrl) =>
+      request(apiKey, "/v1/models", normalizeBackendUrl(backendUrl)).pipe(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(CatalogModels)),
         Effect.map((body) => body.items),
         Effect.mapError((cause) =>
@@ -170,29 +209,41 @@ const makeLiveProbes = Effect.gen(function* () {
 export const makeCursorSdkCatalog = Effect.fn("CursorSdkCatalog.make")(function* (
   probes: CursorSdkCatalogProbes,
 ) {
-  const modelCache = yield* Cache.makeWith(probes.readModels, {
-    capacity: 32,
-    timeToLive: (exit) =>
-      Exit.isSuccess(exit) && exit.value.length > 0 ? Duration.minutes(30) : Duration.zero,
-  });
+  const defaultBaseUrl = normalizeBackendUrl(probes.defaultBackendUrl);
+  const modelCache = yield* Cache.makeWith(
+    (entry: ModelCacheKey) => probes.readModels(entry.apiKey, entry.backendUrl),
+    {
+      capacity: 32,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.length > 0 ? Duration.minutes(30) : Duration.zero,
+    },
+  );
   return CursorSdkCatalog.of({
-    read: Effect.fn("CursorSdkCatalog.read")(function (apiKey) {
+    read: Effect.fn("CursorSdkCatalog.read")(function (apiKey, backendUrl) {
+      const explicitBackendUrl = backendUrl?.trim();
+      const resolvedBaseUrl = explicitBackendUrl
+        ? normalizeBackendUrl(explicitBackendUrl)
+        : defaultBaseUrl;
+      const endpoint =
+        probes.defaultBackendUrl === undefined &&
+        !explicitBackendUrl &&
+        probes.endpoint !== undefined
+          ? probes.endpoint
+          : backendEndpoint(resolvedBaseUrl);
       return Effect.all(
         {
           // Enterprise teams can block account labels while model discovery still works.
           user: Effect.catchIf(
-            probes.readUser(apiKey),
+            probes.readUser(apiKey, resolvedBaseUrl),
             (error: CursorSdkCatalogError): boolean => error.accountBlocked,
             () => Effect.undefined,
             (error: CursorSdkCatalogError) => Effect.fail(error),
           ),
-          models: Cache.get(modelCache, apiKey),
+          models: Cache.get(modelCache, new ModelCacheKey(apiKey, resolvedBaseUrl)),
         },
         { concurrency: "unbounded" },
       ).pipe(
-        Effect.map((snapshot) =>
-          probes.endpoint === undefined ? snapshot : { ...snapshot, endpoint: probes.endpoint },
-        ),
+        Effect.map((snapshot) => (endpoint === undefined ? snapshot : { ...snapshot, endpoint })),
       );
     }),
   });

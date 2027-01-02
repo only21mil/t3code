@@ -317,9 +317,9 @@ export const CursorDriver: ProviderDriver<
         Effect.map(CursorSdkCatalog.CursorSdkCatalog, (catalog) =>
           CursorSdkCatalog.CursorSdkCatalog.of({
             // Untraced: CursorSdkCatalog.read already spans this call.
-            read: Effect.fnUntraced(function* (apiKey) {
+            read: Effect.fnUntraced(function* (apiKey, backendUrl) {
               catalogRejected = false;
-              const snapshot = yield* catalog.read(apiKey).pipe(
+              const snapshot = yield* catalog.read(apiKey, backendUrl).pipe(
                 Effect.tapError((error) =>
                   Effect.sync(() => {
                     catalogRejected = error.status !== undefined && error.status < 500;

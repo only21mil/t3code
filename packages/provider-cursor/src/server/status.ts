@@ -300,12 +300,13 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   }
 
   const sdkCatalog = yield* CursorSdkCatalog.CursorSdkCatalog;
+  const backendUrl = environment?.CURSOR_BACKEND_URL?.trim() || undefined;
   const timeoutMs = resolveProviderProbeTimeoutMs(
     "cursor",
     CURSOR_SDK_CATALOG_TIMEOUT_MS,
     environment,
   );
-  const readCatalog = Effect.suspend(() => sdkCatalog.read(sdkApiKey)).pipe(
+  const readCatalog = Effect.suspend(() => sdkCatalog.read(sdkApiKey, backendUrl)).pipe(
     Effect.timeoutOption(timeoutMs),
   );
   // api.cursor.com latency is intermittent; one slow read should not flip the provider to error.

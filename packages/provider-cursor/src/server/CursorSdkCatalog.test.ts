@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -139,6 +140,92 @@ describe("CursorSdkCatalog", () => {
       expect((yield* catalog.read("test-key")).models).toEqual([model]);
       expect((yield* catalog.read("test-key")).models).toEqual([model]);
       expect(modelCalls).toBe(3);
+    }),
+  );
+
+  it.effect(
+    "uses the passed backend URL, sets endpoint, and falls back to server Config or api.cursor.com",
+    () =>
+      Effect.gen(function* () {
+        const requests: Array<string> = [];
+        const client = HttpClient.make((request) => {
+          requests.push(request.url);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(request.url.endsWith("/v1/me") ? user : { items: [model] }),
+            ),
+          );
+        });
+        const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+          Effect.provide(
+            CursorSdkCatalog.layer.pipe(
+              Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromUnknown({
+                    CURSOR_BACKEND_URL: "https://server-gateway.example.com/",
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const entrySnapshot = yield* catalog.read(
+          "entry-key",
+          "https://entry-gateway.example.com/custom/",
+        );
+        const serverSnapshot = yield* catalog.read("entry-key");
+        const defaultOverrideSnapshot = yield* catalog.read("entry-key", "https://api.cursor.com/");
+
+        expect(entrySnapshot.endpoint).toBe("https://entry-gateway.example.com");
+        expect(serverSnapshot.endpoint).toBe("https://server-gateway.example.com");
+        expect(defaultOverrideSnapshot.endpoint).toBeUndefined();
+        expect(requests).toEqual(
+          expect.arrayContaining([
+            "https://entry-gateway.example.com/custom/v1/me",
+            "https://entry-gateway.example.com/custom/v1/models",
+            "https://server-gateway.example.com/v1/me",
+            "https://server-gateway.example.com/v1/models",
+            "https://api.cursor.com/v1/me",
+            "https://api.cursor.com/v1/models",
+          ]),
+        );
+      }),
+  );
+
+  it.effect("does not share cached models across different backend URLs for the same key", () =>
+    Effect.gen(function* () {
+      const modelCalls: Array<string | undefined> = [];
+      const catalog = yield* CursorSdkCatalog.makeCursorSdkCatalog({
+        readUser: () => Effect.succeed(user),
+        readModels: (_apiKey, backendUrl) =>
+          Effect.sync(() => {
+            modelCalls.push(backendUrl);
+            return [
+              {
+                ...model,
+                id: backendUrl === "https://gateway-a.example.com" ? "model-a" : "model-b",
+                displayName: backendUrl ?? "default",
+              },
+            ];
+          }),
+      });
+
+      const first = yield* catalog.read("shared-key", "https://gateway-a.example.com/");
+      const firstCached = yield* catalog.read("shared-key", "https://gateway-a.example.com");
+      const second = yield* catalog.read("shared-key", "https://gateway-b.example.com");
+
+      expect(first.models.map((item) => item.id)).toEqual(["model-a"]);
+      expect(firstCached.models.map((item) => item.id)).toEqual(["model-a"]);
+      expect(second.models.map((item) => item.id)).toEqual(["model-b"]);
+      expect(first.endpoint).toBe("https://gateway-a.example.com");
+      expect(second.endpoint).toBe("https://gateway-b.example.com");
+      expect(modelCalls).toEqual([
+        "https://gateway-a.example.com",
+        "https://gateway-b.example.com",
+      ]);
     }),
   );
 });
