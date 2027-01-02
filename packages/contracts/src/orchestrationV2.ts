@@ -3860,6 +3860,8 @@ export const OrchestrationV2Command = Schema.Union([
     expectedParentThreadId: Schema.optional(ThreadId),
     /** Refuses the Stop once this claim no longer runs the thread on behalf of a linked captain. */
     expectedCaptainClaimId: Schema.optional(Schema.String),
+    /** The thread whose claim `expectedCaptainClaimId` must still match (defaults to `threadId`). */
+    expectedCaptainClaimThreadId: Schema.optional(ThreadId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),

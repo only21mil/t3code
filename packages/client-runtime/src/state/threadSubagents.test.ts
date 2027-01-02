@@ -1125,5 +1125,79 @@ describe("deriveThreadSubagentsOverview", () => {
         supportsClaimOnlyThreadStop: false,
       }),
     ).toBe(true);
+
+    // A finished recorded claim with a runId can fall outside the base server's recent 50 runs,
+    // so descendants under it are only guaranteed stoppable on servers with claimOnlyThreadStop.
+    const finishedRunIdOverview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: {
+        ...claimOnlyProjection,
+        subagents: [
+          subagent({
+            id: "task-old-run",
+            runId: RunId.make("run-1"),
+            childThreadId: null,
+            status: "completed",
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: remoteLeadId,
+              label: "HX370DB2",
+              title: "Remote lead",
+              claimId: "claim-only",
+              runId: RunId.make("old-remote-run"),
+            },
+          }),
+        ],
+      },
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [worker]]]),
+    });
+    expect(
+      hasCaptainStoppableWork({
+        rows: finishedRunIdOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(false);
+    expect(
+      hasCaptainStoppableWork({
+        rows: finishedRunIdOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: true,
+      }),
+    ).toBe(true);
+
+    // An active recorded claim with a runId remains stoppable even on older servers.
+    const activeRunIdOverview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: {
+        ...claimOnlyProjection,
+        subagents: [
+          subagent({
+            id: "task-active-run",
+            runId: RunId.make("run-1"),
+            childThreadId: null,
+            status: "running",
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: remoteLeadId,
+              label: "HX370DB2",
+              title: "Remote lead",
+              claimId: "claim-only",
+              runId: RunId.make("active-remote-run"),
+            },
+          }),
+        ],
+      },
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [worker]]]),
+    });
+    expect(
+      hasCaptainStoppableWork({
+        rows: activeRunIdOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(true);
   });
 });

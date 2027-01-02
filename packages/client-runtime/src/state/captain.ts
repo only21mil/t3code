@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   awaitsCaptainReply,
   isListedThreadLineage,
+  isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
@@ -39,6 +40,7 @@ import { isAnsweringChildQuestion } from "./threadShell.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
 import {
   isClaimOnlyLinkedThreadSubagent,
+  normalizeSubagentStatus,
   type ThreadSubagentOverviewRow,
 } from "./threadSubagents.ts";
 import * as ThreadUndo from "./threadUndo.ts";
@@ -1034,13 +1036,21 @@ export function hasCaptainStoppableWork(input: {
   ) {
     return true;
   }
-  let underClaimOnlyLead = false;
+  let underUnstoppableRemoteLead = false;
   for (const row of input.rows) {
     if (row.depth === 0) {
-      underClaimOnlyLead = isClaimOnlyLinkedThreadSubagent(row.rawSubagent ?? row.subagent);
+      const lead = row.rawSubagent ?? row.subagent;
+      // Older servers skip claim-only leads and run-scope finished recorded tasks
+      // outside the remote thread's recent 50 runs.
+      underUnstoppableRemoteLead =
+        input.supportsClaimOnlyThreadStop !== true &&
+        (isClaimOnlyLinkedThreadSubagent(lead) ||
+          (lead?.remoteChild?.claimId !== undefined &&
+            lead.remoteChild.runId !== undefined &&
+            !isOrchestrationV2WorkActive(normalizeSubagentStatus(lead.status))));
     }
     if (!row.active) continue;
-    if (underClaimOnlyLead && input.supportsClaimOnlyThreadStop !== true) continue;
+    if (underUnstoppableRemoteLead) continue;
     return true;
   }
   return false;
