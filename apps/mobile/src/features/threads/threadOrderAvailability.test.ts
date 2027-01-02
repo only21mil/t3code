@@ -67,11 +67,12 @@ function referenceAvailability(
   ordered: readonly OrderRow[],
   allThreads: readonly OrderRow[],
   writable: ReadonlySet<EnvironmentId>,
+  section: "pinned" | "active" = "pinned",
 ) {
   const planner = createThreadMovePlanner({
     ordered,
     allThreads,
-    section: "pinned",
+    section,
     reorderableEnvironmentIds: writable,
   });
   const answers = new Map<string, { canMoveUp: boolean; canMoveDown: boolean }>();
@@ -130,6 +131,55 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
           `seed ${seed} row ${id} ordered=${ordered
             .map((row) => `${row.id}:${row.pinOrderKey ?? "-"}:${row.environmentId}`)
             .join(",")}`,
+        ).toEqual(answer);
+      }
+    }
+  });
+
+  it("agrees across randomized Active sections with captains and captain groups", () => {
+    const captain = { promotedAt: "2026-01-01T00:00:00.000Z" };
+    for (let seed = 1; seed <= 1_000; seed += 1) {
+      const rng = makeRng(seed);
+      const { ordered: raw, allThreads: rawAll } = randomCase(rng);
+      const leadCount = Math.floor(rng() * (raw.length + 1));
+      const rows = raw.map((row, index) => ({
+        ...row,
+        pinnedAt: null,
+        pinOrderKey: null,
+        activeOrderKey: row.pinOrderKey,
+        captain: index < leadCount && (rng() < 0.5 || index === 0) ? captain : null,
+      }));
+      // Ensure every group stays strictly within one tier (matches getThreadListOrderedSection).
+      const captainGroups = new Set(
+        rows.flatMap((row) => (row.captain && row.group ? [row.group.id] : [])),
+      );
+      const ordered = [
+        ...rows.filter(
+          (row) => row.captain != null || (row.group != null && captainGroups.has(row.group.id)),
+        ),
+        ...rows.filter(
+          (row) => row.captain == null && (row.group == null || !captainGroups.has(row.group.id)),
+        ),
+      ];
+      const hidden = rawAll.slice(raw.length).map((row) => ({
+        ...row,
+        pinnedAt: null,
+        pinOrderKey: null,
+        activeOrderKey: row.pinOrderKey,
+        captain: rng() < 0.3 ? captain : null,
+      }));
+      const allThreads = [...ordered, ...hidden];
+      const batch = computeThreadMoveAvailability({
+        ordered,
+        allThreads,
+        section: "active",
+        reorderableEnvironmentIds: WRITABLE,
+      });
+      const reference = referenceAvailability(ordered, allThreads, WRITABLE, "active");
+      for (const [id, answer] of reference) {
+        expect(
+          batch.get(id) ?? { canMoveUp: false, canMoveDown: false },
+          `seed ${seed} row ${id}`,
         ).toEqual(answer);
       }
     }

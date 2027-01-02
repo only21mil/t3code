@@ -24,6 +24,7 @@ import {
   reconcilePendingThreadOrder,
   type PendingThreadOrder,
 } from "./threadOrder";
+import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
@@ -47,6 +48,7 @@ import {
   buildThreadListRowItems,
   getThreadListOrderedSection,
   layoutThreadListRowMenuActions,
+  partitionThreadList,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   resolveThreadListWokeAt,
@@ -379,6 +381,198 @@ describe("getThreadListOrderedSection", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
+  });
+
+  it("matches partitionThreadList and enforces the captainsFirst boundary in Active", () => {
+    const capGroup = { id: "g-cap", name: "Cap group" };
+    const normGroup = { id: "g-norm", name: "Norm group" };
+    const captain = { promotedAt: NOW };
+    const offline = EnvironmentId.make("environment-offline");
+    const threads = [
+      makeThread({
+        id: ThreadId.make("norm-grouped"),
+        title: "Norm grouped",
+        group: normGroup,
+        activeOrderKey: "a",
+      }),
+      makeThread({
+        id: ThreadId.make("cap-member"),
+        title: "Cap member",
+        group: capGroup,
+        activeOrderKey: "b",
+      }),
+      makeThread({
+        id: ThreadId.make("cap-grouped"),
+        title: "Cap grouped",
+        group: capGroup,
+        activeOrderKey: "c",
+        captain,
+      }),
+      makeThread({
+        id: ThreadId.make("norm-loose-1"),
+        title: "Norm loose 1",
+        activeOrderKey: "d",
+      }),
+      makeThread({
+        id: ThreadId.make("norm-loose-2"),
+        title: "Norm loose 2",
+        activeOrderKey: "e",
+      }),
+      makeThread({
+        id: ThreadId.make("cap-loose"),
+        title: "Cap loose",
+        environmentId: offline,
+        activeOrderKey: "z",
+        captain,
+      }),
+    ];
+    const partitioned = partitionThreadList({ threads, now: NOW }).activeThreads;
+    const ordered = getThreadListOrderedSection({ threads, section: "active", now: NOW });
+    expect(ordered.map((t) => t.id)).toEqual(partitioned.map((t) => t.id));
+    expect(ordered.map((t) => t.id)).toEqual([
+      "cap-member",
+      "cap-grouped",
+      "cap-loose",
+      "norm-grouped",
+      "norm-loose-1",
+      "norm-loose-2",
+    ]);
+
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: threads,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    // Cross-seam Move up/down and drag are rejected.
+    expect(planner(`${environmentId}:norm-grouped`, "up")).toBeNull();
+    expect(
+      planner(`${environmentId}:norm-loose-1`, {
+        targetId: `${offline}:cap-loose`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    // Moving within the non-captain tier succeeds without touching the offline captain's key.
+    const withinRest = planner(`${environmentId}:norm-loose-2`, "up");
+    expect(withinRest).not.toBeNull();
+    expect(withinRest?.some((assignment) => assignment.id === `${offline}:cap-loose`)).toBe(false);
+    // Rejects starting a pending order across the captain seam.
+    expect(() =>
+      createPendingThreadOrder({
+        section: "active",
+        ordered,
+        movedId: `${environmentId}:norm-grouped`,
+        direction: "up",
+        assignments: [{ id: `${environmentId}:norm-grouped`, orderKey: "a" }],
+      }),
+    ).toThrow("Cannot begin an invalid thread move");
+
+    // Cross-section drag of a non-captain onto the Active header places it atop the non-captain tier.
+    const pinnedNorm = makeThread({
+      id: ThreadId.make("pinned-norm"),
+      title: "Pinned norm",
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+    });
+    const crossPlanner = createThreadMovePlanner({
+      ordered,
+      allThreads: [...threads, pinnedNorm],
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    const headerDrop = crossPlanner(`${environmentId}:pinned-norm`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    });
+    expect(headerDrop?.some((assignment) => assignment.id === `${environmentId}:pinned-norm`)).toBe(
+      true,
+    );
+    expect(headerDrop?.some((assignment) => assignment.id === `${offline}:cap-loose`)).toBe(false);
+
+    // Captions stay first when previewing a cross-section drop into Active.
+    const pinnedCap = makeThread({
+      id: ThreadId.make("pinned-cap"),
+      title: "Pinned cap",
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+      captain,
+    });
+    const simpleCap = makeThread({
+      id: ThreadId.make("simple-cap"),
+      title: "Simple cap",
+      activeOrderKey: "b",
+      captain,
+    });
+    const simpleNorm = makeThread({
+      id: ThreadId.make("simple-norm"),
+      title: "Simple norm",
+      activeOrderKey: "a",
+    });
+    const simpleOrdered = getThreadListOrderedSection({
+      threads: [simpleCap, simpleNorm],
+      section: "active",
+      now: NOW,
+    });
+    expect(simpleOrdered.map((t) => t.id)).toEqual(["simple-cap", "simple-norm"]);
+    const simplePlanner = createThreadMovePlanner({
+      ordered: simpleOrdered,
+      allThreads: [simpleCap, simpleNorm],
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    expect(simplePlanner(`${environmentId}:simple-cap`, "down")).toBeNull();
+    expect(simplePlanner(`${environmentId}:simple-norm`, "up")).toBeNull();
+    const tops = threadArrangementPreviewTops({
+      sections: { arrangeablePinned: [pinnedCap], followers: [], active: simpleOrdered },
+      threads: [pinnedCap, simpleCap, simpleNorm],
+      source: pinnedCap,
+      section: "active",
+      keys: new Map([[`${environmentId}:pinned-cap`, "z"]]),
+      now: NOW,
+      boringSidebarEnabled: false,
+      workingShelfEnabled: false,
+      returnedAt: () => undefined,
+      headerHeight: 32,
+      rowHeight: 56,
+    })!;
+    expect(tops.get(`${environmentId}:simple-cap`)).toBeLessThan(
+      tops.get(`${environmentId}:simple-norm`)!,
+    );
+    expect(tops.get(`${environmentId}:pinned-cap`)).toBeLessThan(
+      tops.get(`${environmentId}:simple-norm`)!,
+    );
+
+    // Pending order in buildThreadListItems still keeps captains first, and releases on captain change.
+    const stalePending: PendingThreadOrder = {
+      section: "active",
+      orderedIds: [`${environmentId}:simple-norm`, `${environmentId}:simple-cap`],
+      before: new Map([
+        [
+          `${environmentId}:simple-cap`,
+          { key: "b", anchor: simpleCap.createdAt, group: null, captain: true },
+        ],
+        [
+          `${environmentId}:simple-norm`,
+          { key: "a", anchor: simpleNorm.createdAt, group: null, captain: false },
+        ],
+      ]),
+      assignments: new Map(),
+      confirmed: new Set(),
+      commandsComplete: false,
+    };
+    expect(
+      buildThreadListItems({
+        threads: [simpleCap, simpleNorm],
+        pendingOrder: stalePending,
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+      }).items.map((item) => item.thread.id),
+    ).toEqual(["simple-cap", "simple-norm"]);
+    expect(
+      reconcilePendingThreadOrder(stalePending, [{ ...simpleCap, captain: null }, simpleNorm]),
+    ).toBeNull();
   });
 });
 

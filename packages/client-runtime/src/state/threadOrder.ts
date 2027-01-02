@@ -2,7 +2,12 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import {
+  activeCaptainGroupIds,
+  adjacentGroupMembers,
+  captainsFirst,
+  placePinnedGroups,
+} from "./threadGroups.ts";
 import { sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "./threadInbox.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import {
@@ -65,7 +70,8 @@ export type OrderRow = Pick<
 > &
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">>;
+  Partial<Pick<EnvironmentThreadShell, "group">> &
+  Partial<Pick<EnvironmentThreadShell, "captain">>;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -131,12 +137,87 @@ function storedKey(row: OrderRow, section: PendingThreadOrder["section"]) {
   return (section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? null;
 }
 
+function activeLeadSet(
+  ids: readonly string[],
+  rowsById: ReadonlyMap<string, OrderRow>,
+): ReadonlySet<string> | null {
+  const rows: OrderRow[] = [];
+  let hasCaptain = false;
+  for (const id of ids) {
+    const row = rowsById.get(id);
+    if (row === undefined) continue;
+    rows.push(row);
+    if (row.captain) hasCaptain = true;
+  }
+  if (!hasCaptain) return null;
+  const captainGroupIds = activeCaptainGroupIds(rows, true);
+  const leads = new Set<string>();
+  for (const id of ids) {
+    const row = rowsById.get(id);
+    if (row?.captain || (row?.group != null && captainGroupIds.has(row.group.id))) {
+      leads.add(id);
+    }
+  }
+  return leads;
+}
+
+function isMonotonicTierOrder(ids: readonly string[], leads: ReadonlySet<string>): boolean {
+  let sawNonLead = false;
+  for (const id of ids) {
+    if (leads.has(id)) {
+      if (sawNonLead) return false;
+    } else {
+      sawNonLead = true;
+    }
+  }
+  return true;
+}
+
+function planActiveTierMove(input: {
+  readonly orderedIds: readonly string[];
+  readonly orderedIdSet: ReadonlySet<string>;
+  readonly rowsById: ReadonlyMap<string, OrderRow>;
+  readonly section: PendingThreadOrder["section"];
+  readonly movedId: string;
+  readonly destination: ThreadMoveDestination;
+}): { readonly nextIds: string[]; readonly planIds: string[] } | null {
+  let nextIds = threadOrderAfterMove(input.orderedIds, input.movedId, input.destination);
+  if (nextIds === null) return null;
+  let planIds = nextIds;
+  if (input.section === "active") {
+    const leads = activeLeadSet(nextIds, input.rowsById);
+    if (leads !== null) {
+      const movedIsLead = leads.has(input.movedId);
+      if (
+        !input.orderedIdSet.has(input.movedId) &&
+        typeof input.destination === "object" &&
+        input.destination.targetId === null &&
+        input.destination.placement === "before" &&
+        !movedIsLead
+      ) {
+        // Dropping a non-captain onto the Active header lands at the top of the non-captain tier.
+        nextIds = [
+          ...nextIds.filter((id) => leads.has(id)),
+          input.movedId,
+          ...nextIds.filter((id) => id !== input.movedId && !leads.has(id)),
+        ];
+      } else if (!isMonotonicTierOrder(nextIds, leads)) {
+        return null;
+      }
+      // Keep the other tier's keys reserved and untouched.
+      planIds = nextIds.filter((id) => leads.has(id) === movedIsLead);
+    }
+  }
+  return { nextIds, planIds };
+}
+
 /** What a row saves: our own writes change only `key`, so any other difference is external. */
 function savedOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
   return {
     key: storedKey(row, section),
     anchor: section === "pinned" ? (row.pinnedAt ?? "") : (row.unsettledAt ?? row.createdAt),
     group: row.group?.id ?? null,
+    captain: section === "active" ? Boolean(row.captain) : false,
   };
 }
 
@@ -158,28 +239,34 @@ export function createThreadMovePlanner(input: {
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
 }) {
   const orderedIds = input.ordered.map(rowId);
+  const orderedIdSet = new Set(orderedIds);
+  const allRows = input.allThreads ?? input.ordered;
+  const rowsById = new Map(allRows.map((row) => [rowId(row), row]));
   // Hidden rows keep their stored key: only stored keys can collide with a write.
   const keysById = new Map([
-    ...(input.allThreads ?? input.ordered).map(
-      (row) => [rowId(row), storedKey(row, input.section)] as const,
-    ),
+    ...allRows.map((row) => [rowId(row), storedKey(row, input.section)] as const),
     ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
   const writableIds = new Set(
-    (input.allThreads ?? input.ordered)
-      .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
-      .map(rowId),
+    allRows.filter((row) => input.reorderableEnvironmentIds.has(row.environmentId)).map(rowId),
   );
   return (movedId: string, direction: ThreadMoveDestination) => {
     if (!writableIds.has(movedId)) return null;
     const step = resolveStep(input.ordered, movedId, direction);
     if (step === null) return null;
-    const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
-    if (nextIds === null) return null;
+    const planned = planActiveTierMove({
+      orderedIds,
+      orderedIdSet,
+      rowsById,
+      section: input.section,
+      movedId: step.movedId,
+      destination: step.destination,
+    });
+    if (planned === null) return null;
     const assignments = planPinnedReorder({
-      orderedIds: nextIds,
+      orderedIds: planned.planIds,
       keysById,
       movedId: step.movedId,
       // oxlint-disable-next-line effecttsgo/global-date -- Use the wall clock at drop time, as the web sidebar does.
@@ -198,20 +285,16 @@ export interface ThreadMoveAvailability {
   readonly canMoveDown: boolean;
 }
 
-/** Compute per section; per-card planner probes make minute ticks quadratic. */
-export function computeThreadMoveAvailability(input: {
-  readonly ordered: readonly OrderRow[];
-  readonly allThreads?: readonly OrderRow[];
-  readonly section: PendingThreadOrder["section"];
-  readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly pendingOrder?: PendingThreadOrder | null;
-}): Map<string, ThreadMoveAvailability> {
-  const result = new Map<string, ThreadMoveAvailability>();
-  if (input.pendingOrder != null) return result;
-  const rows = input.ordered;
+function computeTierMoveAvailability(input: {
+  readonly rows: readonly OrderRow[];
+  readonly keysById: ReadonlyMap<string, string | null>;
+  readonly writableIds: ReadonlySet<string>;
+  readonly result: Map<string, ThreadMoveAvailability>;
+}) {
+  const { rows, keysById, writableIds, result } = input;
   if (rows.length < 2) {
     for (const row of rows) result.set(rowId(row), { canMoveUp: false, canMoveDown: false });
-    return result;
+    return;
   }
   const orderedIds: string[] = [];
   const indexById = new Map<string, number>();
@@ -219,16 +302,6 @@ export function computeThreadMoveAvailability(input: {
     const id = rowId(row);
     indexById.set(id, orderedIds.length);
     orderedIds.push(id);
-  }
-  const keysById = new Map<string, string | null>();
-  const writableIds = new Set<string>();
-  for (const row of input.allThreads ?? input.ordered) {
-    const id = rowId(row);
-    keysById.set(id, storedKey(row, input.section));
-    if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
-  }
-  for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
-    keysById.set(rowId(row), key);
   }
   const reservedKeys = new Set<string>();
   keysById.forEach((key, id) => {
@@ -310,6 +383,68 @@ export function computeThreadMoveAvailability(input: {
       canMoveDown: available("down"),
     });
   }
+}
+
+/** Compute per section; per-card planner probes make minute ticks quadratic. */
+export function computeThreadMoveAvailability(input: {
+  readonly ordered: readonly OrderRow[];
+  readonly allThreads?: readonly OrderRow[];
+  readonly section: PendingThreadOrder["section"];
+  readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly pendingOrder?: PendingThreadOrder | null;
+}): Map<string, ThreadMoveAvailability> {
+  const result = new Map<string, ThreadMoveAvailability>();
+  if (input.pendingOrder != null) return result;
+  const rows = input.ordered;
+  if (rows.length < 2) {
+    for (const row of rows) result.set(rowId(row), { canMoveUp: false, canMoveDown: false });
+    return result;
+  }
+  const allRows = input.allThreads ?? input.ordered;
+  const keysById = new Map<string, string | null>();
+  const writableIds = new Set<string>();
+  const rowsById = new Map<string, OrderRow>();
+  for (const row of allRows) {
+    const id = rowId(row);
+    rowsById.set(id, row);
+    keysById.set(id, storedKey(row, input.section));
+    if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
+  }
+  for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
+    keysById.set(rowId(row), key);
+  }
+  if (input.section === "active") {
+    const orderedIds = rows.map(rowId);
+    const leads = activeLeadSet(orderedIds, rowsById);
+    if (leads !== null) {
+      if (isMonotonicTierOrder(orderedIds, leads)) {
+        computeTierMoveAvailability({
+          rows: rows.filter((row) => leads.has(rowId(row))),
+          keysById,
+          writableIds,
+          result,
+        });
+        computeTierMoveAvailability({
+          rows: rows.filter((row) => !leads.has(rowId(row))),
+          keysById,
+          writableIds,
+          result,
+        });
+        return result;
+      }
+      // Non-canonical caller order: match the planner directly across the seam.
+      const planner = createThreadMovePlanner(input);
+      for (const row of rows) {
+        const movedId = rowId(row);
+        result.set(movedId, {
+          canMoveUp: planner(movedId, "up") !== null,
+          canMoveDown: planner(movedId, "down") !== null,
+        });
+      }
+      return result;
+    }
+  }
+  computeTierMoveAvailability({ rows, keysById, writableIds, result });
   return result;
 }
 
@@ -390,11 +525,12 @@ export function threadArrangementPreviewTops(input: {
               : thread,
           )
         : input.threads;
-    sorted = input.boringSidebarEnabled
+    const sortedActive = input.boringSidebarEnabled
       ? sortWorkingThreadsBySend(remaining)
       : input.workingShelfEnabled
         ? sortInboxThreadsByReturn(remaining, input.returnedAt, context)
         : adjacentGroupMembers(sortActiveThreadsByOrderKey(remaining, undefined, context), true);
+    sorted = captainsFirst(sortedActive, !input.boringSidebarEnabled);
   }
   sorted.forEach((thread, i) => tops.set(rowId(thread), activeTop + headerHeight + i * rowHeight));
   return tops;
@@ -408,16 +544,25 @@ export function createPendingThreadOrder(input: {
   readonly assignments: readonly { readonly id: string; readonly orderKey: string }[];
 }): PendingThreadOrder {
   const step = resolveStep(input.ordered, input.movedId, input.direction);
-  const orderedIds =
-    step && threadOrderAfterMove(input.ordered.map(rowId), step.movedId, step.destination);
-  if (!orderedIds) throw new Error("Cannot begin an invalid thread move");
+  const orderedIds = input.ordered.map(rowId);
+  const planned =
+    step &&
+    planActiveTierMove({
+      orderedIds,
+      orderedIdSet: new Set(orderedIds),
+      rowsById: new Map(input.ordered.map((row) => [rowId(row), row])),
+      section: input.section,
+      movedId: step.movedId,
+      destination: step.destination,
+    });
+  if (!planned) throw new Error("Cannot begin an invalid thread move");
   const assignments = new Map(input.assignments.map(({ id, orderKey }) => [id, orderKey]));
   return {
     section: input.section,
     orderedIds:
       input.section === "pinned"
         ? orderPinsAfterMove(input.ordered, assignments).map(rowId)
-        : orderedIds,
+        : planned.nextIds,
     // Grouped rows' sort keys move when another member saves, so the hold tracks saved keys.
     before: new Map(input.ordered.map((row) => [rowId(row), savedOrder(row, input.section)])),
     assignments,
@@ -438,7 +583,12 @@ export function reconcilePendingThreadOrder(
     const id = rowId(row);
     const before = pending.before.get(id);
     const current = savedOrder(row, pending.section);
-    if (before === undefined || current.anchor !== before.anchor || current.group !== before.group)
+    if (
+      before === undefined ||
+      current.anchor !== before.anchor ||
+      current.group !== before.group ||
+      current.captain !== before.captain
+    )
       return null;
     const assigned = pending.assignments.get(id);
     if (assigned !== undefined && current.key === assigned) confirmed.add(id);
