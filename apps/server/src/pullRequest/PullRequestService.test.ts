@@ -26,6 +26,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { driver as bitbucketDriver } from "@t3tools/source-control-bitbucket/server/driver";
+import { driver as githubDriver } from "@t3tools/source-control-github/server/driver";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import {
@@ -4580,4 +4581,76 @@ it.effect("pauses anonymous Bitbucket reads and resumes background reads after c
       ),
     ),
   ),
+);
+
+it.effect.each(["ssh-first", "github-first"] as const)(
+  "lists github.com pull requests for both ssh.github.com and github.com projects (%s)",
+  (order) =>
+    Effect.gen(function* () {
+      const github = SourceControlProviderKind.make("github");
+      const rateLimits = yield* SourceControlRateLimit.make;
+      const { sourceControl, discovery } = yield* githubDriver.make.pipe(
+        Effect.provideService(SourceControlRateLimit.SourceControlRateLimit, rateLimits),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}))),
+          ),
+        ),
+      );
+      const queriedHosts: string[] = [];
+      const sshProject = project({
+        id: "ssh-one",
+        title: "one",
+        workspaceRoot: "/one",
+        repository: "acme/one",
+        provider: "github",
+        host: "ssh.github.com",
+        remoteUrl: "ssh://git@ssh.github.com:443/acme/one.git",
+      });
+      const githubProject = project({
+        id: "gh-two",
+        title: "two",
+        workspaceRoot: "/two",
+        repository: "acme/two",
+        provider: "github",
+        host: "github.com",
+        remoteUrl: "git@github.com:acme/two.git",
+      });
+      const service = yield* makeService({
+        projects: order === "ssh-first" ? [sshProject, githubProject] : [githubProject, sshProject],
+        providers: [
+          fakePullRequestProvider("github", {
+            listChangeRequests: ({ host, repository }) =>
+              Effect.sync(() => {
+                queriedHosts.push(host);
+                return {
+                  items: [changeRequest(repository === "acme/one" ? 1 : 2, "2026-07-01T00:00:00Z")],
+                  truncated: false,
+                  continues: false,
+                };
+              }),
+          }),
+        ],
+        sourceControlRegistrations: [{ kind: github, provider: sourceControl, discovery }],
+        rateLimits,
+      });
+
+      const result = yield* service.list({ state: "open", host: "github.com" });
+      expect(result.errors).toEqual([]);
+      expect(queriedHosts).toEqual(["github.com", "github.com"]);
+      expect(
+        result.entries.map(({ host, repository }) => `${host}/${repository}`).toSorted(),
+      ).toEqual(["github.com/acme/one", "github.com/acme/two"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          TestSourceControlHost.layer(),
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FeatureFlags.layerTest(),
+          ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+        ),
+      ),
+    ),
 );

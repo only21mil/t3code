@@ -98,10 +98,62 @@ describe("gitHubApiHostForRemote", () => {
   it("reads an SSH alias through github.com and a real host as itself", () => {
     assert.strictEqual(gitHubApiHostForRemote("git@github:acme/web.git"), "github.com");
     assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com:443/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(gitHubApiHostForRemote("git@ssh.github.com:acme/web.git"), "github.com");
+    assert.strictEqual(gitHubApiHostForRemote("https://ssh.github.com/acme/web.git"), "github.com");
+    assert.strictEqual(
+      gitHubApiHostForRemote("git@ssh.github.com.evil.example:acme/web.git"),
+      "ssh.github.com.evil.example",
+    );
+    assert.strictEqual(
       gitHubApiHostForRemote("git@github.example.com:a/b.git"),
       "github.example.com",
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
+  });
+});
+
+describe("ssh.github.com fork resolution", () => {
+  it("resolves upstream and preserves a marked origin default on github.com", () => {
+    const sshFork = [
+      "origin\tssh://git@ssh.github.com:443/me/a.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/a.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/parent/a.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/parent/a.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: sshFork,
+        resolved: "",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "parent", name: "a" },
+      },
+    );
+
+    const mixedFork = [
+      "origin\tssh://git@ssh.github.com:443/me/web.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/web.git (push)",
+      "upstream\thttps://github.com/acme/web.git (fetch)",
+      "upstream\thttps://github.com/acme/web.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: mixedFork,
+        resolved: "remote.origin.gh-resolved base",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "web" },
+      },
+    );
   });
 });
 
