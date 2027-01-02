@@ -370,6 +370,11 @@ const make = Effect.gen(function* () {
     return { settled: true };
   }, Effect.uninterruptible);
 
+  const pendingGiveBacks = new Map<
+    string,
+    { count: number; removed: boolean; readonly done: Deferred.Deferred<boolean> }
+  >();
+
   const giveBack = Effect.fn("CaptainClaims.giveBack")(function* ({
     byCaptain,
     captainThreadId,
@@ -380,24 +385,48 @@ const make = Effect.gen(function* () {
       (candidate) => candidate.environmentId === environmentId && candidate.threadId === threadId,
     );
     if (claim === undefined) return { settled: false };
-    const released = yield* Effect.result(Effect.mapError(release(claim), remoteMoveError));
-    // Its machine still has the thread as taken. Without the row here neither machine would list
-    // it, so the row stays for another try. Without a link, the user's client asks there itself.
-    if (
-      Result.isFailure(released) &&
-      (byCaptain === true || released.failure.reason === "unreachable")
-    ) {
-      return yield* released.failure;
-    }
-    yield* record(
-      captainThreadId,
-      { type: "remove", claimId: claim.claimId },
-      {
-        byCaptain,
-        workedUntil: Result.isSuccess(released) ? released.success.workedUntil : undefined,
-      },
+    const existing = pendingGiveBacks.get(claim.claimId);
+    const pending =
+      existing ??
+      ({
+        count: 0,
+        removed: false,
+        done: yield* Deferred.make<boolean>(),
+      } satisfies { count: number; removed: boolean; readonly done: Deferred.Deferred<boolean> });
+    pending.count += 1;
+    pendingGiveBacks.set(claim.claimId, pending);
+    return yield* Effect.gen(function* () {
+      const released = yield* Effect.result(Effect.mapError(release(claim), remoteMoveError));
+      // Its machine still has the thread as taken. Without the row here neither machine would list
+      // it, so the row stays for another try. Without a link, the user's client asks there itself.
+      if (
+        Result.isFailure(released) &&
+        (byCaptain === true || released.failure.reason === "unreachable")
+      ) {
+        return yield* released.failure;
+      }
+      yield* record(
+        captainThreadId,
+        { type: "remove", claimId: claim.claimId },
+        {
+          byCaptain,
+          workedUntil: Result.isSuccess(released) ? released.success.workedUntil : undefined,
+        },
+      );
+      pending.removed = true;
+      return { settled: Result.isSuccess(released) };
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          pending.count -= 1;
+          if (pending.count === 0 && pendingGiveBacks.get(claim.claimId) === pending) {
+            pendingGiveBacks.delete(claim.claimId);
+            return Deferred.succeed(pending.done, pending.removed).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        }),
+      ),
     );
-    return { settled: Result.isSuccess(released) };
   }, Effect.uninterruptible);
 
   const claim: CaptainClaims["Service"]["claim"] = Effect.fn("CaptainClaims.claim")(function* ({
@@ -494,12 +523,15 @@ const make = Effect.gen(function* () {
         ...watchedDelegated.map((candidate) => candidate.threadId),
       ]);
 
-      const canReadShell = (
-        shell: NonNullable<Awaited<Effect.Success<ReturnType<typeof threads.getThreadShell>>>>,
+      const canReadThread = (
+        target: Pick<
+          OrchestrationV2AppThread,
+          "id" | "linkOrigin" | "runtimeMode" | "interactionMode"
+        >,
       ) =>
         Effect.isSuccess(
-          assertSameLink({ scope: caller.scope, caller: undefined }, shell).pipe(
-            Effect.andThen(assertTargetWithinLimits(caller.limits, shell, caller.scope.client)),
+          assertSameLink({ scope: caller.scope, caller: undefined }, target).pipe(
+            Effect.andThen(assertTargetWithinLimits(caller.limits, target, caller.scope.client)),
           ),
         );
 
@@ -515,8 +547,21 @@ const make = Effect.gen(function* () {
           const shell = yield* threads
             .getThreadShell(candidate.threadId)
             .pipe(Effect.mapError(unavailable));
-          if (shell === null || shell.deletedAt !== null) continue;
-          if (!(yield* canReadShell(shell))) continue;
+          if (shell === null || shell.deletedAt !== null) {
+            const deleted =
+              shell ??
+              (yield* projections
+                .findThread(candidate.threadId)
+                .pipe(Effect.mapError(unavailable)));
+            if (deleted?.deletedAt != null && (yield* canReadThread(deleted))) {
+              lostClaims.push({
+                threadId: candidate.threadId,
+                claimId: candidate.claimId,
+              });
+            }
+            continue;
+          }
+          if (!(yield* canReadThread(shell))) continue;
           if (shell.delegatedFrom?.claimId !== candidate.claimId) {
             lostClaims.push({
               threadId: candidate.threadId,
@@ -545,7 +590,7 @@ const make = Effect.gen(function* () {
           ) {
             continue;
           }
-          if (!(yield* canReadShell(shell))) continue;
+          if (!(yield* canReadThread(shell))) continue;
           const livePinned = shell.pinnedAt != null;
           if (livePinned !== candidate.pinned) {
             delegatedUpdates.push({
@@ -591,7 +636,7 @@ const make = Effect.gen(function* () {
                     event.type === "thread.unpinned" ||
                     event.type === "thread.settled") &&
                     watchedThreadIds.has(event.threadId)) ||
-                  (event.type === "thread.metadata-updated" &&
+                  ((event.type === "thread.metadata-updated" || event.type === "thread.deleted") &&
                     watchedClaimThreadIds.has(event.threadId)),
               ),
               Stream.mapEffect(() => readUpdates),
@@ -753,7 +798,38 @@ const make = Effect.gen(function* () {
               }
 
               let anyFailed = false;
-              yield* Effect.uninterruptible(
+              const applyLostClaim = Effect.fnUntraced(function* (
+                lostClaim: NonNullable<OrchestratorMcpCaptainClaimPinsResult["lostClaims"]>[number],
+              ) {
+                const targets = byClaim.get(lostClaim.claimId) ?? [];
+                if (targets.length === 0) return true;
+                const remaining: TrackedClaimEntry[] = [];
+                let ok = true;
+                for (const target of targets) {
+                  if (target.claim.threadId !== lostClaim.threadId) {
+                    remaining.push(target);
+                    continue;
+                  }
+                  const saved = yield* Effect.result(
+                    record(target.captainThreadId, {
+                      type: "remove",
+                      claimId: lostClaim.claimId,
+                    }),
+                  );
+                  if (Result.isFailure(saved)) {
+                    ok = false;
+                    remaining.push(target);
+                  }
+                }
+                if (remaining.length === 0) {
+                  byClaim.delete(lostClaim.claimId);
+                  batchClaimPins.delete(lostClaim.claimId);
+                } else {
+                  byClaim.set(lostClaim.claimId, remaining);
+                }
+                return ok;
+              });
+              const deferredLostClaims = yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const appliedRows: Array<readonly [string, boolean]> = [];
                   for (const update of answer.success.updates) {
@@ -804,32 +880,19 @@ const make = Effect.gen(function* () {
                       batchDelegatedPins.set(key, update.pinned);
                     }
                   }
+                  const pendingLost: Array<{
+                    readonly lostClaim: NonNullable<
+                      OrchestratorMcpCaptainClaimPinsResult["lostClaims"]
+                    >[number];
+                    readonly done: Deferred.Deferred<boolean>;
+                  }> = [];
                   for (const lostClaim of lostClaims) {
-                    const targets = byClaim.get(lostClaim.claimId) ?? [];
-                    if (targets.length === 0) continue;
-                    const remaining: TrackedClaimEntry[] = [];
-                    for (const target of targets) {
-                      if (target.claim.threadId !== lostClaim.threadId) {
-                        remaining.push(target);
-                        continue;
-                      }
-                      const saved = yield* Effect.result(
-                        record(target.captainThreadId, {
-                          type: "remove",
-                          claimId: lostClaim.claimId,
-                        }),
-                      );
-                      if (Result.isFailure(saved)) {
-                        anyFailed = true;
-                        remaining.push(target);
-                      }
+                    const pending = pendingGiveBacks.get(lostClaim.claimId);
+                    if (pending !== undefined) {
+                      pendingLost.push({ lostClaim, done: pending.done });
+                      continue;
                     }
-                    if (remaining.length === 0) {
-                      byClaim.delete(lostClaim.claimId);
-                      batchClaimPins.delete(lostClaim.claimId);
-                    } else {
-                      byClaim.set(lostClaim.claimId, remaining);
-                    }
+                    if (!(yield* applyLostClaim(lostClaim))) anyFailed = true;
                   }
                   if (
                     appliedRows.length > 0 &&
@@ -840,8 +903,38 @@ const make = Effect.gen(function* () {
                     }
                     watchKeys.set(environmentId, formatWatchKey(allEntries, expectedRowPins));
                   }
+                  return pendingLost;
                 }),
               );
+              if (deferredLostClaims.length > 0) {
+                yield* Effect.forEach(
+                  deferredLostClaims,
+                  ({ lostClaim, done }) =>
+                    Deferred.await(done).pipe(
+                      Effect.flatMap((removed) => {
+                        if (removed) {
+                          byClaim.delete(lostClaim.claimId);
+                          batchClaimPins.delete(lostClaim.claimId);
+                          return Effect.void;
+                        }
+                        return Effect.uninterruptible(
+                          Effect.suspend(() =>
+                            pendingGiveBacks.has(lostClaim.claimId)
+                              ? Effect.void
+                              : applyLostClaim(lostClaim).pipe(
+                                  Effect.tap((ok) =>
+                                    Effect.sync(() => {
+                                      if (!ok) anyFailed = true;
+                                    }),
+                                  ),
+                                ),
+                          ),
+                        );
+                      }),
+                    ),
+                  { concurrency: "unbounded", discard: true },
+                );
+              }
               if (anyFailed) {
                 yield* sleepBackoff;
               } else {
@@ -1029,6 +1122,7 @@ const make = Effect.gen(function* () {
             ) {
               return;
             }
+            const affected = new Set<EnvironmentId>();
             if (!knownCaptains.has(threadId)) {
               if (!hydrated && clearedBeforeHydration.has(threadId)) return;
               const shell = yield* threads
@@ -1036,8 +1130,14 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.orElseSucceed(() => null));
               if (shell === null || shell.deletedAt !== null || !isCaptainHere(shell)) return;
               knownCaptains.add(threadId);
+              for (const environmentId of yield* hydrateDelegated(threadId)) {
+                affected.add(environmentId);
+              }
             }
             yield* setTrackedDelegated(threadId, payload.id, payload.remoteChild);
+            for (const environmentId of affected) {
+              yield* syncEnvironment(environmentId);
+            }
           });
 
           const ready = yield* Deferred.make<void>();
