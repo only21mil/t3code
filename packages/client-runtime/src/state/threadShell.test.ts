@@ -17,6 +17,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { recordServerClock } from "../clock.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
@@ -1024,9 +1025,17 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it.each([true, false])(
-    "waits for a captain to finish before surfacing a linked question (blocking: %s)",
-    (blocking) => {
+  it.each([
+    { blocking: true, wake: "finished" },
+    { blocking: false, wake: "finished" },
+    { blocking: true, wake: "missing" },
+  ])(
+    "surfaces a linked question after the captain's turn or deadline ($blocking, $wake)",
+    ({ blocking, wake }) => {
+      const ms = DateTime.toEpochMillis(v2Now);
+      vi.useFakeTimers({ now: ms });
+      const sample = { requestedAtMs: ms, receivedAtMs: ms };
+      recordServerClock(remoteEnvironmentId, { ...sample, serverTimeMs: ms + 20_000 });
       const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
       const now = DateTime.formatIso(v2Now);
       const captain = {
@@ -1047,33 +1056,50 @@ describe("v2 thread shell lists", () => {
         pendingRuntimeRequest: {
           id: RuntimeRequestId.make("question"),
           kind: "user_input",
-          createdAt: v2Now,
+          createdAt: DateTime.add(v2Now, { seconds: 20 }),
           blocking,
         },
       };
       const parent = threads.threadShellAtom(ref);
-      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [captain] });
-      registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [task] });
-      expect(registry.get(threads.captainThreadInputsAtom(ref)).map((child) => child.id)).toEqual([
-        task.id,
-      ]);
-      expect(effectiveSnoozed(registry.get(parent)!, { now })).toBe(true);
+      const cards = createCaptainRequestAtoms({
+        captainThreadInputsAtom: threads.captainThreadInputsAtom,
+        threadShellAtom: threads.threadShellAtom,
+        pendingRequestsAtom: () => Atom.make(null),
+        quietThreadAtom: () => Atom.make(null),
+        assistantMessageTextAtom: () => Atom.make(null),
+      }).captainRequestThreadsAtom(ref);
+      try {
+        registry.mount(parent);
+        registry.mount(cards);
+        registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [captain] });
+        registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [task] });
+        expect(registry.get(cards)).toEqual([]);
+        expect(effectiveSnoozed(registry.get(parent)!, { now })).toBe(true);
 
-      registry.set(snapshotAtom(environmentId), {
-        ...v2ShellSnapshot,
-        threads: [{ ...captain, latestRunCompletedAt: v2Now }],
-      });
-      const shell = registry.get(parent)!;
-      expect(shell.pendingSubagentRequest).toBe("user_input");
-      expect(effectiveSnoozed(shell, { now })).toBe(false);
-      expect(canSnooze(shell, { now })).toBe(false);
+        if (wake === "finished") {
+          registry.set(snapshotAtom(environmentId), {
+            ...v2ShellSnapshot,
+            threads: [{ ...captain, latestRunCompletedAt: v2Now }],
+          });
+        } else {
+          vi.advanceTimersByTime(30_000);
+        }
+        const shell = registry.get(parent)!;
+        expect(shell.pendingSubagentRequest).toBe("user_input");
+        expect(registry.get(cards).map((child) => child.id)).toEqual([task.id]);
+        expect(effectiveSnoozed(shell, { now })).toBe(false);
+        expect(canSnooze(shell, { now })).toBe(false);
 
-      registry.set(snapshotAtom(remoteEnvironmentId), {
-        ...v2ShellSnapshot,
-        threads: [{ ...task, pendingRuntimeRequest: null }],
-      });
-      expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
-      registry.dispose();
+        registry.set(snapshotAtom(remoteEnvironmentId), {
+          ...v2ShellSnapshot,
+          threads: [{ ...task, pendingRuntimeRequest: null }],
+        });
+        expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+      } finally {
+        registry.dispose();
+        recordServerClock(remoteEnvironmentId, { ...sample, serverTimeMs: undefined });
+        vi.useRealTimers();
+      }
     },
   );
 
@@ -1121,6 +1147,15 @@ describe("v2 thread shell lists", () => {
         .get(threads.navigationThreadShellsAtom)
         .map((thread) => `${thread.environmentId}/${thread.id}`);
     expect(listed()).toEqual([`${environmentId}/${parent.id}`]);
+
+    // A direct follow-up on a finished task can block without waking its idle parent.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...task, pendingRuntimeRequest: { ...approval, kind: "user_input" } }],
+    });
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
+      "user_input",
+    );
 
     // The helper the task started there asks for approval: the parent here hears of it.
     registry.set(snapshotAtom(remoteEnvironmentId), {

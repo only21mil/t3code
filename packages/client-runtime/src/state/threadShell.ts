@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { deadlineStore, toServerClock } from "../clock.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
@@ -241,11 +242,36 @@ const wakeIsPending = (parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc
       atOrAfter(parent.latestRunCompletedAt, askedAt))
   );
 
-/** Whether `parent` is still about to answer a question its child asked at `askedAt`. */
-export const isAnsweringChildQuestion = (
+const CAPTAIN_ANSWER_MS = 30_000;
+
+/** The captain's card and list row must both update even if no wake arrives. */
+export function isAnsweringChildQuestion(
+  get: Atom.AtomContext,
   parent: OrchestrationV2ThreadShell,
+  parentEnvironmentId: EnvironmentId,
+  childEnvironmentId: EnvironmentId,
   askedAt: DateTime.Utc,
-): boolean => isChildRunLive(parent) || wakeIsPending(parent, askedAt);
+): boolean {
+  // Compare runs on the parent's clock and schedule the deadline on the client's.
+  const clientMs = DateTime.toEpochMillis(askedAt) - toServerClock(childEnvironmentId, 0);
+  const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+  // Without a reliable clock sample a linked host can put the deadline arbitrarily far ahead.
+  if (clientMs > now || clientMs + CAPTAIN_ANSWER_MS <= now) return false;
+  const parentTime = DateTime.makeUnsafe(toServerClock(parentEnvironmentId, clientMs));
+  if (!isChildRunLive(parent) && !wakeIsPending(parent, parentTime)) return false;
+  const deadline = deadlineStore(clientMs + CAPTAIN_ANSWER_MS);
+  get.addFinalizer(deadline.subscribe(() => get.refreshSelf()));
+  return !deadline.getSnapshot();
+}
+
+const rolledUpRequest = (
+  thread: OrchestrationV2ThreadShell,
+  request: PendingSubagentRequest | null,
+): RolledUpRequest | null =>
+  request === "user_input" &&
+  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
+    ? "user_only_input"
+    : request;
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
 function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
@@ -258,26 +284,6 @@ const hasOpenQuestion = (thread: OrchestrationV2ThreadShell) =>
   (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom !== undefined) &&
   thread.pendingRuntimeRequest?.kind === "user_input" &&
   thread.pendingRuntimeRequest.blocking === false;
-
-// Only the direct parent's wake belongs to this question. Descendants have already
-// been checked against their own parents before their requests reach this thread.
-function requestForParent(
-  child: OrchestrationV2ThreadShell,
-  getParent: () => OrchestrationV2ThreadShell | undefined,
-): RolledUpRequest | null {
-  const own = subagentRequest(child);
-  if (own === null && !hasOpenQuestion(child)) return null;
-  const parent = getParent();
-  const request = own ?? (parent?.captain ? "user_input" : null);
-  if (request !== "user_input") return request;
-  if (child.pendingRuntimeRequest?.userOnly === true || waitsOnUser(child)) {
-    return "user_only_input";
-  }
-  const askedAt = child.pendingRuntimeRequest?.createdAt;
-  return parent !== undefined && askedAt !== undefined && wakeIsPending(parent, askedAt)
-    ? null
-    : request;
-}
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
@@ -322,9 +328,22 @@ export function pendingSubagentRequestsByThread(
       }
       continue;
     }
-    if (child.lineage.relationshipToParent !== "subagent" || parentId === null) continue;
-    const request = requestForParent(child, () => threadOf(parentId));
-    if (request !== null) flag(parentId, request, new Set([child.id]));
+    if (child.lineage.relationshipToParent !== "subagent") continue;
+    const own = subagentRequest(child);
+    if (parentId === null || (own === null && !hasOpenQuestion(child))) continue;
+    const parent = threadOf(parentId);
+    const request = rolledUpRequest(child, own ?? (parent?.captain ? "user_input" : null));
+    if (request === null) continue;
+    const askedAt = child.pendingRuntimeRequest?.createdAt;
+    if (
+      request === "user_input" &&
+      parent !== undefined &&
+      askedAt !== undefined &&
+      wakeIsPending(parent, askedAt)
+    ) {
+      continue;
+    }
+    flag(parentId, request, new Set([child.id]));
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
   return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
@@ -847,14 +866,25 @@ export function createEnvironmentThreadShellAtoms(input: {
       for (const thread of get(environmentThreadsAtom(runsIn))) {
         const from = delegatingParent(get, thread);
         if (from === undefined || from.environmentId === runsIn) continue;
-        const task = {
-          runsIn,
-          threadId: thread.id,
-          parentThreadId: from.threadId,
-          own: requestForParent(thread, () =>
-            get(environmentThreadIndexAtom(from.environmentId)).get(from.threadId),
-          ),
-        };
+        let own = rolledUpRequest(thread, subagentRequest(thread));
+        // Only a captain gets first go at a linked question. A direct follow-up on a
+        // finished task need not wake the delegator, and descendants have their own parent.
+        if (own === "user_input" || (own === null && hasOpenQuestion(thread))) {
+          const parent = get(environmentThreadIndexAtom(from.environmentId)).get(from.threadId);
+          const request = thread.pendingRuntimeRequest;
+          if (parent?.captain && request?.kind === "user_input") {
+            own = isAnsweringChildQuestion(
+              get,
+              parent,
+              from.environmentId,
+              runsIn,
+              request.createdAt,
+            )
+              ? null
+              : "user_input";
+          }
+        }
+        const task = { runsIn, threadId: thread.id, parentThreadId: from.threadId, own };
         const tasks = tasksByDelegator.get(from.environmentId);
         if (tasks === undefined) tasksByDelegator.set(from.environmentId, [task]);
         else tasks.push(task);

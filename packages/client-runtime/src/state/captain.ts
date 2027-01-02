@@ -16,7 +16,6 @@ import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, part, plural, type M } from "gt-i18n";
 
-import { deadlineStore } from "../clock.ts";
 import { errorDisplayMessage } from "../errors/translatable.ts";
 import type { LinkRequestItem } from "../linkRequest.ts";
 import type { SecretRequestItem } from "../secretRequest.ts";
@@ -463,9 +462,6 @@ export function captainStatusText(status: CaptainStatus, resolve: M): string {
   return status.label ?? resolve(msg("Writing a reply"));
 }
 
-/** How long a captain may take to settle its thread's question before the user is asked. */
-const CAPTAIN_ANSWER_MS = 30_000;
-
 type RequestOf<Kind extends string, Detail> = {
   readonly kind: Kind;
   readonly key: string;
@@ -519,7 +515,6 @@ export function createCaptainRequestAtoms(input: {
   const threadsFamily = Atom.family((key: string) => {
     let previous: ReadonlyArray<EnvironmentThreadShell> = [];
     return Atom.make((get) => {
-      let nextChangeMs = Number.POSITIVE_INFINITY;
       const asking = get(input.captainThreadInputsAtom(parseThreadKey(key))).filter((child) => {
         const { environmentId, delegatedFrom } = child;
         const request = child.source.pendingRuntimeRequest;
@@ -531,26 +526,22 @@ export function createCaptainRequestAtoms(input: {
         const threadId = child.lineage.parentThreadId;
         const parentRef = delegatedFrom ?? (threadId === null ? null : { environmentId, threadId });
         const parent = parentRef === null ? null : get(input.threadShellAtom(parentRef));
-        const askAtMs = DateTime.toEpochMillis(request.createdAt) + CAPTAIN_ANSWER_MS;
-        if (
-          // oxlint-disable-next-line effecttsgo/global-date -- atom read functions are synchronous
-          askAtMs > Date.now() &&
-          parent !== null &&
-          isAnsweringChildQuestion(parent.source, request.createdAt)
-        ) {
-          nextChangeMs = Math.min(nextChangeMs, askAtMs);
-          return false;
-        }
-        return true;
+        return (
+          parent === null ||
+          !isAnsweringChildQuestion(
+            get,
+            parent.source,
+            parent.environmentId,
+            environmentId,
+            request.createdAt,
+          )
+        );
       });
       // One that joins goes last, so the card the user looks at stays in front.
       const known = previous.flatMap(
         (old) => asking.find((thread) => isSameThread(thread, old)) ?? [],
       );
       const next = [...known, ...asking.filter((thread) => !known.includes(thread))];
-      if (Number.isFinite(nextChangeMs)) {
-        get.addFinalizer(deadlineStore(nextChangeMs).subscribe(() => get.refreshSelf()));
-      }
       if (sameItems(previous, next)) return previous;
       previous = next;
       return next;
