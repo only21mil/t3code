@@ -720,6 +720,92 @@ describe("server browser element refs", () => {
     expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
   });
 
+  it("retries without mutating when a select is replaced with a hidden enabled one after waitFor", async () => {
+    await page.setContent(
+      '<select id="city" hidden disabled><option value="a">a</option><option value="b">b</option></select>',
+    );
+    await page.evaluate("window.events = []");
+    const realLocator = page.locator.bind(page);
+    let swapped = false;
+    const wrappedPage = new Proxy(page, {
+      get(target, prop, receiver) {
+        if (prop === "locator") {
+          return (selector: string) => {
+            const loc = realLocator(selector);
+            return new Proxy(loc, {
+              get(locTarget, locProp, locReceiver) {
+                if (locProp === "waitFor") {
+                  return async (options?: Parameters<typeof loc.waitFor>[0]) => {
+                    if (!swapped) {
+                      await page.evaluate(
+                        "document.querySelector('#city')?.removeAttribute('hidden')",
+                      );
+                    }
+                    await loc.waitFor(options);
+                    if (!swapped) {
+                      swapped = true;
+                      await page.evaluate(`(() => {
+                        const old = document.querySelector("#city");
+                        const replacement = document.createElement("select");
+                        replacement.id = "city";
+                        replacement.hidden = true;
+                        replacement.append(new Option("a", "a"), new Option("b", "b"));
+                        replacement.addEventListener("input", () => window.events.push("input"));
+                        replacement.addEventListener("change", () => window.events.push("change"));
+                        old.replaceWith(replacement);
+                      })()`);
+                    }
+                  };
+                }
+                const value = Reflect.get(locTarget, locProp, locReceiver);
+                return typeof value === "function" ? value.bind(locTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      ServerBrowserPage.select(wrappedPage, {
+        selector: "#city",
+        values: ["b"],
+        timeoutMs: 250,
+      }),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      message: expect.stringContaining("visible"),
+    });
+    expect(swapped).toBe(true);
+    expect(await page.evaluate("document.querySelector('#city').value")).toBe("a");
+    expect(await page.evaluate("window.events")).toEqual([]);
+  });
+
+  it("selects inside a form named host without hanging", async () => {
+    await page.setContent(
+      '<form name="host"><select><option value="a">a</option><option value="b">b</option></select></form>',
+    );
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["b"], timeoutMs: 1_000 }),
+    ).resolves.toEqual({ selected: ["b"] });
+    expect(await page.evaluate("document.querySelector('select').value")).toBe("b");
+  });
+
+  it("respects aria-disabled on a shadow host", async () => {
+    await page.setContent('<div id="h" aria-disabled="true"></div>');
+    await page.evaluate(`(() => {
+      const shadow = document.getElementById("h").attachShadow({ mode: "open" });
+      shadow.innerHTML = '<select><option value="a">a</option><option value="b">b</option></select>';
+    })()`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["b"], timeoutMs: 150 }),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      message: expect.stringContaining("enabled"),
+    });
+  });
+
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();
