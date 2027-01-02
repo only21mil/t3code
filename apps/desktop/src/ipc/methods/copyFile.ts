@@ -15,11 +15,7 @@ import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import { windowFocused, writeClipboardFile } from "../../electron/ElectronClipboard.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
-import {
-  isCurrentClipboardCopy,
-  onContextMenuImageCopy,
-  supersedeContextMenuImageCopy,
-} from "../../window/ContextMenuImage.ts";
+import * as ContextMenuImage from "../../window/ContextMenuImage.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
 import { copiedFileName, hostFileOutsideState } from "./copyFilePaths.ts";
 import { getHostEnvironmentId } from "./localEnvironment.ts";
@@ -128,16 +124,14 @@ let latestCopy: Deferred.Deferred<"superseded"> | null = null;
 const supersedeActiveCopy = () => {
   if (latestCopy) Deferred.doneUnsafe(latestCopy, Exit.succeed("superseded"));
 };
+ContextMenuImage.onContextMenuImageCopy(supersedeActiveCopy);
 
-onContextMenuImageCopy(supersedeActiveCopy);
-
-/** Claims the clipboard copy order before the renderer awaits a file URL. */
 export const beginCopyFile = {
   channel: IpcChannels.BEGIN_COPY_FILE_CHANNEL,
   handler: () =>
     Effect.sync(() => {
       supersedeActiveCopy();
-      return supersedeContextMenuImageCopy();
+      return ContextMenuImage.supersedeContextMenuImageCopy();
     }),
 };
 
@@ -146,15 +140,13 @@ export const copyFile = makeIpcMethod({
   payload: DesktopCopyFileInputSchema,
   result: DesktopCopyFileResultSchema,
   handler: Effect.fn("desktop.ipc.copyFile")(function* (input) {
-    if (input.copyId !== undefined && !isCurrentClipboardCopy(input.copyId)) {
+    if (input.copyId !== undefined && !ContextMenuImage.isCurrentClipboardCopy(input.copyId)) {
       return "superseded" as const;
     }
     const superseded = yield* Deferred.make<"superseded">();
     if (latestCopy) yield* Deferred.succeed(latestCopy, "superseded");
     latestCopy = superseded;
-    if (input.copyId === undefined) {
-      supersedeContextMenuImageCopy();
-    }
+    if (input.copyId === undefined) ContextMenuImage.supersedeContextMenuImageCopy();
     const fs = yield* FileSystem.FileSystem;
     const { path, platform, stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
 

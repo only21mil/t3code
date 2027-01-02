@@ -21,7 +21,7 @@ let latestCopy = 0;
 export async function copyFileToClipboard(
   m: M,
   environmentId: EnvironmentId | null,
-  source: () => Promise<Omit<DesktopCopyFileInput, "environmentId" | "copyId">>,
+  source: () => Promise<Omit<DesktopCopyFileInput, "environmentId">>,
 ): Promise<void> {
   const copy = ++latestCopy;
   const copyId = window.desktopBridge?.beginCopyFile?.();
