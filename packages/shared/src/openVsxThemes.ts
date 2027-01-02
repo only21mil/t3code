@@ -24,7 +24,8 @@ const MAX_VSIX_BYTES = 20 * 1024 * 1024;
 const MAX_SEARCH_BYTES = 512 * 1024;
 const MAX_DETAIL_BYTES = 256 * 1024;
 const MAX_MANIFEST_BYTES = 256 * 1024;
-const SEARCH_REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const PACKAGE_MAX_TIMEOUT_MS = 60_000;
 const MAX_THEME_BYTES = 256 * 1024;
 const MAX_ZIP_ENTRIES = 5_000;
 const MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
@@ -229,26 +230,72 @@ function extensionFromDetail(value: unknown, resolve: M): OpenVsxThemeExtension 
   };
 }
 
-async function withSearchTimeout<T>(
-  operation: (signal: AbortSignal) => Promise<T>,
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
+async function withRequestTimeout<T>(
+  operation: (signal: AbortSignal, onProgress: () => void) => Promise<T>,
   resolve: M,
   parentSignal?: AbortSignal,
+  options?: { readonly timeoutMs?: number; readonly maxDurationMs?: number },
 ): Promise<T> {
+  parentSignal?.throwIfAborted();
+  const timeoutMs = options?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxDurationMs = options?.maxDurationMs ?? timeoutMs;
   const controller = new AbortController();
-  const abort = () => controller.abort();
-  if (parentSignal?.aborted) abort();
-  else parentSignal?.addEventListener("abort", abort, { once: true });
-  const timeout = setTimeout(abort, SEARCH_REQUEST_TIMEOUT_MS);
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  const onTimeout = () => controller.abort();
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  let settled = false;
+  let idleTimeout: ReturnType<typeof setTimeout> | null = null;
+  const scheduleIdleTimeout = () => {
+    if (idleTimeout !== null) clearTimeout(idleTimeout);
+    if (!controller.signal.aborted && !settled) {
+      idleTimeout = setTimeout(onTimeout, timeoutMs);
+    }
+  };
+  const maxTimeout = maxDurationMs > timeoutMs ? setTimeout(onTimeout, maxDurationMs) : null;
+  scheduleIdleTimeout();
+  const onProgress = () => {
+    if (maxTimeout !== null) scheduleIdleTimeout();
+  };
   try {
-    return await operation(controller.signal);
+    return await raceWithAbort(operation(controller.signal, onProgress), controller.signal);
   } catch (cause) {
     if (controller.signal.aborted && !parentSignal?.aborted) {
       throw localizedError(resolve, msg("Open VSX took too long to respond."), { cause });
     }
     throw cause;
   } finally {
-    clearTimeout(timeout);
-    parentSignal?.removeEventListener("abort", abort);
+    settled = true;
+    if (idleTimeout !== null) clearTimeout(idleTimeout);
+    if (maxTimeout !== null) clearTimeout(maxTimeout);
+    parentSignal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -264,7 +311,7 @@ export async function searchOpenVsxThemes(
   url.searchParams.set("sortBy", sortBy);
   url.searchParams.set("sortOrder", "desc");
   url.searchParams.set("size", "16");
-  const value = await withSearchTimeout(
+  const value = await withRequestTimeout(
     async (requestSignal) => {
       const response = await fetch(url, { signal: requestSignal });
       if (!response.ok)
@@ -274,6 +321,7 @@ export async function searchOpenVsxThemes(
         MAX_SEARCH_BYTES,
         resolve,
         msg("Open VSX returned an unexpectedly large response."),
+        requestSignal,
       );
       try {
         return JSON.parse(new TextDecoder().decode(searchBytes)) as unknown;
@@ -295,7 +343,7 @@ export async function searchOpenVsxThemes(
   });
   const details = await Promise.allSettled(
     identities.slice(0, 16).map(([namespace, name]) =>
-      withSearchTimeout(
+      withRequestTimeout(
         async (requestSignal) => {
           const detailUrl = `https://open-vsx.org/api/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
           const detailResponse = await fetch(detailUrl, { signal: requestSignal });
@@ -306,6 +354,7 @@ export async function searchOpenVsxThemes(
             MAX_DETAIL_BYTES,
             resolve,
             msg("Open VSX returned an unexpectedly large detail response."),
+            requestSignal,
           );
           try {
             const extension = extensionFromDetail(
@@ -328,6 +377,7 @@ export async function searchOpenVsxThemes(
               MAX_MANIFEST_BYTES,
               resolve,
               msg("Open VSX returned an unexpectedly large manifest."),
+              requestSignal,
             );
             const manifest = parseJsoncObject(
               new TextDecoder().decode(manifestBytes),
@@ -732,12 +782,15 @@ async function readCappedResponse(
   limit: number,
   resolve: M,
   tooLargeMessage: string | Msg,
+  signal?: AbortSignal,
+  onProgress?: () => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  signal?.throwIfAborted();
   const contentLength = response.headers.get("content-length");
   if (contentLength && Number(contentLength) > limit)
     throw localizedError(resolve, tooLargeMessage);
   if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(await raceWithAbort(response.arrayBuffer(), signal));
     if (bytes.byteLength > limit) throw localizedError(resolve, tooLargeMessage);
     return bytes;
   }
@@ -745,10 +798,17 @@ async function readCappedResponse(
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let byteLength = 0;
+  let pendingRead: ReturnType<typeof reader.read> | null = null;
+  let aborted = false;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      pendingRead = reader.read();
+      const { done, value } = await raceWithAbort(pendingRead, signal);
+      pendingRead = null;
       if (done) break;
+      if (value.byteLength === 0) continue;
+      onProgress?.();
       byteLength += value.byteLength;
       if (byteLength > limit) {
         await reader.cancel();
@@ -756,8 +816,25 @@ async function readCappedResponse(
       }
       chunks.push(value);
     }
+  } catch (cause) {
+    if (signal?.aborted) {
+      aborted = true;
+      const inFlight = pendingRead;
+      void reader.cancel(signal.reason).catch(() => {});
+      if (inFlight !== null) {
+        void inFlight.then(
+          () => reader.releaseLock(),
+          () => reader.releaseLock(),
+        );
+      } else {
+        reader.releaseLock();
+      }
+    }
+    throw cause;
   } finally {
-    reader.releaseLock();
+    if (!aborted) {
+      reader.releaseLock();
+    }
   }
 
   const result = new Uint8Array(byteLength);
@@ -770,14 +847,24 @@ async function readCappedResponse(
 }
 
 async function fetchPackage(url: string, resolve: M, signal?: AbortSignal) {
-  const response = await fetch(url, signal ? { signal } : {});
-  if (!response.ok)
-    throw localizedError(resolve, msg("That Open VSX theme could not be downloaded."));
-  return readCappedResponse(
-    response,
-    MAX_VSIX_BYTES,
+  return withRequestTimeout(
+    async (requestSignal, onProgress) => {
+      const response = await fetch(url, { signal: requestSignal });
+      if (!response.ok)
+        throw localizedError(resolve, msg("That Open VSX theme could not be downloaded."));
+      onProgress();
+      return readCappedResponse(
+        response,
+        MAX_VSIX_BYTES,
+        resolve,
+        msg("That theme extension is too large to import safely."),
+        requestSignal,
+        onProgress,
+      );
+    },
     resolve,
-    msg("That theme extension is too large to import safely."),
+    signal,
+    { maxDurationMs: PACKAGE_MAX_TIMEOUT_MS },
   );
 }
 
@@ -786,14 +873,21 @@ export async function importOpenVsxThemeExtension(
   signal?: AbortSignal,
   resolve: M = mSource,
 ): Promise<ReadonlyArray<ThemeDefinition>> {
-  const manifestResponse = await fetch(extension.manifestUrl, signal ? { signal } : {});
-  if (!manifestResponse.ok)
-    throw localizedError(resolve, msg("That Open VSX extension has no readable manifest."));
-  const manifestBytes = await readCappedResponse(
-    manifestResponse,
-    MAX_MANIFEST_BYTES,
+  const manifestBytes = await withRequestTimeout(
+    async (requestSignal) => {
+      const manifestResponse = await fetch(extension.manifestUrl, { signal: requestSignal });
+      if (!manifestResponse.ok)
+        throw localizedError(resolve, msg("That Open VSX extension has no readable manifest."));
+      return readCappedResponse(
+        manifestResponse,
+        MAX_MANIFEST_BYTES,
+        resolve,
+        msg("That Open VSX extension manifest is too large."),
+        requestSignal,
+      );
+    },
     resolve,
-    msg("That Open VSX extension manifest is too large."),
+    signal,
   );
   const manifest = parseJsoncObject(
     new TextDecoder().decode(manifestBytes),
@@ -812,21 +906,23 @@ export async function importOpenVsxThemeExtension(
   }
 
   const packageBytes = await fetchPackage(extension.vsixUrl, resolve, signal);
-  signal?.throwIfAborted();
-  const checksumResponse = await fetch(extension.sha256Url, signal ? { signal } : {});
-  if (!checksumResponse.ok)
-    throw localizedError(resolve, msg("That Open VSX theme has no readable checksum."));
-  const expectedChecksum = new TextDecoder()
-    .decode(
-      await readCappedResponse(
+  const checksumBytes = await withRequestTimeout(
+    async (requestSignal) => {
+      const checksumResponse = await fetch(extension.sha256Url, { signal: requestSignal });
+      if (!checksumResponse.ok)
+        throw localizedError(resolve, msg("That Open VSX theme has no readable checksum."));
+      return readCappedResponse(
         checksumResponse,
         256,
         resolve,
         msg("That Open VSX checksum response is invalid."),
-      ),
-    )
-    .trim()
-    .split(/\s+/)[0];
+        requestSignal,
+      );
+    },
+    resolve,
+    signal,
+  );
+  const expectedChecksum = new TextDecoder().decode(checksumBytes).trim().split(/\s+/)[0];
   if (!expectedChecksum || !/^[a-f\d]{64}$/i.test(expectedChecksum)) {
     throw localizedError(resolve, msg("That Open VSX theme has an invalid checksum."));
   }

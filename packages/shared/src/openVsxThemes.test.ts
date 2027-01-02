@@ -433,4 +433,227 @@ describe("Open VSX themes", () => {
 
     await expect(importOpenVsxThemeExtension(extension)).rejects.toThrow("integrity check");
   });
+
+  function makeExtension(): OpenVsxThemeExtension {
+    return {
+      collectionId: "open-vsx:demo.theme",
+      id: "demo.theme",
+      name: "Demo Theme",
+      publisher: "demo",
+      description: "",
+      downloadCount: 1,
+      iconUrl: null,
+      sourceUrl: null,
+      license: "MIT",
+      manifestUrl: `${ASSET_ROOT}/package.json`,
+      sha256Url: `${ASSET_ROOT}/demo.theme-1.0.0.sha256`,
+      version: "1.0.0",
+      vsixUrl: `${ASSET_ROOT}/demo.theme-1.0.0.vsix`,
+    };
+  }
+
+  function stalledStream(
+    initialChunk: Uint8Array | null,
+    onCancel: () => void,
+  ): ReadableStream<Uint8Array> {
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (initialChunk) controller.enqueue(initialChunk);
+      },
+      cancel() {
+        onCancel();
+      },
+    });
+  }
+
+  it.each(["manifest", "package", "checksum"] as const)(
+    "times out a stalled %s download and cancels the open stream",
+    async (stage) => {
+      vi.useFakeTimers();
+      const extension = makeExtension();
+      let cancelled = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url === extension.manifestUrl) {
+            return stage === "manifest"
+              ? new Response(
+                  stalledStream(new TextEncoder().encode("{"), () => {
+                    cancelled = true;
+                  }),
+                )
+              : new Response(
+                  JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
+                );
+          }
+          if (url === extension.vsixUrl) {
+            return stage === "package"
+              ? new Response(
+                  stalledStream(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), () => {
+                    cancelled = true;
+                  }),
+                )
+              : new Response(new Uint8Array([1, 2, 3]));
+          }
+          if (url === extension.sha256Url) {
+            return stage === "checksum"
+              ? new Response(
+                  stalledStream(new TextEncoder().encode("abc"), () => {
+                    cancelled = true;
+                  }),
+                )
+              : new Response("0".repeat(64));
+          }
+          return new Response(null, { status: 404 });
+        }),
+      );
+
+      const pending = importOpenVsxThemeExtension(extension);
+      const assertion = expect(pending).rejects.toThrow("Open VSX took too long to respond.");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await assertion;
+      expect(cancelled).toBe(true);
+    },
+  );
+
+  it("resets the package idle deadline on non-empty chunks and enforces the overall cap", async () => {
+    vi.useFakeTimers();
+    const extension = makeExtension();
+    const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+    let cancelled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url === extension.manifestUrl) {
+          return new Response(
+            JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
+          );
+        }
+        if (url === extension.vsixUrl) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream.controller = controller;
+                controller.enqueue(new Uint8Array([1]));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+          );
+        }
+        return new Response("0".repeat(64));
+      }),
+    );
+
+    const pending = importOpenVsxThemeExtension(extension);
+    const assertion = expect(pending).rejects.toThrow("Open VSX took too long to respond.");
+    for (let step = 0; step < 9; step += 1) {
+      await vi.advanceTimersByTimeAsync(6_000);
+      stream.controller?.enqueue(new Uint8Array([step]));
+    }
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+    expect(cancelled).toBe(true);
+  });
+
+  it("does not let zero-byte chunks defeat the package stall timeout", async () => {
+    vi.useFakeTimers();
+    const extension = makeExtension();
+    const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+    let cancelled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url === extension.manifestUrl) {
+          return new Response(
+            JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
+          );
+        }
+        if (url === extension.vsixUrl) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream.controller = controller;
+                controller.enqueue(new Uint8Array([1]));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+          );
+        }
+        return new Response("0".repeat(64));
+      }),
+    );
+
+    const pending = importOpenVsxThemeExtension(extension);
+    const assertion = expect(pending).rejects.toThrow("Open VSX took too long to respond.");
+    await vi.advanceTimersByTimeAsync(5_000);
+    stream.controller?.enqueue(new Uint8Array(0));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await assertion;
+    expect(cancelled).toBe(true);
+  });
+
+  it("preserves caller abort errors instead of reporting a timeout", async () => {
+    vi.useFakeTimers();
+    const extension = makeExtension();
+    let cancelled = false;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === extension.manifestUrl) {
+        return new Response(
+          JSON.stringify({ contributes: { themes: [{ path: "./theme.json" }] } }),
+        );
+      }
+      return new Response(
+        stalledStream(new Uint8Array([1]), () => {
+          cancelled = true;
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const preAborted = new AbortController();
+    const preAbortReason = new DOMException("Dialog closed", "AbortError");
+    preAborted.abort(preAbortReason);
+    await expect(importOpenVsxThemeExtension(extension, preAborted.signal)).rejects.toBe(
+      preAbortReason,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const caller = new AbortController();
+    const callerReason = new DOMException("Dialog closed", "AbortError");
+    const pending = importOpenVsxThemeExtension(extension, caller.signal);
+    const assertion = expect(pending).rejects.toBe(callerReason);
+    await vi.advanceTimersByTimeAsync(500);
+    caller.abort(callerReason);
+    await assertion;
+    expect(cancelled).toBe(true);
+  });
+
+  it("cancels a stalled search body stream even if fetch ignores abort", async () => {
+    vi.useFakeTimers();
+    let cancelled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(
+          stalledStream(new TextEncoder().encode("{"), () => {
+            cancelled = true;
+          }),
+        );
+      }),
+    );
+
+    const pending = searchOpenVsxThemes("dracula");
+    const assertion = expect(pending).rejects.toThrow("Open VSX took too long to respond.");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    expect(cancelled).toBe(true);
+  });
 });
