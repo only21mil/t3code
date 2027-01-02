@@ -627,6 +627,20 @@ function writeDraft(composerKey: string, draftKey: string, text: string) {
   else setComposerDraftText(draftKey, text);
 }
 
+/** Inserts saved secret references into a draft whose original composer unmounted or switched. */
+function insertSavedSecretReferences(
+  composerKey: string,
+  draftKey: string,
+  removed: string,
+  caret: number,
+  references: ReadonlyArray<string>,
+): void {
+  const current = readComposerDraft(draftKey).text;
+  const position = current === removed ? caret : current.length;
+  const text = `${leadingBoundary(current, position)}${references.join(" ")} `;
+  writeDraft(composerKey, draftKey, current.slice(0, position) + text + current.slice(position));
+}
+
 function hasQueuedDictationSend(key: string) {
   return globalVoiceSession.getSnapshot().pendingSend?.ownerKey === key;
 }
@@ -1109,14 +1123,18 @@ export const Composer = memo(function Composer(props: {
             paste,
             draft: removed,
           });
-          if (references.length === 0 || latestDraftKey.current !== key) return;
-          const current = draftRef.current;
-          const position = current === removed ? caret : current.length;
-          const text = `${leadingBoundary(current, position)}${references.join(" ")} `;
-          latestReplaceDraft.current(
-            current.slice(0, position) + text + current.slice(position),
-            position + text.length,
-          );
+          if (references.length === 0) return;
+          if (latestDraftKey.current === key) {
+            const current = draftRef.current;
+            const position = current === removed ? caret : current.length;
+            const text = `${leadingBoundary(current, position)}${references.join(" ")} `;
+            latestReplaceDraft.current(
+              current.slice(0, position) + text + current.slice(position),
+              position + text.length,
+            );
+          } else {
+            insertSavedSecretReferences(composerKey, key, removed, caret, references);
+          }
         } finally {
           setSavingPaste(false);
           endSecretSave();

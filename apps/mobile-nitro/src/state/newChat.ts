@@ -56,10 +56,11 @@ import {
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { environmentPresentations } from "./environments.ts";
 import { readNewChatSeed } from "./newThreadProject.ts";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { serverEnvironment } from "./server.ts";
+import { environmentSession, serverEnvironment } from "./server.ts";
 import {
   moveReviewComments,
   readPendingReviewComments,
@@ -123,6 +124,26 @@ function startFreshDraftOnProject(environmentId: EnvironmentId, projectId: Proje
   appAtomRegistry.set(newChatDraftAtom, { ...freshDraft(), environmentId, projectId });
 }
 
+function retainLockedDraftTarget(draft: NewChatDraft): void {
+  const sourceRef = sourceRefOf(draft);
+  if (sourceRef === null || draft.projectId === null) return;
+  if (!isNewChatDraftVoiceActive(draft) && !isNewChatDraftMachineLocked(draft)) return;
+  const sourceKey = `${sourceRef.environmentId}:${sourceRef.threadId}`;
+  if (readComposerDraft(sourceKey).newChat !== undefined) return;
+  const { modelSelection, runtimeMode } = appAtomRegistry.get(composerSettingsAtom(sourceRef));
+  setNewChatTarget(
+    { ...draft, environmentId: sourceRef.environmentId, projectId: draft.projectId },
+    {
+      ...(modelSelection !== undefined ? { modelSelection } : {}),
+      ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+      ...(isModelRevalidationPending(sourceKey, modelSelection)
+        ? { pendingModelRevalidation: true }
+        : {}),
+      attachments: readDraftAttachments(sourceKey),
+    },
+  );
+}
+
 /** Points the draft at another project; its branch and repository picks belonged to the old one. */
 export function selectNewChatProject(environmentId: EnvironmentId, projectId: ProjectId): void {
   const draft = appAtomRegistry.get(newChatDraftAtom);
@@ -132,8 +153,11 @@ export function selectNewChatProject(environmentId: EnvironmentId, projectId: Pr
     return;
   }
   if (!updateNewChat({ environmentId, projectId, baseBranch: null, repositories: null })) {
-    // Keep a machine-bound draft in Unsent and start a fresh draft on the chosen project.
-    startFreshDraftOnProject(environmentId, projectId);
+    // Keep a machine-bound or recording draft in Unsent and start a fresh draft on the chosen project.
+    Atom.batch(() => {
+      retainLockedDraftTarget(draft);
+      startFreshDraftOnProject(environmentId, projectId);
+    });
   }
 }
 
@@ -323,7 +347,7 @@ export async function restoreUnsentNewChats(): Promise<void> {
       continue;
     }
     if (!newChatPicks) continue;
-    const { attachments, ...picks } = newChatPicks;
+    const { attachments, pendingModelRevalidation, ...picks } = newChatPicks;
     // A composer opened before the file was read keeps what was picked in it since.
     const settings = composerSettingsAtom(newChat);
     if (Object.keys(appAtomRegistry.get(settings)).length === 0) {
@@ -331,6 +355,15 @@ export async function restoreUnsentNewChats(): Promise<void> {
     }
     if (readDraftAttachments(key).length === 0) {
       restoreDraftAttachments(key, newChat.environmentId, attachments);
+    }
+    if (pendingModelRevalidation && picks.modelSelection !== undefined) {
+      const currentSettings = appAtomRegistry.get(settings);
+      const activeSelection = currentSettings.modelSelection ?? picks.modelSelection;
+      if (modelSelectionsEqual(activeSelection, picks.modelSelection)) {
+        scheduleMigratedModelRevalidation(newChat, newChat.projectId, picks.modelSelection);
+      } else {
+        clearSavedPendingModelRevalidation(key, picks.modelSelection);
+      }
     }
   }
   appAtomRegistry.set(unsentNewChatsReadyAtom, true);
@@ -389,7 +422,7 @@ export async function moveUnsentNewChats(
       if (sameMachine) {
         setNewChatTarget(moved, picks);
       } else {
-        const { modelSelection, attachments, ...rest } = picks;
+        const { modelSelection, attachments, pendingModelRevalidation: _pending, ...rest } = picks;
         const settings = {
           ...rest,
           ...(modelSelection && findModelOption(config, models, modelSelection)
@@ -471,6 +504,43 @@ type PendingMigratedModel = {
 
 const pendingModelRevalidations = new Map<string, PendingMigratedModel>();
 
+// Gate on real connection phase plus the current session's bootstrap config so neither
+// app-return display masking nor a retained pre-reconnect projection can cancel early.
+const liveRevalidationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ServerConfig | null => {
+    const phase = get(environmentPresentations.connectionPhaseAtom(environmentId));
+    const initialConfig = get(environmentSession.initialConfigValueAtom(environmentId));
+    return phase === "connected" && initialConfig !== null ? initialConfig : null;
+  }).pipe(Atom.withLabel(`nitro:live-revalidation-config:${environmentId}`)),
+);
+
+function readLiveRevalidationConfig(environmentId: EnvironmentId): ServerConfig | null {
+  return appAtomRegistry.get(liveRevalidationConfigAtom(environmentId));
+}
+
+export function isModelRevalidationPending(
+  key: string,
+  selection: ModelSelection | undefined,
+): boolean {
+  if (selection === undefined) return false;
+  const entry = pendingModelRevalidations.get(key);
+  return entry !== undefined && modelSelectionsEqual(entry.selection, selection);
+}
+
+function clearSavedPendingModelRevalidation(key: string, selection: ModelSelection): void {
+  const saved = readComposerDraft(key);
+  if (
+    saved.newChat === undefined ||
+    saved.newChatPicks?.pendingModelRevalidation !== true ||
+    saved.newChatPicks.modelSelection === undefined ||
+    !modelSelectionsEqual(saved.newChatPicks.modelSelection, selection)
+  ) {
+    return;
+  }
+  const { pendingModelRevalidation: _cleared, ...restPicks } = saved.newChatPicks;
+  setNewChatTarget(saved.newChat, restPicks);
+}
+
 function cancelPendingModelRevalidation(key: string): void {
   const entry = pendingModelRevalidations.get(key);
   if (entry === undefined) return;
@@ -478,26 +548,27 @@ function cancelPendingModelRevalidation(key: string): void {
   entry.stop();
 }
 
-export function revalidateMigratedModelPick(
+function revalidateMigratedModelPick(
   ref: ScopedThreadRef,
   projectId: ProjectId | null,
-  config: ServerConfig | null,
-  isLive: boolean,
+  config: ServerConfig,
 ): void {
   const key = `${ref.environmentId}:${ref.threadId}`;
   const entry = pendingModelRevalidations.get(key);
-  if (entry === undefined || config === null) return;
+  if (entry === undefined) return;
   const currentSettings = appAtomRegistry.get(composerSettingsAtom(ref));
   const saved = readComposerDraft(key);
   const activeSelection = currentSettings.modelSelection ?? saved.newChatPicks?.modelSelection;
   if (activeSelection === undefined || !modelSelectionsEqual(activeSelection, entry.selection)) {
     cancelPendingModelRevalidation(key);
+    clearSavedPendingModelRevalidation(key, entry.selection);
     return;
   }
   const effectiveProjectId = projectId ?? saved.newChat?.projectId ?? entry.projectId;
   const models = buildModelOptions(config, entry.selection, effectiveProjectId);
   if (findModelOption(config, models, entry.selection) !== null) {
-    if (isLive) cancelPendingModelRevalidation(key);
+    cancelPendingModelRevalidation(key);
+    clearSavedPendingModelRevalidation(key, entry.selection);
     return;
   }
   cancelPendingModelRevalidation(key);
@@ -514,8 +585,14 @@ export function revalidateMigratedModelPick(
       saved.newChatPicks?.modelSelection !== undefined &&
       modelSelectionsEqual(saved.newChatPicks.modelSelection, entry.selection)
     ) {
-      const { modelSelection: _savedDropped, ...restPicks } = saved.newChatPicks;
+      const {
+        modelSelection: _savedDropped,
+        pendingModelRevalidation: _pendingDropped,
+        ...restPicks
+      } = saved.newChatPicks;
       setNewChatTarget(saved.newChat, restPicks);
+    } else {
+      clearSavedPendingModelRevalidation(key, entry.selection);
     }
   });
 }
@@ -524,20 +601,25 @@ function scheduleMigratedModelRevalidation(
   toRef: ScopedThreadRef,
   projectId: ProjectId,
   selection: ModelSelection,
-  initialConfig: ServerConfig | null,
 ): void {
   const toKey = `${toRef.environmentId}:${toRef.threadId}`;
   cancelPendingModelRevalidation(toKey);
+  const liveConfig = readLiveRevalidationConfig(toRef.environmentId);
+  if (liveConfig !== null) {
+    pendingModelRevalidations.set(toKey, { projectId, selection, stop: () => {} });
+    revalidateMigratedModelPick(toRef, projectId, liveConfig);
+    return;
+  }
   const stop = appAtomRegistry.subscribe(
-    serverEnvironment.configValueAtom(toRef.environmentId),
-    (nextConfig) => {
-      if (nextConfig === null || nextConfig === initialConfig) return;
+    liveRevalidationConfigAtom(toRef.environmentId),
+    (nextLiveConfig) => {
+      if (nextLiveConfig === null) return;
       const liveDraft = appAtomRegistry.get(newChatDraftAtom);
       const liveProjectId =
         liveDraft?.threadId === toRef.threadId && liveDraft.environmentId === toRef.environmentId
           ? liveDraft.projectId
           : null;
-      revalidateMigratedModelPick(toRef, liveProjectId, nextConfig, false);
+      revalidateMigratedModelPick(toRef, liveProjectId, nextLiveConfig);
     },
   );
   pendingModelRevalidations.set(toKey, { projectId, selection, stop });
@@ -554,7 +636,11 @@ function readMoveSourceState(fromRef: ScopedThreadRef) {
   const ready = appAtomRegistry.get(newChatReadyAtom(fromKey));
   const liveAttachments = readDraftAttachments(fromKey);
   const cachedPicks = !ready ? source.newChatPicks : undefined;
-  const { attachments: cachedAttachments, ...cachedSettings } = cachedPicks ?? {
+  const {
+    attachments: cachedAttachments,
+    pendingModelRevalidation: _cachedPending,
+    ...cachedSettings
+  } = cachedPicks ?? {
     attachments: [],
   };
   const sourceSettings = appAtomRegistry.get(composerSettingsAtom(fromRef));
@@ -639,6 +725,7 @@ function moveNewChatDraftContent(
 
   const { modelSelection, ...restSettings } = effectiveSettings;
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(toEnv));
+  const liveConfig = readLiveRevalidationConfig(toEnv);
   const models = buildModelOptions(config, modelSelection ?? null, to.projectId);
   const nextSettings: ComposerSettings = {
     ...restSettings,
@@ -646,6 +733,7 @@ function moveNewChatDraftContent(
       ? { modelSelection }
       : {}),
   };
+  const needsModelRevalidation = nextSettings.modelSelection !== undefined && liveConfig === null;
 
   // Forget the old target before moving text so moveComposerDraft does not copy the old env target.
   forgetNewChatTarget(fromKey);
@@ -666,7 +754,11 @@ function moveNewChatDraftContent(
   if (shouldPersistTarget) {
     setNewChatTarget(
       { ...to, environmentId: toEnv, projectId: to.projectId },
-      { ...nextSettings, attachments: persistedAttachments },
+      {
+        ...nextSettings,
+        attachments: persistedAttachments,
+        ...(needsModelRevalidation ? { pendingModelRevalidation: true } : {}),
+      },
     );
   }
   moveDraftAttachments(fromKey, toKey, toEnv);
@@ -691,8 +783,8 @@ function moveNewChatDraftContent(
     appAtomRegistry.set(composerSettingsAtom(fromRef), {});
   }
   cancelPendingModelRevalidation(fromKey);
-  if (nextSettings.modelSelection !== undefined) {
-    scheduleMigratedModelRevalidation(toRef, to.projectId, nextSettings.modelSelection, config);
+  if (needsModelRevalidation && nextSettings.modelSelection !== undefined) {
+    scheduleMigratedModelRevalidation(toRef, to.projectId, nextSettings.modelSelection);
   } else {
     cancelPendingModelRevalidation(toKey);
   }

@@ -68,6 +68,8 @@ const NewChatPicks = Schema.Struct({
   modelSelection: Schema.optionalKey(ModelSelection),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   attachments: Schema.Array(SavedDraftAttachment),
+  // Set when `modelSelection` moved while its destination had no live session config yet.
+  pendingModelRevalidation: Schema.optionalKey(Schema.Boolean),
 });
 
 // An existing thread's unsent files. A new chat's are saved with its picks.

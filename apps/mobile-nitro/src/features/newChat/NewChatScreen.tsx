@@ -36,13 +36,13 @@ import {
 } from "../../state/composerDrafts.ts";
 import { readEnvironmentReady } from "../../state/threadOutbox.ts";
 import {
+  isModelRevalidationPending,
   type NewChatDraft,
   newChatDraftAtom,
   newChatDraftSourceKey,
   newChatReadyAtom,
   pendingMoveSourceAtom,
   resetNewChat,
-  revalidateMigratedModelPick,
   savingSecretDraftKeysAtom,
   sendNewChat,
   startNewChat,
@@ -254,20 +254,20 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     pendingMoveSource.threadId === draft.threadId &&
     pendingMoveSource.environmentId !== environmentId;
   useEffect(() => {
-    if (shownPhase !== "connected" || environmentId === null || context.config === null) return;
-    revalidateMigratedModelPick(
-      { environmentId, threadId: draft.threadId },
-      projectId ?? null,
-      context.config,
-      true,
-    );
-  }, [shownPhase, environmentId, draft.threadId, projectId, context.config]);
-  useEffect(() => {
     if (submitting || !draftReady || awaitingMove) return;
     // An emptied draft leaves Unsent, so removed attachments do not return on relaunch.
     if (!hasContent) forgetNewChatTarget(draftKey);
     else if (environmentId !== null && projectId !== undefined) {
-      setNewChatTarget({ ...draft, environmentId, projectId }, { ...settings, attachments });
+      setNewChatTarget(
+        { ...draft, environmentId, projectId },
+        {
+          ...settings,
+          attachments,
+          ...(isModelRevalidationPending(draftKey, settings.modelSelection)
+            ? { pendingModelRevalidation: true }
+            : {}),
+        },
+      );
     }
   }, [
     awaitingMove,

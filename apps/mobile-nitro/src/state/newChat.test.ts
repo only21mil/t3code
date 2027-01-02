@@ -12,7 +12,9 @@ const {
   configAtoms,
   draftImportsPending,
   enqueueNewChat,
+  initialConfigAtoms,
   moveDraftAttachments,
+  phaseAtoms,
   readDraftAttachments,
   restoreDraftAttachments,
   saved,
@@ -20,13 +22,20 @@ const {
 } = vi.hoisted(() => {
   const attachmentStore = new Map<string, ReadonlyArray<typeof photo>>();
   const configAtoms = new Map<string, Atom.Writable<object | null>>();
+  const initialConfigAtoms = new Map<string, Atom.Writable<object | null>>();
+  const phaseAtoms = new Map<string, Atom.Writable<string | undefined>>();
   const settingsAtoms = new Map<string, Atom.Writable<object>>();
   return {
     attachmentStore,
     configAtoms,
+    initialConfigAtoms,
+    phaseAtoms,
     saved: {
       config: null as object | null,
       configs: new Map<string, object | null>(),
+      initialConfigs: new Map<string, object | null>(),
+      phases: new Map<string, string | undefined>(),
+      extraDrafts: {} as Record<string, object>,
       preferences: { useLastProjectForNewThreads: false, lastThreadProject: null } as object,
     },
     settingsAtoms,
@@ -86,6 +95,7 @@ vi.mock("../platform/native.ts", () => ({
               attachments: [photo],
             },
           },
+          ...saved.extraDrafts,
         },
       });
     },
@@ -110,7 +120,31 @@ vi.mock("./preferences.ts", () => ({
     saved.preferences = { ...saved.preferences, ...patch };
   },
 }));
+vi.mock("./environments.ts", () => ({
+  environmentPresentations: {
+    connectionPhaseAtom: (environmentId: string) => {
+      let atom = phaseAtoms.get(environmentId);
+      if (atom === undefined) {
+        atom = Atom.make<string | undefined>(saved.phases.get(environmentId)).pipe(Atom.keepAlive);
+        phaseAtoms.set(environmentId, atom);
+      }
+      return atom;
+    },
+  },
+}));
 vi.mock("./server.ts", () => ({
+  environmentSession: {
+    initialConfigValueAtom: (environmentId: string) => {
+      let atom = initialConfigAtoms.get(environmentId);
+      if (atom === undefined) {
+        atom = Atom.make<object | null>(saved.initialConfigs.get(environmentId) ?? null).pipe(
+          Atom.keepAlive,
+        );
+        initialConfigAtoms.set(environmentId, atom);
+      }
+      return atom;
+    },
+  },
   serverEnvironment: {
     configValueAtom: (environmentId: string | null) => {
       const key = environmentId ?? "__null__";
@@ -175,6 +209,7 @@ import {
   beginComposerSecretSave,
   beginNewChat,
   beginNewChatFromPullRequest,
+  isModelRevalidationPending,
   isNewChatDraftMachineLocked,
   moveUnsentNewChats,
   newChatDraftAtom,
@@ -210,6 +245,18 @@ const setEnvConfig = (environmentId: string, config: object | null) => {
   if (existing !== undefined) appAtomRegistry.set(existing, config);
 };
 
+const setEnvInitialConfig = (environmentId: string, config: object | null) => {
+  saved.initialConfigs.set(environmentId, config);
+  const existing = initialConfigAtoms.get(environmentId);
+  if (existing !== undefined) appAtomRegistry.set(existing, config);
+};
+
+const setEnvPhase = (environmentId: string, phase: string | undefined) => {
+  saved.phases.set(environmentId, phase);
+  const existing = phaseAtoms.get(environmentId);
+  if (existing !== undefined) appAtomRegistry.set(existing, phase);
+};
+
 const setDefaultConfig = (config: object | null) => {
   saved.config = config;
   for (const [key, atom] of configAtoms) {
@@ -226,8 +273,17 @@ beforeEach(() => {
   attachmentStore.clear();
   settingsAtoms.clear();
   saved.configs.clear();
+  saved.initialConfigs.clear();
+  saved.phases.clear();
+  saved.extraDrafts = {};
   for (const [key, atom] of configAtoms) {
     appAtomRegistry.set(atom, key === "__null__" ? null : saved.config);
+  }
+  for (const atom of initialConfigAtoms.values()) {
+    appAtomRegistry.set(atom, null);
+  }
+  for (const atom of phaseAtoms.values()) {
+    appAtomRegistry.set(atom, undefined);
   }
   appAtomRegistry.set(activeVoiceDraftKeyAtom, null);
   beginNewChatFromPullRequest({
@@ -870,7 +926,11 @@ it("drops an unavailable model pick when the target environment config is loaded
     ],
   });
   setEnvConfig(envB, null);
+  setEnvPhase(envB, "reconnecting");
+  setEnvInitialConfig(envB, null);
   setEnvConfig(envC, liveWithoutCodex(ProjectId.make("projC")));
+  setEnvPhase(envC, "connected");
+  setEnvInitialConfig(envC, liveWithoutCodex(ProjectId.make("projC")));
 
   const envAKey = `${envA}:${threadId}`;
   const envBKey = `${envB}:${threadId}`;
@@ -888,16 +948,23 @@ it("drops an unavailable model pick when the target environment config is loaded
     attachments: [],
   });
 
-  // Offline target keeps the selected model until its config loads.
+  // Offline target keeps the selected model and marks it pending revalidation until a live session config arrives.
   updateNewChat({ environmentId: envB, projectId: projB });
   expect(appAtomRegistry.get(settingsAtoms.get(envAKey)!)).toEqual({});
   expect(appAtomRegistry.get(settingsAtoms.get(envBKey)!)).toEqual({
     modelSelection: onlyOnEnvA,
     runtimeMode: "approval-required",
   });
+  expect(drafts.readComposerDraft(envBKey).newChatPicks?.pendingModelRevalidation).toBe(true);
+  expect(isModelRevalidationPending(envBKey, onlyOnEnvA)).toBe(true);
 
-  // Reconnecting envB with codex disabled for projB drops the migrated pick from both composer and saved draft.
-  setEnvConfig(envB, liveWithoutCodex(projB));
+  // Phase flipping to connected before initialConfig arrives does not cancel revalidation.
+  setEnvPhase(envB, "connected");
+  expect(isModelRevalidationPending(envBKey, onlyOnEnvA)).toBe(true);
+
+  // Live session initialConfig arriving with codex disabled for projB drops the migrated pick from both composer and saved draft.
+  setEnvInitialConfig(envB, liveWithoutCodex(projB));
+  expect(isModelRevalidationPending(envBKey, onlyOnEnvA)).toBe(false);
   expect(appAtomRegistry.get(settingsAtoms.get(envBKey)!)).toEqual({
     runtimeMode: "approval-required",
   });
@@ -910,8 +977,10 @@ it("drops an unavailable model pick when the target environment config is loaded
     },
   });
   expect(drafts.readComposerDraft(envBKey).newChatPicks?.modelSelection).toBeUndefined();
+  expect(drafts.readComposerDraft(envBKey).newChatPicks?.pendingModelRevalidation).toBeUndefined();
 
-  // Moving with a stale cached config that still allows codex also revalidates on reconnect.
+  // Moving with a stale cached config (and retained live projection across reconnect) keeps revalidation active
+  // through reconnecting/app-return and phase=connected until the new session's initialConfig arrives.
   const staleAllowingCodex = {
     settings: DEFAULT_SERVER_SETTINGS,
     providers: liveWithoutCodex(projB).providers,
@@ -921,6 +990,8 @@ it("drops an unavailable model pick when the target environment config is loaded
   const envBKey2 = `${envB}:${thread2}`;
   const draft2 = { ...draft, threadId: thread2 };
   setEnvConfig(envB, staleAllowingCodex);
+  setEnvPhase(envB, "reconnecting");
+  setEnvInitialConfig(envB, null);
   appAtomRegistry.set(newChatDraftAtom, draft2);
   drafts.setComposerDraftText(envAKey2, "Stale cache");
   settingsAtoms.set(
@@ -940,11 +1011,61 @@ it("drops an unavailable model pick when the target environment config is loaded
     modelSelection: onlyOnEnvA,
     runtimeMode: "full-access",
   });
-  setEnvConfig(envB, liveWithoutCodex(projB));
+  expect(drafts.readComposerDraft(envBKey2).newChatPicks?.pendingModelRevalidation).toBe(true);
+  expect(isModelRevalidationPending(envBKey2, onlyOnEnvA)).toBe(true);
+
+  // Even when supervisor flips phase to connected while configValueAtom still returns the stale pre-reconnect config,
+  // revalidation waits for the new session's initialConfig.
+  setEnvPhase(envB, "connected");
+  expect(isModelRevalidationPending(envBKey2, onlyOnEnvA)).toBe(true);
+  expect(appAtomRegistry.get(settingsAtoms.get(envBKey2)!)).toEqual({
+    modelSelection: onlyOnEnvA,
+    runtimeMode: "full-access",
+  });
+
+  // Fresh initialConfig disables codex even while configValueAtom still holds staleAllowingCodex.
+  setEnvInitialConfig(envB, liveWithoutCodex(projB));
+  expect(isModelRevalidationPending(envBKey2, onlyOnEnvA)).toBe(false);
   expect(appAtomRegistry.get(settingsAtoms.get(envBKey2)!)).toEqual({
     runtimeMode: "full-access",
   });
   expect(drafts.readComposerDraft(envBKey2).newChatPicks?.modelSelection).toBeUndefined();
+  expect(drafts.readComposerDraft(envBKey2).newChatPicks?.pendingModelRevalidation).toBeUndefined();
+
+  // Valid live config clears pendingModelRevalidation and cancels the subscription.
+  const threadValid = ThreadId.make("switch-valid-model");
+  const envAKeyValid = `${envA}:${threadValid}`;
+  const envBKeyValid = `${envB}:${threadValid}`;
+  const draftValid = { ...draft, threadId: threadValid };
+  setEnvConfig(envB, staleAllowingCodex);
+  setEnvPhase(envB, "reconnecting");
+  setEnvInitialConfig(envB, null);
+  appAtomRegistry.set(newChatDraftAtom, draftValid);
+  drafts.setComposerDraftText(envAKeyValid, "Still valid");
+  settingsAtoms.set(
+    envAKeyValid,
+    Atom.make<object>({
+      modelSelection: onlyOnEnvA,
+      runtimeMode: "full-access",
+    }).pipe(Atom.keepAlive),
+  );
+  drafts.setNewChatTarget(draftValid, {
+    modelSelection: onlyOnEnvA,
+    runtimeMode: "full-access",
+    attachments: [],
+  });
+  updateNewChat({ environmentId: envB, projectId: projB });
+  expect(isModelRevalidationPending(envBKeyValid, onlyOnEnvA)).toBe(true);
+  setEnvPhase(envB, "connected");
+  setEnvInitialConfig(envB, staleAllowingCodex);
+  expect(isModelRevalidationPending(envBKeyValid, onlyOnEnvA)).toBe(false);
+  expect(appAtomRegistry.get(settingsAtoms.get(envBKeyValid)!)).toEqual({
+    modelSelection: onlyOnEnvA,
+    runtimeMode: "full-access",
+  });
+  expect(
+    drafts.readComposerDraft(envBKeyValid).newChatPicks?.pendingModelRevalidation,
+  ).toBeUndefined();
 
   // Changing the model manually on envB preserves the user's pick when envB reconnects.
   const thread3 = ThreadId.make("switch-manual-model");
@@ -953,6 +1074,8 @@ it("drops an unavailable model pick when the target environment config is loaded
   const manualPick = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "opus" };
   const draft3 = { ...draft, threadId: thread3 };
   setEnvConfig(envB, null);
+  setEnvPhase(envB, "reconnecting");
+  setEnvInitialConfig(envB, null);
   appAtomRegistry.set(newChatDraftAtom, draft3);
   drafts.setComposerDraftText(envAKey3, "Manual override");
   settingsAtoms.set(
@@ -972,7 +1095,9 @@ it("drops an unavailable model pick when the target environment config is loaded
     modelSelection: manualPick,
     runtimeMode: "full-access",
   });
-  setEnvConfig(envB, liveWithoutCodex(projB));
+  setEnvPhase(envB, "connected");
+  setEnvInitialConfig(envB, liveWithoutCodex(projB));
+  expect(isModelRevalidationPending(envBKey3, onlyOnEnvA)).toBe(false);
   expect(appAtomRegistry.get(settingsAtoms.get(envBKey3)!)).toEqual({
     modelSelection: manualPick,
     runtimeMode: "full-access",
@@ -1000,10 +1125,164 @@ it("drops an unavailable model pick when the target environment config is loaded
   });
   drafts.forgetNewChatTarget(envBKey2);
   drafts.clearComposerDraft(envBKey2);
+  drafts.forgetNewChatTarget(envBKeyValid);
+  drafts.clearComposerDraft(envBKeyValid);
   drafts.forgetNewChatTarget(envBKey3);
   drafts.clearComposerDraft(envBKey3);
   drafts.forgetNewChatTarget(envCKey);
   drafts.clearComposerDraft(envCKey);
+});
+
+it("retains an initially empty new chat target when a locked draft switches to another machine", () => {
+  const envA = EnvironmentId.make("envA");
+  const envB = EnvironmentId.make("envB");
+  const projA = ProjectId.make("projA");
+  const projB = ProjectId.make("projB");
+  const voiceThread = ThreadId.make("switch-empty-voice");
+  const voiceKey = `${envA}:${voiceThread}`;
+  const voiceDraft = {
+    threadId: voiceThread,
+    environmentId: envA,
+    projectId: projA,
+    workspaceMode: null,
+    baseBranch: null,
+    startFromOrigin: null,
+    repositories: null,
+  };
+  const runtimeMode = "full-access" as const;
+  settingsAtoms.set(voiceKey, Atom.make<object>({ runtimeMode }).pipe(Atom.keepAlive));
+  appAtomRegistry.set(newChatDraftAtom, voiceDraft);
+  appAtomRegistry.set(activeVoiceDraftKeyAtom, voiceKey);
+
+  // Empty draft has no saved newChat target before switching away.
+  expect(drafts.readComposerDraft(voiceKey).newChat).toBeUndefined();
+
+  selectNewChatProject(envB, projB);
+  expect(appAtomRegistry.get(newChatDraftAtom)?.threadId).not.toBe(voiceThread);
+  expect(drafts.readComposerDraft(voiceKey)).toMatchObject({
+    newChat: voiceDraft,
+    newChatPicks: { runtimeMode, attachments: [] },
+  });
+
+  // Once dictation writes the transcript to envA's retained key, Unsent exposes it.
+  drafts.setComposerDraftText(voiceKey, "Dictated after switching");
+  expect(appAtomRegistry.get(pendingTasksAtom(undefined))).toContainEqual(
+    expect.objectContaining({
+      draftKey: voiceKey,
+      environmentId: envA,
+      projectId: projA,
+      title: "Dictated after switching",
+    }),
+  );
+  appAtomRegistry.set(activeVoiceDraftKeyAtom, null);
+  drafts.forgetNewChatTarget(voiceKey);
+  drafts.clearComposerDraft(voiceKey);
+
+  // Same for an empty draft whose pasted secret is currently saving privately.
+  const secretThread = ThreadId.make("switch-empty-secret");
+  const secretKey = `${envA}:${secretThread}`;
+  const secretDraft = { ...voiceDraft, threadId: secretThread };
+  appAtomRegistry.set(newChatDraftAtom, secretDraft);
+  const endSave = beginComposerSecretSave(secretKey);
+
+  selectNewChatProject(envB, projB);
+  expect(drafts.readComposerDraft(secretKey)).toMatchObject({
+    newChat: secretDraft,
+    newChatPicks: { attachments: [] },
+  });
+  drafts.setComposerDraftText(secretKey, `${pastedSecretReference("API_KEY", "secret.txt")} `);
+  expect(appAtomRegistry.get(pendingTasksAtom(undefined))).toContainEqual(
+    expect.objectContaining({
+      draftKey: secretKey,
+      environmentId: envA,
+      projectId: projA,
+    }),
+  );
+  endSave();
+  drafts.forgetNewChatTarget(secretKey);
+  drafts.clearComposerDraft(secretKey);
+});
+
+it("restores pending model revalidation across relaunch and validates on live config arrival", async () => {
+  vi.resetModules();
+  const envB = EnvironmentId.make("envRelaunchB");
+  const projB = ProjectId.make("projRelaunchB");
+  const threadId = ThreadId.make("switch-relaunch-model");
+  const key = `${envB}:${threadId}`;
+  const codexPick = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+  const liveWithoutCodex = {
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projB]: {
+          providerInstances: {
+            codex: { enabled: false },
+          },
+        },
+      },
+    },
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [
+          { slug: "gpt-5", name: "gpt-5", isCustom: false, isDefault: true, capabilities: null },
+        ],
+      },
+    ],
+  };
+  const cachedAllowingCodex = {
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: liveWithoutCodex.providers,
+  };
+  saved.extraDrafts = {
+    [key]: {
+      text: "Pending relaunch check",
+      newChat: {
+        threadId,
+        environmentId: envB,
+        projectId: projB,
+        workspaceMode: null,
+        baseBranch: null,
+        startFromOrigin: null,
+        repositories: null,
+      },
+      newChatPicks: {
+        modelSelection: codexPick,
+        runtimeMode: "approval-required",
+        attachments: [],
+        pendingModelRevalidation: true,
+      },
+    },
+  };
+  setEnvConfig(envB, cachedAllowingCodex);
+  setEnvPhase(envB, "reconnecting");
+  setEnvInitialConfig(envB, null);
+
+  const freshDrafts = await import("./composerDrafts.ts");
+  const freshNewChat = await import("./newChat.ts");
+  const freshRegistry = (await import("./registry.ts")).appAtomRegistry;
+  await freshNewChat.restoreUnsentNewChats();
+
+  expect(freshRegistry.get(settingsAtoms.get(key)!)).toEqual({
+    modelSelection: codexPick,
+    runtimeMode: "approval-required",
+  });
+  expect(freshNewChat.isModelRevalidationPending(key, codexPick)).toBe(true);
+
+  freshRegistry.set(phaseAtoms.get(envB)!, "connected");
+  expect(freshNewChat.isModelRevalidationPending(key, codexPick)).toBe(true);
+
+  freshRegistry.set(initialConfigAtoms.get(envB)!, liveWithoutCodex);
+  expect(freshNewChat.isModelRevalidationPending(key, codexPick)).toBe(false);
+  expect(freshRegistry.get(settingsAtoms.get(key)!)).toEqual({
+    runtimeMode: "approval-required",
+  });
+  expect(freshDrafts.readComposerDraft(key).newChatPicks?.modelSelection).toBeUndefined();
+  expect(freshDrafts.readComposerDraft(key).newChatPicks?.pendingModelRevalidation).toBeUndefined();
 });
 
 it("moves pending picks across environments without creating an Unsent entry when empty", () => {
