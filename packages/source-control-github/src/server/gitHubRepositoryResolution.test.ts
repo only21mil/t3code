@@ -98,10 +98,51 @@ describe("gitHubApiHostForRemote", () => {
   it("reads an SSH alias through github.com and a real host as itself", () => {
     assert.strictEqual(gitHubApiHostForRemote("git@github:acme/web.git"), "github.com");
     assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com:443/pingdotgg/t3code.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("git@ssh.github.com:pingdotgg/t3code.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@SSH.GITHUB.COM:443/pingdotgg/t3code.git"),
+      "github.com",
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com.evil.example:443/a/b.git"),
+      "ssh.github.com.evil.example",
+    );
+    assert.strictEqual(
       gitHubApiHostForRemote("git@github.example.com:a/b.git"),
       "github.example.com",
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
+  });
+
+  it("resolves ssh.github.com remotes and selectors onto github.com", () => {
+    const remotes = [
+      "origin\tssh://git@ssh.github.com:443/pingdotgg/t3code.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/pingdotgg/t3code.git (push)",
+    ].join("\n");
+    const expected = {
+      host: "github.com",
+      locator: { host: "github.com", owner: "pingdotgg", name: "t3code" },
+    };
+    for (const hostHint of ["ssh.github.com", undefined]) {
+      assert.deepStrictEqual(
+        resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
+        expected,
+      );
+    }
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({ remotes, resolved: "", host: "github.com" }),
+      { owner: "pingdotgg", name: "t3code" },
+    );
+    assert.deepStrictEqual(
+      parseGitHubRepositorySelector("git@ssh.github.com:pingdotgg/t3code.git", "github.com"),
+      expected.locator,
+    );
   });
 });
 
