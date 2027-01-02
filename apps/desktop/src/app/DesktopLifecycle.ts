@@ -112,6 +112,7 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 interface QuitState {
   phase: "running" | "waiting" | "allowed";
   waitingSinceNanos: bigint;
+  channelSwitch: boolean;
 }
 
 // Longer than a backend's stop budget (SIGTERM, 5s grace, SIGKILL, 1s wait),
@@ -121,9 +122,11 @@ const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
 
 const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
   quit: QuitState,
+  channelSwitch = false,
 ) {
   quit.phase = "waiting";
   quit.waitingSinceNanos = yield* Clock.monotonicTimeNanos;
+  quit.channelSwitch = channelSwitch;
 });
 
 // While a quit waits on shutdown, `quitting` makes activation open nothing. If
@@ -136,7 +139,8 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   const pendingMs = Number(
     ((yield* Clock.monotonicTimeNanos) - quit.waitingSinceNanos) / 1_000_000n,
   );
-  if (pendingMs < Duration.toMillis(SHUTDOWN_STALL_THRESHOLD)) {
+  // A channel switch owns its own shutdown timeout, failure dialog, and exit(1).
+  if (quit.channelSwitch || pendingMs < Duration.toMillis(SHUTDOWN_STALL_THRESHOLD)) {
     yield* logLifecycleInfo("quit already in progress", { source, pendingMs });
     return;
   }
@@ -307,7 +311,8 @@ const make = (
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
-      if (!channelSwitch && quit.phase === "running") yield* startWaitingForShutdown(quit);
+      if (quit.phase === "running")
+        yield* startWaitingForShutdown(quit, channelSwitch !== undefined);
       yield* Ref.set(state.quitting, true);
       const shutdown = requestDesktopShutdownAndWait();
       yield* channelSwitch ? shutdown.pipe(Effect.timeout(SHUTDOWN_STALL_THRESHOLD)) : shutdown;
@@ -464,5 +469,5 @@ const make = (
 
 export const layer = (onSignalTakeover: (handler: SignalHandler) => void) =>
   Layer.sync(DesktopLifecycle, () =>
-    make({ phase: "running", waitingSinceNanos: 0n }, onSignalTakeover),
+    make({ phase: "running", waitingSinceNanos: 0n, channelSwitch: false }, onSignalTakeover),
   );

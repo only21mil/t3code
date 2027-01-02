@@ -452,4 +452,197 @@ describe("DesktopLifecycle", () => {
       assert.deepEqual(main.events, ["destroy", "exit 0", "quit"]);
     }),
   );
+
+  it.effect("keeps windows open and avoids quit racing a channel-switch relaunch", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const shutdownRequested = yield* Deferred.make<void>();
+      const allowShutdown = yield* Deferred.make<void>();
+      const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
+      const exited = yield* Deferred.make<number>();
+      const events: string[] = [];
+
+      const layerDesktopShutdown = Layer.succeed(DesktopShutdown.DesktopShutdown, {
+        request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
+        awaitRequest: Deferred.await(shutdownRequested),
+        markComplete: Deferred.succeed(allowShutdown, undefined).pipe(Effect.asVoid),
+        awaitComplete: Deferred.await(allowShutdown),
+        isComplete: Deferred.isDone(allowShutdown),
+      });
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "linux",
+        isDevelopment: false,
+        appImagePath: Option.none(),
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer(() => {}).pipe(
+        Layer.provideMerge(
+          layerElectronApp(
+            appListeners,
+            Effect.sync(() => {
+              events.push("quit");
+            }),
+            (code) =>
+              Effect.sync(() => {
+                events.push(`exit ${code}`);
+              }).pipe(Effect.andThen(Deferred.succeed(exited, code)), Effect.asVoid),
+            (options) =>
+              Effect.sync(() => {
+                events.push("relaunch");
+              }).pipe(Effect.andThen(Deferred.succeed(relaunched, options)), Effect.asVoid),
+          ),
+        ),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(
+          layerElectronWindow(
+            Effect.sync(() => {
+              events.push("destroy");
+            }),
+          ),
+        ),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(layerDesktopShutdown),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register(Effect.succeed(false));
+
+          yield* lifecycle.relaunch("switch channel to Nightly", {
+            execPath: "/opt/T3 Code Nightly/t3code",
+            reportFailure: Effect.sync(() => {
+              events.push("reportFailure");
+            }),
+          });
+          yield* Deferred.await(shutdownRequested);
+
+          let prevented = false;
+          appListeners.get("before-quit")?.({
+            preventDefault: () => {
+              prevented = true;
+            },
+          } as Electron.Event);
+          yield* Effect.yieldNow;
+
+          assert.isTrue(prevented);
+          assert.deepEqual(events, []);
+          assert.isFalse(yield* Ref.get((yield* DesktopState.DesktopState).quitClosedWindows));
+
+          yield* Deferred.succeed(allowShutdown, undefined);
+          const options = yield* Deferred.await(relaunched);
+          const code = yield* Deferred.await(exited);
+          yield* Effect.yieldNow;
+
+          assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
+          assert.equal(code, 0);
+          assert.deepEqual(events, ["relaunch", "exit 0"]);
+        }),
+      ).pipe(
+        Effect.provide(layer),
+        Effect.provideService(HostProcess.Arguments, ["/opt/T3 Code/t3code"]),
+      );
+    }),
+  );
+
+  it.effect(
+    "preserves channel-switch timeout failure dialog and exit(1) under quit and signals",
+    () =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const shutdownRequested = yield* Deferred.make<void>();
+        const reportStarted = yield* Deferred.make<void>();
+        const allowReportFinish = yield* Deferred.make<void>();
+        const exited = yield* Deferred.make<number>();
+        const events: string[] = [];
+        let signalHandler: ((signal: "SIGINT" | "SIGTERM") => void) | undefined;
+
+        const layerDesktopShutdown = Layer.succeed(DesktopShutdown.DesktopShutdown, {
+          request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
+          awaitRequest: Deferred.await(shutdownRequested),
+          markComplete: Effect.void,
+          awaitComplete: Effect.never,
+          isComplete: Effect.succeed(false),
+        });
+        const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          platform: "linux",
+          isDevelopment: false,
+          appImagePath: Option.none(),
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const layer = DesktopLifecycle.layer((handler) => {
+          signalHandler = handler;
+        }).pipe(
+          Layer.provideMerge(
+            layerElectronApp(
+              appListeners,
+              Effect.sync(() => {
+                events.push("quit");
+              }),
+              (code) =>
+                Effect.sync(() => {
+                  events.push(`exit ${code}`);
+                }).pipe(Effect.andThen(Deferred.succeed(exited, code)), Effect.asVoid),
+            ),
+          ),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(
+            layerElectronWindow(
+              Effect.sync(() => {
+                events.push("destroy");
+              }),
+            ),
+          ),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(layerEnvironment),
+          Layer.provideMerge(layerDesktopShutdown),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            yield* lifecycle.register(Effect.succeed(false));
+            yield* lifecycle.takeOverSignals;
+
+            yield* lifecycle.relaunch("switch channel to Nightly", {
+              execPath: "/opt/T3 Code Nightly/t3code",
+              reportFailure: Effect.sync(() => {
+                events.push("reportFailure");
+              }).pipe(
+                Effect.andThen(Deferred.succeed(reportStarted, undefined)),
+                Effect.andThen(Deferred.await(allowReportFinish)),
+              ),
+            });
+            yield* Deferred.await(shutdownRequested);
+
+            const emitBeforeQuit = () =>
+              appListeners.get("before-quit")?.({
+                preventDefault: () => {},
+              } as Electron.Event);
+
+            signalHandler?.("SIGTERM");
+            emitBeforeQuit();
+            yield* Effect.yieldNow;
+            assert.deepEqual(events, []);
+
+            yield* TestClock.adjust("10 seconds");
+            yield* Deferred.await(reportStarted);
+
+            emitBeforeQuit();
+            signalHandler?.("SIGTERM");
+            yield* Effect.yieldNow;
+            assert.deepEqual(events, ["reportFailure"]);
+
+            yield* Deferred.succeed(allowReportFinish, undefined);
+            assert.equal(yield* Deferred.await(exited), 1);
+            yield* Effect.yieldNow;
+            assert.deepEqual(events, ["reportFailure", "exit 1"]);
+          }),
+        ).pipe(
+          Effect.provide(layer),
+          Effect.provideService(HostProcess.Arguments, ["/opt/T3 Code/t3code"]),
+        );
+      }),
+  );
 });
