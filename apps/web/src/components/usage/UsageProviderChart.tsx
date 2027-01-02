@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
 import {
   formatDayShort,
-  formatHourShort,
+  formatHourInWindow,
   formatTokens,
   formatUsd,
 } from "@t3tools/shared/usageFormat";
@@ -453,7 +453,7 @@ export function UsageProviderChart({
     metric === "tokens" ? formatTokens(value, locale) : formatUsd(value, locale);
   const formatPeriod = (period: string) =>
     resolution === "hour"
-      ? formatHourShort(period, timeZone, hour12, locale)
+      ? formatHourInWindow(period, hours, timeZone, hour12, locale)
       : formatDayShort(period, locale);
   const formatTooltipPeriod = (period: string) =>
     resolution === "hour" && referenceTime !== undefined

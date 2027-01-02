@@ -1,6 +1,6 @@
 import { clockOptions, getClockFormat } from "@t3tools/client-runtime/clock-format";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { formatDayShort, formatHourShort } from "@t3tools/shared/usageFormat";
+import { formatDayShort, formatHourInWindow, formatHourShort } from "@t3tools/shared/usageFormat";
 
 import { DEFAULT_LOCALE } from "../../i18n/locales";
 
@@ -24,12 +24,13 @@ export function usageAxisHourLabel(
   locale: string,
   timeZone?: string,
   format: TimestampFormat = getClockFormat(),
+  hours?: readonly string[],
 ): string {
   if (locale === DEFAULT_LOCALE) {
-    return formatHourShort(hourStart, timeZone, format !== "24-hour");
+    return hours === undefined
+      ? formatHourShort(hourStart, timeZone, format !== "24-hour")
+      : formatHourInWindow(hourStart, hours, timeZone, format !== "24-hour");
   }
-  const instant = new Date(hourStart);
-  if (Number.isNaN(instant.getTime())) return hourStart;
   const zone = timeZone === undefined ? {} : { timeZone };
   const wallHourFormat = new Intl.DateTimeFormat("en-CA", {
     ...zone,
@@ -39,14 +40,27 @@ export function usageAxisHourLabel(
     hour: "2-digit",
     hourCycle: "h23",
   });
-  const wallHour = wallHourFormat.format(instant);
-  const isRepeatedHour = [-HOUR_MS, HOUR_MS].some(
-    (offset) => wallHourFormat.format(new Date(instant.getTime() + offset)) === wallHour,
-  );
-  return new Intl.DateTimeFormat(locale, {
-    ...zone,
-    hour: "numeric",
-    ...clockOptions(format),
-    ...(isRepeatedHour ? { timeZoneName: "short" as const } : {}),
-  }).format(instant);
+  const formatSingle = (hour: string, withDate: boolean): string => {
+    const instant = new Date(hour);
+    if (Number.isNaN(instant.getTime())) return hour;
+    const wallHour = wallHourFormat.format(instant);
+    const isRepeatedHour = [-HOUR_MS, HOUR_MS].some(
+      (offset) => wallHourFormat.format(new Date(instant.getTime() + offset)) === wallHour,
+    );
+    return new Intl.DateTimeFormat(locale, {
+      ...zone,
+      ...(withDate ? { month: "short" as const, day: "numeric" as const } : {}),
+      hour: "numeric",
+      ...clockOptions(format),
+      ...(isRepeatedHour ? { timeZoneName: "short" as const } : {}),
+    }).format(instant);
+  };
+  const first = hours?.[0];
+  const last = hours?.at(-1);
+  const endsCollide =
+    first !== undefined &&
+    last !== undefined &&
+    first !== last &&
+    formatSingle(first, false) === formatSingle(last, false);
+  return formatSingle(hourStart, endsCollide && (hourStart === first || hourStart === last));
 }

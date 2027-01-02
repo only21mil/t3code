@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { UsageSource } from "@t3tools/contracts/usage";
 
 import {
+  enumerateHourStarts,
+  formatHourInWindow,
   formatRelativeHourShort,
   formatTokens,
   makeWindow,
@@ -96,5 +98,26 @@ describe("hourly usage formatting", () => {
     expect(window.resolution).toBe("hour");
     expect(window.sinceTime).toBe("2026-08-10T12:37:00.000Z");
     expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
+  });
+
+  it("dates colliding endpoints across spring forward and leaves ordinary days unchanged", () => {
+    const spring = makeWindow(1, new Date("2026-03-08T18:00:00Z"), "hour");
+    const springHours = enumerateHourStarts(spring.sinceTime!, spring.untilTime!);
+    expect([
+      formatHourInWindow(springHours[0]!, springHours, "America/Chicago"),
+      formatHourInWindow(springHours[12]!, springHours, "America/Chicago"),
+      formatHourInWindow(springHours.at(-1)!, springHours, "America/Chicago"),
+    ]).toEqual(["Mar 7, 12 PM", "12 AM", "Mar 8, 12 PM"]);
+    expect([
+      formatHourInWindow(springHours[0]!, springHours, "America/Chicago", false),
+      formatHourInWindow(springHours.at(-1)!, springHours, "America/Chicago", false),
+    ]).toEqual(["Mar 7, 12:00", "Mar 8, 12:00"]);
+
+    const ordinary = makeWindow(1, new Date("2026-03-10T18:00:00Z"), "hour");
+    const ordinaryHours = enumerateHourStarts(ordinary.sinceTime!, ordinary.untilTime!);
+    expect([
+      formatHourInWindow(ordinaryHours[0]!, ordinaryHours, "America/Chicago"),
+      formatHourInWindow(ordinaryHours.at(-1)!, ordinaryHours, "America/Chicago"),
+    ]).toEqual(["1 PM", "12 PM"]);
   });
 });

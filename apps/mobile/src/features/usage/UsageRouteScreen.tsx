@@ -608,16 +608,23 @@ function ChartCard(props: {
       <View className="flex-row items-center justify-between">
         <Text className="text-xs text-foreground-tertiary">
           {props.isPast24Hours
-            ? usageAxisHourLabel(props.days[0] ?? "", locale, props.timeZone, timeFormat)
+            ? usageAxisHourLabel(
+                props.days[0] ?? "",
+                locale,
+                props.timeZone,
+                timeFormat,
+                props.days,
+              )
             : usageAxisDayLabel(props.sinceDay, locale)}
         </Text>
         <Text className="text-xs text-foreground-tertiary">
           {props.isPast24Hours
             ? usageAxisHourLabel(
-                props.days[props.days.length - 1] ?? "",
+                props.days.at(-1) ?? "",
                 locale,
                 props.timeZone,
                 timeFormat,
+                props.days,
               )
             : usageAxisDayLabel(props.untilDay, locale)}
         </Text>

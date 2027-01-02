@@ -10,7 +10,7 @@ import {
   enumerateHourStarts,
   formatCount,
   formatDayShort,
-  formatHourShort,
+  formatHourInWindow,
   formatPercent,
   formatTokens,
   formatUsd,
@@ -625,7 +625,12 @@ function ChartCard(props: {
   const hasActivity = props.daily.some((period) => period.totalTokens > 0);
   const axisLabel = (index: number, day: string) =>
     props.isPast24Hours
-      ? formatHourShort(props.days[index] ?? "", props.timeZone, timeFormat !== "24-hour")
+      ? formatHourInWindow(
+          props.days[index] ?? "",
+          props.days,
+          props.timeZone,
+          timeFormat !== "24-hour",
+        )
       : formatDayShort(day, locale);
 
   const chartDays = buildChartDays(props.days, props.daily, props.metric);

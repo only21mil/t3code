@@ -318,6 +318,24 @@ export function formatDateTimeShort(
   return formatHour(dateHourFormat, date, hour12);
 }
 
+// A 24-hour window across spring-forward opens and closes on the same wall hour; date those two ends.
+export function formatHourInWindow(
+  hourStart: string,
+  hours: readonly string[],
+  timeZone?: string,
+  hour12 = true,
+  locale?: string,
+): string {
+  const label = (hour: string) => formatHourShort(hour, timeZone, hour12, locale);
+  const first = hours[0];
+  const last = hours.at(-1);
+  const endsCollide =
+    first !== undefined && last !== undefined && first !== last && label(first) === label(last);
+  return endsCollide && (hourStart === first || hourStart === last)
+    ? formatDateTimeShort(hourStart, timeZone, hour12, locale)
+    : label(hourStart);
+}
+
 export function formatRelativeHourShort(
   hourStart: string,
   relativeTo: string,

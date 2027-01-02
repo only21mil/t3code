@@ -55,6 +55,7 @@ import {
   formatCount,
   formatDateTimeShort,
   formatDayShort,
+  formatHourInWindow,
   formatPercent,
   formatTokens,
   formatUsd,
@@ -98,7 +99,6 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
-  breakdownHourLabel,
   costTypeSegments,
   modelShare,
   sortModelsByTokens,
@@ -1080,7 +1080,7 @@ function UsageOverview({
                     >
                       <td className="py-2 pl-2 text-foreground">
                         {"hourStart" in period
-                          ? breakdownHourLabel(
+                          ? formatHourInWindow(
                               period.hourStart,
                               hours,
                               shownWindow.timeZone,
