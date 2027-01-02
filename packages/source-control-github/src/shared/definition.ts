@@ -62,6 +62,26 @@ function isGitHubHost(hostname: string): boolean {
   return host === "github.com" || host.endsWith(".ghe.com") || host.split(".").includes("github");
 }
 
+// GitHub.com also serves SSH on port 443 from this host but names every repository on `github.com`.
+const ALT_SSH_HOST_KEY = /^ssh\.github\.com\/([^/]+\/[^/]+)$/iu;
+
+function canonicalRepositoryKey(key: string): string | null {
+  const repository = ALT_SSH_HOST_KEY.exec(key)?.[1];
+  return repository === undefined ? null : `github.com/${repository}`;
+}
+
+function repositoryKeyFromRemote(key: string): string | null {
+  return canonicalRepositoryKey(key)?.replace(/\.git$/u, "") ?? null;
+}
+
+// Saved identities reach the predicates as written, so a key from before this mapping still matches.
+function withCanonicalKey<Identity extends { readonly canonicalKey: string }>(
+  identity: Identity,
+): Identity {
+  const canonicalKey = canonicalRepositoryKey(identity.canonicalKey);
+  return canonicalKey === null ? identity : { ...identity, canonicalKey };
+}
+
 function webHost(host: string): string {
   return host.toLowerCase() === "ssh.github.com" ? "github.com" : host;
 }
@@ -189,7 +209,7 @@ export const definition = defineSourceControl({
   reviewSummaryRequired: () => false,
   checkoutCommandArgument,
   isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),
-  checkoutChangeRequestHost: (identity) => projectChangeRequestHost(identity, KIND),
+  checkoutChangeRequestHost: (saved) => projectChangeRequestHost(withCanonicalKey(saved), KIND),
   changeRequestHeadRef: (number) => `refs/pull/${number}/head`,
   // GitHub.com serves SSH on port 443 from `ssh.github.com`; `*.ghe.com` is GitHub Enterprise
   // Cloud with data residency, one subdomain per enterprise.
@@ -203,10 +223,20 @@ export const definition = defineSourceControl({
             baseUrl: `https://${host}`,
           }
         : null,
-  isChangeRequestInRepository: (identity, link) =>
-    isChangeRequestInProjectRepository(projectChangeRequestHost(identity, KIND), identity, link),
-  canReadChangeRequestOnHost: (identity, link) =>
-    isChangeRequestOnProjectHost(projectChangeRequestHost(identity, KIND), identity, link),
+  repositoryKeyFromRemote,
+  canonicalRepositoryKey,
+  isChangeRequestInRepository: (saved, link) => {
+    const identity = withCanonicalKey(saved);
+    return isChangeRequestInProjectRepository(
+      projectChangeRequestHost(identity, KIND),
+      identity,
+      link,
+    );
+  },
+  canReadChangeRequestOnHost: (saved, link) => {
+    const identity = withCanonicalKey(saved);
+    return isChangeRequestOnProjectHost(projectChangeRequestHost(identity, KIND), identity, link);
+  },
   mediaUrl: gitHubMediaUrl,
   rawFileUrl: gitHubRawFileUrl,
   settings,

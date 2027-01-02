@@ -98,10 +98,63 @@ describe("gitHubApiHostForRemote", () => {
   it("reads an SSH alias through github.com and a real host as itself", () => {
     assert.strictEqual(gitHubApiHostForRemote("git@github:acme/web.git"), "github.com");
     assert.strictEqual(
+      gitHubApiHostForRemote("ssh://git@ssh.github.com:443/acme/web.git"),
+      "github.com",
+    );
+    assert.strictEqual(gitHubApiHostForRemote("git@ssh.github.com:acme/web.git"), "github.com");
+    assert.strictEqual(gitHubApiHostForRemote("https://ssh.github.com/acme/web.git"), "github.com");
+    assert.strictEqual(
       gitHubApiHostForRemote("git@github.example.com:a/b.git"),
       "github.example.com",
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
+  });
+});
+
+describe("ssh.github.com remotes", () => {
+  it("resolves fork and upstream remotes against github.com, honoring gh-resolved", () => {
+    const remotes = [
+      "origin\tssh://git@ssh.github.com:443/me/app.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/app.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "app" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved base",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "app" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved acme/other",
+        hostHint: "github.com",
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "other" },
+      },
+    );
   });
 });
 

@@ -1,4 +1,8 @@
-import { recognizeRemoteWith } from "@t3tools/source-control-core/shared/definition";
+import {
+  makeSourceControlDefinitionRegistry,
+  recognizeRemoteWith,
+} from "@t3tools/source-control-core/shared/definition";
+import { makeThreadPullRequests } from "@t3tools/source-control-core/shared/threadPullRequests";
 import { describe, expect, it } from "vite-plus/test";
 
 import { definition } from "./definition.ts";
@@ -171,6 +175,68 @@ describe("GitHub remotes", () => {
       name: "GitHub",
       baseUrl: "https://github.com",
     });
+  });
+});
+
+describe("GitHub repository keys", () => {
+  const registry = makeSourceControlDefinitionRegistry([definition]);
+  const threadPullRequests = makeThreadPullRequests(registry);
+
+  it.each([
+    "git@github.com:Pingdotgg/T3Code.git",
+    "git@ssh.github.com:Pingdotgg/T3Code.git",
+    "ssh://git@ssh.github.com:443/Pingdotgg/T3Code.git",
+  ])("names %s on github.com, where its pull requests live", (remoteUrl) => {
+    const canonicalKey = registry.repositoryKeyFromRemote(remoteUrl);
+    expect(canonicalKey).toBe("github.com/pingdotgg/t3code");
+    const link = parse("https://github.com/pingdotgg/t3code/pull/5")!;
+    expect(
+      definition.isChangeRequestInRepository(
+        {
+          canonicalKey,
+          displayName: "pingdotgg/t3code",
+          locator: { source: "git-remote", remoteName: "origin", remoteUrl },
+        },
+        link,
+      ),
+    ).toBe(true);
+    expect(registry.changeRequestHost({ canonicalKey }, "github")).toBe("github.com");
+  });
+
+  it("matches pull requests against saved ssh.github.com identities and keys", () => {
+    const saved = {
+      canonicalKey: "ssh.github.com/pingdotgg/t3code",
+      displayName: "pingdotgg/t3code",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "ssh://git@ssh.github.com:443/pingdotgg/t3code.git",
+      },
+    };
+    const link = parse("https://github.com/pingdotgg/t3code/pull/5")!;
+    expect(definition.isChangeRequestInRepository(saved, link)).toBe(true);
+    expect(definition.canReadChangeRequestOnHost(saved, link)).toBe(true);
+    expect(definition.checkoutChangeRequestHost(saved)).toBe("github.com");
+    expect(registry.canonicalRepositoryKey("ssh.github.com/pingdotgg/t3code")).toBe(
+      "github.com/pingdotgg/t3code",
+    );
+    expect(registry.canonicalRepositoryKey("SSH.GitHub.COM/pingdotgg/t3code")).toBe(
+      "github.com/pingdotgg/t3code",
+    );
+    expect(registry.canonicalRepositoryKey("ssh.github.com/pingdotgg/t3code/extra")).toBe(
+      "ssh.github.com/pingdotgg/t3code/extra",
+    );
+    expect(
+      threadPullRequests.threadPullRequestKeysEqual(
+        { host: "ssh.github.com", repository: "acme/one", number: 42 },
+        {
+          host: "github.com",
+          repository: "acme/one",
+          number: 42,
+          url: "https://github.com/acme/one/pull/42",
+        },
+      ),
+    ).toBe(true);
   });
 });
 
