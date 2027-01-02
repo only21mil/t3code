@@ -1276,14 +1276,15 @@ private constructor(
         val listItem = if (hasTableCandidate) listItemTableHeader(line) else null
         val tableHeader = listItem?.second ?: trimmed
         val tableIndent = listItem?.first ?: 0
-        if (
+        val tableReady =
           hasTableCandidate &&
             (listItem == null || tableHeader.contains("|")) &&
             (tableIndent == 0 || leadingColumn(lines[i + 1]) >= tableIndent)
-        ) {
+        val header = if (tableReady) splitTableRow(tableHeader) else emptyList()
+        val separatorCells = if (tableReady) splitTableRow(lines[i + 1].trim()) else emptyList()
+        if (tableReady && (listItem == null || (header.isNotEmpty() && header.size == separatorCells.size))) {
           val tableStart = i
-          val header = splitTableRow(tableHeader)
-          val alignments = splitTableRow(lines[i + 1].trim()).map { cell ->
+          val alignments = separatorCells.map { cell ->
             when {
               cell.startsWith(":") && cell.endsWith(":") -> Layout.Alignment.ALIGN_CENTER
               cell.endsWith(":") -> Layout.Alignment.ALIGN_OPPOSITE
@@ -1304,12 +1305,12 @@ private constructor(
             },
           )
           i += 2
+          val maxListIndent = tableIndent + 3
           while (
             i < lines.size &&
               lines[i].isNotBlank() &&
               lines[i].contains("|") &&
-              !UL_RE.matches(lines[i]) &&
-              !OL_RE.matches(lines[i]) &&
+              !((UL_RE.matches(lines[i]) || OL_RE.matches(lines[i])) && leadingColumn(lines[i]) <= maxListIndent) &&
               (tableIndent == 0 || leadingColumn(lines[i]) >= tableIndent)
           ) {
             rows.add(
