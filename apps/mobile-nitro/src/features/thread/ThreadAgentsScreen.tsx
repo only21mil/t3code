@@ -579,10 +579,15 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     () =>
       agentSections(
         isCaptain
-          ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
+          ? orderCaptainRows(
+              overview.rows,
+              requestThreads,
+              threadRef.environmentId,
+              requestByThread,
+            )
           : overview.rows,
       ),
-    [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
+    [isCaptain, overview.rows, requestByThread, requestThreads, threadRef.environmentId],
   );
   const reachSubagents = useMemo(
     () => [

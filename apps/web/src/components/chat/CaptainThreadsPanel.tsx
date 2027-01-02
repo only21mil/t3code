@@ -282,7 +282,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
-  const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId);
+  const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId, requestByThread);
   let threadCount = 0;
   const models = new Map<string, CaptainThreadModel | null>();
   for (const members of listed.values()) {

@@ -61,7 +61,7 @@ describe("a captain's threads by group", () => {
 });
 
 describe("orderCaptainRows", () => {
-  it("orders needsYou rows and trees by requestThreads card order while keeping other ranks stable", () => {
+  it("orders needsYou rows and trees by summary order while details load and keeps other ranks stable", () => {
     const ordered = orderCaptainRows(
       [
         row("done-first", 0, "completed"),

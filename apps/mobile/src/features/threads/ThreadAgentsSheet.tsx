@@ -454,7 +454,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   };
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(
-    captain ? orderCaptainRows(overview.rows, requestThreads, target.environmentId) : overview.rows,
+    captain
+      ? orderCaptainRows(overview.rows, requestThreads, target.environmentId, requestByThread)
+      : overview.rows,
     false,
   );
 

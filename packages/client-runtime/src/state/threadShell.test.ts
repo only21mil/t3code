@@ -28,7 +28,14 @@ import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { filterSearchableThreads } from "./threadSearch.ts";
 import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
-import { createCaptainRequestAtoms, pickCaptainRequest } from "./captain.ts";
+import {
+  captainRequestsByThread,
+  createCaptainRequestAtoms,
+  groupCaptainThreads,
+  orderCaptainRows,
+  pickCaptainRequest,
+} from "./captain.ts";
+import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
 import { threadKey } from "./entities.ts";
 import type { PendingThreadRequests } from "./threadRequests.ts";
 import {
@@ -634,13 +641,71 @@ describe("v2 thread shell lists", () => {
 
       // The card somebody answers stays in front: a slower one, or a second request of the same
       // thread, joins behind it, and a detail that reloads takes nothing away.
+      const row = (id: string, depth = 0): ThreadSubagentOverviewRow => ({
+        key: id,
+        depth,
+        parentThreadId: captain.id,
+        childThreadId: ThreadId.make(id),
+        subagent: null,
+        rawSubagent: null,
+        childShell: null,
+        workflowGroup: null,
+        stopTarget: null,
+        status: "idle",
+        active: false,
+        subtreeActive: false,
+        childCount: 0,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: null,
+        sortTimeMs: 0,
+      });
+      const orderedKeys = () => {
+        const requestThreads = registry.get(asking);
+        const byThread = captainRequestsByThread(registry.get(cards));
+        const rows = [row("question"), row("approval")];
+        return {
+          rows: orderCaptainRows(rows, requestThreads, environmentId, byThread).map(
+            ({ key }) => key,
+          ),
+          grouped: groupCaptainThreads(rows, requestThreads, environmentId, byThread)
+            .get("needsYou")!
+            .map(({ key }) => key),
+        };
+      };
+      // Before either detail loads, summary order applies.
+      expect(orderedKeys()).toEqual({
+        rows: ["approval", "question"],
+        grouped: ["approval", "question"],
+      });
+
       load("question", "question");
       expect(shown()).toEqual(["question question"]);
+      expect(orderedKeys()).toEqual({
+        rows: ["question", "approval"],
+        grouped: ["question", "approval"],
+      });
       load("approval", "approval");
       load("question", "approval", "question");
       expect(shown()).toEqual(["question question", "approval approval", "question approval"]);
+      expect(orderedKeys()).toEqual({
+        rows: ["question", "approval"],
+        grouped: ["question", "approval"],
+      });
       registry.set(detail("question"), null);
       expect(shown()).toEqual(["question question", "approval approval", "question approval"]);
+      expect(orderedKeys()).toEqual({
+        rows: ["question", "approval"],
+        grouped: ["question", "approval"],
+      });
+      expect(
+        orderCaptainRows(
+          [row("approval"), { ...row("root-q"), status: "completed" }, row("question", 1)],
+          registry.get(asking),
+          environmentId,
+          captainRequestsByThread(registry.get(cards)),
+        ).map(({ key }) => key),
+      ).toEqual(["root-q", "question", "approval"]);
 
       // "Answer there" shows that thread's request once; its next one does not take over.
       const card = atoms.shownCaptainRequestAtom(ref);

@@ -1018,6 +1018,23 @@ function captainThreadGroup(
   return row.status === "completed" ? "done" : "stopped";
 }
 
+/** Positions for threads that need the user: loaded cards first, then summaries still loading. */
+function captainRequestOrder(
+  needsYou: ReadonlySet<string>,
+  requestByThread: ReadonlyMap<string, CaptainRequest> | undefined,
+): ReadonlyMap<string, number> {
+  const order = new Map<string, number>();
+  if (requestByThread !== undefined) {
+    for (const key of requestByThread.keys()) {
+      if (needsYou.has(key)) order.set(key, order.size);
+    }
+  }
+  for (const key of needsYou) {
+    if (!order.has(key)) order.set(key, order.size);
+  }
+  return order;
+}
+
 /**
  * Sorts a captain's threads by what the user should know about them first. Of the threads those
  * run it keeps the ones still at work, failed or asking: what a thread's subagents finished stays
@@ -1027,6 +1044,7 @@ export function groupCaptainThreads(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
+  requestByThread?: ReadonlyMap<string, CaptainRequest>,
 ): ReadonlyMap<CaptainThreadGroup, ReadonlyArray<ThreadSubagentOverviewRow>> {
   const needsYou = threadKeys(requestThreads);
   const groups = new Map<CaptainThreadGroup, ThreadSubagentOverviewRow[]>();
@@ -1037,9 +1055,9 @@ export function groupCaptainThreads(
     groups.get(group)!.push(row);
   }
   // The order their cards have.
-  const order = [...needsYou];
+  const order = captainRequestOrder(needsYou, requestByThread);
   const place = (row: ThreadSubagentOverviewRow) =>
-    order.indexOf(captainRowThreadKey(row, environmentId)!);
+    order.get(captainRowThreadKey(row, environmentId)!) ?? Number.POSITIVE_INFINITY;
   groups.get("needsYou")!.sort((a, b) => place(a) - place(b));
   return groups;
 }
@@ -1049,9 +1067,10 @@ export function orderCaptainRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   requestThreads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id">>,
   environmentId: EnvironmentId,
+  requestByThread?: ReadonlyMap<string, CaptainRequest>,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const order = new Map([...needsYou].map((key, index) => [key, index]));
+  const order = captainRequestOrder(needsYou, requestByThread);
   const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number; place: number }[] = [];
   for (const row of rows) {
     const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
