@@ -532,7 +532,13 @@ export function openAppLink(link: AppLink): void {
           case "thread-files":
             return { name: "ThreadFiles" as const, params: ref };
           case "thread-file":
-            return { name: "ThreadFile" as const, params: { ...ref, path: link.path } };
+            return {
+              name: "ThreadFile" as const,
+              params:
+                link.line === undefined
+                  ? { ...ref, path: link.path }
+                  : { ...ref, path: link.path, line: link.line },
+            };
           case "thread-browser":
             return {
               name: "ThreadBrowserPreview" as const,
@@ -575,7 +581,8 @@ export function openAppLink(link: AppLink): void {
           (!("deviceKey" in link) || routeParams(route).deviceKey === link.deviceKey) &&
           (!("terminalId" in link) || routeParams(route).terminalId === link.terminalId) &&
           (!("tabId" in link) || routeParams(route).tabId === link.tabId) &&
-          (link.kind !== "thread-file" || routeParams(route).path === link.path) &&
+          (link.kind !== "thread-file" ||
+            (routeParams(route).path === link.path && routeParams(route).line === link.line)) &&
           (link.kind !== "thread-mcp-app" || routeParams(route).itemId === link.itemId),
       );
       if (link.kind === "thread" && link.promptSearch && tabMounted) {

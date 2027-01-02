@@ -39,6 +39,7 @@ export type AppLink =
       readonly environmentId: string;
       readonly threadId: string;
       readonly path: string;
+      readonly line?: number;
     }
   | {
       readonly kind: "thread-browser";
@@ -324,7 +325,10 @@ export function parseAppLink(href: string): AppLink | null {
         }
         const filePath = decodePathSegments(segments.slice(4));
         if (filePath !== null) {
-          return { kind: "thread-file", environmentId, threadId, path: filePath };
+          const line = Number(query.get("line"));
+          return Number.isInteger(line) && line > 0
+            ? { kind: "thread-file", environmentId, threadId, path: filePath, line }
+            : { kind: "thread-file", environmentId, threadId, path: filePath };
         }
       }
       if (sub === "browser" && segments.length === 4) {
