@@ -257,7 +257,8 @@ function layerPool(
         Layer.mock(ElectronTheme.ElectronTheme, {}),
         DesktopShutdown.layer,
         Layer.mock(DesktopLifecycle.DesktopLifecycle, {
-          relaunch: () => options.onRelaunch ?? Effect.die("unexpected relaunch"),
+          relaunch: () =>
+            (options.onRelaunch ?? Effect.die("unexpected relaunch")).pipe(Effect.as(true)),
         }),
         Layer.succeed(DesktopWindow.DesktopWindow, {
           createMain: Effect.die("unexpected window create"),

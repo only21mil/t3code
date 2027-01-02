@@ -62,7 +62,7 @@ export class DesktopLifecycle extends Context.Service<
         /** Shown before exiting when the switch cannot finish; the user reopens the target. */
         readonly reportFailure: Effect.Effect<void>;
       },
-    ) => Effect.Effect<void, never, DesktopLifecycleRuntimeServices>;
+    ) => Effect.Effect<boolean, never, DesktopLifecycleRuntimeServices>;
     readonly register: (
       isInstallActive: Effect.Effect<boolean>,
     ) => Effect.Effect<void, never, Scope.Scope | DesktopLifecycleRegistrationServices>;
@@ -310,8 +310,9 @@ const make = (
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const state = yield* DesktopState.DesktopState;
-    if (quit.phase !== "running" || (yield* Ref.getAndSet(state.quitting, true))) return;
+    if (quit.phase !== "running") return false;
     yield* startWaitingForShutdown(quit, channelSwitch !== undefined);
+    yield* Ref.set(state.quitting, true);
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
@@ -345,6 +346,7 @@ const make = (
       Effect.forkDetach,
       Effect.asVoid,
     );
+    return true;
   }),
   register: Effect.fn("desktop.lifecycle.register")(function* (isInstallActive) {
     const desktopWindow = yield* DesktopWindow.DesktopWindow;

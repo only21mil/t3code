@@ -189,9 +189,10 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
           readonly execPath: string;
           readonly reportFailure: Effect.Effect<void>;
         },
-      ) => Effect.Effect<void>)
+      ) => Effect.Effect<boolean>)
     | undefined;
   let quitClosedWindows: Ref.Ref<boolean> | undefined;
+  let quitting: Ref.Ref<boolean> | undefined;
 
   main.runMain(
     Effect.scoped(
@@ -201,6 +202,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
         const state = yield* DesktopState.DesktopState;
         const context = yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
         quitClosedWindows = state.quitClosedWindows;
+        quitting = state.quitting;
         relaunch = (reason, channelSwitch) =>
           lifecycle
             .relaunch(reason, channelSwitch)
@@ -265,6 +267,10 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     isQuitClosedWindows: () => {
       assert.isDefined(quitClosedWindows);
       return Ref.get(quitClosedWindows);
+    },
+    setQuitting: (value: boolean) => {
+      assert.isDefined(quitting);
+      return Ref.set(quitting, value);
     },
   };
 });
@@ -530,12 +536,14 @@ describe("DesktopLifecycle", () => {
     () =>
       Effect.gen(function* () {
         const main = yield* runDesktopMain();
-        yield* main.requestRelaunch("switch channel to Nightly", {
-          execPath: "/opt/T3 Code Nightly/t3code",
-          reportFailure: Effect.sync(() => {
-            main.events.push("reportFailure");
+        assert.isTrue(
+          yield* main.requestRelaunch("switch channel to Nightly", {
+            execPath: "/opt/T3 Code Nightly/t3code",
+            reportFailure: Effect.sync(() => {
+              main.events.push("reportFailure");
+            }),
           }),
-        });
+        );
         // Signal before the detached relaunch fiber resumes from yieldNow.
         sendSignal("SIGTERM");
         assert.isTrue(main.emitBeforeQuit());
@@ -565,12 +573,14 @@ describe("DesktopLifecycle", () => {
       sendSignal("SIGTERM");
       yield* Deferred.await(main.backendStopStarted);
 
-      yield* main.requestRelaunch("switch channel to Nightly", {
-        execPath: "/opt/T3 Code Nightly/t3code",
-        reportFailure: Effect.sync(() => {
-          main.events.push("reportFailure");
+      assert.isFalse(
+        yield* main.requestRelaunch("switch channel to Nightly", {
+          execPath: "/opt/T3 Code Nightly/t3code",
+          reportFailure: Effect.sync(() => {
+            main.events.push("reportFailure");
+          }),
         }),
-      });
+      );
       yield* Effect.yieldNow;
 
       yield* main.finish;
@@ -579,6 +589,35 @@ describe("DesktopLifecycle", () => {
 
       assert.deepEqual(main.events, ["destroy", "quit"]);
     }),
+  );
+
+  it.effect(
+    "accepts a channel-switch relaunch while quitting is already set and quit phase is running",
+    () =>
+      Effect.gen(function* () {
+        const main = yield* runDesktopMain();
+        // DesktopUpdates sets state.quitting while staging/installing with quit.phase still "running".
+        yield* main.setQuitting(true);
+
+        assert.isTrue(
+          yield* main.requestRelaunch("switch channel to Nightly", {
+            execPath: "/opt/T3 Code Nightly/t3code",
+            reportFailure: Effect.sync(() => {
+              main.events.push("reportFailure");
+            }),
+          }),
+        );
+        yield* Deferred.await(main.backendStopStarted);
+        yield* main.finish;
+
+        const options = yield* Deferred.await(main.relaunched);
+        const code = yield* Deferred.await(main.exited);
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
+        assert.equal(code, 0);
+        assert.deepEqual(main.events, ["relaunch", "exit 0"]);
+      }),
   );
 
   it.effect(
@@ -600,12 +639,14 @@ describe("DesktopLifecycle", () => {
           sleep: (duration) => baseClock.sleep(duration),
         };
         const main = yield* runDesktopMain({ clock });
-        yield* main.requestRelaunch("switch channel to Nightly", {
-          execPath: "/opt/T3 Code Nightly/t3code",
-          reportFailure: Effect.sync(() => {
-            main.events.push("reportFailure");
+        assert.isTrue(
+          yield* main.requestRelaunch("switch channel to Nightly", {
+            execPath: "/opt/T3 Code Nightly/t3code",
+            reportFailure: Effect.sync(() => {
+              main.events.push("reportFailure");
+            }),
           }),
-        });
+        );
         yield* Deferred.await(main.backendStopStarted);
 
         // Simulate a delayed timeout timer where monotonic time is already past 10s

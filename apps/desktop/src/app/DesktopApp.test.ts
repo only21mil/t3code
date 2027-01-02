@@ -154,7 +154,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         ),
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
           register: () => Effect.void,
-          relaunch: () => Effect.void,
+          relaunch: () => Effect.succeed(true),
           takeOverSignals: stub.signalsTakenOver
             ? Deferred.succeed(stub.signalsTakenOver, undefined).pipe(Effect.asVoid)
             : Effect.void,

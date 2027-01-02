@@ -459,11 +459,21 @@ describe("DesktopClerk", () => {
     const listeners = new Map<string, (...args: unknown[]) => void>();
     const mainWindow = { id: 1 };
     const relaunched = Promise.withResolvers<string>();
+    const relaunchResults = [false, true];
+    const firstRefusal = Promise.withResolvers<void>();
     const relaunch = vi.fn((_reason: string, execPath: string) =>
-      Effect.sync(() => relaunched.resolve(execPath)),
+      Effect.sync(() => {
+        const accepted = relaunchResults.shift() ?? true;
+        if (!accepted) {
+          firstRefusal.resolve();
+          return false;
+        }
+        relaunched.resolve(execPath);
+        return true;
+      }),
     );
     const messages: Array<[Electron.MessageBoxOptions, unknown]> = [];
-    const responses = [1, 0, 0];
+    const responses = [1, 0, 0, 0];
     const errorShown = Promise.withResolvers<void>();
     const electronApp = {
       whenReady: Effect.void,
@@ -516,12 +526,18 @@ describe("DesktopClerk", () => {
       assert.equal(relaunch.mock.calls.length, 0);
       NodeFS.writeFileSync(nightly.execPath, "", { mode: 0o755 });
 
+      // A refused relaunch clears the prompt guard so a retry can prompt again.
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      yield* Effect.promise(() => firstRefusal.promise);
+      yield* Effect.yieldNow;
+      assert.equal(relaunch.mock.calls.length, 1);
+
       // Confirm relaunches into the requested channel and keeps the guard set while shutting down.
       listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
       assert.equal(yield* Effect.promise(() => relaunched.promise), nightly.execPath);
       listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
       yield* Effect.yieldNow;
-      assert.equal(messages.length, 3);
+      assert.equal(messages.length, 4);
       const [prompt, owner] = messages[0]!;
       assert.deepInclude(prompt, { defaultId: 1, cancelId: 1 });
       assert.equal(owner, mainWindow);
