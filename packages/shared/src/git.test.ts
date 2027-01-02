@@ -50,7 +50,7 @@ describe("normalizeGitRemoteUrl", () => {
     expect(hash).toBe("code.example.test/team/spec%232026");
     expect(normalizeGitRemoteUrl("git+ssh://git@code.example.test/team/spec#2026.git")).toBe(hash);
     expect(normalizeGitRemoteUrl("ssh+git://git@code.example.test/team/spec#2026.git")).toBe(hash);
-    for (const scheme of ["git+ssh://", "ssh+git://"] as const) {
+    for (const scheme of ["ssh://", "git+ssh://", "ssh+git://"] as const) {
       const query = normalizeGitRemoteUrl(`${scheme}code.example.org/srv/repo?dev.git`);
       expect(query).toBe("code.example.org/srv/repo%3fdev");
       expect(normalizeGitRemoteUrl(`${scheme}code.example.org/srv/repo%3Fdev.git`)).toBe(query);

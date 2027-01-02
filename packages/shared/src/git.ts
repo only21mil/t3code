@@ -198,13 +198,14 @@ export function decodeGitRemotePathSeparators(remote: string): string {
 function normalizeRemoteForParsing(value: string): string {
   const trimmed = value.trim();
   const gitPlusSsh = isGitPlusSshRemoteScheme(trimmed);
-  const preservesHash = gitPlusSsh || /^(?:ssh|git):\/\//i.test(trimmed);
+  const isSsh = gitPlusSsh || /^ssh:\/\//i.test(trimmed);
+  const preservesHash = isSsh || /^git:\/\//i.test(trimmed);
   const remote = decodeGitRemotePathSeparators(trimmed).replace(/\/+$/g, "").toLowerCase();
   // Git sends a literal # in ssh://, git+ssh://, ssh+git:// and git:// paths,
-  // and a literal ? in git+ssh:// and ssh+git:// paths. URL would discard the rest.
+  // and a literal ? in ssh://, git+ssh:// and ssh+git:// paths. URL would discard the rest.
   if (!preservesHash) return remote;
   const withHash = remote.replaceAll("#", "%23");
-  if (!gitPlusSsh) return withHash;
+  if (!isSsh) return withHash;
   const slash = withHash.indexOf("/", withHash.indexOf("://") + 3);
   return slash === -1
     ? withHash

@@ -546,14 +546,15 @@ export function findExistingAddProject(input: {
 
 function sshAliasLocatorTarget(
   remoteUrl: string,
-): { readonly user: string; readonly port: string } | null {
+): { readonly user: string; readonly port: string; readonly absolute: boolean } | null {
   const trimmed = remoteUrl.trim();
   if (!isSshRemoteUrl(trimmed)) return null;
   if (isGitPlusSshRemoteScheme(trimmed) || trimmed.toLowerCase().startsWith("ssh://")) {
     const cleaned = withoutRemoteUrlCredentials(trimmed.replace(/^ssh:\/\//i, "ssh://"));
-    const parts = /^[a-z+]+:\/\/([^/?#]*)(?:[/?#]|$)/i.exec(cleaned);
+    const parts = /^[a-z+]+:\/\/([^/?#]+)(\/.*)$/i.exec(cleaned);
     const authority = parts?.[1];
-    if (!authority) return null;
+    const path = parts?.[2];
+    if (!authority || !path) return null;
     const at = authority.lastIndexOf("@");
     const user = at === -1 ? "" : authority.slice(0, at);
     const hostPort = at === -1 ? authority : authority.slice(at + 1);
@@ -562,13 +563,24 @@ function sshAliasLocatorTarget(
     const colon = afterHost.lastIndexOf(":");
     const port = colon === -1 ? "" : afterHost.slice(colon + 1);
     if (port.length > 0 && !/^\d+$/.test(port)) return null;
-    return { user, port: port.length > 0 ? String(Number(port)) : "" };
+    // Git treats ssh://host/~/repo and ssh://host/~user/repo as home-relative paths.
+    return {
+      user,
+      port: port.length > 0 ? String(Number(port)) : "",
+      absolute: !/^\/+(?:~|%7e)/i.test(path),
+    };
   }
-  const colon = trimmed.indexOf(":");
+  const bracketPrefixLength = /^(?:[^:/\\]+@)?\[[^\]]+\]:/.exec(trimmed)?.[0].length;
+  const colon = bracketPrefixLength !== undefined ? bracketPrefixLength - 1 : trimmed.indexOf(":");
   if (colon === -1) return null;
   const userHost = trimmed.slice(0, colon);
+  const path = trimmed.slice(colon + 1);
   const at = userHost.lastIndexOf("@");
-  return { user: at === -1 ? "" : userHost.slice(0, at), port: "" };
+  return {
+    user: at === -1 ? "" : userHost.slice(0, at),
+    port: "",
+    absolute: path.startsWith("/"),
+  };
 }
 
 export function isExistingAddProjectForClone(
@@ -580,7 +592,7 @@ export function isExistingAddProjectForClone(
   const cloneKey = sourceControlClients.repositoryKeyFromRemote(cloneRemoteUrl);
   if (identity.canonicalKey === cloneKey) return true;
   // SSH config aliases resolve on the server, so the client may only fall back to matching
-  // equivalent SSH locators with the same alias, user, and explicit port.
+  // equivalent SSH locators with the same alias, user, explicit port, and path anchoring.
   const locatorTarget = sshAliasLocatorTarget(identity.locator.remoteUrl);
   const cloneTarget = sshAliasLocatorTarget(cloneRemoteUrl);
   return (
@@ -588,6 +600,7 @@ export function isExistingAddProjectForClone(
     cloneTarget !== null &&
     locatorTarget.user === cloneTarget.user &&
     locatorTarget.port === cloneTarget.port &&
+    locatorTarget.absolute === cloneTarget.absolute &&
     sourceControlClients.repositoryKeyFromRemote(identity.locator.remoteUrl) === cloneKey
   );
 }

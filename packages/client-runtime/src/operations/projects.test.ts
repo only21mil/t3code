@@ -450,6 +450,65 @@ describe("add project shared logic", () => {
     },
   );
 
+  it.each(["git+ssh://", "ssh+git://"] as const)(
+    "preserves absolute versus home-relative paths in the %s SSH-alias fallback",
+    (scheme) => {
+      const absoluteProject = {
+        repositoryIdentity: {
+          canonicalKey: "code.example.org/srv/app",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `${scheme}git@work/srv/app.git`,
+          },
+        },
+      };
+      expect(isExistingAddProjectForClone(absoluteProject, "git@work:srv/app.git")).toBe(false);
+      expect(isExistingAddProjectForClone(absoluteProject, "git@work:/srv/app.git")).toBe(true);
+
+      const relativeProject = {
+        repositoryIdentity: {
+          canonicalKey: "code.example.org/srv/app",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "git@work:srv/app.git",
+          },
+        },
+      };
+      expect(isExistingAddProjectForClone(relativeProject, `${scheme}git@work/srv/app.git`)).toBe(
+        false,
+      );
+      expect(isExistingAddProjectForClone(relativeProject, "git@work:srv/app.git")).toBe(true);
+
+      const tildeProject = {
+        repositoryIdentity: {
+          canonicalKey: "code.example.org/~/srv/app",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `${scheme}git@work/~/srv/app.git`,
+          },
+        },
+      };
+      expect(isExistingAddProjectForClone(tildeProject, "git@work:~/srv/app.git")).toBe(true);
+      expect(isExistingAddProjectForClone(tildeProject, "git@work:/~/srv/app.git")).toBe(false);
+
+      const ipv6Project = {
+        repositoryIdentity: {
+          canonicalKey: "code.example.org/srv/app",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `${scheme}git@[::1]/srv/app.git`,
+          },
+        },
+      };
+      expect(isExistingAddProjectForClone(ipv6Project, "git@[::1]:srv/app.git")).toBe(false);
+      expect(isExistingAddProjectForClone(ipv6Project, "git@[::1]:/srv/app.git")).toBe(true);
+    },
+  );
+
   it("keeps the SSH user when matching an uppercase SSH:// locator", () => {
     const project = {
       repositoryIdentity: {

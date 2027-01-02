@@ -24,6 +24,8 @@ it.each([
   ["https://dev.azure.com/Acme/My Project/_git/My Repo", "Acme/My Project/_git/My Repo"],
   ["ssh://git@git.example.test/Team Repos/My App.git", "Team Repos/My App"],
   ["ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
+  ["ssh://code.example.org/srv/repo?dev.git", "srv/repo?dev"],
+  ["ssh://git@git.example.test:22/Team%2fDocs%2F/Repo.git?ref=main", "Team/Docs/Repo.git?ref=main"],
   ["git+ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["ssh+git://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["git+ssh://work/srv/repo?dev.git", "srv/repo?dev"],
