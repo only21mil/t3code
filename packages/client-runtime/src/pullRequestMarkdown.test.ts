@@ -480,6 +480,79 @@ describe("reference links around lifted media", () => {
   ])("resolves a reference defined across a video: %s", (_case, body) => {
     expect(referenceLinks(body)).toEqual([["the docs", "https://example.com/docs"]]);
   });
+
+  it.each([
+    [
+      "used image reference with indented URL",
+      "Compare ![before][shot] with the live page.\n\n[shot]:\n  https://example.org/before.png",
+    ],
+    ["unused definition with indented URL", "[shot]:\n  https://example.org/before.png"],
+    ["angle-bracketed URL with trailing space", "[shot]:   \n  <https://example.org/before.png>"],
+    ["CRLF line ending", "[shot]:\r\n  https://example.org/before.png"],
+    ["definition inside a list item", "- [shot]:\n  https://example.org/before.png"],
+    ["multiline label", "[my\nshot]:\n  https://example.org/before.png"],
+  ])("keeps a wrapped reference definition intact: %s", (_case, body) => {
+    expect(split(body)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
+    ]);
+  });
+
+  it("keeps a wrapped definition intact when another video is lifted", () => {
+    const body = `Compare ![before][shot] with the live page.\n\n${recording}\n\n[shot]:\n  https://example.org/before.png`;
+    const segments = split(body);
+    expect(segments.map((segment) => segment.kind)).toEqual(["markdown", "attachment", "markdown"]);
+    expect(segments[1]).toMatchObject({ kind: "attachment", url: recording });
+    expect(segments[2]).toMatchObject({
+      kind: "markdown",
+      text: expect.stringContaining("[shot]:\n  https://example.org/before.png"),
+    });
+  });
+
+  it("keeps a wrapped definition intact inside a media table cell", () => {
+    const definition = "[shot]:\n  https://example.org/before.png";
+    const body = `<table>\n<tr><td>\n\n${definition}\n\n</td><td>\n\nhttps://example.org/after.png\n\n</td></tr>\n</table>`;
+    const [table] = split(body);
+    if (table?.kind !== "table") throw new Error("expected a table segment");
+    const cell0 = table.rows[0]?.[0]?.segments[0];
+    expect(table.rows[0]?.[0]?.segments).toHaveLength(1);
+    expect(cell0).toMatchObject({
+      id: "markdown:0",
+      kind: "markdown",
+      text: expect.stringContaining(definition),
+    });
+    if (cell0?.kind === "markdown") {
+      const start = cell0.sourceOffset + cell0.text.indexOf(definition);
+      expect(body.slice(start, start + definition.length)).toBe(definition);
+    }
+    expect(table.rows[0]?.[1]?.segments).toEqual([
+      {
+        id: "attachment:0",
+        kind: "attachment",
+        url: "https://example.org/after.png",
+        media: "image",
+      },
+    ]);
+  });
+
+  it("checks a long trailing whitespace run before a media line in one pass", () => {
+    const body = `[shot]: ${" ".repeat(200_000)}x\nhttps://example.org/after.png`;
+    expect(split(body).map((segment) => segment.kind)).toEqual(["markdown", "attachment"]);
+  });
+
+  it.each([
+    ["inside a paragraph", "Read [shot]:\nhttps://example.org/before.png"],
+    ["after a blank line", "[shot]:\n\nhttps://example.org/before.png"],
+    ["after a footnote label", "[^note]:\n  https://example.org/before.png"],
+  ])("still lifts a standalone media URL %s", (_case, body) => {
+    expect(split(body).filter((segment) => segment.kind === "attachment")).toEqual([
+      {
+        id: "attachment:1",
+        kind: "attachment",
+        url: "https://example.org/before.png",
+        media: "image",
+      },
+    ]);
+  });
 });
 
 describe("media on custom hosts", () => {

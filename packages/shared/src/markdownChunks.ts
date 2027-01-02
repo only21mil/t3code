@@ -153,9 +153,16 @@ export function withMarkdownDefinitions(text: string, definitions: string): stri
 }
 
 // "inline-code" is a paragraph line that starts inside a code span opened on an earlier line,
-// "comment" a line that starts inside an HTML comment opened on an earlier one.
+// "comment" a line that starts inside an HTML comment opened on an earlier one,
+// "definition" a continuation line of a wrapped link reference definition.
 // "code-end" is the last non-blank line of a code block nested in a list item or quote.
-type FlowLineKind = "indented-code" | "paragraph" | "inline-code" | "comment" | "code-end";
+type FlowLineKind =
+  | "indented-code"
+  | "paragraph"
+  | "inline-code"
+  | "comment"
+  | "definition"
+  | "code-end";
 
 /** Classifies candidate lines in ascending, 1-based order, with one parse budget per document. */
 export function markdownFlowLineLookup(source: string) {
@@ -234,6 +241,10 @@ function classifyFlowLines(source: string) {
     } else if (node.type === "html" && position && node.value.startsWith("<!--")) {
       for (let line = position.start.line + 1; line <= position.end.line; line++) {
         kinds.set(line, "comment");
+      }
+    } else if (node.type === "definition" && position) {
+      for (let line = position.start.line + 1; line <= position.end.line; line++) {
+        kinds.set(line, "definition");
       }
     } else if (node.type === "code" && position && i < topLevelCount) {
       // From the line start, so a fence indented one to three spaces counts too.

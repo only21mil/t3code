@@ -160,6 +160,14 @@ function codeSpanEnd(text: string, start: number): number {
 const CODE_SPAN_MAX_LINES = 16;
 // Only spaces and tabs make a Markdown blank line; a no-break space is paragraph text.
 const BLANK_LINE_PATTERN = /^[ \t]*\r?$/u;
+
+// Scanned backwards so a long run of spaces inside a line stays linear.
+function endsWithDefinitionLabel(line: string): boolean {
+  let end = line.length;
+  if (line[end - 1] === "\r") end -= 1;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end -= 1;
+  return end >= 2 && line[end - 2] === "]" && line[end - 1] === ":";
+}
 // An HTML tag, comment or autolink with a backtick before its `>`.
 const TAG_WITH_BACKTICK_PATTERN = /<[A-Za-z/!?][^<>`]*`[^<>]*>/u;
 
@@ -680,6 +688,16 @@ function splitBodyAt(
       afterCommentOpener &&
       (commentParseBounded ??= declarationScanFits(body)) &&
       (commentLine ??= markdownFlowLineLookup(body))(index + 1) === "comment"
+    ) {
+      markdown.push(line);
+      continue;
+    }
+    // The destination line of a wrapped link reference definition belongs to the definition.
+    if (
+      bareAttachment !== null &&
+      index > 0 &&
+      endsWithDefinitionLabel(lines[index - 1]!) &&
+      (flowLine ??= markdownFlowLineLookup(body))(index + 1) === "definition"
     ) {
       markdown.push(line);
       continue;
