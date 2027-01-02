@@ -5,7 +5,10 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { adjacentGroupMembers, captainsFirst } from "@t3tools/client-runtime/state/thread-groups";
-import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
+import {
+  threadArrangementPreviewTops,
+  threadDragActivePreviewNow,
+} from "@t3tools/client-runtime/state/thread-order";
 import {
   getThreadListOrderedSection,
   partitionThreadList,
@@ -78,6 +81,7 @@ type Drag = {
   translation: number;
   destination: Destination | null;
   orderKeys?: ReadonlyMap<string, string> | undefined;
+  activePreviewNow?: string | undefined;
 };
 
 const SECTION_LABELS = {
@@ -375,7 +379,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       current.destination?.section !== destination?.section ||
       current.destination?.placement !== destination?.placement
     ) {
+      const activePreviewNow = threadDragActivePreviewNow(
+        current.destination?.section,
+        destination?.section,
+        current.activePreviewNow,
+        () => new Date().toISOString(),
+      );
       current.destination = destination;
+      current.activePreviewNow = activePreviewNow;
       const orderKeys = assignments
         ? new Map(assignments.map(({ id, orderKey }) => [id, orderKey]))
         : undefined;
@@ -454,7 +465,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
           source: sourceRow.thread,
           section: destination.section,
           keys: visiblePreview?.orderKeys ?? new Map(),
-          now,
+          now: visiblePreview?.activePreviewNow ?? now,
           boringSidebarEnabled,
           workingShelfEnabled,
           returnedAt: threadListInboxReturns.returnedAt,

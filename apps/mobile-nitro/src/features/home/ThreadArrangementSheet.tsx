@@ -17,6 +17,7 @@ import {
   createThreadMovePlanner,
   threadArrangementPreviewTops,
   threadDragAction,
+  threadDragActivePreviewNow,
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
@@ -88,6 +89,7 @@ type Drag = {
   readonly startY: number;
   destination: Destination | null;
   orderKeys?: ReadonlyMap<string, string> | undefined;
+  activePreviewNow?: string | undefined;
 };
 
 const SECTION_LABELS = {
@@ -409,7 +411,14 @@ export function ThreadArrangementSheet() {
       current.destination?.section !== destination?.section ||
       current.destination?.placement !== destination?.placement
     ) {
+      const activePreviewNow = threadDragActivePreviewNow(
+        current.destination?.section,
+        destination?.section,
+        current.activePreviewNow,
+        () => new Date().toISOString(),
+      );
       current.destination = destination;
+      current.activePreviewNow = activePreviewNow;
       const orderKeys = assignments
         ? new Map(assignments.map(({ id, orderKey }) => [id, orderKey]))
         : undefined;
@@ -464,7 +473,7 @@ export function ThreadArrangementSheet() {
           source: sourceRow.thread,
           section: destination.section,
           keys: visiblePreview?.orderKeys ?? new Map(),
-          now,
+          now: visiblePreview?.activePreviewNow ?? now,
           boringSidebarEnabled,
           workingShelfEnabled,
           returnedAt: threadListInboxReturns.returnedAt,

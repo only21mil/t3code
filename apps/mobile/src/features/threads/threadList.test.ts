@@ -24,7 +24,12 @@ import {
   reconcilePendingThreadOrder,
   type PendingThreadOrder,
 } from "./threadOrder";
-import { threadArrangementPreviewTops } from "@t3tools/client-runtime/state/thread-order";
+import {
+  threadArrangementPreviewTops,
+  threadDragActivePreviewNow,
+} from "@t3tools/client-runtime/state/thread-order";
+import { captainsFirst } from "@t3tools/client-runtime/state/thread-groups";
+import { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommandId,
@@ -866,6 +871,161 @@ describe("getThreadListOrderedSection", () => {
     });
     expect(settledCaptainWorkingTops?.get(`${environmentId}:cap-old`)).toBe(64);
     expect(settledCaptainWorkingTops?.get(`${environmentId}:cap-new`)).toBe(120);
+  });
+
+  it("captures a fresh Active preview timestamp for consecutive settled drops within one minute", () => {
+    const captain = { promotedAt: "2026-06-01T00:00:00.000Z" };
+    const mountNow = "2026-06-15T12:00:05.000Z";
+    const firstDropNow = "2026-06-15T12:00:15.000Z";
+    const secondDropNow = "2026-06-15T12:00:30.000Z";
+    const reenterNow = "2026-06-15T12:00:45.000Z";
+    const runAt = (id: string, at: string) => ({
+      runId: RunId.make(id),
+      status: "completed" as const,
+      requestedAt: at,
+      startedAt: at,
+      completedAt: at,
+      assistantMessageId: null,
+    });
+
+    // Entering Active captures a fresh timestamp, holding inside Active retains it,
+    // and leaving clears it so re-entry captures a newer one.
+    const enteredAt = threadDragActivePreviewNow(
+      undefined,
+      "active",
+      undefined,
+      () => firstDropNow,
+    );
+    expect(enteredAt).toBe(firstDropNow);
+    expect(threadDragActivePreviewNow("active", "active", enteredAt, () => secondDropNow)).toBe(
+      firstDropNow,
+    );
+    expect(threadDragActivePreviewNow("active", "pinned", enteredAt, () => secondDropNow)).toBe(
+      undefined,
+    );
+    expect(threadDragActivePreviewNow("pinned", "active", undefined, () => reenterNow)).toBe(
+      reenterNow,
+    );
+    expect(threadDragActivePreviewNow("active", undefined, reenterNow, () => reenterNow)).toBe(
+      undefined,
+    );
+
+    const previewCase = (
+      label: string,
+      droppedFirst: EnvironmentThreadShell,
+      draggedSecond: EnvironmentThreadShell,
+    ) => {
+      const staleTops = threadArrangementPreviewTops({
+        sections: { arrangeablePinned: [], followers: [], active: [droppedFirst] },
+        threads: [droppedFirst, draggedSecond],
+        source: draggedSecond,
+        section: "active",
+        keys: new Map(),
+        now: mountNow,
+        boringSidebarEnabled: false,
+        workingShelfEnabled: true,
+        returnedAt: () => undefined,
+        headerHeight: 32,
+        rowHeight: 56,
+      });
+      // Without refreshing from the mount clock, the second drop previews below the first.
+      expect(staleTops?.get(`${environmentId}:${droppedFirst.id}`), `${label} stale A`).toBe(64);
+      expect(staleTops?.get(`${environmentId}:${draggedSecond.id}`), `${label} stale B`).toBe(120);
+
+      const activePreviewNow = threadDragActivePreviewNow(
+        undefined,
+        "active",
+        undefined,
+        () => secondDropNow,
+      )!;
+      const freshTops = threadArrangementPreviewTops({
+        sections: { arrangeablePinned: [], followers: [], active: [droppedFirst] },
+        threads: [droppedFirst, draggedSecond],
+        source: draggedSecond,
+        section: "active",
+        keys: new Map(),
+        now: activePreviewNow,
+        boringSidebarEnabled: false,
+        workingShelfEnabled: true,
+        returnedAt: () => undefined,
+        headerHeight: 32,
+        rowHeight: 56,
+      });
+      // With the fresh timestamp captured on entering Active, B previews above A,
+      // matching the post-drop order once the server stamps B.unsettledAt = secondDropNow.
+      expect(freshTops?.get(`${environmentId}:${draggedSecond.id}`), `${label} fresh B`).toBe(64);
+      expect(freshTops?.get(`${environmentId}:${droppedFirst.id}`), `${label} fresh A`).toBe(120);
+
+      const committedSecond: EnvironmentThreadShell = {
+        ...draggedSecond,
+        settledOverride: "active",
+        settledAt: null,
+        unsettledAt: secondDropNow,
+      };
+      const postDrop = getThreadListOrderedSection({
+        threads: [droppedFirst, committedSecond],
+        section: "active",
+        now: mountNow,
+      });
+      const workingPostDrop = sortInboxThreadsByReturn(postDrop, () => undefined, [
+        droppedFirst,
+        committedSecond,
+      ]);
+      expect(
+        captainsFirst(workingPostDrop, true).map((t) => t.id),
+        `${label} post-drop`,
+      ).toEqual([draggedSecond.id, droppedFirst.id]);
+    };
+
+    // Two old settled, ungrouped captains with null order keys.
+    previewCase(
+      "captains",
+      makeThread({
+        id: ThreadId.make("cap-a"),
+        title: "Cap A",
+        createdAt: "2026-06-01T09:00:00.000Z",
+        activeOrderKey: null,
+        settledOverride: "active",
+        settledAt: null,
+        unsettledAt: firstDropNow,
+        captain,
+      }),
+      makeThread({
+        id: ThreadId.make("cap-b"),
+        title: "Cap B",
+        createdAt: "2026-06-01T08:00:00.000Z",
+        activeOrderKey: null,
+        settledOverride: "settled",
+        settledAt: "2026-06-02T09:00:00.000Z",
+        unsettledAt: null,
+        captain,
+      }),
+    );
+
+    // Two ordinary settled threads with older runs.
+    previewCase(
+      "ordinary",
+      makeThread({
+        id: ThreadId.make("ord-a"),
+        title: "Ord A",
+        createdAt: "2026-06-01T09:00:00.000Z",
+        activeOrderKey: null,
+        settledOverride: "active",
+        settledAt: null,
+        unsettledAt: firstDropNow,
+        latestRun: runAt("run-ord-a", "2026-06-01T10:00:00.000Z"),
+      }),
+      makeThread({
+        id: ThreadId.make("ord-b"),
+        title: "Ord B",
+        createdAt: "2026-06-01T08:00:00.000Z",
+        activeOrderKey: null,
+        settledOverride: "settled",
+        settledAt: "2026-06-02T09:00:00.000Z",
+        unsettledAt: null,
+        latestRun: runAt("run-ord-b", "2026-06-01T10:00:00.000Z"),
+      }),
+    );
   });
 });
 

@@ -461,6 +461,17 @@ function orderPinsAfterMove<T extends OrderRow>(
   );
 }
 
+/** Captures a fresh wall-clock timestamp when a drag enters Active so previews do not lag behind the sheet's minute clock. */
+export function threadDragActivePreviewNow(
+  previousSection: "pinned" | "active" | "settled" | undefined,
+  nextSection: "pinned" | "active" | "settled" | undefined,
+  previousNow: string | undefined,
+  readNow: () => string,
+): string | undefined {
+  if (nextSection !== "active") return undefined;
+  return previousSection === "active" && previousNow !== undefined ? previousNow : readNow();
+}
+
 export function threadArrangementPreviewTops(input: {
   readonly sections: {
     readonly arrangeablePinned: readonly EnvironmentThreadShell[];
