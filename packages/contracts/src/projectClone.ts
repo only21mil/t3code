@@ -62,7 +62,7 @@ export const ProjectCloneStartInput = Schema.Struct({
   destinationPath: NonBlankString,
   protocol: Schema.optional(SourceControlCloneProtocol),
   /** `/`-separated folder below the repository root that the project opens at once cloned. */
-  subdirectory: Schema.optional(TrimmedNonEmptyString),
+  subdirectory: Schema.optional(NonBlankString),
 });
 export type ProjectCloneStartInput = typeof ProjectCloneStartInput.Type;
 

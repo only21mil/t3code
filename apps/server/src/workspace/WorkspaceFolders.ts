@@ -301,7 +301,10 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
     return [
       {
         path: resolved,
-        name: boundedName(folder.name?.trim() ?? "") || boundedName(path.basename(resolved)),
+        name:
+          boundedName(folder.name?.trim() ?? "") ||
+          boundedName(path.basename(resolved)) ||
+          boundedName(resolved),
       },
     ];
   });
@@ -404,7 +407,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       Effect.map((nested) =>
         nested.map((nestedPath) => ({
           path: nestedPath,
-          name: boundedName(path.basename(nestedPath)),
+          name: boundedName(path.basename(nestedPath)) || boundedName(nestedPath),
         })),
       ),
     );
@@ -415,7 +418,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       return Effect.gen(function* () {
         const entry = yield* gitEntry(folderPath);
         if (entry !== undefined && (yield* ownsHistory(folderPath, entry)))
-          return [{ path: folderPath, name: boundedName(name) }];
+          return [{ path: folderPath, name: boundedName(name) || boundedName(folderPath) }];
         if (entry !== undefined || name.startsWith(".")) return [];
         const listing = yield* readEntries(folderPath).pipe(Effect.orElseSucceed(() => []));
         const { names, links } = yield* candidatesIn(folderPath, listing);

@@ -135,6 +135,7 @@ interface EnvironmentOption {
   readonly i18nConnectionError?: MarkedText;
   readonly connectionErrorTraceId: string | null;
   readonly ghqCloneLayout: boolean;
+  readonly exactProjectPaths: boolean;
   readonly offeredSourceControlProviders: OfferedSourceControlProviders | undefined;
   readonly isPinned: boolean;
 }
@@ -505,6 +506,7 @@ function useEnvironmentOptions(
           : { i18nConnectionError: runtime.i18nConnectionError }),
         connectionErrorTraceId: runtime?.connectionErrorTraceId ?? null,
         ghqCloneLayout: config?.settings.ghqCloneLayout === true,
+        exactProjectPaths: config?.environment.capabilities.exactProjectPaths === true,
         offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
         isPinned: runtime?.isPinned ?? false,
       };
@@ -1568,6 +1570,7 @@ export function AddProjectLocalFolderScreen(props: {
         rawPath: pathInput,
         currentProjectCwd: null,
         platform: environment.platform,
+        exactProjectPaths: environment.exactProjectPaths,
       },
       m,
     );
@@ -1751,6 +1754,7 @@ export function AddProjectDestinationScreen(props: {
         rawPath: pathInput,
         currentProjectCwd: null,
         platform: environment.platform,
+        exactProjectPaths: environment.exactProjectPaths,
       },
       m,
     );

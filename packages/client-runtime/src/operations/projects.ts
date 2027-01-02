@@ -38,6 +38,7 @@ import {
   getBrowseLeafPathSegment,
   getBrowseParentPath,
   hasTrailingPathSeparator,
+  hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
@@ -491,17 +492,28 @@ export function getCloneDestinationForPickedFolder(input: {
   });
 }
 
+export const projectPathWhitespaceMessage = msg(
+  "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+);
+
 export function resolveAddProjectPath(
   input: {
     readonly rawPath: string;
     readonly currentProjectCwd?: string | null;
     readonly platform: string;
+    readonly exactProjectPaths?: boolean;
   },
   resolve: M = mSource,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
   const rawPath = input.rawPath.trim();
   if (rawPath.length === 0) {
     return { ok: false, error: resolve(msg("Enter a project path.")) };
+  }
+  if (
+    input.exactProjectPaths !== true &&
+    hasUnrepresentableProjectPathWhitespace(rawPath, input.platform, input.currentProjectCwd)
+  ) {
+    return { ok: false, error: resolve(projectPathWhitespaceMessage) };
   }
   if (isUnsupportedWindowsProjectPath(rawPath, input.platform)) {
     return {

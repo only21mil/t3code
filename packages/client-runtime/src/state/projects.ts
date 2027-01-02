@@ -161,6 +161,28 @@ function resolveProjectPath(
   return `${base.root}${nextSegments.join(base.separator)}`;
 }
 
+/**
+ * Older servers trim project roots on the wire, and trimming a path can name its sibling, on
+ * Windows too: Explorer drops a trailing space, but Node and other programs keep it, and all keep
+ * U+3000. Trim typed text first: a space after the whole path is a typing slip, while in a picked
+ * path it belongs to the folder's name.
+ */
+export function hasUnrepresentableProjectPathWhitespace(
+  value: string,
+  platform: string,
+  cwd?: string | null,
+): boolean {
+  const isWindows = isWindowsPlatform(platform);
+  // A separator or a dot segment can follow the whitespace in the final folder name.
+  const endsInWhitespace = (path: string) => (isWindows ? /\s[\\/]*$/ : /\s\/*$/).test(path);
+  // The server resolves `demo` like `./demo`; without a cwd any base shows the last name.
+  const resolved =
+    /^~?\//.test(value) || (isWindows && isWindowsAbsolutePath(value))
+      ? resolveProjectPath(value, null, platform)
+      : resolveProjectPath(`./${value}`, cwd || (isWindows ? "C:\\" : "/"), platform);
+  return endsInWhitespace(value) || endsInWhitespace(resolved);
+}
+
 export function findProjectByPath<T extends { workspaceRoot?: string; cwd?: string }>(
   projects: ReadonlyArray<T>,
   candidatePath: string,

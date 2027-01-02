@@ -7,7 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
-import { AgentSessionImportSource } from "@t3tools/contracts/agentSessions";
+import { AgentSessionImportSource, AgentSessionScanResult } from "@t3tools/contracts/agentSessions";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettings as ContractServerSettings } from "@t3tools/contracts/settings";
@@ -30,6 +30,8 @@ import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
+
+const decodeScanResult = Schema.decodeUnknownEffect(Schema.toCodecJson(AgentSessionScanResult));
 
 interface ScannerTestInput {
   readonly claudeHomePath: string;
@@ -2216,6 +2218,32 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           // Hangs if the scans left libuv pool threads stuck in open().
           yield* fileSystem.readFileString(transcriptPath);
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("uses a nonblank title fallback for a whitespace-only directory name", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const parent = yield* makeTempDir("t3code-workspace-blank-name-");
+        const blankDir = path.join(parent, "   ");
+        yield* fileSystem.makeDirectory(blankDir);
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-blank", "a.jsonl"),
+          contents: claudeSessionLine(blankDir),
+          mtimeMs: Date.parse("2026-05-03T00:00:00.000Z"),
+        });
+
+        const result = yield* runScan({ claudeHomePath, codexHomePath });
+        const decoded = yield* decodeScanResult(result);
+        expect(decoded.candidates).toEqual([
+          expect.objectContaining({
+            path: blankDir,
+            title: blankDir.trim(),
+          }),
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   },
 );

@@ -26,6 +26,7 @@ import {
   getAddProjectInitialQuery,
   githubIncompleteOwnerRepositoryMessage,
   normalizePastedCloneUrl,
+  projectPathWhitespaceMessage,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   addProjectRemoteSourceProvider,
@@ -182,6 +183,7 @@ import {
   findProjectByPath,
   getBrowseDirectoryPath,
   hasTrailingPathSeparator,
+  hasUnrepresentableProjectPathWhitespace,
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
   isFilesystemBrowseQuery,
@@ -2328,6 +2330,24 @@ function OpenCommandPaletteDialog(props: {
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
   ) => {
+    const supportsExactProjectPaths =
+      environments.find((candidate) => candidate.environmentId === input.environmentId)
+        ?.serverConfig?.environment.capabilities.exactProjectPaths === true;
+    // Older servers trim the path, which can name a sibling and open or create the wrong project.
+    if (
+      !supportsExactProjectPaths &&
+      hasUnrepresentableProjectPathWhitespace(input.rawCwd, input.platform, input.currentProjectCwd)
+    ) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to add project`,
+          description: messages(projectPathWhitespaceMessage),
+        }),
+      );
+      return;
+    }
+
     const key = `${input.environmentId}\0${resolveProjectPathForDispatch(
       input.rawCwd,
       input.currentProjectCwd,
@@ -2530,6 +2550,21 @@ function OpenCommandPaletteDialog(props: {
         browseEnvironmentPlatform,
       );
       if (path.length === 0) return;
+      const supportsExactProjectPaths =
+        environments.find(
+          (candidate) => candidate.environmentId === workspaceFolder.thread.environmentId,
+        )?.serverConfig?.environment.capabilities.exactProjectPaths === true;
+      if (
+        !supportsExactProjectPaths &&
+        hasUnrepresentableProjectPathWhitespace(
+          rawCwd,
+          browseEnvironmentPlatform,
+          currentProjectCwdForBrowse,
+        )
+      ) {
+        setWorkspaceFolderError(messages(projectPathWhitespaceMessage));
+        return;
+      }
       const close = closeProjectView ?? captureProjectViewClose();
       const isCurrent = captureProjectViewCurrent();
       workspaceFolderSubmitting.current = true;
@@ -2781,6 +2816,28 @@ function OpenCommandPaletteDialog(props: {
           type: "error",
           title: gt`Clone failed`,
           description: gt`Relative paths require an active project.`,
+        }),
+      );
+      return;
+    }
+
+    const supportsExactProjectPaths =
+      environments.find(
+        (candidate) => candidate.environmentId === addProjectCloneFlow.environmentId,
+      )?.serverConfig?.environment.capabilities.exactProjectPaths === true;
+    if (
+      !supportsExactProjectPaths &&
+      hasUnrepresentableProjectPathWhitespace(
+        rawDestination,
+        browseEnvironmentPlatform,
+        currentProjectCwdForBrowse,
+      )
+    ) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Clone failed`,
+          description: messages(projectPathWhitespaceMessage),
         }),
       );
       return;

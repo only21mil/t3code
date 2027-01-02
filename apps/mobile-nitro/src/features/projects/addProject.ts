@@ -47,6 +47,7 @@ export interface AddProjectEnvironment {
   /** Why it cannot take a project now; null while connected. */
   readonly status: string | null;
   readonly ghqCloneLayout: boolean;
+  readonly exactProjectPaths: boolean;
   readonly offeredSourceControlProviders: OfferedSourceControlProviders | undefined;
 }
 
@@ -88,6 +89,7 @@ export const addProjectEnvironmentsAtom = Atom.make((get) => {
                 m,
               ),
           ghqCloneLayout: config?.settings.ghqCloneLayout === true,
+          exactProjectPaths: config?.environment.capabilities.exactProjectPaths === true,
           offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
         };
       })

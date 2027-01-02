@@ -7981,6 +7981,7 @@
   "e5b72721f81ce828": "Não foi possível ler os limites",
   "b75cd15ebeeef2b5": "Última versão conhecida do host",
   "3945bcdfea44d57c": "O T3 Connect pode estar lento agora, ou sua rede pode estar bloqueando-o. Tente novamente em alguns minutos ou tente outra rede.",
+  "49bebc42afdc9546": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
   "1ffd2114f5398807": "A sessão do T3 Connect não está disponível.",
   "e48dba0e71d104c4": [["minutes", "plural", { "one": ["Adiada, falta ", ["remaining"]], "other": ["Adiada, faltam ", ["remaining"]] }]],
   "1b43172eb12c288d": [["hours", "plural", { "one": ["Adiada, falta ", ["remaining"]], "other": ["Adiada, faltam ", ["remaining"]] }]],

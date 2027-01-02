@@ -8177,6 +8177,7 @@
   "e5b72721f81ce828": "Limits konnten nicht gelesen werden",
   "b75cd15ebeeef2b5": "Zuletzt bekannte Host-Version",
   "3945bcdfea44d57c": "T3 Connect ist gerade möglicherweise langsam, oder dein Netzwerk blockiert es möglicherweise. Versuche es in ein paar Minuten erneut oder probiere ein anderes Netzwerk.",
+  "49bebc42afdc9546": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "1ffd2114f5398807": "Die T3-Connect-Sitzung ist nicht verfügbar.",
   "e48dba0e71d104c4": [["minutes", "plural", { "other": ["Zurückgestellt, noch ", ["remaining"]] }]],
   "1b43172eb12c288d": [["hours", "plural", { "other": ["Zurückgestellt, noch ", ["remaining"]] }]],

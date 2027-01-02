@@ -8653,6 +8653,7 @@
   "e5b72721f81ce828": "Nie udało się odczytać limitów",
   "b75cd15ebeeef2b5": "Ostatnia znana wersja hosta",
   "3945bcdfea44d57c": "T3 Connect może teraz działać wolno albo Twoja sieć może go blokować. Spróbuj ponownie za kilka minut lub użyj innej sieci.",
+  "49bebc42afdc9546": "Nazwa tego folderu kończy się białym znakiem, którego nie można zachować w ścieżce projektu. Zmień nazwę folderu i wybierz go ponownie.",
   "1ffd2114f5398807": "Sesja T3 Connect jest niedostępna.",
   "e48dba0e71d104c4": [["minutes", "plural", { "few": ["Uśpione, pozostały ", ["remaining"]], "one": ["Uśpione, pozostała ", ["remaining"]], "other": ["Uśpione, pozostało ", ["remaining"]] }]],
   "1b43172eb12c288d": [["hours", "plural", { "few": ["Uśpione, pozostały ", ["remaining"]], "one": ["Uśpione, pozostała ", ["remaining"]], "other": ["Uśpione, pozostało ", ["remaining"]] }]],

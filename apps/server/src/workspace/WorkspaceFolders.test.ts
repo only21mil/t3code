@@ -290,6 +290,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       }
       if (!(yield* HostProcess.isWindows)) {
         yield* fileSystem.makeDirectory(path.join(root, "trailing "), { recursive: true });
+        yield* fileSystem.makeDirectory(path.join(root, "   "), { recursive: true });
       }
       yield* fileSystem.symlink(outside, path.join(root, "linked"));
       yield* fileSystem.symlink(root, path.join(root, "self"));
@@ -349,6 +350,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             { "path": "notes ", "name": "TrailingSpace" },
             { "path": "notes" },
             { "path": "trailing /", "name": "TrailingSlash" },
+            { "path": "   " },
             { "path": "../outside" },
             { "path": "gone" },
             { "path": "." },
@@ -386,6 +388,12 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
                 {
                   path: path.join(root, "trailing "),
                   name: "TrailingSlash",
+                  isGitRepository: false,
+                  source: "code-workspace" as const,
+                },
+                {
+                  path: path.join(root, "   "),
+                  name: path.join(root, "   ").trim().slice(0, 128),
                   isGitRepository: false,
                   source: "code-workspace" as const,
                 },

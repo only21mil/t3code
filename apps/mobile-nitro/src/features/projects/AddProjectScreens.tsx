@@ -598,6 +598,7 @@ function LocalFolderScreen(props: {
         rawPath: readPath(),
         currentProjectCwd: null,
         platform: environment.platform,
+        exactProjectPaths: environment.exactProjectPaths,
       },
       mNow,
     );
@@ -810,6 +811,7 @@ export function AddProjectDestinationScreen() {
         rawPath: readPath(),
         currentProjectCwd: null,
         platform: environment.platform,
+        exactProjectPaths: environment.exactProjectPaths,
       },
       mNow,
     );

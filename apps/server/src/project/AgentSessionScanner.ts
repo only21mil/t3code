@@ -2566,7 +2566,7 @@ export const make = Effect.gen(function* () {
       const candidatePath = importedProject?.workspaceRoot ?? entry.path;
       candidates.push({
         path: candidatePath,
-        title: path.basename(candidatePath) || candidatePath,
+        title: path.basename(candidatePath).trim() || candidatePath.trim(),
         ...(importedProject === undefined ? {} : { projectId: importedProject.id }),
         sources: entry.sources,
         threadCount: entry.threadCount,

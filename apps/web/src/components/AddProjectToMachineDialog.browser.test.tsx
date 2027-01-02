@@ -134,4 +134,22 @@ describe("AddProjectToMachineDialog", () => {
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
     expect(onReady).toHaveBeenCalledWith(scopeProjectRef(targetEnvironmentId, projectId));
   });
+
+  it("trims stray edge whitespace from a typed destination path", async () => {
+    project.setup(PROJECT);
+    clone.mockClear();
+    clone.mockResolvedValueOnce(ProjectId.make("cloned-project"));
+    const targetEnvironmentId = EnvironmentId.make("environment-2");
+    await using screen = await render(<AddProjectToMachineDialogHost />);
+
+    await act(() => openAddProjectToMachine({ projectRef, targetEnvironmentId }));
+    await screen.getByRole("textbox", { name: /^Folder on/ }).fill(" ~/code/app ");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(clone).toHaveBeenCalledWith(
+        expect.objectContaining({ destinationPath: "~/code/app" }),
+        undefined,
+      ),
+    );
+  });
 });

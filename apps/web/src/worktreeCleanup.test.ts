@@ -111,4 +111,34 @@ describe("getOrphanedWorktreePathForThread", () => {
     const result = getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"));
     expect(result).toBe("/tmp/repo/worktrees/feature-a");
   });
+
+  it("keeps trailing whitespace instead of targeting a sibling worktree", () => {
+    const spaced = "/srv/demo ";
+    const sibling = "/srv/demo";
+    expect(
+      getOrphanedWorktreePathForThread(
+        [
+          makeThread({ id: ThreadId.make("thread-1"), worktreePath: spaced }),
+          makeThread({ id: ThreadId.make("thread-2"), worktreePath: sibling }),
+        ],
+        ThreadId.make("thread-1"),
+        [{ workspaceRoot: sibling }],
+      ),
+    ).toBe(spaced);
+    expect(
+      getOrphanedWorktreePathForThread(
+        [
+          makeThread({ id: ThreadId.make("thread-1"), worktreePath: spaced }),
+          makeThread({ id: ThreadId.make("thread-2"), worktreePath: spaced }),
+        ],
+        ThreadId.make("thread-1"),
+      ),
+    ).toBeNull();
+    expect(
+      getOrphanedWorktreePathForThread(
+        [makeThread({ id: ThreadId.make("thread-1"), worktreePath: "   " })],
+        ThreadId.make("thread-1"),
+      ),
+    ).toBeNull();
+  });
 });

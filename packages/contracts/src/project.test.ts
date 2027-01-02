@@ -16,8 +16,10 @@ import {
   OrchestrationV2Command,
   OrchestrationV2GetWorktreeThreadIdsInput,
   OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "./orchestrationV2.ts";
+import { OrchestratorMcpThreadImportInput } from "./orchestratorMcp.ts";
 import {
   Project,
   ProjectCreateNewResult,
@@ -149,6 +151,16 @@ effectIt("project workspace roots and related paths keep edge spaces", () => {
     assertRoundTrips(Schema.Struct({ rootPath: RepositoryIdentity.fields.rootPath }), {
       rootPath: candidate,
     });
+    assertRoundTrips(OrchestrationV2ProviderThreadNativeMetadata, {
+      cursorStoreCwd: candidate,
+    });
+    assertRoundTrips(Schema.Struct({ subdirectory: ProjectCloneStartInput.fields.subdirectory }), {
+      subdirectory: candidate,
+    });
+    assertRoundTrips(
+      Schema.Struct({ worktreePath: OrchestratorMcpThreadImportInput.fields.worktreePath }),
+      { worktreePath: candidate },
+    );
     assertRoundTrips(ThreadWorkspaceDestination, { type: "directory", path: candidate });
     assertRoundTrips(ThreadWorkspaceDestination, { type: "project-directory", path: candidate });
     assertRoundTrips(OrchestrationV2ThreadLaunchWorkspaceStrategy, {
