@@ -34,6 +34,7 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { CAPTAIN_CLAIM_RELEASED_CAUSE } from "../orchestration-v2/captain.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -42,6 +43,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CaptainClaims from "./CaptainClaims.ts";
+import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
@@ -781,6 +783,387 @@ live(
     );
     assert.isDefined(seenClientRequestId);
     assert.isAtMost(seenClientRequestId!.length, 256);
+  }),
+);
+
+live(
+  "stopping a captain with a pull request watch and an idle claim-only lead clears the watch",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* move(here, "take");
+    const captain = yield* here.read(captainId);
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    yield* Context.get(here.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make("command:captain-pr-watch"),
+      events: [
+        {
+          id: EventId.make("event:captain-pr-watch"),
+          type: "thread.pull-request-synced",
+          threadId: captainId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...captain,
+            pullRequests: [
+              {
+                host: "github.com",
+                repository: "acme/app",
+                number: 1,
+                url: "https://github.com/acme/app/pull/1",
+                source: "agent",
+                linkedAt: nowIso,
+                snapshot: null,
+                stack: null,
+                watch: {
+                  startedAt: nowIso,
+                  headSha: null,
+                  failedChecks: [],
+                  passed: false,
+                  passedChecks: [],
+                  remarksThrough: nowIso,
+                  remarkIds: [],
+                  conflicting: false,
+                  wakes: 0,
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    yield* there.startActiveRun(loginId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:stop-captain-with-watch"),
+      threadId: captainId,
+    });
+    const stopped = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    assert.isUndefined(stopped.pullRequests?.[0]?.watch);
+  }),
+);
+
+live(
+  "a stale expectedCaptainClaimId refuses to stop a released lead or its worker",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    const workerId = ThreadId.make("thread:released-worker");
+    const lead = yield* there.read(loginId);
+    const now = yield* DateTime.now;
+    yield* Context.get(there.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make(`command:create:${workerId}`),
+      events: [
+        {
+          id: EventId.make(`event:create:${workerId}`),
+          type: "thread.created",
+          threadId: workerId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...lead,
+            id: workerId,
+            title: "released-worker",
+            delegatedFrom: undefined,
+            lineage: {
+              rootThreadId: loginId,
+              parentThreadId: loginId,
+              relationshipToParent: "subagent",
+            },
+          },
+        },
+      ],
+    });
+    yield* there.startActiveRun(loginId);
+    yield* there.startActiveRun(workerId);
+    yield* there.threads.dispatch({
+      type: "thread.captain.assign",
+      commandId: CommandId.make("command:release-before-stop"),
+      threadId: loginId,
+      captainThreadId: null,
+    });
+    const error = yield* there.threads
+      .dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:stop-with-stale-claim"),
+        threadId: loginId,
+        expectedCaptainClaimId: claim!.claimId,
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(error._tag, "OrchestratorDispatchError");
+    assert.strictEqual(error.cause, CAPTAIN_CLAIM_RELEASED_CAUSE);
+    const leadRecords = yield* there.threads.getThreadRecords(loginId, ["runs", "turnItems"]);
+    const workerRecords = yield* there.threads.getThreadRecords(workerId, ["runs", "turnItems"]);
+    assert.isFalse(leadRecords.turnItems.some((item) => item.type === "run_interrupt_request"));
+    assert.isFalse(workerRecords.turnItems.some((item) => item.type === "run_interrupt_request"));
+    assert.strictEqual(leadRecords.runs[0]?.status, "running");
+    assert.strictEqual(workerRecords.runs[0]?.status, "running");
+  }),
+);
+
+live(
+  "retrying a recorded remote task stop preserves a previously valid legacy request id",
+  Effect.gen(function* () {
+    const seenRequestIds: string[] = [];
+    const { here, there } = yield* setup({
+      fetch: async (real, input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+        if (body.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(body) as {
+            params?: { arguments?: { clientRequestId?: string } };
+          };
+          if (parsed.params?.arguments?.clientRequestId !== undefined) {
+            seenRequestIds.push(parsed.params.arguments.clientRequestId);
+          }
+        }
+        return real(input, init);
+      },
+    });
+    const oldRunId = yield* there.setRun(loginId, "running", "old");
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    const [task] = yield* tasks(here);
+    assert.isDefined(claim);
+    assert.isDefined(task?.remoteChild);
+    const legacyRequestId = `stop-1:${oldRunId}:${loginId}`;
+    // Simulate the pre-upgrade server having applied the stop on the peer before saving the ack.
+    const forwarding = Context.get(here.context, PeerForwarding.PeerForwarding);
+    yield* forwarding.interruptThread(
+      {
+        environmentId: laptop.environmentId,
+        requestNamespace: `remote-task:${captainId}`,
+        thread: {
+          threadId: captainId,
+          providerSessionId: `remote-task:${loginId}`,
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      },
+      box.environmentId,
+      { threadId: loginId, stop: true, clientRequestId: legacyRequestId },
+      claim!.claimId,
+    );
+    yield* there.setRun(loginId, "completed", "old");
+    // Start a brand-new turn on the peer thread before the sender retries the pending stop.
+    const now = yield* DateTime.now;
+    const newerRunId = RunId.make(`run:${loginId}:after-upgrade`);
+    yield* Context.get(there.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make("command:new-turn-after-upgrade"),
+      events: [
+        {
+          id: EventId.make("event:new-turn-after-upgrade"),
+          type: "run.updated",
+          threadId: loginId,
+          runId: newerRunId,
+          nodeId: NodeId.make(`node:${loginId}`),
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: newerRunId,
+            threadId: loginId,
+            ordinal: 2,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId: ProviderThreadId.make(`provider-thread:${loginId}:after`),
+            userMessageId: MessageId.make(`message:${loginId}:after`),
+            rootNodeId: NodeId.make(`node:${loginId}`),
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    yield* Context.get(here.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make("command:pending-stop-before-upgrade"),
+      events: [
+        {
+          id: EventId.make("event:pending-stop-before-upgrade"),
+          type: "subagent.updated",
+          threadId: captainId,
+          nodeId: task!.id,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...task!,
+            status: "interrupted",
+            result: "Stopped with its parent.",
+            completedAt: now,
+            remoteChild: {
+              ...task!.remoteChild!,
+              runId: oldRunId,
+              stopCount: 1,
+              stoppedThere: false,
+            },
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    yield* here.remote.start();
+    yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([current]) => current?.remoteChild?.stoppedThere === true,
+    );
+    assert.lengthOf(seenRequestIds, 2);
+    assert.strictEqual(seenRequestIds[0], seenRequestIds[1]);
+    const { runs, turnItems } = yield* there.threads.getThreadRecords(loginId, [
+      "runs",
+      "turnItems",
+    ]);
+    assert.strictEqual(runs.find((run) => run.id === newerRunId)?.status, "running");
+    assert.isFalse(
+      turnItems.some((item) => item.type === "run_interrupt_request" && item.runId === newerRunId),
+    );
+  }),
+);
+
+live(
+  "stopping a captain stops an active worker after a recorded task run fell outside the recent 50 runs",
+  Effect.gen(function* () {
+    let interruptCalls = 0;
+    const { here, there } = yield* setup({
+      fetch: async (real, input, init) => {
+        const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+        if (body.includes('"t3_thread_interrupt"')) interruptCalls += 1;
+        return real(input, init);
+      },
+    });
+    yield* here.remote.start();
+    yield* there.setRun(loginId, "running");
+    yield* move(here, "take");
+    assert.lengthOf(yield* tasks(here), 1);
+    yield* there.setRun(loginId, "completed");
+    yield* until(here, captainId, tasks(here), ([current]) => current?.result != null);
+    const now = yield* DateTime.now;
+    const leadSink = Context.get(there.context, EventSink.EventSinkV2);
+    for (let ordinal = 2; ordinal <= 51; ordinal += 1) {
+      const runId = RunId.make(`run:${loginId}:direct:${ordinal}`);
+      yield* leadSink.write({
+        commandId: CommandId.make(`command:${runId}`),
+        events: [
+          {
+            id: EventId.make(`event:${runId}`),
+            type: "run.updated",
+            threadId: loginId,
+            runId,
+            nodeId: NodeId.make(`node:${loginId}`),
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              id: runId,
+              threadId: loginId,
+              ordinal,
+              providerInstanceId: instanceId,
+              modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make(`message:${runId}`),
+              rootNodeId: NodeId.make(`node:${loginId}`),
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+    }
+    const latestRunId = RunId.make(`run:${loginId}:direct:52`);
+    yield* leadSink.write({
+      commandId: CommandId.make(`command:${latestRunId}`),
+      events: [
+        {
+          id: EventId.make(`event:${latestRunId}`),
+          type: "run.updated",
+          threadId: loginId,
+          runId: latestRunId,
+          nodeId: NodeId.make(`node:${loginId}`),
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: latestRunId,
+            threadId: loginId,
+            ordinal: 52,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId: ProviderThreadId.make(`provider-thread:${latestRunId}`),
+            userMessageId: MessageId.make(`message:${latestRunId}`),
+            rootNodeId: NodeId.make(`node:${loginId}`),
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    const workerId = ThreadId.make("thread:late-worker");
+    const lead = yield* there.read(loginId);
+    yield* leadSink.write({
+      commandId: CommandId.make(`command:create:${workerId}`),
+      events: [
+        {
+          id: EventId.make(`event:create:${workerId}`),
+          type: "thread.created",
+          threadId: workerId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...lead,
+            id: workerId,
+            title: "late-worker",
+            delegatedFrom: undefined,
+            lineage: {
+              rootThreadId: loginId,
+              parentThreadId: loginId,
+              relationshipToParent: "subagent",
+            },
+          },
+        },
+      ],
+    });
+    yield* there.startActiveRun(workerId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:stop-captain-after-50-runs"),
+      threadId: captainId,
+    });
+    yield* until(
+      there,
+      workerId,
+      there.threads.getThreadRecords(workerId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    const captain = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    assert.strictEqual(captain.linkedThreads?.[0]?.stopCount, 1);
+    assert.strictEqual(interruptCalls, 1);
   }),
 );
 

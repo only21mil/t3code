@@ -134,7 +134,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import { originalTaskId } from "../orchestration-v2/captain.ts";
+import { CAPTAIN_CLAIM_RELEASED_CAUSE, originalTaskId } from "../orchestration-v2/captain.ts";
 import * as ServerConfig from "../config.ts";
 import { withVisibleDel } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -5214,6 +5214,7 @@ const make = Effect.gen(function* () {
             ),
           );
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+        const claimReleased = yield* Ref.make(false);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
@@ -5221,9 +5222,19 @@ const make = Effect.gen(function* () {
             threadId: input.threadId,
             // Descendants are stopped below, under the same mode limit, not by the orchestrator.
             stopDelegatedTasks: false,
+            ...(scope.captainClaimId === undefined
+              ? {}
+              : { expectedCaptainClaimId: scope.captainClaimId }),
             reason,
             ...(stoppedBy === undefined ? {} : { stoppedBy }),
           });
+          if (
+            scope.captainClaimId !== undefined &&
+            (yield* captainClaimFor(scope, input.threadId)).captainClaimId !== scope.captainClaimId
+          ) {
+            yield* Ref.set(claimReleased, true);
+            return undefined;
+          }
           // A retry with the same clientRequestId repeats only the stops that failed.
           yield* threadManagement.stopDelegatedTasks({
             threadId: input.threadId,
@@ -5235,20 +5246,35 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined
-                ? stopFailed(error)
-                : Effect.fail(
-                    failure(
-                      refusal.mode === "runtime"
-                        ? "runtime_mode_escalation_denied"
-                        : "interaction_mode_escalation_denied",
-                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
-                    ),
+            Effect.flatMap(Ref.get(refused), (refusal) => {
+              if (refusal !== undefined) {
+                return Effect.fail(
+                  failure(
+                    refusal.mode === "runtime"
+                      ? "runtime_mode_escalation_denied"
+                      : "interaction_mode_escalation_denied",
+                    `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
                   ),
-            ),
+                );
+              }
+              if (
+                scope.captainClaimId !== undefined &&
+                error._tag === "OrchestratorDispatchError" &&
+                error.cause === CAPTAIN_CLAIM_RELEASED_CAUSE
+              ) {
+                return Ref.set(claimReleased, true).pipe(Effect.as(undefined));
+              }
+              return stopFailed(error);
+            }),
           ),
         );
+        if (stopped === undefined || (yield* Ref.get(claimReleased))) {
+          return {
+            threadId: input.threadId,
+            runId: null,
+            status: "claim_released",
+          } satisfies OrchestratorMcpThreadInterruptResult;
+        }
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also
         // holds queued runs and marks runs it could not interrupt, with no

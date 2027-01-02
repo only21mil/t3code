@@ -334,6 +334,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import {
+  CAPTAIN_CLAIM_RELEASED_CAUSE,
   canBeCaptain,
   captainRoleNotice,
   captainSaidNotice,
@@ -18904,6 +18905,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
   });
 
+  const markClaimedStopsOwed = Effect.fnUntraced(function* (input: {
+    readonly command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "run.interrupt" | "thread.stop" }
+    >;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
+      Partial<OrchestrationV2ThreadProjection>;
+  }) {
+    const writtenEvents = yield* Ref.get(input.events);
+    const latestThread = writtenEvents.reduce(
+      (current, event) =>
+        event.threadId === input.command.threadId ? applyToProjection(current, event) : current,
+      {
+        ...emptyProjection({
+          payload: input.projection.thread,
+          occurredAt: input.projection.thread.updatedAt,
+        }),
+        ...input.projection,
+      },
+    ).thread;
+    if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return;
+    const now = yield* DateTime.now;
+    const linkedThreads = latestThread.linkedThreads.map((claim) => {
+      const { stopReason: _previousReason, ...rest } = claim;
+      return {
+        ...rest,
+        stoppedThere: false,
+        stopCount: (claim.stopCount ?? 0) + 1,
+        ...(input.command.reason === undefined ? {} : { stopReason: input.command.reason }),
+      };
+    });
+    yield* emit(
+      input.events,
+      input.command,
+    )({
+      type: "thread.tags-updated",
+      threadId: latestThread.id,
+      providerInstanceId: latestThread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...latestThread, linkedThreads },
+    });
+  });
+
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
     function* (
       command: Extract<
@@ -19973,6 +20018,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const projection = { ...records, turnItems };
     if (projection.thread.deletedAt !== null) return undefined;
     yield* checkExpectedParent(command, projection.thread);
+    if (
+      command.expectedCaptainClaimId !== undefined &&
+      projection.thread.delegatedFrom?.claimId !== command.expectedCaptainClaimId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: CAPTAIN_CLAIM_RELEASED_CAUSE,
+      });
+    }
     // Queued after the interrupt, since a thread's effects run in order.
     const stopDelegatedTasks =
       command.stopDelegatedTasks === false ||
@@ -20000,53 +20055,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }).length > 0
         ? latestRun
         : undefined);
-    const markClaimOnlyStopsOwed = Effect.fnUntraced(function* () {
-      const writtenEvents = yield* Ref.get(events);
-      let latestThread = projection.thread;
-      for (let index = writtenEvents.length - 1; index >= 0; index -= 1) {
-        const event = writtenEvents[index];
-        if (
-          event !== undefined &&
-          event.threadId === command.threadId &&
-          (event.type === "thread.tags-updated" || event.type === "thread.metadata-updated")
-        ) {
-          latestThread = event.payload;
-          break;
-        }
-      }
-      if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return;
-      const taskClaimIds = new Set(
-        projection.subagents.flatMap((task) =>
-          task.origin === "app_owned" &&
-          task.childThreadId === null &&
-          task.remoteChild?.claimId !== undefined
-            ? [task.remoteChild.claimId]
-            : [],
-        ),
-      );
-      if (!latestThread.linkedThreads.some((claim) => !taskClaimIds.has(claim.claimId))) return;
-      const now = yield* DateTime.now;
-      const linkedThreads = latestThread.linkedThreads.map((claim) => {
-        if (taskClaimIds.has(claim.claimId)) return claim;
-        const { stopReason: _previousReason, ...rest } = claim;
-        return {
-          ...rest,
-          stoppedThere: false,
-          stopCount: (claim.stopCount ?? 0) + 1,
-          ...(command.reason === undefined ? {} : { stopReason: command.reason }),
-        };
-      });
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.tags-updated",
-        threadId: latestThread.id,
-        providerInstanceId: latestThread.providerInstanceId,
-        occurredAt: now,
-        payload: { ...latestThread, linkedThreads },
-      });
-    });
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -20073,7 +20081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
         yield* cancelIdleOrphans({ command, events, projection });
         yield* stopDelegatedTasks;
-        yield* markClaimOnlyStopsOwed();
+        yield* markClaimedStopsOwed({ command, events, projection });
         return interrupted.value;
       }
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
@@ -20140,7 +20148,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphans({ command, events, projection });
     yield* stopDelegatedTasks;
-    yield* markClaimOnlyStopsOwed();
+    yield* markClaimedStopsOwed({ command, events, projection });
     return undefined;
   });
 
@@ -22729,7 +22737,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               turnItemTypes: ["subagent"],
               turnItemStatuses: ["pending", "running", "waiting"],
             }).pipe(
-              Effect.flatMap((projection) =>
+              Effect.tap((projection) =>
                 cancelIdleOrphans({ command, events: repairEvents, projection }),
               ),
             ),
@@ -22740,6 +22748,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId: command.threadId,
               cause: repaired.cause,
             });
+          const claimProjection = Exit.isSuccess(repaired)
+            ? repaired.value
+            : {
+                thread: yield* projectionStore
+                  .getThread(command.threadId)
+                  .pipe(mapDispatchError(command)),
+              };
+          yield* markClaimedStopsOwed({ command, events, projection: claimProjection });
           yield* Ref.update(effects, (existing) => [
             ...existing,
             delegatedTasksStopEffect(command),

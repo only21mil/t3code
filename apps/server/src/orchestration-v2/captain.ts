@@ -386,6 +386,9 @@ export const isRunBy = (
 ): boolean =>
   lineage.relationshipToParent === "subagent" && lineage.parentThreadId === parentThreadId;
 
+/** Failure cause when a linked captain's stop races with the user taking the thread back. */
+export const CAPTAIN_CLAIM_RELEASED_CAUSE = "Another captain, or the user, runs this thread now.";
+
 /** Whether this captain runs the thread it took over from a linked environment under this claim. */
 export const holdsClaim = (
   captain: Pick<OrchestrationV2AppThread, "captain" | "handoff" | "linkedThreads">,
