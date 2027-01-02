@@ -24,6 +24,8 @@ type ScheduledTaskEditorSession = {
   /** What the form opened with; fields the user has not changed follow live task updates. */
   readonly initial: ScheduledTaskEditor | null;
   readonly current: ScheduledTaskEditor | null;
+  /** Discard returns to the live task, even where a conflict freezes the merge base. */
+  readonly liveDraft?: ScheduledTaskDraft | undefined;
   /** Fields of `current` that stay the user's even where they equal `initial` again. */
   readonly kept?: ReadonlySet<PropertyKey> | undefined;
   readonly saving: boolean;
@@ -35,15 +37,12 @@ export const scheduledTaskEditorSessionAtom = Atom.make<ScheduledTaskEditorSessi
 let nextEditorId = 0;
 let newTaskLinkAwaitsDiscard = false;
 
-export function scheduledTaskEditorHasChanges(
-  initial: ScheduledTaskEditor | null,
-  current: ScheduledTaskEditor | null,
-): boolean {
-  return Boolean(
-    initial &&
-    current &&
-    (initial.environmentId !== current.environmentId ||
-      hasScheduledTaskDraftChanges(initial.draft, current.draft)),
+export function scheduledTaskEditorHasChanges(session: ScheduledTaskEditorSession | null): boolean {
+  if (!session?.initial || !session.current) return false;
+  const { initial, current } = session;
+  return (
+    initial.environmentId !== current.environmentId ||
+    hasScheduledTaskDraftChanges(session.liveDraft ?? initial.draft, current.draft)
   );
 }
 
@@ -70,6 +69,7 @@ export function updateScheduledTaskEditor(
     id: session?.id ?? 0,
     initial: session ? session.initial : previous,
     current: typeof update === "function" ? update(previous) : update,
+    liveDraft: session?.liveDraft,
     kept: session?.kept,
     saving: session?.saving ?? false,
   });
@@ -82,14 +82,16 @@ export function rebaseScheduledTaskEditor(environmentId: EnvironmentId, task: Sc
   const { initial, current } = session;
   const edited = current.draft.task;
   if (current.environmentId !== environmentId || edited?.id !== task.id || edited === task) return;
+  const liveDraft = editDraft(task);
   const { base, draft, kept } = rebaseMobileScheduledTaskDraft(
     { base: initial.draft, draft: current.draft, kept: session.kept },
-    editDraft(task),
+    liveDraft,
   );
   appAtomRegistry.set(scheduledTaskEditorSessionAtom, {
     ...session,
     initial: { ...initial, draft: base },
     current: { ...current, draft },
+    liveDraft: kept ? liveDraft : undefined,
     kept,
   });
 }
@@ -119,6 +121,7 @@ export function markScheduledTaskEditorSaved(): void {
     appAtomRegistry.set(scheduledTaskEditorSessionAtom, {
       ...session,
       initial: session.current,
+      liveDraft: undefined,
       kept: undefined,
     });
   }
@@ -145,7 +148,7 @@ export function takeScheduledTaskNewLink(
     const session = appAtomRegistry.get(scheduledTaskEditorSessionAtom);
     // The open editor's removal guard refuses the link while the save is pending.
     if (session?.saving) return state;
-    if (session && scheduledTaskEditorHasChanges(session.initial, session.current)) {
+    if (scheduledTaskEditorHasChanges(session)) {
       newTaskLinkAwaitsDiscard = true;
     } else {
       appAtomRegistry.set(scheduledTaskEditorSessionAtom, null);
