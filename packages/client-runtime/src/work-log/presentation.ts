@@ -1359,6 +1359,21 @@ export function collapseWorkEntryWhitespace(value: string): string {
   return text;
 }
 
+export function workEntryPreservesLabelWhitespace(entry: WorkLogPresentationEntry): boolean {
+  const action = toolGroupAction(entry);
+  return (
+    action === "read" ||
+    entry.itemType === "file_search" ||
+    action === "file-search" ||
+    action === "code-search" ||
+    action === "search"
+  );
+}
+
+export function flattenWorkEntryLineBreaks(value: string): string {
+  return value.replace(/[\r\n]+/g, " ");
+}
+
 const maxThoughtPrefix = 2_048;
 
 function firstSentence(text: string): string | undefined {

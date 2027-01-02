@@ -4019,4 +4019,77 @@ it("preserves whitespace and collapses line breaks on collapsed read and search 
   expect(getComputedStyle(newlineSpan).whiteSpace).toBe("pre");
   expect(newlineSpan.innerText).toBe("Searched foo bar in  trailing.ts ");
   expect(singleLineRects(newlineSpan)).toBe(1);
+
+  const liveAssertions: Array<[string, Record<string, unknown>, string]> = [
+    [
+      "live-read-space",
+      {
+        type: "dynamic_tool",
+        toolName: "Read",
+        input: { path: "two  spaces.ts" },
+        status: "running",
+        completedAt: null,
+      },
+      "Read two  spaces.ts",
+    ],
+    [
+      "live-search-newline",
+      {
+        type: "file_search",
+        pattern: "foo\nbar",
+        title: "Searched foo\nbar in  trailing.ts ",
+        status: "running",
+        completedAt: null,
+      },
+      "Searched foo bar in  trailing.ts ",
+    ],
+  ];
+  for (const [id, fields, expected] of liveAssertions) {
+    const liveEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        makeItem(`${id}-prompt`, 0, {
+          type: "user_message",
+          messageId: MessageId.make(`${id}-prompt`),
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: "Check live whitespace",
+          attachments: [],
+        }),
+        makeItem(id, 1, fields),
+      ],
+      optimisticMessages: [],
+    });
+    await using liveScreen = await renderElement(
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={liveEntries}
+        latestRun={{
+          runId,
+          status: "running",
+          startedAt: DateTime.formatIso(at(0)),
+          completedAt: null,
+        }}
+        isWorking
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(
+        liveScreen.container.querySelector('[data-timeline-row-kind="work-live"]'),
+      ).not.toBeNull();
+    });
+    const liveRow = liveScreen.container.querySelector<HTMLElement>(
+      '[data-timeline-row-kind="work-live"]',
+    );
+    if (!liveRow) throw new Error(`expected work-live row for ${id}`);
+    const liveBaseSpan = liveRow.querySelector<HTMLSpanElement>(".live-tool-shine");
+    const liveShimmerSpan = liveRow.querySelector<HTMLSpanElement>(".live-activity-focus-aligned");
+    if (!liveBaseSpan) throw new Error(`expected live base label span for ${id}`);
+    if (!liveShimmerSpan) throw new Error(`expected live shimmer overlay span for ${id}`);
+    expect(getComputedStyle(liveBaseSpan).whiteSpace).toBe("pre");
+    expect(liveBaseSpan.firstChild?.textContent).toBe(expected);
+    expect(getComputedStyle(liveShimmerSpan).whiteSpace).toBe("pre");
+    expect(liveShimmerSpan.innerText).toBe(expected);
+    expect(singleLineRects(liveShimmerSpan)).toBe(1);
+  }
 });

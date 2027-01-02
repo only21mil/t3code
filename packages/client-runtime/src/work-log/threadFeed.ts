@@ -41,6 +41,7 @@ import {
   providerErrorPresentation,
   liveThoughtLine,
   collapseWorkEntryWhitespace,
+  flattenWorkEntryLineBreaks,
   toolItemForDisplay,
   workEntryDisplayIndicatesToolFailure,
   workEntryIsFoldableTrailingActivity,
@@ -48,6 +49,7 @@ import {
   toolGroupAction,
   workEntryFileAction,
   workEntryFileLabel,
+  workEntryPreservesLabelWhitespace,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   toolGroupSummaryKind,
@@ -103,7 +105,7 @@ import {
 } from "@t3tools/shared/toolActivityCopy";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { truncate } from "@t3tools/shared/String";
+import { graphemeCutIndex, trimCutPrefix, truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
@@ -373,6 +375,60 @@ function compactWorkEntryText(value: string): string {
   );
 }
 
+function compactPreservedWorkEntryLabel(value: string): string {
+  // Keep horizontal spaces (leading, trailing, and repeated) while flattening line breaks.
+  const prefix = flattenWorkEntryLineBreaks(value.slice(0, 1_024));
+  const flattened =
+    value.length <= 1_024 || prefix.length >= 2 * (WORK_LOG_LABEL_MAX_LENGTH + 1)
+      ? prefix
+      : flattenWorkEntryLineBreaks(value);
+  if (flattened.length <= WORK_LOG_LABEL_MAX_LENGTH) return flattened;
+  const characters: string[] = [];
+  for (const character of flattened) {
+    characters.push(character);
+    if (characters.length === WORK_LOG_LABEL_MAX_LENGTH + 1) break;
+  }
+  if (characters.length <= WORK_LOG_LABEL_MAX_LENGTH) return flattened;
+  const end = graphemeCutIndex(characters, WORK_LOG_LABEL_MAX_LENGTH);
+  return `${trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "")}...`;
+}
+
+function readOrSearchWorkEntryLabel(
+  entry: WorkLogPresentationEntry,
+  expanded: boolean,
+  resolve: M,
+): string | undefined {
+  const action = toolGroupAction(entry);
+  const isSearch =
+    entry.itemType === "file_search" ||
+    action === "file-search" ||
+    action === "code-search" ||
+    action === "search";
+  if (isSearch) {
+    const toolData =
+      entry.toolData !== null &&
+      typeof entry.toolData === "object" &&
+      !Array.isArray(entry.toolData)
+        ? (entry.toolData as Record<string, unknown>)
+        : undefined;
+    const searchLabel =
+      entry.itemType === "file_search" ? entry.label : formatSearchToolLabel(toolData, resolve);
+    if (searchLabel) return searchLabel;
+  }
+  if (action === "read" && entry.itemType === "dynamic_tool") {
+    const [firstPath] = entry.changedFiles ?? collectToolFilePaths(entry.toolData);
+    if (firstPath) {
+      return formatReadToolLabel(
+        firstPath,
+        Math.max(0, (entry.changedFiles?.length ?? 1) - 1),
+        resolve,
+      );
+    }
+    if (!expanded) return resolve(msg("Read file"));
+  }
+  return undefined;
+}
+
 export function formatLiveThoughtPreview(markdown: string): string {
   return truncate(
     liveThoughtLine(markdown, undefined, WORK_LOG_LABEL_MAX_LENGTH),
@@ -411,31 +467,11 @@ export function workEntryRowLabel(
   if (commandless) return commandless;
   const fileLabel = workEntryFileLabel(entry, resolve);
   if (fileLabel) return compactWorkEntryText(fileLabel);
+  const readOrSearchLabel = readOrSearchWorkEntryLabel(entry, expanded, resolve);
+  if (readOrSearchLabel !== undefined) return compactPreservedWorkEntryLabel(readOrSearchLabel);
   const action = toolGroupAction(entry);
   const isToolRead = action === "read" && entry.itemType === "dynamic_tool";
   const isSearch = action === "file-search" || action === "code-search" || action === "search";
-  if (isSearch) {
-    const toolData =
-      entry.toolData !== null &&
-      typeof entry.toolData === "object" &&
-      !Array.isArray(entry.toolData)
-        ? (entry.toolData as Record<string, unknown>)
-        : undefined;
-    const searchLabel =
-      entry.itemType === "file_search" ? entry.label : formatSearchToolLabel(toolData, resolve);
-    if (searchLabel) return searchLabel;
-  }
-  if (isToolRead) {
-    const [firstPath] = entry.changedFiles ?? collectToolFilePaths(entry.toolData);
-    if (firstPath) {
-      return formatReadToolLabel(
-        firstPath,
-        Math.max(0, (entry.changedFiles?.length ?? 1) - 1),
-        resolve,
-      );
-    }
-    if (!expanded) return resolve(msg("Read file"));
-  }
   const preview =
     entry.command ??
     (isToolRead || (!expanded && isSearch) ? null : entry.detail) ??
@@ -1277,7 +1313,9 @@ function singleToolCallLabel(activity: ThreadFeedActivity, expanded: boolean, re
   const command = activity.workEntry.command?.trim();
   return command
     ? truncate(commandDisplayText(command), WORK_LOG_LABEL_MAX_LENGTH)
-    : activity.summary;
+    : workEntryPreservesLabelWhitespace(activity.workEntry)
+      ? compactPreservedWorkEntryLabel(activity.summary)
+      : activity.summary;
 }
 
 function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
@@ -3593,10 +3631,11 @@ function liveToolActivitySummary(
             ? resolve(msg`Stopped ${{ program }}`)
             : resolve(msg`Ran ${{ program }}`);
   }
-  return (
-    commandlessCommandLabel(activity.workEntry, status, resolve) ??
-    compactWorkEntryText(activity.detail ?? activity.summary)
-  );
+  const commandless = commandlessCommandLabel(activity.workEntry, status, resolve);
+  if (commandless) return commandless;
+  const readOrSearchLabel = readOrSearchWorkEntryLabel(activity.workEntry, false, resolve);
+  if (readOrSearchLabel !== undefined) return compactPreservedWorkEntryLabel(readOrSearchLabel);
+  return compactWorkEntryText(activity.detail ?? activity.summary);
 }
 
 interface ThreadFeedBuild {

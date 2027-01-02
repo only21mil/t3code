@@ -1402,6 +1402,118 @@ describe("buildThreadFeed", () => {
 
     const blank = searchActivity("item-search-blank", "   ");
     expect(workEntryRowLabel(blank.workEntry)).toBe("Searched foo");
+
+    const presentLive = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed([
+          projected(userMessage(), 0),
+          ...items.map((item, i) => projected(item, i + 1)),
+        ]),
+        {
+          runId,
+          status: "running",
+          startedAt: "2026-06-20T00:00:01.000Z",
+          completedAt: null,
+        },
+        new Set(),
+        new Set(),
+        "2026-06-20T00:00:01.000Z",
+        false,
+      );
+
+    const liveRead = presentLive([
+      {
+        ...base("live-read", "2026-06-20T00:00:02.000Z", 1),
+        type: "dynamic_tool",
+        status: "running",
+        toolName: "Read",
+        input: { path: "two  spaces.ts" },
+      },
+    ]);
+    expect(liveRead.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "Read two  spaces.ts" } }],
+    });
+
+    const liveSearchWithPattern = presentLive([
+      {
+        ...base("live-search-pattern", "2026-06-20T00:00:02.000Z", 1),
+        type: "file_search",
+        status: "running",
+        pattern: "foo",
+        title: "Searched foo in  trailing.ts ",
+      },
+    ]);
+    expect(liveSearchWithPattern.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "Searched foo in  trailing.ts " } }],
+    });
+
+    const liveSearchNoPattern = presentLive([
+      {
+        ...base("live-search-no-pattern", "2026-06-20T00:00:02.000Z", 1),
+        type: "file_search",
+        status: "running",
+        title: "Searched foo in  trailing.ts ",
+      },
+    ]);
+    expect(liveSearchNoPattern.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "Searched foo in  trailing.ts " } }],
+    });
+
+    const liveSearchGroup = presentLive([
+      {
+        ...base("live-group-command", "2026-06-20T00:00:02.000Z", 1),
+        type: "command_execution",
+        status: "completed",
+        input: "ls",
+        output: "",
+        exitCode: 0,
+      },
+      {
+        ...base("live-group-search", "2026-06-20T00:00:03.000Z", 2),
+        type: "file_search",
+        status: "running",
+        pattern: "foo  bar",
+        title: "Searched foo  bar",
+      },
+    ]);
+    expect(liveSearchGroup.find((entry) => entry.type === "work-toggle")).toMatchObject({
+      live: true,
+      summary: "Searched foo  bar",
+    });
+
+    const longSearchTitle = `Searched foo\nbar  ${"x".repeat(220)}`;
+    const liveLongSearch = presentLive([
+      {
+        ...base("live-search-long", "2026-06-20T00:00:02.000Z", 1),
+        type: "file_search",
+        status: "running",
+        title: longSearchTitle,
+      },
+    ]);
+    expect(liveLongSearch.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: `Searched foo bar  ${"x".repeat(182)}...` } }],
+    });
+
+    const settledNewline = deriveThreadFeedPresentation(
+      buildThreadFeed([
+        projected(userMessage(), 0),
+        projected(
+          {
+            ...base("settled-search-newline", "2026-06-20T00:00:02.000Z", 1),
+            type: "file_search",
+            status: "completed",
+            pattern: "foo\nbar",
+            title: "Searched foo\nbar in  trailing.ts ",
+          },
+          1,
+        ),
+      ]),
+      null,
+      new Set([runId]),
+    );
+    expect(settledNewline.find((entry) => entry.type === "activity-group")).toMatchObject({
+      activities: [{ groupStandIn: { label: "Searched foo bar in  trailing.ts " } }],
+    });
   });
 
   it("labels a retry row by its attempt and outcome instead of its stale message", () => {

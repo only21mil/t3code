@@ -20,7 +20,9 @@ import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-
 import {
   resolveViewedImageAsset,
   resolveWorkEntryToolPresentation,
+  flattenWorkEntryLineBreaks,
   toolGroupAction,
+  workEntryPreservesLabelWhitespace,
   workEntryViewedImageDimensions,
   workEntryViewedImagePath,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -630,12 +632,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : undefined;
   const action = toolGroupAction(workEntry);
   const fileRead = action === "read";
-  const preserveLabelWhitespace =
-    fileRead ||
-    workEntry.itemType === "file_search" ||
-    action === "file-search" ||
-    action === "code-search" ||
-    action === "search";
+  const preserveLabelWhitespace = workEntryPreservesLabelWhitespace(workEntry);
   const plainOutput = fileRead
     ? workEntryReadOutput(workEntry, workspaceRoot)
     : skill
@@ -831,7 +828,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 threadNames.parts.map((part) =>
                   typeof part === "string"
                     ? preserveLabelWhitespace && !wrapLabel
-                      ? part.replace(/[\r\n]+/g, " ")
+                      ? flattenWorkEntryLineBreaks(part)
                       : part
                     : threadLink(part),
                 )

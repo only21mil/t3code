@@ -8,9 +8,11 @@ import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import type { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import {
+  flattenWorkEntryLineBreaks,
   liveThoughtLine,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
+  workEntryPreservesLabelWhitespace,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { useAssetUrls } from "~/assets/assetUrls";
@@ -571,6 +573,7 @@ function LiveActivityRow({
   failed = false,
   active = false,
   shimmer = false,
+  preserveWhitespace = false,
 }: {
   label: ReactNode;
   /** The direction of a label the agent wrote. */
@@ -582,6 +585,7 @@ function LiveActivityRow({
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
+  preserveWhitespace?: boolean;
 }) {
   const animated = active && !failed;
   const showShimmer = animated && shimmer;
@@ -599,6 +603,7 @@ function LiveActivityRow({
         failed={failed}
         announceFailure={failed}
         active={animated && !shimmer}
+        preserveWhitespace={preserveWhitespace}
       />
       {showShimmer ? (
         <ActivityShimmerOverlay>
@@ -609,6 +614,7 @@ function LiveActivityRow({
             iconNode={iconNode}
             toolIcon={toolIcon}
             highlighted
+            preserveWhitespace={preserveWhitespace}
           />
         </ActivityShimmerOverlay>
       ) : null}
@@ -626,6 +632,7 @@ function LiveActivityContent({
   announceFailure = false,
   active = false,
   highlighted = false,
+  preserveWhitespace = false,
 }: {
   label: ReactNode;
   dir?: TextDirection | undefined;
@@ -636,6 +643,7 @@ function LiveActivityContent({
   announceFailure?: boolean;
   active?: boolean;
   highlighted?: boolean;
+  preserveWhitespace?: boolean;
 }) {
   const gt = useGT();
   const showTrailingFailureMark =
@@ -674,6 +682,7 @@ function LiveActivityContent({
         <span
           className={cn(
             "block truncate",
+            preserveWhitespace && "whitespace-pre!",
             highlighted && "text-foreground",
             active && "live-tool-shine relative",
           )}
@@ -681,7 +690,11 @@ function LiveActivityContent({
         >
           {label}
           {active ? (
-            <ActivityShimmerOverlay className="truncate">{label}</ActivityShimmerOverlay>
+            <ActivityShimmerOverlay
+              className={cn("truncate", preserveWhitespace && "whitespace-pre!")}
+            >
+              {label}
+            </ActivityShimmerOverlay>
           ) : null}
         </span>
       }
@@ -726,6 +739,12 @@ export function LiveWorkEntryTimelineRow({
     !thoughtIsStatus && row.entry.itemType === "reasoning"
       ? sliceThoughtPreviewSource(row.entry.detail ?? label)
       : null;
+  const preserveLabelWhitespace =
+    !thoughtIsStatus &&
+    thoughtPreview === null &&
+    !threadLabel &&
+    workEntryPreservesLabelWhitespace(row.entry);
+  const displayLabel = preserveLabelWhitespace ? flattenWorkEntryLineBreaks(label) : label;
 
   return (
     <button
@@ -736,7 +755,7 @@ export function LiveWorkEntryTimelineRow({
       )}
       aria-label={
         failed
-          ? gt`${{ label: `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}` }}, tool call failed`
+          ? gt`${{ label: `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? displayLabel}` }}, tool call failed`
           : undefined
       }
       aria-expanded={row.expanded}
@@ -791,7 +810,7 @@ export function LiveWorkEntryTimelineRow({
           ) : threadLabel ? (
             <ThreadReadLabel label={threadLabel} linked={false} />
           ) : (
-            label
+            displayLabel
           )
         }
         dir={thoughtPreview === null ? undefined : thoughtPreviewDirection(thoughtPreview)}
@@ -799,6 +818,7 @@ export function LiveWorkEntryTimelineRow({
         toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon ?? serverIcon}
         failed={failed}
         active={row.active}
+        preserveWhitespace={preserveLabelWhitespace}
       />
     </button>
   );
