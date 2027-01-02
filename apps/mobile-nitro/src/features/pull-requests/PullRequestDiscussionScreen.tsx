@@ -84,13 +84,11 @@ export function PullRequestDiscussionScreen() {
           (candidate) => candidate.id === params.discussionId,
         );
   const [extra, setExtra] = useState<ReadonlyArray<PullRequestThreadComment>>([]);
-  const [pagination, setPagination] = useState<{
-    readonly cursor: string | null | undefined;
-    readonly lastCursor: string | null;
-  }>({ cursor: undefined, lastCursor: null });
+  const [cursor, setCursor] = useState<string | null | undefined>();
+  const lastCursor = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const replyRevision = useRef(0);
+  const replies = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const refresh = () => appAtomRegistry.refresh(pullRequests.activity(target));
@@ -121,28 +119,21 @@ export function PullRequestDiscussionScreen() {
       if (result._tag === "Success") refresh();
       return commandError(result);
     });
-  const nextCursor =
-    pagination.cursor === undefined ? thread?.nextCommentsCursor : pagination.cursor;
+  const nextCursor = cursor === undefined ? thread?.nextCommentsCursor : cursor;
   const more = () =>
     operation(async () => {
       if (!thread || !nextCursor) return null;
-      const requestedCursor = nextCursor;
-      const startedAt = replyRevision.current;
+      const started = replies.current;
       const result = await runAtomCommand(
         appAtomRegistry,
         pullRequests.threadComments,
-        { ...target, input: { ...target.input, threadId: thread.id, cursor: requestedCursor } },
+        { ...target, input: { ...target.input, threadId: thread.id, cursor: nextCursor } },
         { reportFailure: false },
       );
       if (result._tag === "Success") {
+        lastCursor.current = nextCursor;
         setExtra((comments) => [...comments, ...result.value.comments]);
-        setPagination({
-          cursor:
-            result.value.nextCursor === null && replyRevision.current !== startedAt
-              ? requestedCursor
-              : result.value.nextCursor,
-          lastCursor: requestedCursor,
-        });
+        setCursor(result.value.nextCursor ?? (replies.current !== started ? nextCursor : null));
       }
       return commandError(result);
     });
@@ -156,12 +147,10 @@ export function PullRequestDiscussionScreen() {
     );
     const failure = commandError(result);
     if (failure === null) {
-      replyRevision.current += 1;
+      replies.current += 1;
       setNotice(mNow(msg("Reply posted.")));
       // Replies return no comment and refresh only the first page, so reopen the last page.
-      setPagination((current) =>
-        current.cursor === null ? { ...current, cursor: current.lastCursor ?? undefined } : current,
-      );
+      setCursor((current) => (current === null ? (lastCursor.current ?? undefined) : current));
       refresh();
     }
     return failure;

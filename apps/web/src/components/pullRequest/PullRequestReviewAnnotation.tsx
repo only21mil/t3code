@@ -296,13 +296,9 @@ export function ReviewThreadCard({
   const [savingEdit, setSavingEdit] = useState(false);
   const sendingRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
-  const replyRevisionRef = useRef(0);
+  const repliesRef = useRef(0);
   const [loadedPage, setLoadedPage] = useState<
-    | (PullRequestThreadCommentsResult & {
-        readonly threadId: string;
-        readonly lastCursor: string;
-      })
-    | null
+    (PullRequestThreadCommentsResult & Readonly<{ threadId: string; lastCursor: string }>) | null
   >(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const currentPage = loadedPage?.threadId === thread.id ? loadedPage : null;
@@ -339,8 +335,8 @@ export function ReviewThreadCard({
     sendingRef.current = false;
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     if (!result.value) return;
-    replyRevisionRef.current += 1;
-    // Replies return no comment; retain loaded data and reopen the last page for a later read.
+    repliesRef.current += 1;
+    // Replies return no comment; retain loaded data and reopen pagination for a later read.
     setLoadedPage((previous) =>
       previous?.threadId === thread.id
         ? {
@@ -356,26 +352,21 @@ export function ReviewThreadCard({
   };
   const loadMore = async () => {
     if (nextCommentsCursor === null || loadingMore) return;
-    const requestedCursor = nextCommentsCursor;
-    const startedAt = replyRevisionRef.current;
+    const started = repliesRef.current;
     setLoadingMore(true);
-    const result = await settlePromise(() => onLoadMore(requestedCursor));
+    const result = await settlePromise(() => onLoadMore(nextCommentsCursor));
     setLoadingMore(false);
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     const page = result.value;
     if (page === null) return;
-    const nextCursor =
-      page.nextCursor === null && replyRevisionRef.current !== startedAt
-        ? requestedCursor
-        : page.nextCursor;
     setLoadedPage((previous) => ({
       threadId: thread.id,
       comments: mergePullRequestThreadComments(
         previous?.threadId === thread.id ? previous.comments : [],
         page.comments,
       ),
-      nextCursor,
-      lastCursor: requestedCursor,
+      nextCursor: page.nextCursor ?? (repliesRef.current !== started ? nextCommentsCursor : null),
+      lastCursor: nextCommentsCursor,
     }));
   };
 
