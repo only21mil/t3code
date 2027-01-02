@@ -1566,6 +1566,10 @@ function nonEmptyText(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
 }
 
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
 function decodeByteText(value: unknown): string | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
   if (!value.every((entry) => typeof entry === "number" && Number.isInteger(entry))) {
@@ -1671,13 +1675,9 @@ function structuredFileChanges(toolCall: AcpToolCallState) {
     return diff.changes.flatMap((candidate) => {
       const change = unknownRecord(candidate);
       const operation = typeof change?.operation === "string" ? change.operation.trim() : "";
-      const path =
-        typeof change?.path === "string" && change.path.trim().length > 0 ? change.path : "";
+      const path = nonBlank(change?.path) ?? "";
       if (operation.length === 0 || path.length === 0) return [];
-      const oldPath =
-        typeof change?.oldPath === "string" && change.oldPath.trim().length > 0
-          ? change.oldPath
-          : "";
+      const oldPath = nonBlank(change?.oldPath) ?? "";
       const fileType = typeof change?.fileType === "string" ? change.fileType.trim() : "";
       const mimeType = typeof change?.mimeType === "string" ? change.mimeType.trim() : "";
       return [
@@ -2626,11 +2626,7 @@ function buildAcpStandardToolTurnItem(input: {
       const diffs = acpToolCallDiffs(toolCall.data.content);
       const diff = diffs.length === 1 ? diffs[0] : undefined;
       const snippet = acpToolCallSnippetEdit(diff);
-      const fileName =
-        path ??
-        (typeof diff?.path === "string" && diff.path.trim().length > 0
-          ? diff.path
-          : (toolCall.title ?? "File change"));
+      const fileName = path ?? nonBlank(diff?.path) ?? toolCall.title ?? "File change";
       const singleTarget =
         diffs.length <= 1 &&
         Array.isArray(toolCall.changedPaths) &&
@@ -2653,19 +2649,18 @@ function buildAcpStandardToolTurnItem(input: {
     case "fetch": {
       // Some rawOutput is unreadable by textFromUnknown; bounded content blocks duplicate it.
       const snippet = textFromUnknown(toolCall.data.content) ?? textFromUnknown(rawOutput);
-      const url = path?.trim();
       return {
         ...base,
         // The search label is a file-search fallback; null lets clients say "Web search".
         title: typeof toolCall.data.title === "string" ? toolCall.data.title : null,
         type: "web_search",
-        ...(url === undefined ? {} : { patterns: [url] }),
-        ...(url === undefined
+        ...(path === undefined ? {} : { patterns: [path.trim()] }),
+        ...(path === undefined
           ? {}
           : {
               results: [
                 {
-                  url,
+                  url: path.trim(),
                   ...(snippet === undefined ? {} : { snippet }),
                 },
               ],
