@@ -1596,103 +1596,163 @@ export const select = async (
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input)!;
-  let resolved: Array<{ value: string; label?: string; index?: number }>;
   let sawSelect = false;
-  const optionsTimedOut = () => {
+  let sawPending = false;
+  let visibleConfirmed = false;
+  let pendingReason: "disabled" | "option-disabled" | "options" = "options";
+  const timedOut = (reason: typeof pendingReason) => {
     const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const message =
+      reason === "disabled"
+        ? `Timed out after ${timeoutMs}ms waiting for <select> to be enabled.`
+        : reason === "option-disabled"
+          ? `Timed out after ${timeoutMs}ms waiting for requested <select> option to be enabled.`
+          : `Timed out after ${timeoutMs}ms waiting for all requested <select> options to appear.`;
     return new ServerBrowserOperationError({
       tag: "PreviewAutomationTimeoutError",
-      message: `Timed out after ${timeoutMs}ms waiting for all requested <select> options to appear.`,
+      message,
       detail: { timeoutMs },
     });
   };
   for (;;) {
+    if (sawSelect && !visibleConfirmed) {
+      await locator.waitFor({ state: "visible", timeout: remaining() }).catch((cause: unknown) => {
+        if (sawPending && isTimeout(cause)) throw timedOut(pendingReason);
+        throw cause;
+      });
+      visibleConfirmed = true;
+    }
     const result = await locator
       .evaluate(
-        (element, values) => {
-          if (element.tagName !== "SELECT") return null;
-          const selectElement = element as unknown as {
-            multiple: boolean;
-            options: ArrayLike<{ value: string; label: string }>;
+        (element, { values, checkOnly }) => {
+          type MinimalNode = {
+            readonly tagName: string;
+            readonly parentElement: MinimalNode | null;
+            hasAttribute(name: string): boolean;
+            getAttribute(name: string): string | null;
+            closest(selector: string): MinimalNode | null;
+            querySelector(selector: string): MinimalNode | null;
+            contains(other: MinimalNode): boolean;
+            getRootNode?(): { readonly host?: unknown };
           };
-          const options = Array.from(selectElement.options, ({ value, label }) => ({
-            value,
-            label,
-          }));
+          type MinimalOption = MinimalNode & {
+            value: string;
+            label: string;
+            selected: boolean;
+          };
+          type MinimalSelect = MinimalNode & {
+            multiple: boolean;
+            selectedIndex: number;
+            options: ArrayLike<MinimalOption>;
+            dispatchEvent(event: Event): boolean;
+          };
+          if (element.tagName !== "SELECT") return { status: "not-select" as const };
+          if (checkOnly) return { status: "check-visible" as const };
+          const isDisabled = (node: MinimalNode) => {
+            if (node.hasAttribute("disabled")) return true;
+            if (node.tagName === "OPTION" && node.closest("OPTGROUP[DISABLED]") !== null) {
+              return true;
+            }
+            let fieldset = node.closest("FIELDSET[DISABLED]");
+            while (fieldset !== null) {
+              const legend = fieldset.querySelector(":scope > LEGEND");
+              if (legend === null || !legend.contains(node)) return true;
+              fieldset = fieldset.parentElement?.closest("FIELDSET[DISABLED]") ?? null;
+            }
+            let current: MinimalNode | null = node;
+            while (current !== null) {
+              const ariaDisabled = (current.getAttribute("aria-disabled") ?? "").toLowerCase();
+              if (ariaDisabled === "true") return true;
+              if (ariaDisabled === "false") return false;
+              const parent: MinimalNode | null = current.parentElement;
+              if (parent !== null) {
+                current = parent;
+              } else {
+                const root: { readonly host?: unknown } | undefined = current.getRootNode?.();
+                current = root && "host" in root ? ((root.host as MinimalNode) ?? null) : null;
+              }
+            }
+            return false;
+          };
+          const selectElement = element as unknown as MinimalSelect;
+          if (isDisabled(selectElement)) {
+            return { status: "pending" as const, reason: "disabled" as const };
+          }
+          // Resolve and select against one live option snapshot so retries never freeze a stale
+          // index or drop single-select alternatives when options change while waiting.
+          const options = Array.from(selectElement.options);
           const normalize = (label: string) =>
             label
               .replace(/[\u200b\u00ad]/g, "")
               .trim()
               .replace(/\s+/g, " ");
-          // A label match passes value and label (plus index when an earlier option shares both
-          // value and normalized label), since Playwright matches labels whitespace-normalized.
-          const choices: Array<{ value: string; label?: string; index?: number }> = [];
+          const matchIndex = (entry: string) => {
+            const byValue = options.findIndex((option) => option.value === entry);
+            if (byValue !== -1) return byValue;
+            const byLabel = options.findIndex((option) => option.label === entry);
+            if (byLabel !== -1) return byLabel;
+            const trimmed = entry.trim();
+            const byTrimmed = options.findIndex((option) => option.label.trim() === trimmed);
+            if (byTrimmed !== -1) return byTrimmed;
+            const normalized = normalize(entry);
+            return options.findIndex((option) => normalize(option.label) === normalized);
+          };
+          const matchedIndices = new Set<number>();
           for (const entry of values) {
-            if (options.some((option) => option.value === entry)) {
-              choices.push({ value: entry });
-              continue;
-            }
-            const exactIndex = options.findIndex((option) => option.label === entry);
-            const trimmedIndex =
-              exactIndex !== -1
-                ? exactIndex
-                : options.findIndex((option) => option.label.trim() === entry.trim());
-            const normalizedEntry = normalize(entry);
-            const index =
-              trimmedIndex !== -1
-                ? trimmedIndex
-                : options.findIndex((option) => normalize(option.label) === normalizedEntry);
+            const index = matchIndex(entry);
             if (index === -1) {
-              if (selectElement.multiple) return "pending" as const;
+              if (selectElement.multiple) {
+                return { status: "pending" as const, reason: "options" as const };
+              }
               continue;
             }
-            const option = options[index]!;
-            const normalized = normalize(option.label);
-            const ambiguous = options
-              .slice(0, index)
-              .some(
-                (earlier) =>
-                  earlier.value === option.value && normalize(earlier.label) === normalized,
-              );
-            choices.push(
-              ambiguous
-                ? { value: option.value, label: option.label, index }
-                : { value: option.value, label: option.label },
-            );
+            matchedIndices.add(index);
           }
-          // Multi-select needs every option loaded before calling selectOption; single-select
-          // accepts any matching alternative (and an empty values array clears either).
-          if (!selectElement.multiple && values.length > 0 && choices.length === 0) {
-            return "pending" as const;
+          if (!selectElement.multiple && values.length > 0 && matchedIndices.size === 0) {
+            return { status: "pending" as const, reason: "options" as const };
           }
-          return choices;
+          const ordered = [...matchedIndices].sort((a, b) => a - b);
+          const targetOptions = selectElement.multiple
+            ? ordered.map((index) => options[index]!)
+            : ordered.length > 0
+              ? [options[ordered[0]!]!]
+              : [];
+          if (targetOptions.some((option) => isDisabled(option))) {
+            return { status: "pending" as const, reason: "option-disabled" as const };
+          }
+          selectElement.selectedIndex = -1;
+          for (const option of targetOptions) option.selected = true;
+          selectElement.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          selectElement.dispatchEvent(new Event("change", { bubbles: true }));
+          return {
+            status: "selected" as const,
+            selected: targetOptions.map((option) => option.value),
+          };
         },
-        input.values,
+        { values: input.values, checkOnly: !visibleConfirmed },
         { timeout: remaining() },
       )
       .catch((cause: unknown) => {
-        if (sawSelect && isTimeout(cause)) throw optionsTimedOut();
+        if (sawSelect && isTimeout(cause)) throw timedOut(pendingReason);
         throw cause;
       });
-    if (result === null)
+    if (result.status === "not-select")
       throw new ServerBrowserOperationError({
         tag: "PreviewAutomationTargetNotEditableError",
         message: "This element is not a <select>. Click a custom dropdown, then click its option.",
       });
     sawSelect = true;
-    if (result !== "pending") {
-      resolved = result;
-      break;
-    }
+    if (result.status === "check-visible") continue;
+    if (result.status === "selected") return { selected: result.selected };
+    sawPending = true;
+    pendingReason = result.reason;
+    visibleConfirmed = false;
     // Cap each sleep to half the remaining budget so short timeouts still leave time to re-read.
     const waitMs = Math.min(WAIT_POLL_MS, Math.floor((deadline - Date.now()) / 2));
-    if (waitMs <= 0) throw optionsTimedOut();
+    if (waitMs <= 0) throw timedOut(pendingReason);
     await new Promise((resolve) => setTimeout(resolve, waitMs));
-    if (Date.now() >= deadline) throw optionsTimedOut();
+    if (Date.now() >= deadline) throw timedOut(pendingReason);
   }
-  return {
-    selected: await locator.selectOption(resolved, { timeout: remaining() }),
-  };
 };
 
 export const drag = async (

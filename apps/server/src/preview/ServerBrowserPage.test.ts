@@ -672,6 +672,54 @@ describe("server browser element refs", () => {
     ).toEqual(["Room  One", "Later"]);
   });
 
+  it("resolves duplicate-value labels against the actionable list after reordering while disabled", async () => {
+    await page.setContent(`
+      <select multiple disabled>
+        <option value="eu" label="Room 1">A</option>
+        <option value="eu" label="Room  1">B</option>
+      </select>
+      <script>
+        const select = document.querySelector("select");
+        setTimeout(() => {
+          select.append(new Option("Later", "late"));
+          select.insertBefore(select.options[1], select.options[0]);
+          select.disabled = false;
+        }, 40);
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Room  1", "late"],
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toEqual({ selected: ["eu", "late"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.label)",
+      ),
+    ).toEqual(["Room  1", "Later"]);
+  });
+
+  it("keeps single-select alternatives when options are replaced while waiting to enable", async () => {
+    await page.setContent(`
+      <select disabled><option value="a">A</option></select>
+      <script>
+        const select = document.querySelector("select");
+        setTimeout(() => {
+          select.replaceChildren(new Option("Pick one", ""), new Option("B", "b"));
+          select.disabled = false;
+        }, 40);
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["a", "b"],
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toEqual({ selected: ["b"] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
+  });
+
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();
