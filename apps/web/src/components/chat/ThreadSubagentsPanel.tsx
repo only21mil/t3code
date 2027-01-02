@@ -433,7 +433,11 @@ function RemoteSubagentRow(props: {
         }
         trailing={
           <SubagentRowTrailing
-            environmentId={ctx.threadRef.environmentId}
+            environmentId={
+              row.childThreadId === null && row.childShell !== null
+                ? (row.subagent?.remoteChild?.environmentId ?? ctx.threadRef.environmentId)
+                : ctx.threadRef.environmentId
+            }
             status={row.status}
             active={row.active}
             timing={toSubagentElapsedInput(row)}

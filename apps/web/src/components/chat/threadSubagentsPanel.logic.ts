@@ -111,12 +111,14 @@ export function hasActiveFamilySubagents(input: {
   readonly childSubagentShells: ReadonlyArray<
     Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">
   >;
+  readonly hasActiveRemoteDescendants?: boolean | undefined;
   readonly reopenedRemoteTaskIds: ReadonlySet<NodeId>;
 }): boolean {
   return (
     input.pendingSubagentTasks.length > 0 ||
     input.runningSubagentCount > 0 ||
     input.reopenedRemoteTaskIds.size > 0 ||
+    input.hasActiveRemoteDescendants === true ||
     input.projectedSubagents.some((agent) => isOrchestrationV2WorkActive(agent.status)) ||
     input.childSubagentShells.some(isSubagentShellActive)
   );

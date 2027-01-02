@@ -402,6 +402,94 @@ live(
 );
 
 live(
+  "stopping a captain stops a claim-only remote thread that started work after takeover",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    // Claim an idle lead with no task record.
+    yield* move(here, "take");
+    assert.lengthOf(yield* tasks(here), 0);
+    // Start work on the claimed lead directly on that machine while the captain is idle.
+    const runId = yield* there.setRun(loginId, "running");
+    const now = yield* DateTime.now;
+    yield* Context.get(there.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make("command:run:thread:login:provider-thread"),
+      events: [
+        {
+          id: EventId.make("event:run:thread:login:provider-thread"),
+          type: "run.updated",
+          threadId: loginId,
+          runId,
+          nodeId: NodeId.make(`node:${loginId}`),
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: loginId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId: ProviderThreadId.make(`provider-thread:${loginId}`),
+            userMessageId: MessageId.make(`message:${loginId}`),
+            rootNodeId: NodeId.make(`node:${loginId}`),
+            activeAttemptId: null,
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: CommandId.make("command:stop-captain-claim-only"),
+      reason: undefined,
+      stoppedBy: undefined,
+    });
+    const { turnItems } = yield* there.threads.getThreadRecords(loginId, ["turnItems"]);
+    assert.isTrue(turnItems.some((item) => item.type === "run_interrupt_request"));
+  }),
+);
+
+live(
+  "stopping a captain does not stop a claim-only remote thread taken back there unseen",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* move(here, "take");
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.isDefined(claim);
+    // User takes it back directly on the remote machine without the captain learning.
+    yield* there.threads.dispatch({
+      type: "thread.captain.assign",
+      commandId: CommandId.make("command:take-back-unseen"),
+      threadId: loginId,
+      captainThreadId: null,
+    });
+    yield* there.setRun(loginId, "running");
+    yield* here.threads.stopDelegatedTasks({
+      threadId: captainId,
+      commandId: CommandId.make("command:stop-captain-stale-claim"),
+      reason: undefined,
+      stoppedBy: undefined,
+    });
+    const sql = Context.get(there.kept.database, SqlClient.SqlClient);
+    const receipts = yield* sql<{ readonly command_type: string }>`
+      SELECT command_type
+      FROM orchestration_v2_command_receipts
+      WHERE thread_id = ${loginId} AND command_type = 'thread.stop'
+    `;
+    assert.lengthOf(receipts, 0);
+    const { runs } = yield* there.threads.getThreadRecords(loginId, ["runs"]);
+    assert.strictEqual(runs[0]?.status, "running");
+    assert.lengthOf((yield* here.read(captainId)).linkedThreads ?? [], 0);
+  }),
+);
+
+live(
   "what the captain sends to a taken thread reports back, until the user has it again",
   Effect.gen(function* () {
     const { here, there } = yield* setup();

@@ -172,8 +172,13 @@ export function useAnyEnvironmentHiding(): boolean {
 }
 
 /** Keys of threads the tag filter hides from display, by `threadKey`. */
-export function useHiddenThreadKeys(): ReadonlySet<string> {
-  return useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+const EMPTY_HIDDEN_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_HIDDEN_KEYS_ATOM = Atom.make(EMPTY_HIDDEN_KEYS);
+
+export function useHiddenThreadKeys(enabled = true): ReadonlySet<string> {
+  return useAtomValue(
+    enabled ? environmentThreadShells.hiddenThreadKeysAtom : EMPTY_HIDDEN_KEYS_ATOM,
+  );
 }
 
 /** Thread shells minus those the tag filter hides, for lists that show threads to the user. */
@@ -741,6 +746,7 @@ const EMPTY_SUBAGENT_SHELLS_ATOM = Atom.make(EMPTY_SUBAGENT_SHELLS);
 const remoteDescendantSubagentsAtom = createRemoteDescendantSubagentsAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+  threadShellAtom: environmentThreadShells.quietThreadShellAtom,
   descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
 });
 

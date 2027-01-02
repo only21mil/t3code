@@ -304,6 +304,7 @@ export function resolveOverviewSubagentStopTarget(input: {
 export interface RemoteChildRef {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly claimId?: string | undefined;
 }
 
 export type RemoteDescendantShellsMap = ReadonlyMap<
@@ -317,26 +318,102 @@ export function remoteSubagentKey(ref: RemoteChildRef): string {
 
 /**
  * Remote child threads referenced by a thread's non-rolled-back subagent records or held
- * `linkedThreads` claims, deduplicated by `environmentId:threadId`.
+ * `linkedThreads` claims, deduplicated by `environmentId:threadId`. Preserves `claimId` when
+ * present so callers can verify the remote lead still belongs to this captain and claim.
  */
 export function collectRemoteChildRefs(
   projection: SubagentsProjection | null | undefined,
 ): ReadonlyArray<RemoteChildRef> {
   if (projection == null) return [];
   const { eligible } = partitionProjectionSubagents(projection);
-  const refs: RemoteChildRef[] = [];
-  const seen = new Set<string>();
+  const byKey = new Map<string, RemoteChildRef>();
   for (const subagent of withLinkedThreads(eligible, projection.thread)) {
     if (subagent.childThreadId !== null || subagent.remoteChild === undefined) continue;
-    const key = remoteSubagentKey(subagent.remoteChild);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    refs.push({
-      environmentId: subagent.remoteChild.environmentId,
-      threadId: subagent.remoteChild.threadId,
+    const { environmentId, threadId, claimId } = subagent.remoteChild;
+    const key = remoteSubagentKey({ environmentId, threadId });
+    const existing = byKey.get(key);
+    if (existing !== undefined && (existing.claimId !== undefined || claimId === undefined)) {
+      continue;
+    }
+    byKey.set(key, {
+      environmentId,
+      threadId,
+      ...(claimId === undefined ? {} : { claimId }),
     });
   }
-  return refs;
+  return [...byKey.values()];
+}
+
+function collectVisibleRemoteDescendantTree(
+  remote: RemoteChildRef,
+  remoteShells: ReadonlyArray<OrchestrationV2ThreadShell> | undefined,
+  isRemoteThreadHidden: ((environmentId: EnvironmentId, threadId: ThreadId) => boolean) | undefined,
+): {
+  readonly childrenByParent: Map<ThreadId, OrchestrationV2ThreadShell[]>;
+  readonly activeSubtreeIds: Set<ThreadId>;
+} | null {
+  if (remoteShells === undefined || remoteShells.length === 0) return null;
+  const byId = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  const childrenByParent = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
+  for (const shell of remoteShells) {
+    if (shell.id === remote.threadId || byId.has(shell.id)) continue;
+    if (
+      shell.archivedAt != null ||
+      isRemoteThreadHidden?.(remote.environmentId, shell.id) === true ||
+      shell.lineage.relationshipToParent !== "subagent" ||
+      shell.lineage.sideChat === true
+    ) {
+      continue;
+    }
+    const parentId = shell.lineage.parentThreadId;
+    if (parentId === null || parentId === shell.id) continue;
+    byId.set(shell.id, shell);
+    const list = childrenByParent.get(parentId);
+    if (list) list.push(shell);
+    else childrenByParent.set(parentId, [shell]);
+  }
+  const activeSubtreeIds = new Set<ThreadId>();
+  for (const shell of byId.values()) {
+    if (!isSubagentShellActive(shell)) continue;
+    let current: OrchestrationV2ThreadShell | undefined = shell;
+    while (current !== undefined && !activeSubtreeIds.has(current.id)) {
+      activeSubtreeIds.add(current.id);
+      const parentId: ThreadId | null = current.lineage.parentThreadId;
+      if (parentId === null || parentId === remote.threadId) break;
+      current = byId.get(parentId);
+    }
+  }
+  if (activeSubtreeIds.size === 0) return null;
+  return { childrenByParent, activeSubtreeIds };
+}
+
+/** Whether any visible, non-archived remote descendant shell under a remote child is active. */
+export function hasActiveRemoteDescendantSubagents(input: {
+  readonly projection: SubagentsProjection | null | undefined;
+  readonly remoteDescendantShells: RemoteDescendantShellsMap | undefined;
+  readonly isRemoteThreadHidden?:
+    | ((environmentId: EnvironmentId, threadId: ThreadId) => boolean)
+    | undefined;
+}): boolean {
+  if (input.remoteDescendantShells === undefined || input.remoteDescendantShells.size === 0) {
+    return false;
+  }
+  for (const remote of collectRemoteChildRefs(input.projection)) {
+    const tree = collectVisibleRemoteDescendantTree(
+      remote,
+      input.remoteDescendantShells.get(remoteSubagentKey(remote)),
+      input.isRemoteThreadHidden,
+    );
+    if (tree === null) continue;
+    if (
+      (tree.childrenByParent.get(remote.threadId) ?? []).some((shell) =>
+        tree.activeSubtreeIds.has(shell.id),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface ThreadSubagentOverviewRow {
@@ -798,38 +875,13 @@ export function deriveThreadSubagentsOverview(input: {
     remoteShells: ReadonlyArray<OrchestrationV2ThreadShell> | undefined,
     baseDepth: number,
   ): OverviewTreeNode[] => {
-    if (remoteShells === undefined || remoteShells.length === 0) return [];
-    const byId = new Map<ThreadId, OrchestrationV2ThreadShell>();
-    const childrenByParent = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
-    for (const shell of remoteShells) {
-      if (shell.id === remote.threadId || byId.has(shell.id)) continue;
-      if (
-        shell.archivedAt != null ||
-        input.isRemoteThreadHidden?.(remote.environmentId, shell.id) === true ||
-        shell.lineage.relationshipToParent !== "subagent" ||
-        shell.lineage.sideChat === true
-      ) {
-        continue;
-      }
-      const parentId = shell.lineage.parentThreadId;
-      if (parentId === null || parentId === shell.id) continue;
-      byId.set(shell.id, shell);
-      const list = childrenByParent.get(parentId);
-      if (list) list.push(shell);
-      else childrenByParent.set(parentId, [shell]);
-    }
-    const activeSubtreeIds = new Set<ThreadId>();
-    for (const shell of byId.values()) {
-      if (!isSubagentShellActive(shell)) continue;
-      let current: OrchestrationV2ThreadShell | undefined = shell;
-      while (current !== undefined && !activeSubtreeIds.has(current.id)) {
-        activeSubtreeIds.add(current.id);
-        const parentId: ThreadId | null = current.lineage.parentThreadId;
-        if (parentId === null || parentId === remote.threadId) break;
-        current = byId.get(parentId);
-      }
-    }
-    if (activeSubtreeIds.size === 0) return [];
+    const tree = collectVisibleRemoteDescendantTree(
+      remote,
+      remoteShells,
+      input.isRemoteThreadHidden,
+    );
+    if (tree === null) return [];
+    const { childrenByParent, activeSubtreeIds } = tree;
     const remoteVisited = new Set<ThreadId>([remote.threadId]);
     const buildRemoteShellNode = (
       shell: OrchestrationV2ThreadShell,

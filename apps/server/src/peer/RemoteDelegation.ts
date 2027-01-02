@@ -12,6 +12,7 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+  type OrchestrationV2LinkedThreadClaim,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -74,6 +75,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import { holdsClaim } from "../orchestration-v2/captain.ts";
+import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as CaptainClaims from "./CaptainClaims.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import {
@@ -1805,6 +1807,44 @@ const make = Effect.gen(function* () {
     Effect.retry(claimRecoveryRetry),
     Effect.ignore,
   );
+
+  const stopClaim = Effect.fn("RemoteDelegation.stopClaim")(function* (input: {
+    readonly parentThreadId: ThreadId;
+    readonly claim: OrchestrationV2LinkedThreadClaim;
+    readonly commandId: CommandId;
+    readonly reason?: string | undefined;
+  }) {
+    const { thread } = yield* threads.getThreadRecords(input.parentThreadId, []);
+    if (!holdsClaim(thread, input.claim.claimId)) return;
+    const remote: OrchestrationV2RemoteTaskChild = {
+      environmentId: input.claim.environmentId,
+      threadId: input.claim.threadId,
+      label: input.claim.label,
+      title: input.claim.title,
+      claimId: input.claim.claimId,
+    };
+    const scope = followScope(
+      { threadId: input.parentThreadId, providerInstanceId: thread.providerInstanceId },
+      remote,
+    );
+    yield* stopThere(
+      scope,
+      remote,
+      `${input.commandId}:claim:${input.claim.claimId}`,
+      input.reason,
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: input.commandId,
+            commandType: "thread.stop",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  yield* threads.setRemoteClaimStopper?.(stopClaim) ?? Effect.void;
 
   const start: RemoteDelegation["Service"]["start"] = () =>
     forkParked(
