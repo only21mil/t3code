@@ -8766,6 +8766,8 @@
   "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden",
   "57f220a38e4eb094": "Status aktualisiert",
   "f415bf6989a1cde1": "Statusaktualisierung versucht",
+  "4d970b8aa0ce278c": "Ergebnis eingereicht",
+  "8a8aac83087d6122": "Einreichen des Ergebnisses versucht",
   "da5b223535826dea": ["An ", ["captain"], " übergeben"],
   "8e7987b80630aed1": "An Captain übergeben",
   "8caaa1be45327cc2": "Startet einen Thread",

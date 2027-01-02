@@ -426,3 +426,68 @@ describe("summarizeToolGroup follow-on clauses", () => {
     );
   });
 });
+
+describe("summarizeToolGroup submitted results", () => {
+  const call = (
+    id: string,
+    label: string,
+    input: Record<string, unknown>,
+    output: Record<string, unknown>,
+    toolLifecycleStatus: "completed" | "failed" = "completed",
+  ): WorkLogPresentationEntry => ({
+    id,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    label,
+    tone: "tool",
+    itemType: "dynamic_tool",
+    toolLifecycleStatus,
+    toolData: { input, output },
+  });
+
+  it("summarizes t3_submit_output separately from thread sends", () => {
+    const submit = call(
+      "submit",
+      "mcp__t3-code__t3_submit_output",
+      { json: '{"ok":true}' },
+      { runId: "run-1" },
+    );
+    expect(
+      summarizeToolGroup([
+        call("list", "mcp__t3-code__t3_thread_list", {}, { threads: [] }),
+        submit,
+      ]),
+    ).toEqual({
+      summary: "Listed threads 1 time and submitted the result",
+      hasFailure: false,
+    });
+    expect(
+      summarizeToolGroup([
+        call(
+          "send",
+          "mcp__t3-code__t3_thread_send",
+          { threadId: "thread-1", message: "hi" },
+          { threadId: "thread-1", messageId: "msg-1" },
+        ),
+        submit,
+      ]),
+    ).toEqual({
+      summary: "Sent 1 message to 1 thread and submitted the result",
+      hasFailure: false,
+    });
+    const failed = call(
+      "failed",
+      "mcp__t3-code__t3_submit_output",
+      { json: "{}" },
+      { isError: true },
+      "failed",
+    );
+    expect(summarizeToolGroup([failed])).toEqual({
+      summary: "Tried to submit the result",
+      hasFailure: true,
+    });
+    expect(summarizeToolGroup([failed, submit])).toEqual({
+      summary: "Submitted the result",
+      hasFailure: true,
+    });
+  });
+});
