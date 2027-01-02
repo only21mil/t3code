@@ -1018,23 +1018,6 @@ function captainThreadGroup(
   return row.status === "completed" ? "done" : "stopped";
 }
 
-/** Positions for threads that need the user: loaded cards first, then summaries still loading. */
-function captainRequestOrder(
-  needsYou: ReadonlySet<string>,
-  requestByThread: ReadonlyMap<string, CaptainRequest> | undefined,
-): ReadonlyMap<string, number> {
-  const order = new Map<string, number>();
-  if (requestByThread !== undefined) {
-    for (const key of requestByThread.keys()) {
-      if (needsYou.has(key)) order.set(key, order.size);
-    }
-  }
-  for (const key of needsYou) {
-    if (!order.has(key)) order.set(key, order.size);
-  }
-  return order;
-}
-
 /**
  * Sorts a captain's threads by what the user should know about them first. Of the threads those
  * run it keeps the ones still at work, failed or asking: what a thread's subagents finished stays
@@ -1055,9 +1038,9 @@ export function groupCaptainThreads(
     groups.get(group)!.push(row);
   }
   // The order their cards have.
-  const order = captainRequestOrder(needsYou, requestByThread);
+  const order = [...(requestByThread?.keys() ?? []), ...needsYou];
   const place = (row: ThreadSubagentOverviewRow) =>
-    order.get(captainRowThreadKey(row, environmentId)!) ?? Number.POSITIVE_INFINITY;
+    order.indexOf(captainRowThreadKey(row, environmentId)!);
   groups.get("needsYou")!.sort((a, b) => place(a) - place(b));
   return groups;
 }
@@ -1070,25 +1053,24 @@ export function orderCaptainRows(
   requestByThread?: ReadonlyMap<string, CaptainRequest>,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const order = captainRequestOrder(needsYou, requestByThread);
-  const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number; place: number }[] = [];
+  const order = [...(requestByThread?.keys() ?? []), ...needsYou];
+  const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
   for (const row of rows) {
-    const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
-    const key = rank === 0 ? captainRowThreadKey(row, environmentId) : null;
-    const place =
-      key === null ? Number.POSITIVE_INFINITY : (order.get(key) ?? Number.POSITIVE_INFINITY);
+    const group = captainThreadGroup(row, needsYou, environmentId);
+    // Negative ranks keep needsYou before group 1 while ordering them by card.
+    const rank =
+      group === "needsYou"
+        ? order.indexOf(captainRowThreadKey(row, environmentId)!) - order.length
+        : CAPTAIN_THREAD_GROUPS.indexOf(group);
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {
-      trees.push({ rows: [row], rank, place });
+      trees.push({ rows: [row], rank });
       continue;
     }
     tree.rows.push(row);
     tree.rank = Math.min(tree.rank, rank);
-    tree.place = Math.min(tree.place, place);
   }
-  return trees
-    .sort((a, b) => a.rank - b.rank || (a.rank === 0 ? a.place - b.place : 0))
-    .flatMap((tree) => tree.rows);
+  return trees.sort((a, b) => a.rank - b.rank).flatMap((tree) => tree.rows);
 }
 
 export interface CaptainThreadModel {
