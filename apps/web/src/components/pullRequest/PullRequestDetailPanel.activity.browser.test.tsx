@@ -11,6 +11,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
+import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { act, render } from "../../../test/render";
 
@@ -265,7 +266,9 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
   harness.activityAtoms.set(1, activityAtom1);
   harness.activityAtoms.set(2, activityAtom2);
 
-  await using screen = await render(renderPanel(1, false));
+  await using screen = await render(
+    <div style={{ height: 600, width: 800 }}>{renderPanel(1, false)}</div>,
+  );
   await expect.element(screen.getByText("Original comment body")).toBeVisible();
   expect(harness.activityCalls).toContain(1);
 
@@ -278,7 +281,7 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
 
   // Navigating to Settings/Usage marks the thread as backgrounded (loadActivity becomes false).
   harness.activityCalls = [];
-  await screen.rerender(renderPanel(1, true));
+  await screen.rerender(<div style={{ height: 600, width: 800 }}>{renderPanel(1, true)}</div>);
   // Network reads stay deferred while backgrounded, yet the editor stays mounted with its draft.
   expect(harness.activityCalls).toEqual([]);
   await expect.element(editor).toBeInTheDocument();
@@ -289,7 +292,7 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
   await act(() => {
     appAtomRegistry.set(activityAtom1, AsyncResult.initial(true));
   });
-  await screen.rerender(renderPanel(1, false));
+  await screen.rerender(<div style={{ height: 600, width: 800 }}>{renderPanel(1, false)}</div>);
   expect(harness.activityCalls).toContain(1);
   await expect.element(editor).toBeVisible();
   expect(editor.element()).toBe(editorElement);
@@ -304,7 +307,130 @@ it("keeps an open comment editor mounted with its unsaved draft when backgroundi
   await expect.element(editor).toHaveValue("Original comment body + unsaved draft");
 
   // Switching to a different PR resets retained activity so PR #1's comment never leaks into PR #2.
-  await screen.rerender(renderPanel(2, false));
+  await screen.rerender(<div style={{ height: 600, width: 800 }}>{renderPanel(2, false)}</div>);
   await expect.element(screen.getByRole("heading", { name: "Pull request #2" })).toBeVisible();
   await expect.element(screen.getByText("Original comment body")).not.toBeInTheDocument();
+});
+
+it("resets scroll and ignores queued header-condense scroll events when switching PRs without a key", async () => {
+  harness.detailAtoms.clear();
+  harness.activityAtoms.clear();
+  const longBody = Array.from(
+    { length: 80 },
+    (_, i) => `Paragraph ${i + 1}: ${"content ".repeat(12)}`,
+  ).join("\n\n");
+  harness.detailAtoms.set(
+    11,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success({ ...makeDetail(11), body: longBody }),
+    ),
+  );
+  harness.detailAtoms.set(
+    12,
+    Atom.make<AsyncResult.AsyncResult<PullRequestDetail, unknown>>(
+      AsyncResult.success({ ...makeDetail(12), body: longBody }),
+    ),
+  );
+  harness.activityAtoms.set(
+    11,
+    Atom.make<AsyncResult.AsyncResult<PullRequestActivity, unknown>>(
+      AsyncResult.success(makeActivity("PR 11 comment")),
+    ),
+  );
+  harness.activityAtoms.set(
+    12,
+    Atom.make<AsyncResult.AsyncResult<PullRequestActivity, unknown>>(
+      AsyncResult.success(makeActivity("PR 12 comment")),
+    ),
+  );
+
+  await using screen = await render(
+    <div style={{ height: 480, width: 640, display: "flex", flexDirection: "column" }}>
+      {renderPanel(11, false)}
+    </div>,
+  );
+  await expect.element(screen.getByText("PR 11 comment")).toBeVisible();
+  await expect.element(screen.getByText(/Paragraph 1:/)).toBeVisible();
+
+  const scroller11 = screen.container.querySelector<HTMLElement>(
+    "[data-pull-request-summary-scroll]",
+  );
+  expect(scroller11).not.toBeNull();
+  const isFoldInert = () => {
+    const fold = [...screen.container.querySelectorAll("[data-workspace-scroll-swap]")].at(-1);
+    expect(fold).toBeDefined();
+    expect(fold!.textContent).toContain("Pull request #");
+    return fold!.hasAttribute("inert");
+  };
+  const renderSized = (number: number) => (
+    <div style={{ height: 480, width: 640, display: "flex", flexDirection: "column" }}>
+      {renderPanel(number, false)}
+    </div>
+  );
+
+  // Start expanded before scrolling.
+  expect(isFoldInert()).toBe(false);
+  expect(scroller11!.scrollHeight).toBeGreaterThan(scroller11!.clientHeight + 600);
+
+  // 1) Immediate switch before PR #11's scroll event fires.
+  scroller11!.scrollTop = 600;
+  await screen.rerender(renderSized(12));
+  await expect.element(screen.getByRole("heading", { name: "Pull request #12" })).toBeVisible();
+
+  const scroller12 = screen.container.querySelector<HTMLElement>(
+    "[data-pull-request-summary-scroll]",
+  );
+  expect(scroller12).not.toBeNull();
+  expect(scroller12).not.toBe(scroller11);
+  expect(scroller12!.scrollTop).toBe(0);
+  expect(isFoldInert()).toBe(false);
+
+  // Even a late scroll event dispatched on the detached PR #11 scroller must not affect PR #12.
+  await act(() => {
+    scroller11!.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  expect(scroller12!.scrollTop).toBe(0);
+  expect(isFoldInert()).toBe(false);
+
+  // 2) Condense PR #11 so compensation writes scrollTop (queueing a programmatic scroll event),
+  // then immediately switch to PR #12 before that queued scroll event fires.
+  await screen.rerender(renderSized(11));
+  await expect.element(screen.getByRole("heading", { name: "Pull request #11" })).toBeVisible();
+  const scroller11Again = screen.container.querySelector<HTMLElement>(
+    "[data-pull-request-summary-scroll]",
+  );
+  expect(scroller11Again).not.toBeNull();
+  await act(() => {
+    scroller11Again!.scrollTop = 600;
+    scroller11Again!.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  expect(isFoldInert()).toBe(true);
+  const compensatedScrollTop = scroller11Again!.scrollTop;
+  expect(compensatedScrollTop).toBeGreaterThan(0);
+  expect(compensatedScrollTop).toBeLessThan(600);
+
+  await screen.rerender(renderSized(12));
+  await expect.element(screen.getByRole("heading", { name: "Pull request #12" })).toBeVisible();
+  const scroller12Again = screen.container.querySelector<HTMLElement>(
+    "[data-pull-request-summary-scroll]",
+  );
+  expect(scroller12Again).not.toBeNull();
+  expect(scroller12Again).not.toBe(scroller11Again);
+  await act(() => {
+    scroller11Again!.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  expect(scroller12Again!.scrollTop).toBe(0);
+  expect(isFoldInert()).toBe(false);
+
+  // 3) Switching back to PR #11 restores its condensed header and saved scroll position.
+  await screen.rerender(renderSized(11));
+  await expect.element(screen.getByRole("heading", { name: "Pull request #11" })).toBeVisible();
+  await vi.waitFor(() => {
+    expect(isFoldInert()).toBe(true);
+    const scroller11Restored = screen.container.querySelector<HTMLElement>(
+      "[data-pull-request-summary-scroll]",
+    );
+    expect(scroller11Restored).not.toBeNull();
+    expect(scroller11Restored!.scrollTop).toBeGreaterThan(0);
+  });
 });

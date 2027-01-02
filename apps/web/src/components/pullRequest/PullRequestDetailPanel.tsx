@@ -649,9 +649,14 @@ export function PullRequestDetailPanel({
     setCodeIntentKey(pullRequestKey);
   };
   // Each tab restores the condensed state its own scrolling left behind.
-  const [condensedByTab, setCondensedByTab] = useState<
-    Partial<Record<PullRequestDetailTab, boolean>>
-  >(() => condensedByScopeKey.get(tabScopeKey) ?? {});
+  const [condensedState, setCondensedState] = useState<{
+    readonly key: string;
+    readonly byTab: Partial<Record<PullRequestDetailTab, boolean>>;
+  }>(() => ({ key: tabScopeKey, byTab: condensedByScopeKey.get(tabScopeKey) ?? {} }));
+  const condensedByTab =
+    condensedState.key === tabScopeKey
+      ? condensedState.byTab
+      : (condensedByScopeKey.get(tabScopeKey) ?? {});
   const condensed = condensedByTab[tab] ?? false;
   const scrollerByTab = useRef<Partial<Record<PullRequestDetailTab, HTMLElement | null>>>({});
   // Fresh ref callbacks would detach and reattach every scroller on each render.
@@ -671,6 +676,7 @@ export function PullRequestDetailPanel({
   // Save the target before collapse: the browser may clamp scrollTop as the viewport grows,
   // so applying a delta afterward would compensate twice.
   const compensationRef = useRef<{
+    scopeKey: string;
     tab: PullRequestDetailTab;
     scroller: HTMLElement;
     target: number;
@@ -682,12 +688,13 @@ export function PullRequestDetailPanel({
     compensationRef.current = null;
     if (
       !condensed ||
+      compensation.scopeKey !== tabScopeKey ||
       compensation.tab !== tab ||
       scrollerByTab.current[tab] !== compensation.scroller
     )
       return;
     compensation.scroller.scrollTop = Math.max(0, compensation.target);
-  }, [condensed, tab]);
+  }, [condensed, tab, tabScopeKey]);
   const lastSelectedMergeMethod = useUiStateStore((state) => state.pullRequestMergeMethod);
   const setLastSelectedMergeMethod = useUiStateStore((state) => state.setPullRequestMergeMethod);
   const resolveProjectDefaultMergeMethod = usePullRequestDefaultMergeMethodResolver(
@@ -2383,13 +2390,18 @@ export function PullRequestDetailPanel({
             if (foldHeight > 0) next = false;
           } else if (foldHeight > 0 && top > foldHeight + 32) {
             const chromeDelta = foldHeight - (condensedRowRef.current?.scrollHeight ?? 0);
-            compensationRef.current = { tab, scroller, target: top - chromeDelta };
+            compensationRef.current = {
+              scopeKey: tabScopeKey,
+              tab,
+              scroller,
+              target: top - chromeDelta,
+            };
             next = true;
           }
           if (next === previous) return;
           const nextByTab = { ...condensedByTab, [tab]: next };
           condensedByScopeKey.set(tabScopeKey, nextByTab);
-          setCondensedByTab(nextByTab);
+          setCondensedState({ key: tabScopeKey, byTab: nextByTab });
         }}
       >
         {detailQuery.error && !detail ? (
@@ -2451,6 +2463,7 @@ export function PullRequestDetailPanel({
             {mountedTabs.has("summary") ? (
               <div className={cn("absolute inset-0", tab !== "summary" && "invisible")}>
                 <PullRequestSummaryTab
+                  key={tabScopeKey}
                   scrollerRef={scrollerRefs.summary}
                   revealUrl={tab === "summary" ? revealUrl : undefined}
                   onRevealSettled={settleRevealStable}
@@ -2522,6 +2535,7 @@ export function PullRequestDetailPanel({
                   />
                 ) : (
                   <PullRequestTimelineTab
+                    key={tabScopeKey}
                     scrollerRef={scrollerRefs.timeline}
                     revealUrl={tab === "timeline" ? revealUrl : undefined}
                     onRevealSettled={settleRevealStable}
@@ -2557,6 +2571,7 @@ export function PullRequestDetailPanel({
                   }
                 >
                   <PullRequestCodeTab
+                    key={tabScopeKey}
                     scrollerRef={scrollerRefs.code}
                     onAddToAgentSelection={addSelectionToAgentStable}
                     environmentId={environmentId}
