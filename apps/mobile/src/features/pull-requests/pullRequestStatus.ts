@@ -1,3 +1,4 @@
+import { partitionPullRequestChecks } from "@t3tools/client-runtime/pull-request-checks";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import type {
   PullRequestActivity,
@@ -73,6 +74,13 @@ export function pullRequestConflict(
 }
 
 export function checkStatus(check: PullRequestCheck, resolve: MessageResolver = mSource) {
+  if (check.placeholder === true) {
+    return {
+      label: resolve(msg("Status incomplete")),
+      icon: "clock",
+      tint: "accent-warning-foreground",
+    } as const;
+  }
   switch (check.status) {
     case "success":
       return {
@@ -127,12 +135,18 @@ export function pullRequestChecksSummary(
   pr: Pick<PullRequestDetail, "checks">,
   resolve: MessageResolver = mSource,
 ) {
-  const failed = pr.checks.filter(isFailingCheck).length;
-  const required = pr.checks.filter((check) => check.status === "action-required").length;
-  const pending = pr.checks.filter((check) => check.status === "pending").length;
-  const passed = pr.checks.filter((check) => check.status === "success").length;
-  const total = pr.checks.length;
+  const {
+    failed,
+    actionRequired: required,
+    pending,
+    passed,
+    total,
+    incomplete,
+  } = partitionPullRequestChecks(pr.checks);
   const count = total ? resolve(msg`${{ passed }} of ${{ total }}`) : undefined;
+  const incompleteLabel = resolve(msg("Status incomplete"));
+  const finish = (text: string) => (incomplete ? `${text} · ${incompleteLabel}` : text);
+  const finishCount = (text: string | undefined) => (text === undefined ? undefined : finish(text));
   if (failed) {
     const failing = resolve(
       msg`${plural(
@@ -144,61 +158,68 @@ export function pullRequestChecksSummary(
       )}`,
     );
     return {
-      label: failing,
+      label: finish(failing),
       title: failing,
-      count,
+      count: finishCount(count),
       icon: "exclamationmark.circle",
       tint: "accent-danger-foreground",
     } as const;
   }
-  if (required)
+  if (required) {
+    const attention = resolve(
+      msg`${plural(
+        { count: required },
+        {
+          one: part`${{ count: required }} awaiting action`,
+          other: part`${{ count: required }} awaiting action`,
+        },
+      )}`,
+    );
     return {
-      label: resolve(
-        msg`${plural(
-          { count: required },
-          {
-            one: part`${{ count: required }} needs attention`,
-            other: part`${{ count: required }} need attention`,
-          },
-        )}`,
+      label: finish(
+        resolve(
+          msg`${plural(
+            { count: required },
+            {
+              one: part`${{ count: required }} needs attention`,
+              other: part`${{ count: required }} need attention`,
+            },
+          )}`,
+        ),
       ),
       title: resolve(msg("Checks need attention")),
-      count: resolve(
-        msg`${plural(
-          { count: required },
-          {
-            one: part`${{ count: required }} awaiting action`,
-            other: part`${{ count: required }} awaiting action`,
-          },
-        )}`,
-      ),
+      count: finish(attention),
       icon: "exclamationmark.circle",
       tint: "accent-warning-foreground",
     } as const;
-  if (pending)
+  }
+  if (pending) {
+    const running = resolve(
+      msg`${plural(
+        { count: pending },
+        {
+          one: part`${{ count: pending }} pending`,
+          other: part`${{ count: pending }} pending`,
+        },
+      )}`,
+    );
     return {
-      label: resolve(
-        msg`${plural(
-          { count: pending },
-          {
-            one: part`${{ count: pending }} pending`,
-            other: part`${{ count: pending }} pending`,
-          },
-        )}`,
-      ),
+      label: finish(running),
       title: resolve(msg("Checks running")),
-      count: resolve(
-        msg`${plural(
-          { count: pending },
-          {
-            one: part`${{ count: pending }} pending`,
-            other: part`${{ count: pending }} pending`,
-          },
-        )}`,
-      ),
+      count: finish(running),
       icon: "clock",
       tint: "accent-warning-foreground",
     } as const;
+  }
+  if (incomplete) {
+    return {
+      label: passed ? finish(resolve(msg`${{ passed }} of ${{ total }} passed`)) : incompleteLabel,
+      title: incompleteLabel,
+      count,
+      icon: "clock",
+      tint: "accent-warning-foreground",
+    } as const;
+  }
   if (passed)
     return {
       label: resolve(msg`${{ passed }} of ${{ total }} passed`),

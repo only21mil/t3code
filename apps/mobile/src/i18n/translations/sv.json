@@ -1132,6 +1132,7 @@
   "98141544df8970b5": ["Den här åtgärden är inte tillgänglig för den här ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }], "."],
   "7e01c6d3a2e1ad75": [["action"], "?"],
   "c25af012d8b60677": "Öppen",
+  "ccd1f668cdae4473": "Status ofullständig",
   "bee4c82176df6abc": "Godkänd",
   "8e44c311b0060c14": "Misslyckades",
   "a59eafca0640e3af": "Åtgärd krävs",

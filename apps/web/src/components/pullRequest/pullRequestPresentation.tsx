@@ -11,6 +11,7 @@ import type {
   PullRequestState,
 } from "@t3tools/contracts/pullRequest";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
+import { partitionPullRequestChecks } from "@t3tools/client-runtime/pull-request-checks";
 import {
   CircleCheckIcon,
   CircleDashedIcon,
@@ -277,9 +278,10 @@ function isWorkflowApprovalCheck(check: Pick<PullRequestCheck, "status" | "url">
 }
 
 export function pullRequestCheckStatusLabel(
-  check: Pick<PullRequestCheck, "status" | "url">,
+  check: Pick<PullRequestCheck, "status" | "url" | "placeholder">,
   resolve: MessageResolver = mSource,
 ): string {
+  if (check.placeholder === true) return resolve(msg("Status incomplete"));
   return isWorkflowApprovalCheck(check)
     ? resolve(msg("Awaiting approval"))
     : resolve(CHECK_STATUS_PRESENTATION[check.status].label);
@@ -644,9 +646,12 @@ export function pullRequestChecksCountLabel(
   checks: ReadonlyArray<PullRequestCheck>,
   resolve: MessageResolver = mSource,
 ): string | null {
-  const count = (statuses: ReadonlyArray<PullRequestCheckStatus>) =>
-    checks.filter((check) => statuses.includes(check.status)).length;
-  const failed = count(["failure", "cancelled"]);
+  const {
+    failed,
+    actionRequired: awaitingAction,
+    pending: running,
+    incomplete,
+  } = partitionPullRequestChecks(checks);
   if (failed > 0) {
     return resolve(
       msg`${plural(
@@ -658,7 +663,6 @@ export function pullRequestChecksCountLabel(
       )}`,
     );
   }
-  const awaitingAction = count(["action-required"]);
   if (awaitingAction > 0) {
     return resolve(
       msg`${plural(
@@ -670,7 +674,6 @@ export function pullRequestChecksCountLabel(
       )}`,
     );
   }
-  const running = count(["pending"]);
   if (running > 0) {
     return resolve(
       msg`${plural(
@@ -682,6 +685,7 @@ export function pullRequestChecksCountLabel(
       )}`,
     );
   }
+  if (incomplete) return resolve(msg("Status incomplete"));
   return null;
 }
 
@@ -689,57 +693,64 @@ export function summarizePullRequestChecks(
   checks: ReadonlyArray<PullRequestCheck>,
   resolve: MessageResolver = mSource,
 ): string {
-  if (checks.length === 0) return resolve(msg("No checks reported"));
-  const actionRequired = checks.filter((check) => check.status === "action-required");
+  const counts = partitionPullRequestChecks(checks);
+  const { failed, pending, passed, total, incomplete } = counts;
+  if (total === 0) {
+    return incomplete ? resolve(msg("Status incomplete")) : resolve(msg("No checks reported"));
+  }
+  const actionRequired = counts.checks.filter((check) => check.status === "action-required");
   const workflowApprovalRequired = actionRequired.filter(isWorkflowApprovalCheck).length;
   const otherActionRequired = actionRequired.length - workflowApprovalRequired;
-  const failed = checks.filter(
-    (check) => check.status === "failure" || check.status === "cancelled",
-  ).length;
-  const pending = checks.filter((check) => check.status === "pending").length;
-  const passed = checks.filter((check) => check.status === "success").length;
-  if (failed > 0) return resolve(msg`${{ failed }} of ${{ total: checks.length }} failing`);
+  const finish = (summary: string) =>
+    incomplete ? `${summary} · ${resolve(msg("Status incomplete"))}` : summary;
+  if (failed > 0) return finish(resolve(msg`${{ failed }} of ${{ total }} failing`));
   if (workflowApprovalRequired > 0 && otherActionRequired > 0) {
-    return resolve(
-      msg`${plural(
-        { workflows: workflowApprovalRequired },
-        {
-          one: part`${{ workflows: workflowApprovalRequired }} workflow`,
-          other: part`${{ workflows: workflowApprovalRequired }} workflows`,
-        },
-      )} and ${plural(
-        { checks: otherActionRequired },
-        {
-          one: part`${{ checks: otherActionRequired }} check`,
-          other: part`${{ checks: otherActionRequired }} checks`,
-        },
-      )} awaiting action`,
+    return finish(
+      resolve(
+        msg`${plural(
+          { workflows: workflowApprovalRequired },
+          {
+            one: part`${{ workflows: workflowApprovalRequired }} workflow`,
+            other: part`${{ workflows: workflowApprovalRequired }} workflows`,
+          },
+        )} and ${plural(
+          { checks: otherActionRequired },
+          {
+            one: part`${{ checks: otherActionRequired }} check`,
+            other: part`${{ checks: otherActionRequired }} checks`,
+          },
+        )} awaiting action`,
+      ),
     );
   }
   if (workflowApprovalRequired > 0) {
-    return resolve(
-      msg`${plural(
-        { count: workflowApprovalRequired },
-        {
-          one: part`${{ count: workflowApprovalRequired }} workflow awaiting approval`,
-          other: part`${{ count: workflowApprovalRequired }} workflows awaiting approval`,
-        },
-      )}`,
+    return finish(
+      resolve(
+        msg`${plural(
+          { count: workflowApprovalRequired },
+          {
+            one: part`${{ count: workflowApprovalRequired }} workflow awaiting approval`,
+            other: part`${{ count: workflowApprovalRequired }} workflows awaiting approval`,
+          },
+        )}`,
+      ),
     );
   }
   if (otherActionRequired > 0) {
-    return resolve(
-      msg`${plural(
-        { count: otherActionRequired },
-        {
-          one: part`${{ count: otherActionRequired }} check awaiting action`,
-          other: part`${{ count: otherActionRequired }} checks awaiting action`,
-        },
-      )}`,
+    return finish(
+      resolve(
+        msg`${plural(
+          { count: otherActionRequired },
+          {
+            one: part`${{ count: otherActionRequired }} check awaiting action`,
+            other: part`${{ count: otherActionRequired }} checks awaiting action`,
+          },
+        )}`,
+      ),
     );
   }
-  if (pending > 0) return resolve(msg`${{ pending }} of ${{ total: checks.length }} running`);
-  return passed === checks.length
+  if (pending > 0) return finish(resolve(msg`${{ pending }} of ${{ total }} running`));
+  return passed === total && !incomplete
     ? resolve(msg("All checks passed"))
-    : resolve(msg`${{ passed }} of ${{ total: checks.length }} passing`);
+    : finish(resolve(msg`${{ passed }} of ${{ total }} passing`));
 }

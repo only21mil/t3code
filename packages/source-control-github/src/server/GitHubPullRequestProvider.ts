@@ -392,6 +392,14 @@ export const make = Effect.gen(function* () {
   type NumberedRef = ProviderRepositoryRef & { readonly number: number };
   const isRateLimited = (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
     error._tag === "GitHubApiRateLimitError" || error._tag === "SourceControlRateLimitPausedError";
+  const isRecoverableUnfinishedRunsError = (
+    error: GitHubPullRequestApi.GitHubPullRequestApiError,
+  ) =>
+    error._tag === "GitHubApiRequestError" ||
+    error._tag === "GitHubPullRequestReadError" ||
+    (error._tag === "GitHubApiResponseError" &&
+      (error.status >= 500 || error.status === 408) &&
+      error.status !== 501);
 
   const readApprovals = (
     input: NumberedRef,
@@ -437,9 +445,12 @@ export const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.map((runs) => ({ runs, unavailable: false })),
+            // Only recoverable failures emit the pending placeholder so the watch reactor retries.
+            // Permanent refusals (403/404/501) rely on readApprovals' placeholder without 2-minute polling.
             Effect.catchIf(
               (error) => !isRateLimited(error),
-              () => Effect.succeed({ runs: [], unavailable: true }),
+              (error) =>
+                Effect.succeed({ runs: [], unavailable: isRecoverableUnfinishedRunsError(error) }),
             ),
           );
 

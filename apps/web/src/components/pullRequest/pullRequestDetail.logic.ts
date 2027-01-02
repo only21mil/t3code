@@ -13,6 +13,7 @@ import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import { matchesPullRequestCommentFilter } from "@t3tools/client-runtime/pull-request-activity-filter";
+import { partitionPullRequestChecks } from "@t3tools/client-runtime/pull-request-checks";
 import type { GuideDiffFocus } from "@t3tools/client-runtime/review-guide-tour";
 import { orderByTime } from "@t3tools/client-runtime/time-order";
 import {
@@ -321,10 +322,22 @@ export function classifyPullRequestChecks(
   checks: ReadonlyArray<PullRequestCheck>,
 ): PullRequestChecksState {
   if (checks.length === 0) return "none";
-  if (checks.some((check) => check.status === "failure" || check.status === "cancelled")) {
+  if (
+    checks.some(
+      (check) =>
+        check.placeholder !== true && (check.status === "failure" || check.status === "cancelled"),
+    )
+  ) {
     return "failing";
   }
-  if (checks.some((check) => check.status === "pending" || check.status === "action-required")) {
+  if (
+    checks.some(
+      (check) =>
+        check.placeholder === true ||
+        check.status === "pending" ||
+        check.status === "action-required",
+    )
+  ) {
     return "pending";
   }
   return "passing";
@@ -334,15 +347,12 @@ export function describePullRequestChecks(
   checks: ReadonlyArray<PullRequestCheck>,
   resolve: MessageResolver = mSource,
 ): string {
-  if (checks.length === 0) return resolve(msg("No checks reported"));
-  const failed = checks.filter(
-    (check) => check.status === "failure" || check.status === "cancelled",
-  ).length;
-  const pending = checks.filter((check) => check.status === "pending").length;
-  const actionRequired = checks.filter((check) => check.status === "action-required").length;
-  const passed = checks.filter((check) => check.status === "success").length;
+  const { failed, pending, actionRequired, passed, total, incomplete } =
+    partitionPullRequestChecks(checks);
+  if (total === 0) {
+    return incomplete ? resolve(msg("Status incomplete")) : resolve(msg("No checks reported"));
+  }
   const parts: string[] = [];
-  const total = checks.length;
   if (pending > 0) parts.push(resolve(msg`${{ pending }} of ${{ total }} running`));
   if (actionRequired > 0) {
     parts.push(resolve(msg`${{ actionRequired }} of ${{ total }} awaiting action`));
@@ -355,9 +365,14 @@ export function describePullRequestChecks(
     );
   }
   if (parts.length === 0) {
-    return passed === total
-      ? resolve(msg("All checks passed"))
-      : resolve(msg`${{ passed }} of ${{ total }} passing`);
+    parts.push(
+      passed === total && !incomplete
+        ? resolve(msg("All checks passed"))
+        : resolve(msg`${{ passed }} of ${{ total }} passing`),
+    );
+  }
+  if (incomplete) {
+    parts.push(resolve(msg("Status incomplete")));
   }
   return parts.join(" · ");
 }

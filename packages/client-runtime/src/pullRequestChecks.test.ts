@@ -1,7 +1,11 @@
 import type { PullRequestCheck, PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolvePullRequestDetailChecks } from "./pullRequestChecks.ts";
+import {
+  partitionPullRequestChecks,
+  pullRequestChecksRefreshIntervalMs,
+  resolvePullRequestDetailChecks,
+} from "./pullRequestChecks.ts";
 
 const detail = (overrides: Partial<PullRequestDetail> = {}): PullRequestDetail =>
   ({ title: "Cache the title", state: "open", checks: [], ...overrides }) as PullRequestDetail;
@@ -66,5 +70,43 @@ describe("resolvePullRequestDetailChecks", () => {
     ).toBe(1);
     const refreshed = detail({ observedAt: 3_000, checks: [pending] });
     expect(resolvePullRequestDetailChecks(refreshed, checks, true)).toBe(refreshed);
+  });
+});
+
+describe("pullRequestChecksRefreshIntervalMs and partitionPullRequestChecks", () => {
+  it("excludes placeholders from real counts and polling cadence", () => {
+    const passed: PullRequestCheck = {
+      name: "build",
+      status: "success",
+      url: null,
+      description: null,
+    };
+    const running: PullRequestCheck = {
+      name: "test",
+      status: "pending",
+      url: null,
+      description: null,
+    };
+    const placeholder: PullRequestCheck = {
+      name: "Workflow run status",
+      status: "pending",
+      url: null,
+      description: "GitHub could not determine whether workflow runs are unfinished.",
+      placeholder: true,
+    };
+
+    expect(partitionPullRequestChecks([passed, placeholder])).toEqual({
+      checks: [passed],
+      total: 1,
+      failed: 0,
+      pending: 0,
+      actionRequired: 0,
+      passed: 1,
+      incomplete: true,
+    });
+    expect(pullRequestChecksRefreshIntervalMs([passed, placeholder])).toBe(60_000);
+    expect(pullRequestChecksRefreshIntervalMs([placeholder])).toBe(60_000);
+    expect(pullRequestChecksRefreshIntervalMs([passed, running])).toBe(45_000);
+    expect(pullRequestChecksRefreshIntervalMs([])).toBe(45_000);
   });
 });

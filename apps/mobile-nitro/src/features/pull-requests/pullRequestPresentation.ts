@@ -1,3 +1,4 @@
+import { partitionPullRequestChecks } from "@t3tools/client-runtime/pull-request-checks";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import {
   allowedPullRequestMergeMethods,
@@ -72,6 +73,13 @@ export function pullRequestStatus(pr: Pick<PullRequestListEntry, "state" | "isDr
 }
 
 export function checkStatus(check: PullRequestCheck, resolve: MessageResolver) {
+  if (check.placeholder === true) {
+    return {
+      label: resolve(msg("Status incomplete")),
+      icon: "clock",
+      tone: "warning",
+    } as const;
+  }
   switch (check.status) {
     case "success":
       return {
@@ -137,26 +145,33 @@ export function pullRequestChecksSummary(
   checks: ReadonlyArray<PullRequestCheck>,
   resolve: MessageResolver,
 ) {
-  const failed = checks.filter(isFailingCheck).length;
-  const required = checks.filter((c) => c.status === "action-required").length;
-  const pending = checks.filter((c) => c.status === "pending").length;
-  const passed = checks.filter((c) => c.status === "success").length;
-  const total = checks.length;
+  const {
+    failed,
+    actionRequired: required,
+    pending,
+    passed,
+    total,
+    incomplete,
+  } = partitionPullRequestChecks(checks);
   const count = total ? resolve(msg`${{ passed }} of ${{ total }}`) : undefined;
+  const incompleteLabel = resolve(msg("Status incomplete"));
+  const finish = (text: string) => (incomplete ? `${text} · ${incompleteLabel}` : text);
   if (failed)
     return {
       title: resolve(
         msg`${plural({ count: failed }, { one: part`${{ count: failed }} check failing`, other: part`${{ count: failed }} checks failing` })}`,
       ),
-      count,
+      count: count === undefined ? undefined : finish(count),
       icon: "exclamationmark.circle",
       tone: "danger",
     } as const;
   if (required)
     return {
       title: resolve(msg("Checks need attention")),
-      count: resolve(
-        msg`${plural({ count: required }, { one: part`${{ count: required }} awaiting action`, other: part`${{ count: required }} awaiting action` })}`,
+      count: finish(
+        resolve(
+          msg`${plural({ count: required }, { one: part`${{ count: required }} awaiting action`, other: part`${{ count: required }} awaiting action` })}`,
+        ),
       ),
       icon: "exclamationmark.circle",
       tone: "warning",
@@ -164,9 +179,18 @@ export function pullRequestChecksSummary(
   if (pending)
     return {
       title: resolve(msg("Checks running")),
-      count: resolve(
-        msg`${plural({ count: pending }, { one: part`${{ count: pending }} pending`, other: part`${{ count: pending }} pending` })}`,
+      count: finish(
+        resolve(
+          msg`${plural({ count: pending }, { one: part`${{ count: pending }} pending`, other: part`${{ count: pending }} pending` })}`,
+        ),
       ),
+      icon: "clock",
+      tone: "warning",
+    } as const;
+  if (incomplete)
+    return {
+      title: incompleteLabel,
+      count,
       icon: "clock",
       tone: "warning",
     } as const;

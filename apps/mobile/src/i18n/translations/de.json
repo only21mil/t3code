@@ -1158,6 +1158,7 @@
   "98141544df8970b5": [["term", "select", { "cr": "Diese Aktion ist für diese Änderungsanfrage nicht verfügbar.", "mr": "Diese Aktion ist für diesen Merge Request nicht verfügbar.", "other": "Diese Aktion ist für diesen Pull Request nicht verfügbar." }]],
   "7e01c6d3a2e1ad75": [["action"], "?"],
   "c25af012d8b60677": "Offen",
+  "ccd1f668cdae4473": "Status unvollständig",
   "bee4c82176df6abc": "Erfolgreich",
   "8e44c311b0060c14": "Fehlgeschlagen",
   "a59eafca0640e3af": "Aktion erforderlich",

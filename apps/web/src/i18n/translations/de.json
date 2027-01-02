@@ -7953,6 +7953,7 @@
   "cbc1fa5aa9c79e1a": "In diesem Thread beheben",
   "89db2c7440f09a28": "Befunde in diesem Thread beheben",
   "de362c885cc0eb94": "Befunde in einem Thread beheben",
+  "ccd1f668cdae4473": "Status unvollständig",
   "1e4cf3ff5b623253": [["pending"], " von ", ["total"], " ", ["pending", "plural", { "one": "läuft", "other": "laufen" }]],
   "d9d94f6262580527": [["actionRequired"], " von ", ["total"], " ", ["actionRequired", "plural", { "one": "wartet", "other": "warten" }], " auf Aktion"],
   "e9b143ff56fcc911": [["failed"], " fehlgeschlagen"],

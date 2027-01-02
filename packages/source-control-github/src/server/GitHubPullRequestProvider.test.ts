@@ -636,6 +636,46 @@ it.effect("marks unfinished workflow runs incomplete when their lookup fails", (
       rateLimitResource: "rest",
     });
 
+    // Permanent refusals rely on the approvals placeholder instead of adding a pending row.
+    for (const permanent of [
+      new GitHubRequestPolicy.GitHubApiNotFoundError({
+        host: "github.com",
+        operation: "listUnfinishedWorkflowRuns",
+      }),
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "listUnfinishedWorkflowRuns",
+        status: 403,
+      }),
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "listUnfinishedWorkflowRuns",
+        status: 501,
+      }),
+    ]) {
+      unfinishedError = permanent;
+      expect((yield* provider.getChangeRequestChecks!(input)).checks).not.toContainEqual(
+        placeholder,
+      );
+    }
+
+    // Transport and decode failures are recoverable and still emit the placeholder.
+    for (const recoverable of [
+      new GitHubRequestPolicy.GitHubApiRequestError({
+        host: "github.com",
+        operation: "listUnfinishedWorkflowRuns",
+        cause: new Error("socket reset"),
+      }),
+      new GitHubPullRequestApi.GitHubPullRequestReadError({
+        cwd: "/w",
+        operation: "listUnfinishedWorkflowRuns",
+        cause: new Error("bad json"),
+      }),
+    ]) {
+      unfinishedError = recoverable;
+      expect((yield* provider.getChangeRequestChecks!(input)).checks).toContainEqual(placeholder);
+    }
+
     unfinishedError = null;
     const recovered = yield* provider.getChangeRequestChecks!(input);
     expect(recovered.checks).not.toContainEqual(placeholder);

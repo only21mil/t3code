@@ -48,6 +48,8 @@ import {
   shouldLoadPullRequestActivity,
   shouldRefreshPullRequestActivityRead,
   buildPullRequestTimeline,
+  classifyPullRequestChecks,
+  describePullRequestChecks,
   writePullRequestDetailSnapshot,
   samePullRequestReadExceptStamps,
   seenPullRequestHead,
@@ -1363,5 +1365,37 @@ describe("pullRequestLinkSubject", () => {
       commits: [],
     });
     expect(subject).toMatchObject({ excerpt: "[x] مراجعة", direction: "rtl" });
+  });
+});
+
+describe("pull request check classification and summary", () => {
+  it("keeps incomplete placeholders separate from running and total counts", () => {
+    const passed: PullRequestCheck = {
+      name: "build",
+      status: "success",
+      url: null,
+      description: null,
+    };
+    const running: PullRequestCheck = {
+      name: "test",
+      status: "pending",
+      url: null,
+      description: null,
+    };
+    const placeholder: PullRequestCheck = {
+      name: "Workflow run status",
+      status: "pending",
+      url: null,
+      description: null,
+      placeholder: true,
+    };
+    expect(classifyPullRequestChecks([passed, placeholder])).toBe("pending");
+    expect(describePullRequestChecks([passed, placeholder])).toBe(
+      "1 of 1 passing · Status incomplete",
+    );
+    expect(describePullRequestChecks([passed, running, placeholder])).toBe(
+      "1 of 2 running · Status incomplete",
+    );
+    expect(describePullRequestChecks([placeholder])).toBe("Status incomplete");
   });
 });

@@ -29,7 +29,11 @@ import {
   withShownPullRequestStats,
 } from "./pullRequestList.ts";
 import type { PullRequestActionSubject } from "@t3tools/client-runtime/pull-request-actions";
-import { pullRequestReviewSummary, resolveMergeMethod } from "./pullRequestPresentation.ts";
+import {
+  pullRequestChecksSummary,
+  pullRequestReviewSummary,
+  resolveMergeMethod,
+} from "./pullRequestPresentation.ts";
 
 const projectId = ProjectId.make("project");
 
@@ -358,5 +362,27 @@ describe("pull request merge method", () => {
     expect(resolveMergeMethod(detail, null, "rebase", "merge")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, "squash", "rebase")).toBe("rebase");
     expect(resolveMergeMethod(detail, null, null, null)).toBe("merge");
+  });
+});
+
+describe("pull request check summary", () => {
+  it("keeps incomplete placeholders separate from running and total counts", () => {
+    const passed = { name: "build", status: "success" as const, url: null, description: null };
+    const running = { name: "test", status: "pending" as const, url: null, description: null };
+    const placeholder = {
+      name: "Workflow run status",
+      status: "pending" as const,
+      url: null,
+      description: null,
+      placeholder: true,
+    };
+    expect(pullRequestChecksSummary([passed, placeholder], mSource)).toMatchObject({
+      title: "Status incomplete",
+      count: "1 of 1",
+    });
+    expect(pullRequestChecksSummary([passed, running, placeholder], mSource)).toMatchObject({
+      title: "Checks running",
+      count: "1 pending · Status incomplete",
+    });
   });
 });

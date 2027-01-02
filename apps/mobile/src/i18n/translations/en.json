@@ -1132,6 +1132,7 @@
   "98141544df8970b5": ["This action isn't available for this ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], "."],
   "7e01c6d3a2e1ad75": [["action"], "?"],
   "c25af012d8b60677": "Open",
+  "ccd1f668cdae4473": "Status incomplete",
   "bee4c82176df6abc": "Passed",
   "8e44c311b0060c14": "Failed",
   "a59eafca0640e3af": "Action required",

@@ -1132,6 +1132,7 @@
   "98141544df8970b5": ["此操作不适用于此 ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], "。"],
   "7e01c6d3a2e1ad75": [["action"], "？"],
   "c25af012d8b60677": "开放",
+  "ccd1f668cdae4473": "状态不完整",
   "bee4c82176df6abc": "已通过",
   "8e44c311b0060c14": "失败",
   "a59eafca0640e3af": "需要操作",

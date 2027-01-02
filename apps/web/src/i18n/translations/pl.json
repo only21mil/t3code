@@ -8392,6 +8392,7 @@
   "cbc1fa5aa9c79e1a": "Napraw w tym wątku",
   "89db2c7440f09a28": "Napraw uwagi w tym wątku",
   "de362c885cc0eb94": "Napraw uwagi w wątku",
+  "ccd1f668cdae4473": "Stan niekompletny",
   "1e4cf3ff5b623253": [["pending"], " z ", ["total"], " uruchomionych"],
   "d9d94f6262580527": [["actionRequired"], " z ", ["total"], " ", ["actionRequired", "plural", { "few": "oczekują", "other": "oczekuje" }], " na działania"],
   "e9b143ff56fcc911": [["failed"], " nieudanych"],

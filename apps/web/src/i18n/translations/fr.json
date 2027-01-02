@@ -7774,6 +7774,7 @@
   "cbc1fa5aa9c79e1a": "Corriger dans ce fil",
   "89db2c7440f09a28": "Corriger les remarques dans ce fil",
   "de362c885cc0eb94": "Corriger les remarques dans un fil",
+  "ccd1f668cdae4473": "Statut incomplet",
   "1e4cf3ff5b623253": [["pending"], " sur ", ["total"], " en cours"],
   "d9d94f6262580527": [["actionRequired"], " sur ", ["total"], " en attente d’action"],
   "e9b143ff56fcc911": [["failed"], " en échec"],

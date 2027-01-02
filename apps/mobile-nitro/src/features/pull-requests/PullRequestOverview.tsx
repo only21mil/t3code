@@ -293,7 +293,7 @@ function ChecksRow(props: { readonly pr: PullRequestDetail }) {
   const open = expanded.has("checks");
   const checks = pullRequestChecksSummary(pr.checks, m);
   const definition = sourceControlClients.get(pr.provider);
-  const shown = pr.checks.filter((check) => check.placeholder !== true);
+  const shown = pr.checks;
   return (
     <View>
       <CardRow

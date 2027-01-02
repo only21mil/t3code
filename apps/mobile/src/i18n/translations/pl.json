@@ -1132,6 +1132,7 @@
   "98141544df8970b5": ["Ta akcja nie jest dostępna dla tego ", ["term", "select", { "cr": "zgłoszenia zmiany", "mr": "merge requesta", "other": "pull requesta" }], "."],
   "7e01c6d3a2e1ad75": [["action"], "?"],
   "c25af012d8b60677": "Otwarte",
+  "ccd1f668cdae4473": "Stan niekompletny",
   "bee4c82176df6abc": "Przeszła",
   "8e44c311b0060c14": "Nie przeszła",
   "a59eafca0640e3af": "Wymaga działania",

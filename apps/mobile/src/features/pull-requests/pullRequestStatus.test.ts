@@ -95,4 +95,28 @@ describe("mobile overview check status", () => {
       pullRequestChecksSummary({ checks: [check("success"), check("cancelled")] }),
     ).toMatchObject({ title: "1 check failing", tint: "accent-danger-foreground" });
   });
+
+  it("keeps incomplete placeholders separate from running and total counts", () => {
+    const placeholder: PullRequestCheck = {
+      ...check("pending"),
+      name: "Workflow run status",
+      placeholder: true,
+    };
+    expect(pullRequestChecksSummary({ checks: [check("success"), placeholder] })).toMatchObject({
+      title: "Status incomplete",
+      count: "1 of 1",
+    });
+    expect(
+      pullRequestChecksSummary({ checks: [check("success"), check("pending"), placeholder] }),
+    ).toMatchObject({
+      title: "Checks running",
+      count: "1 pending · Status incomplete",
+    });
+    expect(
+      pullRequestChecksSummary({ checks: [check("success"), check("failure"), placeholder] }),
+    ).toMatchObject({
+      title: "1 check failing",
+      count: "1 of 2 · Status incomplete",
+    });
+  });
 });

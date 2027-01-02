@@ -1132,6 +1132,7 @@
   "98141544df8970b5": ["Esta acción no está disponible para esta ", ["term", "select", { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }], "."],
   "7e01c6d3a2e1ad75": ["¿", ["action"], "?"],
   "c25af012d8b60677": "Abierta",
+  "ccd1f668cdae4473": "Estado incompleto",
   "bee4c82176df6abc": "Correcta",
   "8e44c311b0060c14": "Falló",
   "a59eafca0640e3af": "Acción requerida",

@@ -7722,6 +7722,7 @@
   "cbc1fa5aa9c79e1a": "Corregir en este hilo",
   "89db2c7440f09a28": "Corregir los hallazgos en este hilo",
   "de362c885cc0eb94": "Corregir los hallazgos en un hilo",
+  "ccd1f668cdae4473": "Estado incompleto",
   "1e4cf3ff5b623253": [["pending"], " de ", ["total"], " en curso"],
   "d9d94f6262580527": [["actionRequired"], " de ", ["total"], " esperando una acción"],
   "e9b143ff56fcc911": [["failed"], " fallidas"],
