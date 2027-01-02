@@ -70,7 +70,7 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
-import { FILE_HEADERS_ONLY, formatPatch, type StructuredPatch, structuredPatch } from "diff";
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1743,23 +1743,12 @@ function acpToolCallDiffUnpreviewable(content: unknown): boolean {
   );
 }
 
-type AcpDiffPatch =
-  | { text: string }
-  | { path: string; structured: StructuredPatch; isNew: boolean };
-
-function quoteAcpUnifiedPath(path: string): string {
-  const quoted = quoteGitPatchPath(path);
-  return quoted.startsWith('"') || (path.length > 0 && !/(^|[\\/])\s/.test(path))
-    ? quoted
-    : `"${quoted}"`;
-}
-
 export function acpToolCallDiffPatch(content: unknown): string | undefined {
   if (!Array.isArray(content) || acpToolCallDiffUnpreviewable(content)) {
     return undefined;
   }
   const diffs = acpToolCallDiffs(content);
-  const patches = diffs.flatMap((diff): ReadonlyArray<AcpDiffPatch> => {
+  const patches = diffs.flatMap((diff): ReadonlyArray<{ text: string; path?: string }> => {
     const patch = unknownRecord(diff.patch);
     if (typeof patch?.text === "string") {
       const change =
@@ -1796,8 +1785,8 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
       return [];
     }
     const structured = structuredPatch(
-      oldText === undefined ? "/dev/null" : diff.path,
-      diff.path,
+      oldText === undefined ? "/dev/null" : quoteGitPatchPath(diff.path),
+      quoteGitPatchPath(oldText === undefined ? `b/${diff.path}` : diff.path),
       oldText ?? "",
       diff.newText,
       undefined,
@@ -1805,26 +1794,31 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
       { context: 3, maxEditLength },
     );
     if (structured === undefined || structured.hunks.length === 0) return [];
+    const text = formatPatch(structured, FILE_HEADERS_ONLY);
     // ACP v1 marks a new file only by omitting oldText; parsers need Git's mode line to show it.
-    return [{ path: diff.path, structured, isNew: oldText === undefined }];
+    return oldText === undefined
+      ? [
+          {
+            text: `diff --git ${quoteGitPatchPath(`a/${diff.path}`)} ${quoteGitPatchPath(`b/${diff.path}`)}\nnew file mode 100644\n${text}`,
+          },
+        ]
+      : [{ text, path: diff.path }];
   });
   // Diff parsers split at Git headers once one exists, so every section then needs its own.
-  const hasGitHeader = patches.some((e) => ("text" in e ? /^diff --git /m.test(e.text) : e.isNew));
+  const hasGitHeader = patches.some(({ text }) => /^diff --git /m.test(text));
   return patches.length === 0
     ? undefined
     : patches
-        .map((entry) => {
-          if ("text" in entry) return entry.text;
-          const a = hasGitHeader
-            ? quoteGitPatchPath(`a/${entry.path}`)
-            : quoteAcpUnifiedPath(entry.path);
-          const b = hasGitHeader ? quoteGitPatchPath(`b/${entry.path}`) : a;
-          const text = formatPatch(
-            { ...entry.structured, oldFileName: entry.isNew ? "/dev/null" : a, newFileName: b },
-            FILE_HEADERS_ONLY,
-          );
-          const mode = entry.isNew ? "new file mode 100644\n" : "";
-          return hasGitHeader ? `diff --git ${a} ${b}\n${mode}${text}` : text;
+        .map(({ text, path }) => {
+          if (path === undefined) return text;
+          const body = text.slice(text.indexOf("\n", text.indexOf("\n") + 1) + 1);
+          if (!hasGitHeader) {
+            return text.startsWith('--- "') || (path && !/(^|[\\/])\s/.test(path))
+              ? text
+              : `--- "${path}"\n+++ "${path}"\n${body}`;
+          }
+          const [a, b] = [quoteGitPatchPath(`a/${path}`), quoteGitPatchPath(`b/${path}`)];
+          return `diff --git ${a} ${b}\n--- ${a}\n+++ ${b}\n${body}`;
         })
         .join("\n");
 }
