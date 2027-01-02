@@ -48,7 +48,7 @@ export function TextSettingScreen() {
   const [problem, setProblem] = useState<string | null>(null);
   // A save that failed may have reached some environments, so even the first text needs saving then.
   const [tried, setTried] = useState(draft?.tried ?? false);
-  const nextValue = multiline ? text.trim() : text;
+  const nextValue = multiline ? text.trim() : text.trimStart();
   const changed = edited && (tried || nextValue !== opened.saved);
   const leavingRef = useRef(false);
 

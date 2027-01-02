@@ -147,11 +147,12 @@ export type NamedProjectError =
  * browser reads it. Null when the path belongs to another OS or is relative to an open project.
  */
 export function resolveNamedProjectsRoot(
-  setting: string,
+  rawSetting: string,
   defaultRoot: string,
   path: Path.Path,
   home: string,
 ): string | null {
+  const setting = rawSetting.trimStart();
   if (setting === "") return defaultRoot;
   const folder = setting.startsWith("~\\") ? setting.replaceAll("\\", "/") : setting;
   if (isExplicitRelativePath(folder)) return null;

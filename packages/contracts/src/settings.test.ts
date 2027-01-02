@@ -407,16 +407,22 @@ it.each(["chatgpt", "openai"])(
 );
 
 describe("addProjectBaseDirectory", () => {
-  it("preserves edge whitespace while allowing empty to mean default", () => {
-    for (const value of ["", "/tmp/Projects ", " /tmp/Projects", "   "]) {
-      expect(decodeServerSettingsPatch({ addProjectBaseDirectory: value })).toEqual({
-        addProjectBaseDirectory: value,
+  it("trims leading and blank whitespace while preserving trailing spaces", () => {
+    for (const [input, expected] of [
+      ["", ""],
+      ["   ", ""],
+      [" /tmp/Projects", "/tmp/Projects"],
+      [" /tmp/Projects ", "/tmp/Projects "],
+      ["/tmp/Projects ", "/tmp/Projects "],
+    ] as const) {
+      expect(decodeServerSettingsPatch({ addProjectBaseDirectory: input })).toEqual({
+        addProjectBaseDirectory: expected,
       });
-      const decoded = decodeServerSettings({ addProjectBaseDirectory: value });
-      expect(decoded.addProjectBaseDirectory).toBe(value);
-      expect(encodeServerSettings(decoded).addProjectBaseDirectory).toBe(value);
+      const decoded = decodeServerSettings({ addProjectBaseDirectory: input });
+      expect(decoded.addProjectBaseDirectory).toBe(expected);
+      expect(encodeServerSettings(decoded).addProjectBaseDirectory).toBe(expected);
       const sparse = encodeSparseServerSettings(decoded);
-      expect(decodeSparseServerSettings(sparse).addProjectBaseDirectory).toBe(value);
+      expect(decodeSparseServerSettings(sparse).addProjectBaseDirectory).toBe(expected);
     }
     expect(decodeServerSettings({}).addProjectBaseDirectory).toBe("");
   });

@@ -640,6 +640,24 @@ it.effect("preserves trailing spaces in the chosen projects folder", () =>
           ),
           defaultSibling,
         );
+        assert.equal(
+          ManagedProjectFolders.resolveNamedProjectsRoot(
+            "   ",
+            folders.namedProjectsRoot,
+            path,
+            baseDir,
+          ),
+          folders.namedProjectsRoot,
+        );
+        assert.equal(
+          ManagedProjectFolders.resolveNamedProjectsRoot(
+            ` ${customRoot}`,
+            folders.namedProjectsRoot,
+            path,
+            baseDir,
+          ),
+          customRoot,
+        );
       }),
     ),
   ),

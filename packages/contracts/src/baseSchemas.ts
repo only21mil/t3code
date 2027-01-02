@@ -20,6 +20,20 @@ export const TrimmedString = Schema.String.pipe(
     }),
   ),
 );
+const trimStart = (value: string) => {
+  const trimmed = value.trimStart();
+  return trimmed.length === value.length ? value : trimmed;
+};
+/** Drops leading whitespace (and blank strings to "") while keeping trailing spaces for real folder names. */
+export const TrimmedStartString = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transformEffect({
+      decode: (value) => Effect.succeed(trimStart(value)),
+      encode: (value) => Effect.succeed(trimStart(value)),
+    }),
+  ),
+);
 // `make` and encode see untrimmed values; `isNonEmpty` would accept whitespace that encodes to an invalid empty string.
 export const isNonBlank = Schema.makeFilter((value: string) => value.trim().length > 0, {
   expected: "a non-blank string",

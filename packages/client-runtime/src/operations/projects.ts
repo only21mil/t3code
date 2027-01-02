@@ -319,7 +319,7 @@ export function buildAddProjectRemoteSourceReadiness(
 }
 
 export function getAddProjectInitialQuery(baseDirectory: string | null | undefined): string {
-  const value = baseDirectory ?? "";
+  const value = baseDirectory?.trimStart() ?? "";
   if (value.length === 0) return "~/";
   // The browser navigates `~/` but not `~\` home paths.
   if (value.startsWith("~\\")) return ensureBrowseDirectoryPath(value.replaceAll("\\", "/"));

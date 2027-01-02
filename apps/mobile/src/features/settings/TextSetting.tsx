@@ -67,7 +67,7 @@ export function TextSettingSheet(props: {
   const save = useSettingsSave();
   // A save that failed may have reached some environments, so even the first text needs saving then.
   const [tried, setTried] = useState(false);
-  const nextValue = multiline ? text.trim() : text;
+  const nextValue = multiline ? text.trim() : text.trimStart();
   const changed = edited && (tried || nextValue !== opened.saved);
 
   const submit = async () => {

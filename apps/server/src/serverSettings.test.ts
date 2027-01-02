@@ -35,6 +35,7 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
@@ -2896,6 +2897,49 @@ it.effect(
       assert.isUndefined(
         afterManualRepair.projectSettingsOverrides?.[projectId]?.providerInstances?.[longId],
       );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "normalizes addProjectBaseDirectory whitespace and keeps trailing spaces only for existing folders",
+  () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-projects-root-home-" });
+      const existingTrimmed = path.join(home, "code");
+      const existingSpaced = path.join(home, "Projects ");
+      const spacedFile = path.join(home, "notes ");
+      yield* fs.makeDirectory(existingTrimmed);
+      yield* fs.makeDirectory(existingSpaced);
+      yield* fs.writeFileString(spacedFile, "not a directory");
+
+      const update = (addProjectBaseDirectory: string) =>
+        service
+          .updateSettings({ addProjectBaseDirectory })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+
+      // Blank values reset to default; leading spaces are stripped before resolution.
+      assert.equal((yield* update("   ")).addProjectBaseDirectory, "");
+      assert.equal((yield* update(` ${existingTrimmed}`)).addProjectBaseDirectory, existingTrimmed);
+      assert.equal((yield* update(` ${existingSpaced}`)).addProjectBaseDirectory, existingSpaced);
+
+      // Trailing space is trimmed when the exact directory does not exist (or is a file).
+      assert.equal((yield* update("~/code ")).addProjectBaseDirectory, "~/code");
+      assert.equal((yield* update(`${existingTrimmed} `)).addProjectBaseDirectory, existingTrimmed);
+      assert.equal((yield* update(spacedFile)).addProjectBaseDirectory, path.join(home, "notes"));
+
+      // Trailing space is preserved when the exact directory exists on the host.
+      assert.equal((yield* update(existingSpaced)).addProjectBaseDirectory, existingSpaced);
+      assert.equal((yield* update("~/Projects ")).addProjectBaseDirectory, "~/Projects ");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()).pipe(

@@ -49,7 +49,13 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import {
+  isAbsolutePath,
+  isExplicitRelativePath,
+  isWindowsAbsolutePath,
+} from "@t3tools/shared/path";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
@@ -2044,28 +2050,85 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(startedDeferred, undefined).pipe(Effect.orDie);
   });
 
+  const resolveAddProjectBaseDirectoryForHost = Effect.fn(
+    "ServerSettings.resolveAddProjectBaseDirectoryForHost",
+  )(function* (value: string) {
+    const startTrimmed = value.trimStart();
+    const endTrimmed = startTrimmed.trimEnd();
+    if (endTrimmed === startTrimmed) return startTrimmed;
+
+    const folder = startTrimmed.startsWith("~\\")
+      ? startTrimmed.replaceAll("\\", "/")
+      : startTrimmed;
+    if (
+      isExplicitRelativePath(folder) ||
+      (pathService.sep === "/" && isWindowsAbsolutePath(folder))
+    ) {
+      return endTrimmed;
+    }
+
+    const home = yield* HostProcess.HomeDirectory;
+    const resolved = isAbsolutePath(folder)
+      ? pathService.resolve(folder)
+      : pathService.resolve(
+          pathService.join(home, folder === "~" ? "" : folder.replace(/^~\//, "")),
+        );
+    // Win32 drops trailing ASCII spaces from ordinary paths when stating, so only keep them for
+    // paths whose name the OS preserves (POSIX, Unicode whitespace, or `\\?\`).
+    if (
+      (yield* HostProcess.Platform) === "win32" &&
+      !resolved.startsWith("\\\\?\\") &&
+      resolved.replace(/ +$/, "") !== resolved
+    ) {
+      return endTrimmed;
+    }
+    const info = yield* fs.stat(resolved).pipe(Effect.option);
+    return Option.isSome(info) && info.value.type === "Directory" ? startTrimmed : endTrimmed;
+  });
+
+  const normalizeAddProjectBaseDirectoryPatch = (
+    patch: ServerSettingsPatch,
+  ): Effect.Effect<ServerSettingsPatch> =>
+    patch.addProjectBaseDirectory === undefined
+      ? Effect.succeed(patch)
+      : resolveAddProjectBaseDirectoryForHost(patch.addProjectBaseDirectory).pipe(
+          Effect.map((addProjectBaseDirectory) =>
+            addProjectBaseDirectory === patch.addProjectBaseDirectory
+              ? patch
+              : { ...patch, addProjectBaseDirectory },
+          ),
+        );
+
   return {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
     updateSettings: (patch, guard) =>
-      updateAndPersistSettings(
-        patch,
-        (current) =>
-          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-            Effect.as(applyServerSettingsPatch(current, patch)),
+      normalizeAddProjectBaseDirectoryPatch(patch).pipe(
+        Effect.flatMap((normalizedPatch) =>
+          updateAndPersistSettings(
+            normalizedPatch,
+            (current) =>
+              ensureSecretProviderWritesAllowed(normalizedPatch, settingsPath).pipe(
+                Effect.as(applyServerSettingsPatch(current, normalizedPatch)),
+              ),
+            guard,
           ),
-        guard,
+        ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(patch, (current) =>
-        Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+      normalizeAddProjectBaseDirectoryPatch(patch).pipe(
+        Effect.flatMap((normalizedPatch) =>
+          updateAndPersistSettings(normalizedPatch, (current) =>
+            Effect.gen(function* () {
+              yield* ensureSecretProviderWritesAllowed(normalizedPatch, settingsPath);
+              yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+              const patched = applyServerSettingsPatch(current, normalizedPatch);
+              return applyProviderInstanceMutation(patched, mutation);
+            }),
+          ),
+        ),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>

@@ -444,12 +444,14 @@ describe("resolveAddProjectEnvironment", () => {
 });
 
 describe("projects folder whitespace handling", () => {
-  it("preserves edge whitespace for browse queries and new project path previews", () => {
+  it("trims leading and blank whitespace while preserving trailing spaces for browse queries and previews", () => {
     expect(getAddProjectInitialQuery("")).toBe("~/");
+    expect(getAddProjectInitialQuery("   ")).toBe("~/");
     expect(getAddProjectInitialQuery(null)).toBe("~/");
     expect(getAddProjectInitialQuery(undefined)).toBe("~/");
     expect(getAddProjectInitialQuery("/tmp/Projects ")).toBe("/tmp/Projects /");
-    expect(getAddProjectInitialQuery(" /tmp/Projects")).toBe("~/ /tmp/Projects/");
+    expect(getAddProjectInitialQuery(" /tmp/Projects")).toBe("/tmp/Projects/");
+    expect(getAddProjectInitialQuery(" /tmp/Projects ")).toBe("/tmp/Projects /");
     expect(getAddProjectInitialQuery("~/Projects ")).toBe("~/Projects /");
     expect(getAddProjectInitialQuery("~\\Projects ")).toBe("~/Projects /");
     expect(getNewProjectPathPreview("/tmp/Projects ", "Pinball Stats")).toBe(
