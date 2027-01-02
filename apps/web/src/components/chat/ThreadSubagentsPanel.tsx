@@ -22,6 +22,8 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   deriveThreadSubagentsOverview,
+  isFinishedSubagentsExpanded,
+  partitionThreadSubagentRows,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -42,6 +44,7 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   GitBranchIcon,
   GitForkIcon,
   SquareIcon,
@@ -102,6 +105,15 @@ const HOVER_HIDE_CLASS =
   "transition-opacity group-hover/subagent-row:opacity-0 group-has-[[data-subagent-action]:focus-visible]/subagent-row:opacity-0 pointer-coarse:opacity-0";
 const TRIGGER_CLASS =
   "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+
+type SubagentsListItem =
+  | { readonly kind: "row"; readonly key: string; readonly row: ThreadSubagentOverviewRow }
+  | {
+      readonly kind: "finished-header";
+      readonly key: string;
+      readonly count: number;
+      readonly open: boolean;
+    };
 
 interface PanelCtxValue {
   readonly threadRef: ScopedThreadRef;
@@ -889,6 +901,7 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const [openPhases, setOpenPhases] = useState<ReadonlyMap<string, ReadonlyMap<number, boolean>>>(
     () => new Map(),
   );
+  const [finishedExpandedChoice, setFinishedExpandedChoice] = useState<boolean | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
 
   const currentThread = projection?.thread ?? currentShell?.source ?? null;
@@ -901,6 +914,31 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
+  const partition = partitionThreadSubagentRows(overview.rows);
+  const finishedOpen = isFinishedSubagentsExpanded({
+    hasActive: partition.active.length > 0,
+    userChoice: finishedExpandedChoice,
+  });
+  const listItems: SubagentsListItem[] = [
+    ...partition.active.map((row): SubagentsListItem => ({ kind: "row", key: row.key, row })),
+    ...(partition.finished.length === 0
+      ? []
+      : [
+          {
+            kind: "finished-header" as const,
+            key: "finished-header",
+            count: partition.finishedRootCount,
+            open: finishedOpen,
+          },
+          ...(finishedOpen
+            ? partition.finished.map((row): SubagentsListItem => ({
+                kind: "row",
+                key: row.key,
+                row,
+              }))
+            : []),
+        ]),
+  ];
 
   // A workflow starts expanded when it is active as its row first appears, and stays as it is
   // from then on, whether or not its row has been scrolled into view yet.
@@ -1044,13 +1082,42 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
             >
               {/* A long-running thread keeps every agent it ever started; only the rows in view
                 are mounted. */}
-              <LegendList<ThreadSubagentOverviewRow>
+              <LegendList<SubagentsListItem>
                 role="list"
                 aria-label={gt`Subagents`}
                 scrollElement={scrollElement}
-                data={overview.rows}
-                keyExtractor={(row) => row.key}
-                renderItem={({ item: row }) => <SubagentRowItem row={row} />}
+                data={listItems}
+                extraData={{ finishedOpen, finishedRootCount: partition.finishedRootCount }}
+                keyExtractor={(item) => item.key}
+                renderItem={({ item }) =>
+                  item.kind === "finished-header" ? (
+                    <div role="listitem">
+                      <button
+                        type="button"
+                        aria-expanded={item.open}
+                        onClick={() => setFinishedExpandedChoice(!item.open)}
+                        className={cn(
+                          "group/subagents-group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 text-left text-2xs font-medium text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          partition.active.length > 0 && "mt-1",
+                        )}
+                      >
+                        <T context="group of finished subagents">Finished</T>
+                        <span className="tabular-nums">{item.count}</span>
+                        <ChevronRightIcon
+                          aria-hidden
+                          className={cn(
+                            "ms-auto size-3.5 transition-transform motion-reduce:transition-none",
+                            item.open
+                              ? "rotate-90 opacity-0 group-hover/subagents-group:opacity-100 group-focus-visible/subagents-group:opacity-100"
+                              : "rtl:rotate-180",
+                          )}
+                        />
+                      </button>
+                    </div>
+                  ) : (
+                    <SubagentRowItem row={item.row} />
+                  )
+                }
                 estimatedItemSize={48}
                 drawDistance={480}
               />

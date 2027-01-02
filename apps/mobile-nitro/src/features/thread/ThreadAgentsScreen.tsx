@@ -18,6 +18,8 @@ import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subage
 import {
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
+  isFinishedSubagentsExpanded,
+  partitionThreadSubagentRows,
   type SubagentThreadTarget,
   subagentThreadTarget,
   type ThreadSubagentOverviewRow,
@@ -575,14 +577,25 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     isCaptain ? captainRequestThreadsAtom(threadRef) : NO_REQUEST_THREADS_ATOM,
   );
   const requestByThread = useMemo(() => captainRequestsByThread(requests), [requests]);
-  const sections = useMemo(
-    () =>
-      agentSections(
-        isCaptain
-          ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
-          : overview.rows,
-      ),
-    [isCaptain, overview.rows, requestThreads, threadRef.environmentId],
+  const [finishedExpandedChoice, setFinishedExpandedChoice] = useState<boolean | null>(null);
+  const partition = useMemo(() => {
+    const orderedRows = isCaptain
+      ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
+      : overview.rows;
+    return partitionThreadSubagentRows(orderedRows, {
+      isRowActive: isCaptain
+        ? (row) => requestByThread.has(captainRowThreadKey(row, threadRef.environmentId) ?? "")
+        : undefined,
+    });
+  }, [isCaptain, overview.rows, requestByThread, requestThreads, threadRef.environmentId]);
+  const finishedOpen = isFinishedSubagentsExpanded({
+    hasActive: partition.active.length > 0,
+    userChoice: finishedExpandedChoice,
+  });
+  const activeSections = useMemo(() => agentSections(partition.active), [partition.active]);
+  const finishedSections = useMemo(
+    () => (finishedOpen ? agentSections(partition.finished) : []),
+    [finishedOpen, partition.finished],
   );
   const reachSubagents = useMemo(
     () => [
@@ -709,6 +722,50 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
           )
         : null;
 
+  const renderSections = (items: ReadonlyArray<AgentSection>) =>
+    items.flatMap((section, sectionIndex) => {
+      const sectionGap = sectionIndex === items.length - 1 ? 0 : SECTION_GAP;
+      if (section.kind === "workflow") {
+        const workflowKey = section.node.row.key;
+        return (
+          <View key={workflowKey} layout={{ paddingBottom: sectionGap }}>
+            <ThreadWorkflowGroup
+              environmentId={threadRef.environmentId}
+              subagent={section.subagent}
+              group={section.group}
+              selectedPhase={selectedPhaseByWorkflow[workflowKey] ?? null}
+              onSelectPhase={(phase) =>
+                setSelectedPhaseByWorkflow((current) => ({
+                  ...current,
+                  [workflowKey]: phase,
+                }))
+              }
+              memberDescendants={overview.workflowMemberDescendants}
+              renderDescendants={(rows) => (
+                <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
+              )}
+              onOpen={(childThreadId: ThreadId, title: string) =>
+                open({ environmentId: threadRef.environmentId, threadId: childThreadId }, title)
+              }
+            />
+          </View>
+        );
+      }
+      return section.nodes.map((node, index) => {
+        const last = index === section.nodes.length - 1;
+        return (
+          <View key={node.row.key} layout={{ paddingBottom: last ? sectionGap : 0 }}>
+            <TreeCard joinsAbove={index > 0} joinsBelow={!last}>
+              {index === 0 ? null : (
+                <View layout={{ height: 1 }} style={{ background: theme.separator }} />
+              )}
+              <AgentSubtree node={node} level={0} branch={null} tree={tree} />
+            </TreeCard>
+          </View>
+        );
+      });
+    });
+
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar
@@ -724,7 +781,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       {/* A thread keeps every agent it ever started. Each top-level agent is a List cell of its
         own, so only the ones on screen are mounted; a card's cells join into one card. */}
       <ScrollPage lazy paddingHorizontal={20} paddingTop={8} paddingBottom={24}>
-        {sections.length === 0 ? (
+        {activeSections.length === 0 && partition.finished.length === 0 ? (
           <Text
             key="empty"
             fontSize={14}
@@ -735,51 +792,39 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             {isCaptain ? m(msg("No threads yet")) : m(msg("No agents yet"))}
           </Text>
         ) : (
-          sections.flatMap((section, sectionIndex) => {
-            const sectionGap = sectionIndex === sections.length - 1 ? 0 : SECTION_GAP;
-            if (section.kind === "workflow") {
-              const workflowKey = section.node.row.key;
-              return (
-                <View key={workflowKey} layout={{ paddingBottom: sectionGap }}>
-                  <ThreadWorkflowGroup
-                    environmentId={threadRef.environmentId}
-                    subagent={section.subagent}
-                    group={section.group}
-                    selectedPhase={selectedPhaseByWorkflow[workflowKey] ?? null}
-                    onSelectPhase={(phase) =>
-                      setSelectedPhaseByWorkflow((current) => ({
-                        ...current,
-                        [workflowKey]: phase,
-                      }))
-                    }
-                    memberDescendants={overview.workflowMemberDescendants}
-                    renderDescendants={(rows) => (
-                      <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
-                    )}
-                    onOpen={(childThreadId: ThreadId, title: string) =>
-                      open(
-                        { environmentId: threadRef.environmentId, threadId: childThreadId },
-                        title,
-                      )
-                    }
-                  />
-                </View>
-              );
-            }
-            return section.nodes.map((node, index) => {
-              const last = index === section.nodes.length - 1;
-              return (
-                <View key={node.row.key} layout={{ paddingBottom: last ? sectionGap : 0 }}>
-                  <TreeCard joinsAbove={index > 0} joinsBelow={!last}>
-                    {index === 0 ? null : (
-                      <View layout={{ height: 1 }} style={{ background: theme.separator }} />
-                    )}
-                    <AgentSubtree node={node} level={0} branch={null} tree={tree} />
-                  </TreeCard>
-                </View>
-              );
-            });
-          })
+          [
+            ...renderSections(activeSections),
+            ...(partition.finished.length === 0
+              ? []
+              : [
+                  <Pressable
+                    key="finished-header"
+                    onPress={() => setFinishedExpandedChoice(!finishedOpen)}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      paddingHorizontal: 4,
+                      paddingTop: activeSections.length > 0 ? 14 : 2,
+                      paddingBottom: finishedOpen ? 8 : 2,
+                    }}
+                  >
+                    <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+                      {m(msg({ context: "group of finished subagents" })`Finished`)}
+                    </Text>
+                    <Text fontSize={12} color={theme.muted}>
+                      {String(partition.finishedRootCount)}
+                    </Text>
+                    <View layout={{ flex: 1 }} />
+                    <Icon
+                      name={finishedOpen ? "chevron.down" : "chevron.right"}
+                      size={11}
+                      color={theme.muted}
+                    />
+                  </Pressable>,
+                  ...renderSections(finishedSections),
+                ]),
+          ]
         )}
       </ScrollPage>
     </View>

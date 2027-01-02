@@ -2570,6 +2570,100 @@ it("a group folded in a captain's thread list stays folded while its threads sta
   await expect.element(done).toHaveAttribute("aria-expanded", "false");
 });
 
+it("collapses finished subagent trees in the subagents panel while keeping active subtrees visible", async () => {
+  const parent = threadWithHistory("subagents-parent", 1);
+  const working = {
+    ...threadWithHistory("active-worker", 1),
+    providerSubagentOf: parent.id,
+    working: true as const,
+  };
+  const finishedRoot = {
+    ...threadWithHistory("finished-root", 1),
+    providerSubagentOf: parent.id,
+  };
+  const finishedGrandchild = {
+    ...threadWithHistory("finished-grandchild", 1),
+    providerSubagentOf: finishedRoot.id,
+  };
+  const parentWithLiveChild = {
+    ...threadWithHistory("parent-with-live-child", 1),
+    providerSubagentOf: parent.id,
+  };
+  const liveGrandchild = {
+    ...threadWithHistory("live-grandchild", 1),
+    providerSubagentOf: parentWithLiveChild.id,
+    working: true as const,
+  };
+  using _environment = installFakeEnvironment([
+    parent,
+    working,
+    finishedRoot,
+    finishedGrandchild,
+    parentWithLiveChild,
+    liveGrandchild,
+  ]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  act(() =>
+    useRightPanelStore.getState().open(scopeThreadRef(ENVIRONMENT_ID, parent.id), "subagents"),
+  );
+
+  const panel = page.getByTestId("thread-subagents-panel");
+  await expect.element(panel.getByText("Thread active-worker")).toBeVisible();
+  await expect.element(panel.getByText("Thread parent-with-live-child")).toBeVisible();
+  await expect.element(panel.getByText("Thread live-grandchild")).toBeVisible();
+
+  // Active work exists: Finished starts folded and hides finished root + nested grandchild.
+  const finished = panel.getByRole("button", { name: /^Finished\s*1$/ });
+  await expect.element(finished).toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread finished-root")).not.toBeInTheDocument();
+  await expect.element(panel.getByText("Thread finished-grandchild")).not.toBeInTheDocument();
+
+  // Manual expand shows the finished tree and survives transitions.
+  await finished.click();
+  await expect.element(finished).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread finished-root")).toBeVisible();
+  await expect.element(panel.getByText("Thread finished-grandchild")).toBeVisible();
+
+  // Manual collapse stays folded even after all active work finishes and starts again.
+  await finished.click();
+  await expect.element(finished).toHaveAttribute("aria-expanded", "false");
+  finishThread(working.id);
+  finishThread(liveGrandchild.id);
+  const finishedAll = panel.getByRole("button", { name: /^Finished\s*3$/ });
+  await expect.element(finishedAll).toHaveAttribute("aria-expanded", "false");
+
+  startThread(working.id);
+  await expect
+    .element(panel.getByRole("button", { name: /^Finished\s*2$/ }))
+    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(panel.getByText("Thread active-worker")).toBeVisible();
+});
+
+it("expands finished subagents by default when nothing is active", async () => {
+  const parent = threadWithHistory("idle-subagents-parent", 1);
+  const doneA = {
+    ...threadWithHistory("done-a", 1),
+    providerSubagentOf: parent.id,
+  };
+  const doneB = {
+    ...threadWithHistory("done-b", 1),
+    providerSubagentOf: parent.id,
+  };
+  using _environment = installFakeEnvironment([parent, doneA, doneB]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  act(() =>
+    useRightPanelStore.getState().open(scopeThreadRef(ENVIRONMENT_ID, parent.id), "subagents"),
+  );
+
+  const panel = page.getByTestId("thread-subagents-panel");
+  const finished = panel.getByRole("button", { name: /^Finished\s*2$/ });
+  await expect.element(finished).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("Thread done-a")).toBeVisible();
+  await expect.element(panel.getByText("Thread done-b")).toBeVisible();
+});
+
 it("a captain's thread search can still be closed once a nested thread ends and the list gets short", async () => {
   const captain = { ...threadWithHistory("searched-captain", 1), captain: true as const };
   const own = Array.from({ length: 7 }, (_, index) => ({

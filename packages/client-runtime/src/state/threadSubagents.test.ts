@@ -10,7 +10,10 @@ import * as DateTime from "effect/DateTime";
 import {
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
+  isFinishedSubagentsExpanded,
+  partitionThreadSubagentRows,
   resolveSubagentStopTarget,
+  type ThreadSubagentOverviewRow,
 } from "./threadSubagents.ts";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
@@ -404,5 +407,111 @@ describe("deriveThreadSubagentsOverview", () => {
     });
     expect(overview.totalCount).toBe(5);
     expect(overview.settledCount).toBe(4);
+  });
+});
+
+describe("partitionThreadSubagentRows", () => {
+  const row = (
+    key: string,
+    overrides: Partial<ThreadSubagentOverviewRow> = {},
+  ): ThreadSubagentOverviewRow =>
+    ({
+      key,
+      depth: 0,
+      parentThreadId: ThreadId.make("parent"),
+      childThreadId: ThreadId.make(key),
+      subagent: null,
+      rawSubagent: null,
+      childShell: null,
+      workflowGroup: null,
+      stopTarget: null,
+      status: "completed",
+      active: false,
+      subtreeActive: false,
+      childCount: 0,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+      sortTimeMs: 0,
+      ...overrides,
+    }) as ThreadSubagentOverviewRow;
+
+  it("keeps active subtrees at the top and groups idle/done trees with nested descendants in finished", () => {
+    const rows = [
+      row("active-root", { status: "running", active: true, subtreeActive: true }),
+      row("parent-with-live-child", { status: "completed", active: false, subtreeActive: true }),
+      row("live-grandchild", {
+        depth: 1,
+        parentThreadId: ThreadId.make("parent-with-live-child"),
+        status: "running",
+        active: true,
+        subtreeActive: true,
+      }),
+      row("done-root", { status: "completed", active: false, subtreeActive: false }),
+      row("done-child", {
+        depth: 1,
+        parentThreadId: ThreadId.make("done-root"),
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+      }),
+      row("done-grandchild", {
+        depth: 2,
+        parentThreadId: ThreadId.make("done-child"),
+        status: "cancelled",
+        active: false,
+        subtreeActive: false,
+      }),
+      row("failed-root", { status: "failed", active: false, subtreeActive: false }),
+    ];
+
+    const partition = partitionThreadSubagentRows(rows);
+    expect(partition.active.map((entry) => entry.key)).toEqual([
+      "active-root",
+      "parent-with-live-child",
+      "live-grandchild",
+    ]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual([
+      "done-root",
+      "done-child",
+      "done-grandchild",
+      "failed-root",
+    ]);
+    expect(partition.finishedRootCount).toBe(2);
+  });
+
+  it("keeps a tree in active when a descendant matches isRowActive", () => {
+    const rows = [
+      row("idle-captain-child", { status: "completed", active: false, subtreeActive: false }),
+      row("asking-grandchild", {
+        depth: 1,
+        parentThreadId: ThreadId.make("idle-captain-child"),
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+      }),
+      row("quiet-child", { status: "completed", active: false, subtreeActive: false }),
+    ];
+
+    const partition = partitionThreadSubagentRows(rows, {
+      isRowActive: (entry) => entry.key === "asking-grandchild",
+    });
+    expect(partition.active.map((entry) => entry.key)).toEqual([
+      "idle-captain-child",
+      "asking-grandchild",
+    ]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual(["quiet-child"]);
+    expect(partition.finishedRootCount).toBe(1);
+  });
+});
+
+describe("isFinishedSubagentsExpanded", () => {
+  it("folds when active work exists, expands when idle, and preserves explicit user choice", () => {
+    expect(isFinishedSubagentsExpanded({ hasActive: true, userChoice: null })).toBe(false);
+    expect(isFinishedSubagentsExpanded({ hasActive: false, userChoice: null })).toBe(true);
+    expect(isFinishedSubagentsExpanded({ hasActive: true, userChoice: true })).toBe(true);
+    expect(isFinishedSubagentsExpanded({ hasActive: false, userChoice: true })).toBe(true);
+    expect(isFinishedSubagentsExpanded({ hasActive: true, userChoice: false })).toBe(false);
+    expect(isFinishedSubagentsExpanded({ hasActive: false, userChoice: false })).toBe(false);
   });
 });

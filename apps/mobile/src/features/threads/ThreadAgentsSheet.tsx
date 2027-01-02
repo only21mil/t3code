@@ -19,6 +19,8 @@ import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-r
 import {
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
+  isFinishedSubagentsExpanded,
+  partitionThreadSubagentRows,
   subagentThreadTarget,
   type SubagentThreadTarget,
   type ThreadSubagentOverviewRow,
@@ -45,6 +47,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -116,6 +119,13 @@ type AgentsListItem =
       readonly row: ThreadSubagentOverviewRow;
       readonly group: SubagentWorkflowGroup;
       readonly subagent: OrchestrationV2Subagent;
+      readonly gapBefore: boolean;
+    }
+  | {
+      readonly kind: "finished-header";
+      readonly key: string;
+      readonly count: number;
+      readonly open: boolean;
       readonly gapBefore: boolean;
     };
 
@@ -410,6 +420,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const [selectedPhaseByWorkflow, setSelectedPhaseByWorkflow] = useState<
     Readonly<Record<string, string | null>>
   >({});
+  const [finishedExpandedChoice, setFinishedExpandedChoice] = useState<boolean | null>(null);
 
   const canMoveThreads = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const sharedModel = captain
@@ -453,10 +464,33 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     onDelete: (child) => confirmDeleteThread(scopeThreadShell(target.environmentId, child)),
   };
 
-  const listItems: AgentsListItem[] = flattenOverviewToListItems(
-    captain ? orderCaptainRows(overview.rows, requestThreads, target.environmentId) : overview.rows,
-    false,
-  );
+  const orderedRows = captain
+    ? orderCaptainRows(overview.rows, requestThreads, target.environmentId)
+    : overview.rows;
+  const partition = partitionThreadSubagentRows(orderedRows, {
+    isRowActive: captain
+      ? (row) => requestByThread.has(captainRowThreadKey(row, target.environmentId) ?? "")
+      : undefined,
+  });
+  const finishedOpen = isFinishedSubagentsExpanded({
+    hasActive: partition.active.length > 0,
+    userChoice: finishedExpandedChoice,
+  });
+  const activeListItems = flattenOverviewToListItems(partition.active, false);
+  const listItems: AgentsListItem[] =
+    partition.finished.length === 0
+      ? activeListItems
+      : [
+          ...activeListItems,
+          {
+            kind: "finished-header",
+            key: "finished-header",
+            count: partition.finishedRootCount,
+            open: finishedOpen,
+            gapBefore: activeListItems.length > 0,
+          },
+          ...(finishedOpen ? flattenOverviewToListItems(partition.finished, false) : []),
+        ];
 
   const content = (
     <LegendList
@@ -468,7 +502,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
           {captain ? gt`No threads yet` : gt`No agents yet`}
         </Text>
       }
-      extraData={{ tree, selectedPhaseByWorkflow }}
+      extraData={{
+        tree,
+        selectedPhaseByWorkflow,
+        finishedOpen,
+        finishedRootCount: partition.finishedRootCount,
+      }}
       keyExtractor={(item) => item.key}
       estimatedItemSize={76}
       recycleItems
@@ -480,6 +519,31 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         paddingBottom: Math.max(insets.bottom, 16) + 8,
       }}
       renderItem={({ item }) => {
+        if (item.kind === "finished-header") {
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: item.open }}
+              onPress={() => setFinishedExpandedChoice(!item.open)}
+              className="flex-row items-center gap-1.5 rounded-lg px-1 py-1.5 active:opacity-60"
+              style={{ marginTop: item.gapBefore ? 12 : 0, marginBottom: item.open ? 4 : 0 }}
+            >
+              <Text textRole="label" className="font-t3-medium text-foreground-muted">
+                <T context="group of finished subagents">Finished</T>
+              </Text>
+              <Text textRole="label" className="tabular-nums text-foreground-muted">
+                {item.count}
+              </Text>
+              <View className="flex-1" />
+              <SymbolView
+                name={item.open ? "chevron.down" : "chevron.right"}
+                size={11}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+              />
+            </Pressable>
+          );
+        }
         if (item.kind === "workflow") {
           return (
             <View style={item.gapBefore ? { marginTop: 16 } : undefined}>

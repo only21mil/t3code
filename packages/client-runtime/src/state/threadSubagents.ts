@@ -320,6 +320,63 @@ export interface ThreadSubagentsOverview {
   readonly settledCount: number;
 }
 
+export interface PartitionedThreadSubagentRows {
+  readonly active: ReadonlyArray<ThreadSubagentOverviewRow>;
+  readonly finished: ReadonlyArray<ThreadSubagentOverviewRow>;
+  readonly finishedRootCount: number;
+}
+
+/**
+ * Splits flattened parent-first subagent rows into active subtrees and finished/stopped subtrees.
+ * A top-level tree stays in `active` whenever its root or any descendant is active (or satisfies
+ * `isRowActive`). Idle/done top-level trees move together with their nested descendants into
+ * `finished` so finished grandchildren never clutter `active`.
+ */
+export function partitionThreadSubagentRows(
+  rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+  options?: {
+    readonly isRowActive?: ((row: ThreadSubagentOverviewRow) => boolean) | undefined;
+  },
+): PartitionedThreadSubagentRows {
+  const active: ThreadSubagentOverviewRow[] = [];
+  const finished: ThreadSubagentOverviewRow[] = [];
+  let finishedRootCount = 0;
+  const trees: ThreadSubagentOverviewRow[][] = [];
+  for (const row of rows) {
+    const current = trees.at(-1);
+    if (row.depth === 0 || current === undefined) {
+      trees.push([row]);
+    } else {
+      current.push(row);
+    }
+  }
+  const isRowActive = options?.isRowActive;
+  for (const tree of trees) {
+    const root = tree[0]!;
+    const hasActive =
+      root.subtreeActive ||
+      tree.some((row) => row.active || row.subtreeActive || isRowActive?.(row) === true);
+    if (hasActive) {
+      active.push(...tree);
+    } else {
+      finishedRootCount += 1;
+      finished.push(...tree);
+    }
+  }
+  return { active, finished, finishedRootCount };
+}
+
+/**
+ * Resolves whether the Finished subagents section is expanded. Preserves an explicit user choice
+ * across status transitions; otherwise folds while active work exists and expands when idle.
+ */
+export function isFinishedSubagentsExpanded(input: {
+  readonly hasActive: boolean;
+  readonly userChoice: boolean | null;
+}): boolean {
+  return input.userChoice ?? !input.hasActive;
+}
+
 interface OverviewTreeNode {
   readonly row: ThreadSubagentOverviewRow;
   readonly children: ReadonlyArray<OverviewTreeNode>;
