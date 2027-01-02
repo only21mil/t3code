@@ -115,8 +115,8 @@ export function pasteList(tr: Transaction, pastedList: ListPaste): void {
     tr.doc.nodeAt(listPos)?.forEach((child, offset, childIndex) => {
       const source = pasted.maybeChild(childIndex - index);
       if (!source) return;
-      const next = staysBulletItem(child, marker) ? marker : source.attrs.marker;
-      if (child.attrs.marker === next) return;
+      const next = bulletMarkerFor(child, marker, source.attrs.marker);
+      if (!next || child.attrs.marker === next) return;
       tr.setNodeMarkup(listPos + 1 + offset, undefined, { ...child.attrs, marker: next });
     });
     splitListByBullet(tr, listPos);
@@ -145,13 +145,31 @@ function staysBulletItem(item: ProseMirrorNode, marker: string): boolean {
   return buildTiptapContent(serializeEditorDoc(probe).value, () => null)[0]?.type === "bulletList";
 }
 
+function bulletMarkerFor(
+  item: ProseMirrorNode,
+  marker: string,
+  sourceMarker?: unknown,
+): string | undefined {
+  const candidates = new Set([
+    marker,
+    ...(typeof sourceMarker === "string" && sourceMarker ? [sourceMarker] : []),
+    "*",
+    "+",
+  ]);
+  for (const candidate of candidates) {
+    if (staysBulletItem(item, candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /** Text after the caret can complete a checkbox or rule in the last pasted item. */
 function keepJoinedItemLiteral(tr: Transaction): void {
   const { $from } = tr.selection;
   if ($from.depth < 3 || $from.node(-2).type.name !== "bulletList") return;
   const item = $from.node(-1);
-  const marker = [item.attrs.marker ?? "-", "*", "+"].find((next) => staysBulletItem(item, next));
-  if (marker === (item.attrs.marker ?? "-")) return;
+  const current = String(item.attrs.marker ?? "-");
+  const marker = bulletMarkerFor(item, current);
+  if (!marker || marker === current) return;
   const listPos = $from.before(-2);
   tr.setNodeMarkup($from.before(-1), undefined, { ...item.attrs, marker });
   splitListByBullet(tr, listPos);

@@ -1186,6 +1186,9 @@ it.each([
 it.each([
   ["* a\n* [x] b", "- a\n* [x] b", ""],
   ["* a\n  - [x", "- a\n  * [x] b", "] b"],
+  ["[x] first\n[ ] second", "* [x] first\n* [ ] second", ""],
+  ["[x] first\n[ ] ", "* [x] first\n* [ ] after", "after"],
+  ["+ [x] first\n+ [ ] second", "+ [x] first\n+ [ ] second", ""],
 ])(
   "keeps pasted marker when normalizing %j would change item type",
   async (pasted, items, target) => {
