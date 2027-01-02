@@ -8690,5 +8690,9 @@
   "e883d93c25adae8f": ["Ativada · ", ["header"]],
   "18c38d0acecbeb81": "O T3 Connect pode reter requisições por até 24 horas enquanto este ambiente está offline.",
   "3f86cc87e47a6ad1": "Retidas por até 24 horas enquanto este ambiente está offline.",
-  "4817af01c5d016f0": "Encaminhadas ao vivo. As requisições falham enquanto este ambiente está offline."
+  "4817af01c5d016f0": "Encaminhadas ao vivo. As requisições falham enquanto este ambiente está offline.",
+  "5b5fc8888479ddc8": "Atraso antes de arquivar",
+  "2bfe82418870de52": "Minutos antes do arquivamento automático",
+  "27adc4243ebd2308": "Arquivar automaticamente subagentes concluídos",
+  "9df41feaa6f60be1": "Após minutos concluído"
 }

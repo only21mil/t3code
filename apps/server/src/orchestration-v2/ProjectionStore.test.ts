@@ -16112,4 +16112,55 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepStrictEqual(yield* countFts, [0, 0]);
       }),
   );
+
+  it.effect("returns only eligible settled subagents from getAutoArchiveCandidates", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const createdAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+      const parentId = ThreadId.make("thread:auto-archive-parent");
+      const eligibleId = ThreadId.make("thread:auto-archive-eligible");
+      const topLevelId = ThreadId.make("thread:auto-archive-top-level");
+      const pinnedId = ThreadId.make("thread:auto-archive-pinned");
+      const settled = { settledOverride: "settled" as const, settledAt: createdAt };
+
+      yield* store.apply(
+        threadCreatedEvent("event:auto-archive:parent", makeThread(parentId, createdAt)),
+      );
+      yield* store.apply(
+        threadCreatedEvent("event:auto-archive:eligible", {
+          ...makeThread(eligibleId, createdAt),
+          ...settled,
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+        }),
+      );
+      yield* store.apply(
+        threadCreatedEvent("event:auto-archive:top-level", {
+          ...makeThread(topLevelId, createdAt),
+          ...settled,
+        }),
+      );
+      yield* store.apply(
+        threadCreatedEvent("event:auto-archive:pinned", {
+          ...makeThread(pinnedId, createdAt),
+          ...settled,
+          pinnedAt: createdAt,
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+        }),
+      );
+
+      const candidates = yield* store.getAutoArchiveCandidates();
+      assert.deepStrictEqual(
+        candidates.map((candidate) => candidate.id),
+        [eligibleId],
+      );
+    }),
+  );
 });

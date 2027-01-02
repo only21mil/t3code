@@ -13372,5 +13372,14 @@
   "c48b9620cac2f1b7": "Falta o segredo",
   "e883d93c25adae8f": ["Ativada · ", ["header"]],
   "6f931c9ab8fa5f6e": "Marcadores vazios",
-  "e861546c2df47d46": "Motivo"
+  "e861546c2df47d46": "Motivo",
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minuto"], "other": [["count"], " minutos"] }]],
+  "27adc4243ebd2308": "Arquivar automaticamente subagentes concluídos",
+  "2bfe82418870de52": "Minutos antes do arquivamento automático",
+  "3e8efa380132e263": "Arquiva subagentes pontuais e tarefas delegadas finalizadas após permanecerem concluídos. Threads protegidas permanecem intactas.",
+  "b65ae69dfb622846": "Redefinir arquivamento automático de subagentes concluídos para o padrão",
+  "dbb51c3b81e44373": "Minutos após um subagente ser concluído antes de arquivá-lo automaticamente.",
+  "e2f25106a990eb79": "arquivar subagente delegado filho concluído limpeza automaticamente",
+  "63cf23c8ba0f203d": "Minutos após conclusão antes do arquivamento automático",
+  "9092b803ac3d5156": "arquivar subagente delegado limite minutos atraso"
 }

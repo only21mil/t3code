@@ -1,5 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -549,5 +554,137 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(settling)])).toBe(false);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+  });
+});
+
+describe("isAutoArchiveCandidate", () => {
+  const MINUTE_MS = 60 * 1_000;
+  const subagent = (
+    overrides: Partial<ProjectionStore.ProjectionAutoArchiveCandidate> = {},
+  ): ProjectionStore.ProjectionAutoArchiveCandidate => ({
+    ...shell({
+      lineage: {
+        rootThreadId: ThreadId.make("parent-1"),
+        parentThreadId: ThreadId.make("parent-1"),
+        relationshipToParent: "subagent",
+      },
+      settledOverride: "settled",
+      settledAt: at(-60 * MINUTE_MS),
+      updatedAt: at(-60 * MINUTE_MS),
+    }),
+    ...overrides,
+  });
+
+  it("allows settled subagents and remote delegated threads past the threshold", () => {
+    expect(ThreadSettlementService.isAutoArchiveCandidate(subagent(), NOW_MS, 30)).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoArchiveCandidate(
+        subagent({
+          lineage: {
+            rootThreadId: ThreadId.make("thread-1"),
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("remote-parent"),
+            title: "Remote parent",
+          },
+        }),
+        NOW_MS,
+        60,
+      ),
+    ).toBe(true);
+    expect(
+      ThreadSettlementService.isAutoArchiveCandidate(
+        subagent({
+          pullRequests: [persistedLink("merged", at(-90 * MINUTE_MS))],
+        }),
+        NOW_MS,
+        60,
+      ),
+    ).toBe(true);
+  });
+
+  it("enforces settledAt and updatedAt elapsed time thresholds", () => {
+    expect(
+      ThreadSettlementService.isAutoArchiveCandidate(
+        subagent({ settledAt: at(-59 * MINUTE_MS), updatedAt: at(-120 * MINUTE_MS) }),
+        NOW_MS,
+        60,
+      ),
+    ).toBe(false);
+    expect(
+      ThreadSettlementService.isAutoArchiveCandidate(
+        subagent({ settledAt: at(-120 * MINUTE_MS), updatedAt: at(-59 * MINUTE_MS) }),
+        NOW_MS,
+        60,
+      ),
+    ).toBe(false);
+  });
+
+  it("protects non-eligible and guarded threads", () => {
+    const blocked: ReadonlyArray<Partial<ProjectionStore.ProjectionAutoArchiveCandidate>> = [
+      { settledOverride: null },
+      { settledAt: null },
+      { archivedAt: at(-10 * MINUTE_MS) },
+      {
+        lineage: {
+          rootThreadId: ThreadId.make("thread-1"),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
+        delegatedFrom: undefined,
+      },
+      { captain: { promotedAt: DateTime.formatIso(at(-2 * DAY_MS)) } },
+      {
+        takenOver: {
+          at: DateTime.formatIso(at(-2 * DAY_MS)),
+          lineage: {
+            rootThreadId: ThreadId.make("thread-1"),
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        },
+      },
+      { pinnedAt: at(-2 * DAY_MS) },
+      { snoozedUntil: at(10 * MINUTE_MS) },
+      { snoozedUntil: at(-10 * MINUTE_MS) },
+      { autoSettleDisabledAt: at(-2 * DAY_MS) },
+      { pendingGuestMessageCount: 1 },
+      { activityRunStatus: "running" },
+      {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("req-1"),
+          kind: "permission",
+          createdAt: at(-5 * MINUTE_MS),
+        },
+      },
+      { pullRequests: [persistedLink("open", at(-90 * MINUTE_MS))] },
+      { pullRequests: [persistedLink(null, at(-90 * MINUTE_MS))] },
+      {
+        pullRequests: [
+          {
+            ...persistedLink("merged", at(-90 * MINUTE_MS)),
+            watch: {
+              startedAt: DateTime.formatIso(at(-90 * MINUTE_MS)),
+              headSha: "abc123",
+              failedChecks: [],
+              passed: false,
+              passedChecks: [],
+              remarksThrough: DateTime.formatIso(at(-90 * MINUTE_MS)),
+              remarkIds: [],
+              conflicting: false,
+              wakes: 0,
+            },
+          },
+        ],
+      },
+    ];
+    for (const overrides of blocked) {
+      expect(ThreadSettlementService.isAutoArchiveCandidate(subagent(overrides), NOW_MS, 1)).toBe(
+        false,
+      );
+    }
   });
 });

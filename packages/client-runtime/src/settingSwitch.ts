@@ -1,6 +1,7 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
+  DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   DEFAULT_SERVER_SETTINGS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
@@ -195,6 +196,33 @@ export function autoSettleDays(targets: ReadonlyArray<SettingTarget>): {
         setOn: environmentsScope(
           targets.flatMap(({ environment, settings }) =>
             settings.sidebarAutoSettleAfterDays === count ? environment : [],
+          ),
+        ),
+      })),
+    onEverywhere: counts.length === targets.length,
+  };
+}
+
+/** The minute counts of auto-archiving settled subagents, on the targets a change goes to. */
+export function autoArchiveSettledSubagentsMinutes(targets: ReadonlyArray<SettingTarget>): {
+  /** The first count in use, so turning it on for the rest keeps what is already set. */
+  readonly minutes: number;
+  /** Every count in use, lowest first, and where it is set. */
+  readonly inUse: ReadonlyArray<{ readonly count: number; readonly setOn: string | Msg }>;
+  readonly onEverywhere: boolean;
+} {
+  const counts = targets.flatMap(
+    ({ settings }) => settings.autoArchiveSettledSubagentsAfterMinutes ?? [],
+  );
+  return {
+    minutes: counts[0] ?? DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+    inUse: [...new Set(counts)]
+      .sort((left, right) => left - right)
+      .map((count) => ({
+        count,
+        setOn: environmentsScope(
+          targets.flatMap(({ environment, settings }) =>
+            settings.autoArchiveSettledSubagentsAfterMinutes === count ? environment : [],
           ),
         ),
       })),

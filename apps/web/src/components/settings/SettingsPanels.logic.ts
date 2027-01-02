@@ -6,7 +6,9 @@ import {
   type SidebarProjectGroupingMode,
   type UnifiedSettings,
   DEFAULT_UNIFIED_SETTINGS,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
 } from "@t3tools/contracts/settings";
 import {
@@ -296,4 +298,22 @@ export function failAutoSettleDaysField(
 ): AutoSettleDaysField {
   if (field.revision !== revision) return field;
   return { ...field, pending: null, draft: field.dirty ? field.draft : String(field.saved) };
+}
+
+export function commitAutoArchiveMinutesField(field: AutoSettleDaysField): {
+  readonly field: AutoSettleDaysField;
+  readonly submit: number | null;
+} {
+  const current = field.pending ?? field.saved;
+  const minutes = field.draft.trim() === "" ? Number.NaN : Number(field.draft);
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES ||
+    minutes > MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES
+  ) {
+    return { field: { ...field, draft: String(current), dirty: false }, submit: null };
+  }
+  const settled = { ...field, draft: String(minutes), dirty: false };
+  if (!field.dirty || minutes === field.pending) return { field: settled, submit: null };
+  return { field: { ...settled, pending: minutes, revision: field.revision + 1 }, submit: minutes };
 }

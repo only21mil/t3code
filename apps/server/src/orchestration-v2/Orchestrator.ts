@@ -1030,6 +1030,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.guest-message.dismiss":
     case "thread.settle":
     case "thread.auto-settle":
+    case "thread.auto-archive":
     case "thread.unsettle":
     case "thread.snooze":
     case "thread.unsnooze":
@@ -22226,6 +22227,112 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runFieldUpdates = yield* dropAwaitedPullRequests(command, events);
         break;
       }
+      case "thread.auto-archive": {
+        const reject = (cause: string) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          });
+        const thread = yield* projectionStore
+          .getThread(command.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        if (
+          thread.deletedAt !== null ||
+          thread.archivedAt !== null ||
+          thread.settledOverride !== "settled" ||
+          thread.settledAt === null ||
+          DateTime.toEpochMillis(thread.settledAt) !==
+            DateTime.toEpochMillis(command.expectedSettledAt) ||
+          DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
+        ) {
+          return yield* reject(`Thread ${command.threadId} changed before automatic archive.`);
+        }
+        if (
+          !isDelegatedAppThread(thread) ||
+          thread.captain != null ||
+          thread.takenOver != null ||
+          thread.pinnedAt != null ||
+          thread.snoozedUntil != null ||
+          thread.autoSettleDisabledAt != null
+        ) {
+          return yield* reject(`Thread ${command.threadId} is protected from automatic archive.`);
+        }
+        if (
+          visibleThreadPullRequests(thread.pullRequests ?? []).some(
+            (link) =>
+              link.watch !== undefined || link.snapshot === null || link.snapshot.state === "open",
+          )
+        ) {
+          return yield* reject("The thread has an open or watched pull request.");
+        }
+        const sideChatIds = yield* liveSideChatIds(command.threadId);
+        for (const sideChatId of sideChatIds) {
+          const sideChat = yield* findThread(sideChatId);
+          if (sideChat !== null && sideChat.archivedAt === null) {
+            return yield* reject("The thread has an unarchived side chat.");
+          }
+        }
+        const [candidate] = yield* projectionStore
+          .getAutoArchiveCandidates(command.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        if (candidate === undefined) {
+          return yield* reject(`Thread ${command.threadId} is no longer eligible to auto-archive.`);
+        }
+        if (
+          (candidate.pendingGuestMessageCount ?? 0) > 0 ||
+          backgroundWorkHoldsCompletion(candidate.pendingBackgroundTasks ?? [])
+        ) {
+          return yield* reject(`Thread ${command.threadId} still has pending work.`);
+        }
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const latestMessageAtMs =
+          candidate.latestUserMessageAt == null
+            ? null
+            : DateTime.toEpochMillis(candidate.latestUserMessageAt);
+        const queuedTurnStart =
+          latestMessageAtMs !== null &&
+          candidate.status !== "failed" &&
+          !Number.isNaN(nowMs - latestMessageAtMs) &&
+          Math.abs(nowMs - latestMessageAtMs) <= QUEUED_TURN_START_GRACE_MS &&
+          (candidate.latestRunId === null ||
+            [
+              candidate.latestRunRequestedAt,
+              candidate.latestRunStartedAt,
+              candidate.latestRunCompletedAt,
+            ].every(
+              (timestamp) =>
+                timestamp == null || DateTime.toEpochMillis(timestamp) < latestMessageAtMs,
+            ));
+        if (queuedTurnStart) {
+          return yield* reject(`Thread ${command.threadId} has a queued turn starting.`);
+        }
+        const archived = yield* dispatchThreadMutation(
+          {
+            type: "thread.archive",
+            commandId: command.commandId,
+            threadId: command.threadId,
+          },
+          events,
+          effects,
+        );
+        if (archived !== undefined && archived.effectTypes.length > 0) {
+          cancelUnsettledEffects = {
+            threadIds: [command.threadId],
+            effectTypes: [...archived.effectTypes],
+            reason: "Thread archived.",
+          };
+        }
+        break;
+      }
       case "thread.delete": {
         const now = yield* DateTime.now;
         const planDeletion = Effect.fn("Orchestrator.planDeletion")(function* (
@@ -23641,6 +23748,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const result = yield* threadDispatch.withLock(command.threadId, dispatchCascade(command));
       if (command.type === "thread.archive") yield* endCaptainThreadWatches(command);
       return result;
+    }
+    if (command.type === "thread.auto-archive") {
+      return yield* dispatch;
     }
     if (command.type === "thread.settle" || command.type === "thread.auto-settle") {
       const result = yield* dispatch;

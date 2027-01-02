@@ -8886,5 +8886,9 @@
   "e883d93c25adae8f": ["An · ", ["header"]],
   "18c38d0acecbeb81": "T3 Connect kann Anfragen bis zu 24 Stunden zurückhalten, solange diese Umgebung offline ist.",
   "3f86cc87e47a6ad1": "Wird bis zu 24 Stunden zurückgehalten, solange diese Umgebung offline ist.",
-  "4817af01c5d016f0": "Wird live weitergeleitet. Anfragen schlagen fehl, solange diese Umgebung offline ist."
+  "4817af01c5d016f0": "Wird live weitergeleitet. Anfragen schlagen fehl, solange diese Umgebung offline ist.",
+  "5b5fc8888479ddc8": "Verzögerung vor dem Archivieren",
+  "2bfe82418870de52": "Minuten vor der automatischen Archivierung",
+  "27adc4243ebd2308": "Abgeschlossene Subagenten automatisch archivieren",
+  "9df41feaa6f60be1": "Nach Minuten im abgeschlossenen Zustand"
 }

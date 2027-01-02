@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -21,6 +22,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
@@ -977,4 +979,418 @@ it.effect("auto-settle keeps a watched pull request and its held wake", () =>
       assert.equal(projection.runs.find((run) => run.id === wakeRunId)?.status, "queued");
     }).pipe(Effect.provide(makeMcpTestBaseLayer()));
   }),
+);
+
+it.effect(
+  "sql: getAutoArchiveCandidates protects every guarded category and uses the active shell index",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const parent = yield* createThread("archive-parent");
+      const subagentLineage = (parentId: ThreadId = parent) => ({
+        parentThreadId: parentId,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: parent,
+      });
+      const settledSubagent = (name: string, overrides: Partial<OrchestrationV2AppThread> = {}) =>
+        createThread(name, {
+          lineage: subagentLineage(),
+          settledOverride: "settled",
+          settledAt: old,
+          updatedAt: old,
+          ...overrides,
+        });
+
+      const eligibleDelegated = yield* settledSubagent("eligible-delegated");
+      yield* createRun(eligibleDelegated, "completed");
+      const eligibleNative = yield* settledSubagent("eligible-native", {
+        creationSource: "provider",
+      });
+      yield* store.apply({
+        id: EventId.make("event:archive:native-task"),
+        type: "subagent.updated",
+        threadId: parent,
+        nodeId: NodeId.make("node:archive:native-task"),
+        driver: ProviderDriverKind.make("antigravity"),
+        providerInstanceId,
+        occurredAt: old,
+        payload: {
+          id: NodeId.make("node:archive:native-task"),
+          threadId: parent,
+          runId: null,
+          parentNodeId: NodeId.make("node:archive:parent"),
+          origin: "provider_native",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("antigravity"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: eligibleNative,
+          nativeTaskRef: null,
+          prompt: "Research",
+          title: null,
+          model: null,
+          status: "idle",
+          result: "Done",
+          startedAt: old,
+          completedAt: old,
+          updatedAt: old,
+        },
+      });
+      const eligibleRemote = yield* createThread("eligible-remote", {
+        settledOverride: "settled",
+        settledAt: old,
+        updatedAt: old,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env:remote"),
+          threadId: ThreadId.make("remote:parent"),
+          title: "Remote parent",
+        },
+      });
+
+      // Protected categories
+      yield* settledSubagent("unsettled", { settledOverride: null, settledAt: null });
+      yield* createThread("top-level-settled", { settledOverride: "settled", settledAt: old });
+      yield* createThread("captain-settled", {
+        settledOverride: "settled",
+        settledAt: old,
+        captain: { promotedAt: DateTime.formatIso(old) },
+      });
+      yield* settledSubagent("taken-over", {
+        takenOver: {
+          at: DateTime.formatIso(old),
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("thread:settlement:taken-over"),
+          },
+        },
+      });
+      yield* settledSubagent("pinned", { pinnedAt: old });
+      yield* settledSubagent("snoozed", {
+        snoozedUntil: DateTime.add(now, { hours: 1 }),
+        snoozedAt: old,
+      });
+      yield* settledSubagent("opt-out", { autoSettleDisabledAt: old });
+      yield* settledSubagent("already-archived", { archivedAt: old });
+      yield* settledSubagent("deleted", { deletedAt: old });
+
+      const withActiveRun = yield* settledSubagent("active-run");
+      yield* createRun(withActiveRun, "running");
+      const withQueuedRun = yield* settledSubagent("queued-run");
+      yield* createRun(withQueuedRun, "queued");
+      const withPendingRequest = yield* settledSubagent("pending-request");
+      yield* store.apply({
+        id: EventId.make("event:archive:pending-request"),
+        type: "runtime-request.updated",
+        threadId: withPendingRequest,
+        occurredAt: old,
+        payload: {
+          id: RuntimeRequestId.make("request:archive:pending"),
+          nodeId: NodeId.make("node:archive:pending"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "not_resumable", reason: "Waiting" },
+          createdAt: old,
+          resolvedAt: null,
+        },
+      });
+
+      const withParkedOwned = yield* settledSubagent("parked-owned");
+      yield* store.apply({
+        id: EventId.make("event:archive:parked-owned"),
+        type: "subagent.updated",
+        threadId: withParkedOwned,
+        nodeId: NodeId.make("node:archive:parked-owned"),
+        driver: ProviderDriverKind.make("antigravity"),
+        providerInstanceId,
+        occurredAt: old,
+        payload: {
+          id: NodeId.make("node:archive:parked-owned"),
+          threadId: withParkedOwned,
+          runId: null,
+          parentNodeId: NodeId.make("node:archive:parked-parent"),
+          origin: "provider_native",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("antigravity"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Swarm worker",
+          title: null,
+          model: null,
+          status: "idle",
+          parked: true,
+          result: null,
+          startedAt: old,
+          completedAt: null,
+          updatedAt: old,
+        },
+      });
+
+      const parkedSelf = yield* settledSubagent("parked-self", { creationSource: "provider" });
+      yield* store.apply({
+        id: EventId.make("event:archive:parked-self"),
+        type: "subagent.updated",
+        threadId: parent,
+        nodeId: NodeId.make("node:archive:parked-self"),
+        driver: ProviderDriverKind.make("antigravity"),
+        providerInstanceId,
+        occurredAt: old,
+        payload: {
+          id: NodeId.make("node:archive:parked-self"),
+          threadId: parent,
+          runId: null,
+          parentNodeId: NodeId.make("node:archive:parent"),
+          origin: "provider_native",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("antigravity"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: parkedSelf,
+          nativeTaskRef: null,
+          prompt: "Wait for wakeup",
+          title: null,
+          model: null,
+          status: "idle",
+          parked: true,
+          result: "Waiting",
+          startedAt: old,
+          completedAt: old,
+          updatedAt: old,
+        },
+      });
+
+      const undelivered = yield* settledSubagent("undelivered");
+      yield* store.apply({
+        id: EventId.make("event:archive:undelivered"),
+        type: "subagent.updated",
+        threadId: parent,
+        nodeId: NodeId.make("node:archive:undelivered"),
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId,
+        occurredAt: old,
+        payload: {
+          id: NodeId.make("node:archive:undelivered"),
+          threadId: parent,
+          runId: null,
+          parentNodeId: NodeId.make("node:archive:parent"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: undelivered,
+          nativeTaskRef: null,
+          prompt: "Delegate",
+          title: null,
+          model: null,
+          completionDelivery: { state: "pending", observedByRunId: null },
+          status: "completed",
+          result: "Result waiting for parent",
+          startedAt: old,
+          completedAt: old,
+          updatedAt: old,
+        },
+      });
+
+      const withActiveSideChat = yield* settledSubagent("with-side-chat");
+      yield* createThread("child-side-chat", {
+        lineage: {
+          parentThreadId: withActiveSideChat,
+          relationshipToParent: "fork",
+          rootThreadId: parent,
+          sideChat: true,
+        },
+      });
+
+      const withActiveDescendant = yield* settledSubagent("with-descendant");
+      const middleChild = yield* settledSubagent("middle-child", {
+        lineage: subagentLineage(withActiveDescendant),
+      });
+      yield* createThread("grandchild-active", {
+        lineage: subagentLineage(middleChild),
+      });
+
+      const statements: Array<string> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            const query = span.attributes.get("db.query.text");
+            if (typeof query === "string") statements.push(query);
+          };
+          return span;
+        },
+      });
+      const candidates = yield* store.getAutoArchiveCandidates().pipe(Effect.withTracer(tracer));
+      assert.deepEqual(
+        new Set(candidates.map((row) => row.id)),
+        new Set([eligibleDelegated, eligibleNative, eligibleRemote]),
+      );
+
+      const candidateQuery = statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(candidateQuery);
+      const sql = yield* SqlClient.SqlClient;
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${candidateQuery!}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(plan, "orchestration_v2_projection_threads_active_shell_idx");
+      assert.notInclude(plan, "TEMP B-TREE");
+    }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect(
+  "auto-archive sweep is off by default and archives eligible settled subagents when enabled",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(now));
+      yield* Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const fs = yield* FileSystem.FileSystem;
+        yield* projects.create({
+          projectId: ProjectId.make("project:settlement"),
+          commandId: CommandId.make("archive:project"),
+          title: "Archive",
+          workspaceRoot: yield* fs.makeTempDirectoryScoped(),
+        });
+        const parent = yield* createThread("sweep-archive-parent");
+        const subagentLineage = {
+          parentThreadId: parent,
+          relationshipToParent: "subagent" as const,
+          rootThreadId: parent,
+        };
+        const eligibleSettledAt = DateTime.subtract(now, { minutes: 120 });
+        const delegated = yield* createThread("sweep-archive-delegated", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+        });
+        const native = yield* createThread("sweep-archive-native", {
+          lineage: subagentLineage,
+          creationSource: "provider",
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+        });
+        const recent = yield* createThread("sweep-archive-recent", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: DateTime.subtract(now, { minutes: 10 }),
+          updatedAt: DateTime.subtract(now, { minutes: 10 }),
+        });
+        const topLevel = yield* createThread("sweep-archive-top-level", {
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+        });
+        const pinned = yield* createThread("sweep-archive-pinned", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+          pinnedAt: old,
+        });
+        const openPr = yield* createThread("sweep-archive-open-pr", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+          pullRequests: [pullRequestLink(99)],
+        });
+
+        const service = yield* ThreadSettlementService.make;
+        yield* service.start();
+        yield* service.drain;
+
+        // Default off does nothing.
+        assert.isNull((yield* store.getThread(delegated)).archivedAt);
+        assert.isNull((yield* store.getThread(native)).archivedAt);
+
+        const archived = new Set<ThreadId>();
+        const bothArchived = yield* Deferred.make<void>();
+        yield* orchestrator.streamReactorEvents("lifecycle").pipe(
+          Stream.runForEach((event) => {
+            if (
+              event.type === "thread.archived" &&
+              (event.threadId === delegated || event.threadId === native)
+            ) {
+              archived.add(event.threadId);
+              if (archived.has(delegated) && archived.has(native)) {
+                return Deferred.succeed(bothArchived, undefined).pipe(Effect.asVoid);
+              }
+            }
+            return Effect.void;
+          }),
+          Effect.forkScoped,
+        );
+
+        yield* settings.updateSettings({ autoArchiveSettledSubagentsAfterMinutes: 60 });
+        yield* Deferred.await(bothArchived);
+        yield* service.drain;
+
+        const archivedDelegated = yield* store.getThread(delegated);
+        const archivedNative = yield* store.getThread(native);
+        assert.isNotNull(archivedDelegated.archivedAt);
+        assert.isNotNull(archivedNative.archivedAt);
+        // settledAt is preserved when auto-archived.
+        assert.equal(
+          DateTime.toEpochMillis(archivedDelegated.settledAt!),
+          DateTime.toEpochMillis(eligibleSettledAt),
+        );
+        assert.equal(
+          DateTime.toEpochMillis(archivedNative.settledAt!),
+          DateTime.toEpochMillis(eligibleSettledAt),
+        );
+
+        // Inside delay window or protected threads stay unarchived.
+        assert.isNull((yield* store.getThread(recent)).archivedAt);
+        assert.isNull((yield* store.getThread(topLevel)).archivedAt);
+        assert.isNull((yield* store.getThread(pinned)).archivedAt);
+        assert.isNull((yield* store.getThread(openPr)).archivedAt);
+
+        // Concurrent freshness guard: stale snapshotAt is rejected cleanly.
+        const stale = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make("auto-archive:stale"),
+            threadId: recent,
+            snapshotAt: DateTime.subtract(now, { minutes: 20 }),
+            expectedSettledAt: DateTime.subtract(now, { minutes: 10 }),
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(stale, Orchestrator.OrchestratorDispatchError);
+        assert.isNull((yield* store.getThread(recent)).archivedAt);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            PendingSettleScripts.layer,
+            pullRequestServiceTestLayer(),
+            gitManagerTestLayer(),
+          ).pipe(
+            Layer.provideMerge(
+              makeMcpTestBaseLayer({
+                settings: {
+                  sidebarAutoSettleOnMerge: false,
+                  sidebarAutoSettleAfterDays: null,
+                  autoArchiveSettledSubagentsAfterMinutes: null,
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+    }),
 );

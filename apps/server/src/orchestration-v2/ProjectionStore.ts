@@ -333,6 +333,35 @@ export type ProjectionSettlementCandidate = Pick<
     readonly hasUnseenPermissionDenial?: boolean;
   };
 
+export type ProjectionAutoArchiveCandidate = Pick<
+  OrchestrationV2ThreadShell,
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "delegatedFrom"
+  | "pullRequests"
+  | "createdAt"
+  | "updatedAt"
+  | "archivedAt"
+  | "settledOverride"
+  | "settledAt"
+  | "pinnedAt"
+  | "autoSettleDisabledAt"
+  | "snoozedUntil"
+  | "snoozedAt"
+  | "latestRunId"
+  | "latestRunRequestedAt"
+  | "latestRunStartedAt"
+  | "latestRunCompletedAt"
+  | "latestUserMessageAt"
+  | "status"
+  | "activityRunStatus"
+  | "pendingRuntimeRequest"
+  | "pendingBackgroundTasks"
+  | "pendingGuestMessageCount"
+> &
+  Pick<OrchestrationV2AppThread, "captain" | "takenOver">;
+
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
   value == null ? null : DateTime.toEpochMillis(value);
 
@@ -1184,6 +1213,9 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
+  readonly getAutoArchiveCandidates: (
+    threadId?: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ProjectionAutoArchiveCandidate>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean; readonly watchCandidatesOnly?: boolean },
@@ -14674,6 +14706,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         1
       )
     )`;
+    const noWaitingLinkRequest = sql`NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items link
+        INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+      WHERE link.thread_id = t.thread_id
+        AND link.type = 'link_request' AND link.status = 'waiting'
+        -- linkCardStillAsks: once the user writes or a later run completes after the
+        -- card, it stops asking.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs later
+          WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+            AND later.requested_at > COALESCE(
+              json_extract(link.payload_json, '$.startedAt'), link.updated_at
+            )
+            AND NOT ${isSilentShellRun("later")}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages message
+          WHERE message.thread_id = t.thread_id AND message.role = 'user'
+            AND json_extract(message.payload_json, '$.createdBy') = 'user'
+            AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+            AND NOT ${isIdleCompactionMessage("message")}
+            AND message.updated_at > COALESCE(
+              json_extract(link.payload_json, '$.startedAt'), link.updated_at
+            )
+        )
+    )`;
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -14785,32 +14843,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT 1 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id AND request.status = 'pending'
               )
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_turn_items link
-                  INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
-                WHERE link.thread_id = t.thread_id
-                  AND link.type = 'link_request' AND link.status = 'waiting'
-                  -- linkCardStillAsks: once the user writes or a later run completes after the
-                  -- card, it stops asking.
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs later
-                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
-                      AND later.requested_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                      AND NOT ${isSilentShellRun("later")}
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_messages message
-                    WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                      AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                      AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                      AND NOT ${isIdleCompactionMessage("message")}
-                      AND message.updated_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                  )
-              )
+              AND ${noWaitingLinkRequest}
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
             if (rows.length === 0) return [];
@@ -14876,6 +14909,197 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     pullRequests: thread.pullRequests,
                   }),
                 } satisfies ProjectionSettlementCandidate;
+              }),
+            );
+          }),
+        )
+        .pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
+    const getAutoArchiveCandidates: ProjectionStoreV2Shape["getAutoArchiveCandidates"] = (
+      threadId,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<
+              Omit<
+                SettlementThreadRow,
+                | "latest_resuming_message_at"
+                | "latest_run_quiet_tools_json"
+                | "unseen_permission_denial"
+              >
+            >`
+            SELECT t.thread_id, json_remove(t.payload_json, ${unusedSweepPaths}) AS payload_json,
+              t.updated_at,
+              r.run_id AS latest_run_id,
+              r.status AS latest_run_status,
+              r.requested_at AS latest_run_requested_at,
+              json_extract(r.payload_json, '$.startedAt') AS latest_run_started_at,
+              r.completed_at AS latest_run_completed_at,
+              (
+                SELECT message.updated_at
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id AND message.role = 'user'
+                  AND NOT ${isIdleCompactionMessage("message")}
+                ORDER BY message.updated_at DESC, message.message_id DESC
+                LIMIT 1
+              ) AS latest_user_message_at
+            FROM orchestration_v2_projection_threads t
+            LEFT JOIN ${readableRuns} r ON r.run_id = (
+              SELECT latest.run_id FROM orchestration_v2_projection_runs latest
+              WHERE latest.thread_id = t.thread_id
+                AND NOT ${isSilentShellRun("latest")}
+              ORDER BY latest.ordinal DESC, latest.run_id DESC
+              LIMIT 1
+            )
+            WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
+              AND t.archived_at IS NULL
+              AND ${indexedField("$.settledOverride")} = 'settled'
+              AND ${indexedField("$.settledAt")} IS NOT NULL
+              AND (
+                ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+                OR CASE WHEN json_valid(t.payload_json) THEN json_type(t.payload_json, '$.delegatedFrom') = 'object' ELSE 0 END
+              )
+              AND CASE WHEN json_valid(t.payload_json) THEN json_type(t.payload_json, '$.captain') IS NOT 'object' ELSE 0 END
+              AND CASE WHEN json_valid(t.payload_json) THEN json_type(t.payload_json, '$.takenOver') IS NOT 'object' ELSE 0 END
+              AND ${indexedField("$.pinnedAt")} IS NULL
+              AND ${indexedField("$.snoozedUntil")} IS NULL
+              AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL ELSE 0 END
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs active
+                WHERE active.thread_id = t.thread_id
+                  AND active.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+              )
+              AND ${noWaitingLinkRequest}
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_subagents owned
+                WHERE owned.thread_id = t.thread_id
+                  AND (
+                    owned.status IN ('pending', 'starting', 'running', 'waiting')
+                    OR (
+                      owned.status = 'idle'
+                      AND CASE WHEN json_valid(owned.payload_json)
+                        THEN json_extract(owned.payload_json, '$.parked') = 1
+                        ELSE 1 END
+                    )
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_subagents task
+                WHERE task.child_thread_id = t.thread_id
+                  AND (
+                    (
+                      task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                      AND NOT (
+                        task.origin = 'provider_native'
+                        AND task.status = 'idle'
+                        AND task.completed_at IS NOT NULL
+                        AND COALESCE(
+                          CASE WHEN json_valid(task.payload_json)
+                            THEN json_extract(task.payload_json, '$.parked')
+                            ELSE 1 END,
+                          0
+                        ) != 1
+                      )
+                    )
+                    OR task.completion_delivery_state IN ('pending', 'claimed')
+                  )
+              )
+              AND NOT EXISTS (
+                WITH RECURSIVE descendants(thread_id) AS (
+                  SELECT child.thread_id
+                  FROM orchestration_v2_projection_threads child
+                  WHERE child.deleted_at IS NULL
+                    AND child.archived_at IS NULL
+                    AND json_valid(child.payload_json)
+                    AND json_extract(child.payload_json, '$.lineage.parentThreadId') = t.thread_id
+                  UNION
+                  SELECT grandchild.thread_id
+                  FROM orchestration_v2_projection_threads grandchild
+                  JOIN descendants d
+                    ON json_extract(grandchild.payload_json, '$.lineage.parentThreadId') = d.thread_id
+                  WHERE grandchild.deleted_at IS NULL
+                    AND grandchild.archived_at IS NULL
+                    AND json_valid(grandchild.payload_json)
+                )
+                SELECT 1
+                FROM descendants d
+                JOIN orchestration_v2_projection_threads desc_thread
+                  ON desc_thread.thread_id = d.thread_id
+                WHERE COALESCE(json_extract(desc_thread.payload_json, '$.lineage.sideChat'), 0) = 1
+                  OR json_extract(desc_thread.payload_json, '$.settledOverride') IS NOT 'settled'
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs desc_run
+                    WHERE desc_run.thread_id = d.thread_id
+                      AND desc_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runtime_requests desc_req
+                    WHERE desc_req.thread_id = d.thread_id
+                      AND desc_req.status = 'pending'
+                  )
+              )
+            ORDER BY t.updated_at ASC, t.thread_id ASC
+          `;
+            if (rows.length === 0) return [];
+            const threadIds = rows.map((row) => ThreadId.make(row.thread_id));
+            const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
+              yield* pendingBackgroundDataByThreadId({
+                providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
+                pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds),
+              });
+            return yield* Effect.forEach(rows, (row) =>
+              Effect.gen(function* () {
+                const thread = overlayThreadUpdatedAt(
+                  yield* decodeSweepThread(row.payload_json),
+                  row.updated_at,
+                );
+                const status = shellStatusFromStoredRunStatus(row.latest_run_status);
+                const latestRunId =
+                  row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
+                return {
+                  ...thread,
+                  pinnedAt: thread.pinnedAt ?? null,
+                  autoSettleDisabledAt: thread.autoSettleDisabledAt ?? null,
+                  snoozedUntil: thread.snoozedUntil ?? null,
+                  snoozedAt: thread.snoozedAt ?? null,
+                  status,
+                  latestRunId,
+                  latestRunRequestedAt:
+                    row.latest_run_requested_at === null
+                      ? null
+                      : DateTime.makeUnsafe(row.latest_run_requested_at),
+                  latestRunStartedAt:
+                    row.latest_run_started_at === null
+                      ? null
+                      : DateTime.makeUnsafe(row.latest_run_started_at),
+                  latestRunCompletedAt:
+                    row.latest_run_completed_at === null
+                      ? null
+                      : DateTime.makeUnsafe(row.latest_run_completed_at),
+                  latestUserMessageAt:
+                    row.latest_user_message_at === null
+                      ? null
+                      : DateTime.makeUnsafe(row.latest_user_message_at),
+                  activityRunStatus: null,
+                  pendingRuntimeRequest: null,
+                  pendingGuestMessageCount: pendingGuestMessageCount(thread.guestShare),
+                  pendingBackgroundTasks: derivePendingBackgroundWork({
+                    latestRun:
+                      latestRunId === null || status === "idle"
+                        ? null
+                        : { id: latestRunId, ordinal: 0, status },
+                    providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
+                    turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
+                    activeProviderThreadId: thread.activeProviderThreadId,
+                    hasActiveRun: false,
+                    pullRequests: thread.pullRequests,
+                  }),
+                } satisfies ProjectionAutoArchiveCandidate;
               }),
             );
           }),
@@ -16604,6 +16828,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: (id) =>
         beforeRead(id).pipe(
           Effect.andThen(getSettlementCandidates(id).pipe(NodeSqliteClient.readOnly)),
+        ),
+      getAutoArchiveCandidates: (id) =>
+        beforeRead(id).pipe(
+          Effect.andThen(getAutoArchiveCandidates(id).pipe(NodeSqliteClient.readOnly)),
         ),
       getThreadsWithPullRequests: independent(getThreadsWithPullRequests),
       getThreadTitles: independent(getThreadTitles),

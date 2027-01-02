@@ -3958,6 +3958,14 @@ export const OrchestrationV2Command = Schema.Union([
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
   }),
+  /** Rejects changes since snapshotAt and unsafe states so user actions win over auto-archive. */
+  Schema.Struct({
+    type: Schema.Literal("thread.auto-archive"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    snapshotAt: Schema.DateTimeUtc,
+    expectedSettledAt: Schema.DateTimeUtc,
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),
     commandId: CommandId,

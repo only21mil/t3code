@@ -3,7 +3,9 @@ import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
   ClientSettingsSchema,
   idleCompactionPatch,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   ServerSettings,
@@ -648,6 +650,14 @@ export function clampAutoSettleDays(value: number): number {
   return Math.min(
     MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
     Math.max(MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS, Math.round(value)),
+  );
+}
+
+export function clampAutoArchiveMinutes(value: number): number {
+  if (!Number.isFinite(value)) return MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES;
+  return Math.min(
+    MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+    Math.max(MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES, Math.round(value)),
   );
 }
 
