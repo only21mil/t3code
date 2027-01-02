@@ -269,3 +269,70 @@ it.effect("a paged list asks for one run more than its limit to say whether more
     expect(asked).toEqual([{ limit: 3 }, { limit: 4, before: "r0" }, {}]);
   }),
 );
+
+it.effect("start records launching thread and preserves an explicit subject", () =>
+  Effect.gen(function* () {
+    const started: Array<{
+      readonly name: string;
+      readonly options: {
+        readonly idempotencyKey: string;
+        readonly subject?: unknown;
+        readonly ownerThreadId?: string;
+      };
+    }> = [];
+    const workflows = {
+      start: (
+        name: string,
+        _input: unknown,
+        options: {
+          readonly idempotencyKey: string;
+          readonly subject?: unknown;
+          readonly ownerThreadId?: string;
+        },
+      ) => Effect.sync(() => (started.push({ name, options }), { runId: "run-1" })),
+      get: () => Effect.succeed(emptyRun),
+    };
+    yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "k1",
+      threadId: "lead-1",
+    }).pipe(Effect.provide(handlersWith(workflows)));
+    yield* call({
+      action: "start",
+      workflow: "review",
+      idempotencyKey: "k2",
+      subject: "https://github.com/pingdotgg/t3code/pull/9",
+      threadId: "lead-1",
+    }).pipe(Effect.provide(handlersWith(workflows)));
+    expect(started).toEqual([
+      {
+        name: "review",
+        options: {
+          idempotencyKey: "k1",
+          subject: {
+            kind: "thread",
+            key: "lead-1",
+            address: { threadId: "lead-1" },
+            title: "",
+          },
+          ownerThreadId: "lead-1",
+        },
+      },
+      {
+        name: "review",
+        options: {
+          idempotencyKey: "k2",
+          subject: {
+            kind: "url",
+            key: "https://github.com/pingdotgg/t3code/pull/9",
+            address: { url: "https://github.com/pingdotgg/t3code/pull/9" },
+            title: "",
+            url: "https://github.com/pingdotgg/t3code/pull/9",
+          },
+          ownerThreadId: "lead-1",
+        },
+      },
+    ]);
+  }),
+);

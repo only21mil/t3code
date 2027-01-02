@@ -20,6 +20,7 @@ import { deadlineStore } from "../clock.ts";
 import { errorDisplayMessage } from "../errors/translatable.ts";
 import type { LinkRequestItem } from "../linkRequest.ts";
 import type { SecretRequestItem } from "../secretRequest.ts";
+import { type ThreadBackgroundWorkflow, workflowRunNeedsPerson } from "../workflows.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   type EnvironmentThreadShell,
@@ -1004,17 +1005,58 @@ const threadKeys = (
 ): ReadonlySet<string> =>
   new Set(threads.map(({ environmentId, id }) => threadKey({ environmentId, threadId: id })));
 
+function collectActiveWorkflowParentKeys(
+  rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+): ReadonlySet<string> {
+  const parents = new Set<string>();
+  let rootKey: string | null = null;
+  for (const row of rows) {
+    if (row.depth === 0) {
+      rootKey = row.key;
+      continue;
+    }
+    if (row.backgroundWorkflow !== undefined && rootKey !== null) {
+      parents.add(rootKey);
+    }
+  }
+  return parents;
+}
+
+/** Active background workflow rows nested directly underneath each captain lead row. */
+export function groupBackgroundWorkflowsByParent(
+  rows: ReadonlyArray<ThreadSubagentOverviewRow>,
+): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
+  const byParent = new Map<string, ThreadBackgroundWorkflow[]>();
+  const path: ThreadSubagentOverviewRow[] = [];
+  for (const row of rows) {
+    while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
+    const parent = path.at(-1);
+    if (row.backgroundWorkflow !== undefined && parent !== undefined) {
+      const list = byParent.get(parent.key);
+      if (list === undefined) byParent.set(parent.key, [row.backgroundWorkflow]);
+      else list.push(row.backgroundWorkflow);
+    }
+    path.push(row);
+  }
+  return byParent;
+}
+
 function captainThreadGroup(
   row: ThreadSubagentOverviewRow,
   needsYou: ReadonlySet<string>,
   environmentId: EnvironmentId,
+  activeWorkflowParentKeys?: ReadonlySet<string>,
 ): CaptainThreadGroup {
+  if (row.backgroundWorkflow !== undefined) {
+    if (workflowRunNeedsPerson(row.backgroundWorkflow.node)) return "needsYou";
+    return row.backgroundWorkflow.node.run.status === "running" ? "working" : "waiting";
+  }
   const key = captainRowThreadKey(row, environmentId);
   if (key !== null && needsYou.has(key)) return "needsYou";
   // The captain recovers from a failure, so it is not the user's to settle.
   if (row.status === "failed") return "failed";
   if (row.status === "pending" || row.status === "waiting") return "waiting";
-  if (row.active) return "working";
+  if (row.active || activeWorkflowParentKeys?.has(row.key) === true) return "working";
   return row.status === "completed" ? "done" : "stopped";
 }
 
@@ -1029,10 +1071,12 @@ export function groupCaptainThreads(
   environmentId: EnvironmentId,
 ): ReadonlyMap<CaptainThreadGroup, ReadonlyArray<ThreadSubagentOverviewRow>> {
   const needsYou = threadKeys(requestThreads);
+  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows);
   const groups = new Map<CaptainThreadGroup, ThreadSubagentOverviewRow[]>();
   for (const group of CAPTAIN_THREAD_GROUPS) groups.set(group, []);
   for (const row of rows) {
-    const group = captainThreadGroup(row, needsYou, environmentId);
+    if (row.depth > 0 && row.backgroundWorkflow !== undefined) continue;
+    const group = captainThreadGroup(row, needsYou, environmentId, activeWorkflowParentKeys);
     if (row.depth > 0 && (group === "done" || group === "stopped")) continue;
     groups.get(group)!.push(row);
   }
@@ -1051,9 +1095,12 @@ export function orderCaptainRows(
   environmentId: EnvironmentId,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
+  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows);
   const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
   for (const row of rows) {
-    const rank = CAPTAIN_THREAD_GROUPS.indexOf(captainThreadGroup(row, needsYou, environmentId));
+    const rank = CAPTAIN_THREAD_GROUPS.indexOf(
+      captainThreadGroup(row, needsYou, environmentId, activeWorkflowParentKeys),
+    );
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {
       trees.push({ rows: [row], rank });

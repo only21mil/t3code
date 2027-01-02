@@ -71,6 +71,8 @@ export const WorkflowRun = Schema.Struct({
   tags: Schema.optional(Schema.Array(Schema.String)),
   /** What the run is about. Absent for a run that declared nothing. */
   subject: Schema.optional(WorkflowRunSubject),
+  /** Thread ids attached to this run via trigger/start or thread references. Absent when none. */
+  threadIds: Schema.optional(Schema.Array(Schema.String)),
   /** In lists only: where the run is. Absent for a run with no steps yet. */
   progress: Schema.optional(WorkflowRunProgress),
   startedAt: Schema.String,

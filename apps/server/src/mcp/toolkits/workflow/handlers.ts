@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import { startSubjectReference, threadReference } from "../../../workflows/runReferences.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -66,8 +67,18 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         if (input.action === "start") {
           const name = yield* required(input.workflow, "workflow");
           const idempotencyKey = yield* required(input.idempotencyKey, "idempotencyKey");
+          const ownerThreadId = input.threadId;
+          const explicitSubject =
+            input.subject === undefined ? undefined : startSubjectReference(input.subject);
+          const subject =
+            explicitSubject ??
+            (ownerThreadId === undefined ? undefined : threadReference(ownerThreadId));
           const { runId } = yield* workflows
-            .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
+            .start(name, input.input === undefined ? {} : input.input, {
+              idempotencyKey,
+              ...(subject === undefined ? {} : { subject }),
+              ...(ownerThreadId === undefined ? {} : { ownerThreadId }),
+            })
             .pipe(Effect.mapError(refused));
           return yield* workflows.get(runId).pipe(Effect.mapError(refused));
         }

@@ -588,6 +588,10 @@ export class WorkflowStore extends Context.Service<
     ) => Effect.Effect<void>;
     /** What the run touched, in the order it first did. */
     readonly references: (runId: string) => Effect.Effect<ReadonlyArray<WorkflowRunReference>>;
+    /** Thread ids recorded on each run via `workflow_run_references` (`kind = 'thread'`). */
+    readonly threadReferences: (
+      runIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>>;
     /**
      * Queues the step `name` for a place in `pool`, once, and gives out the places that are free.
      * Says whether this one holds its place now, and which others were given.
@@ -658,8 +662,12 @@ export const make = Effect.gen(function* () {
   const write = <A, E>(runId: string, effect: Effect.Effect<A, E>) =>
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
   const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
-  // A run is also about each issue and pull request it touched, such as one it opened.
-  const touchedKinds = [WorkflowReferenceKind.issue, WorkflowReferenceKind.pullRequest];
+  // A run is also about each issue, pull request, or thread it touched or was started from.
+  const touchedKinds = [
+    WorkflowReferenceKind.issue,
+    WorkflowReferenceKind.pullRequest,
+    WorkflowReferenceKind.thread,
+  ];
   const subjectMatch = (subject: { readonly kind: string; readonly key: string } | string) =>
     typeof subject === "string"
       ? sql`(subject_url = ${subject} OR subject_key = ${subject} OR run_id IN (
@@ -2161,6 +2169,22 @@ export const make = Effect.gen(function* () {
         steps: jsonValue(row.steps_json) as ReadonlyArray<string>,
         origin: row.origin,
       }));
+    }),
+    threadReferences: Effect.fn("WorkflowStore.threadReferences")(function* (runIds) {
+      if (runIds.length === 0) return new Map<string, ReadonlyArray<string>>();
+      const rows = yield* sql<{ readonly run_id: string; readonly key: string }>`
+        SELECT run_id, key FROM workflow_run_references
+        WHERE run_id IN (SELECT value FROM json_each(${jsonText([...new Set(runIds)])}))
+          AND kind = ${WorkflowReferenceKind.thread}
+        ORDER BY rowid
+      `.pipe(Effect.orDie);
+      const byRun = new Map<string, string[]>();
+      for (const row of rows) {
+        const existing = byRun.get(row.run_id);
+        if (existing === undefined) byRun.set(row.run_id, [row.key]);
+        else if (!existing.includes(row.key)) existing.push(row.key);
+      }
+      return byRun;
     }),
   });
 });

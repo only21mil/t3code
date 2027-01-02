@@ -13471,5 +13471,7 @@
   "c48b9620cac2f1b7": "Secret requis",
   "e883d93c25adae8f": ["Activée · ", ["header"]],
   "6f931c9ab8fa5f6e": "Champs vides",
-  "e861546c2df47d46": "Raison"
+  "e861546c2df47d46": "Raison",
+  "4e39bc24b8d5cb2b": "Ouvrir l'exécution du workflow",
+  "8cb2eb25875eb98e": [["count", "plural", { "one": [["count"], " workflow"], "other": [["count"], " workflows"] }]]
 }

@@ -12,6 +12,8 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
+import { type ThreadBackgroundWorkflow, workflowRunNeedsPerson } from "../workflows.ts";
+import { threadKey } from "./entities.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -297,6 +299,7 @@ export interface ThreadSubagentOverviewRow {
   readonly rawSubagent: Subagent | null;
   readonly childShell: OrchestrationV2ThreadShell | null;
   readonly workflowGroup: SubagentWorkflowGroup | null;
+  readonly backgroundWorkflow?: ThreadBackgroundWorkflow | undefined;
   readonly stopTarget: OverviewSubagentStopTarget | null;
   readonly status: OrchestrationV2TurnItemStatus;
   readonly active: boolean;
@@ -318,6 +321,7 @@ export interface ThreadSubagentsOverview {
   readonly totalCount: number;
   readonly liveCount: number;
   readonly settledCount: number;
+  readonly backgroundWorkflowCount: number;
 }
 
 interface OverviewTreeNode {
@@ -415,10 +419,23 @@ export function hasSettledDelegatedChild(
 /** Lightweight check for whether a thread has any non-rolled-back subagents across all turns. */
 export function hasAnyThreadSubagents(input: {
   readonly currentThreadId: ThreadId;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly projection: SubagentsProjection | null | undefined;
   readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly excludedChildIds?: ReadonlySet<ThreadId> | null;
+  readonly activeWorkflowsByThread?:
+    | ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>>
+    | undefined;
 }): boolean {
+  if (
+    input.environmentId !== undefined &&
+    input.activeWorkflowsByThread !== undefined &&
+    (input.activeWorkflowsByThread.get(
+      threadKey({ environmentId: input.environmentId, threadId: input.currentThreadId }),
+    )?.length ?? 0) > 0
+  ) {
+    return true;
+  }
   const projection = input.projection;
   let rolledBackRunIds: Set<RunId> | null = null;
   if (projection != null && (projection.subagents.length > 0 || projection.thread?.linkedThreads)) {
@@ -553,11 +570,15 @@ function withLinkedThreads(
 
 export function deriveThreadSubagentsOverview(input: {
   readonly currentThreadId: ThreadId;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly projection: SubagentsProjection | null | undefined;
   readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly reopenedRemoteTaskIds?: ReadonlySet<NodeId> | undefined;
   readonly isThreadHidden?: ((threadId: ThreadId) => boolean) | undefined;
   readonly excludedChildIds?: ReadonlySet<ThreadId> | null;
+  readonly activeWorkflowsByThread?:
+    | ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>>
+    | undefined;
   readonly resolve?: M;
 }): ThreadSubagentsOverview {
   const resolve = input.resolve ?? mSource;
@@ -738,6 +759,58 @@ export function deriveThreadSubagentsOverview(input: {
   }
   const placedEntries = new Set<LocalEntry>();
 
+  const parseWorkflowTime = (iso: string): DateTime.Utc | null => {
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? DateTime.makeUnsafe(parsed) : null;
+  };
+  const buildBackgroundWorkflowNode = (
+    workflow: ThreadBackgroundWorkflow,
+    parentThreadId: ThreadId,
+    depth: number,
+  ): OverviewTreeNode => {
+    const { run } = workflow.node;
+    const status: OrchestrationV2TurnItemStatus =
+      workflowRunNeedsPerson(workflow.node) || run.status !== "running" ? "waiting" : "running";
+    const startedAt = parseWorkflowTime(run.startedAt);
+    const updatedAt = parseWorkflowTime(run.updatedAt) ?? startedAt;
+    return {
+      row: {
+        key: `workflow:${workflow.environmentId}:${run.runId}`,
+        depth,
+        parentThreadId,
+        childThreadId: null,
+        subagent: null,
+        rawSubagent: null,
+        childShell: null,
+        workflowGroup: null,
+        backgroundWorkflow: workflow,
+        stopTarget: null,
+        status,
+        active: true,
+        subtreeActive: true,
+        childCount: 0,
+        startedAt,
+        completedAt: null,
+        updatedAt,
+        sortTimeMs: Math.max(dateTimeMillis(startedAt), dateTimeMillis(updatedAt)),
+      },
+      children: [],
+    };
+  };
+  const backgroundWorkflowsFor = (
+    targetEnvironmentId: EnvironmentId | undefined,
+    targetThreadId: ThreadId,
+  ): ReadonlyArray<ThreadBackgroundWorkflow> => {
+    if (targetEnvironmentId === undefined || input.activeWorkflowsByThread === undefined) {
+      return [];
+    }
+    return (
+      input.activeWorkflowsByThread.get(
+        threadKey({ environmentId: targetEnvironmentId, threadId: targetThreadId }),
+      ) ?? []
+    );
+  };
+
   const buildNode = (params: {
     readonly key: string;
     readonly depth: number;
@@ -804,6 +877,14 @@ export function deriveThreadSubagentsOverview(input: {
             }),
           );
         }
+      }
+    }
+    const leadEnvId =
+      childThreadId !== null ? input.environmentId : projected?.remoteChild?.environmentId;
+    const leadThreadId = childThreadId ?? projected?.remoteChild?.threadId ?? null;
+    if (leadThreadId !== null) {
+      for (const workflow of backgroundWorkflowsFor(leadEnvId, leadThreadId)) {
+        childNodes.push(buildBackgroundWorkflowNode(workflow, leadThreadId, params.depth + 1));
       }
     }
     childNodes.sort(compareOverviewNodes);
@@ -913,6 +994,12 @@ export function deriveThreadSubagentsOverview(input: {
     if (entry.childThreadId !== null && activeSubtreeThreadIds.has(entry.childThreadId)) {
       return true;
     }
+    if (
+      entry.childThreadId !== null &&
+      backgroundWorkflowsFor(input.environmentId, entry.childThreadId).length > 0
+    ) {
+      return true;
+    }
     return hasActiveNativeDescendant(entry.launcherId);
   };
 
@@ -988,7 +1075,11 @@ export function deriveThreadSubagentsOverview(input: {
     });
   }
   for (const [remoteKey, remoteSubagent] of latestByRemoteKey.entries()) {
-    const active = isOrchestrationV2WorkActive(normalizeSubagentStatus(remoteSubagent.status));
+    const remote = remoteSubagent.remoteChild;
+    const active =
+      isOrchestrationV2WorkActive(normalizeSubagentStatus(remoteSubagent.status)) ||
+      (remote !== undefined &&
+        backgroundWorkflowsFor(remote.environmentId, remote.threadId).length > 0);
     rootCandidates.push({
       kind: "remote",
       key: `remote:${remoteKey}`,
@@ -1036,6 +1127,9 @@ export function deriveThreadSubagentsOverview(input: {
     }
   }
   for (const candidate of deferredRoots) appendRoot(candidate);
+  for (const workflow of backgroundWorkflowsFor(input.environmentId, input.currentThreadId)) {
+    rootNodes.push(buildBackgroundWorkflowNode(workflow, input.currentThreadId, 0));
+  }
 
   const materializedWorkflowMemberIds = new Set<ThreadId>();
   const collectMaterializedWorkflowMembers = (nodes: ReadonlyArray<OverviewTreeNode>) => {
@@ -1096,6 +1190,7 @@ export function deriveThreadSubagentsOverview(input: {
   let totalCount = 0;
   let liveCount = 0;
   let settledCount = 0;
+  let backgroundWorkflowCount = 0;
   const countAgent = (status: OrchestrationV2TurnItemStatus) => {
     totalCount += 1;
     statuses.push(status);
@@ -1104,6 +1199,12 @@ export function deriveThreadSubagentsOverview(input: {
   };
   /** A workflow counts as its agents. Between phases it still works, in place of a finished one. */
   const countRow = (row: ThreadSubagentOverviewRow) => {
+    if (row.backgroundWorkflow !== undefined) {
+      backgroundWorkflowCount += 1;
+      liveCount += 1;
+      statuses.push(row.status);
+      return;
+    }
     const members = row.workflowGroup === null ? [] : workflowMembers(row.workflowGroup);
     const memberStatuses = members.map((member) => {
       // A member's thread can work again after its workflow finished.
@@ -1132,5 +1233,6 @@ export function deriveThreadSubagentsOverview(input: {
     totalCount,
     liveCount,
     settledCount,
+    backgroundWorkflowCount,
   };
 }

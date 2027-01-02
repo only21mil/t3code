@@ -13,6 +13,7 @@ import {
   sharedCaptainModel,
   type CaptainRequest,
 } from "@t3tools/client-runtime/state/captain";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -22,6 +23,11 @@ import {
   subagentThreadTarget,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  type ThreadBackgroundWorkflow,
+  workflowRunNow,
+  workflowRunState,
+} from "@t3tools/client-runtime/workflows";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -84,6 +90,7 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup.tsx";
 import { useSubagentStop } from "./useSubagentStop.ts";
+import { WorkflowChip, workflowToneColor } from "../workflows/WorkflowStepCard.tsx";
 
 type Subagent = OrchestrationV2Subagent;
 
@@ -101,6 +108,55 @@ const NO_FAMILY_MOUNT_ATOM = Atom.make(null);
 const NO_PRESENTATIONS_ATOM: typeof environmentPresentations.presentationsAtom = Atom.make(
   new Map(),
 );
+const EMPTY_BACKGROUND_WORKFLOWS: ReadonlyMap<
+  string,
+  ReadonlyArray<ThreadBackgroundWorkflow>
+> = new Map();
+const EMPTY_BACKGROUND_WORKFLOWS_ATOM = Atom.make(EMPTY_BACKGROUND_WORKFLOWS);
+const NO_BACKGROUND_WORKFLOW_ATOM = Atom.make(false);
+
+const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
+  const presentations = get(environmentPresentations.presentationsAtom);
+  const ids: EnvironmentId[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    if (
+      presentation.connection.phase === "connected" &&
+      presentation.serverConfig?.settings.workflowsEnabled === true
+    ) {
+      ids.push(environmentId);
+    }
+  }
+  return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
+});
+
+const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  const envKey = JSON.stringify([ref.environmentId]);
+  return Atom.make((get) => {
+    const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
+    if (
+      presentation?.connection.phase !== "connected" ||
+      presentation.serverConfig?.settings.workflowsEnabled !== true
+    ) {
+      return false;
+    }
+    return (
+      (get(serverEnvironment.activeBackgroundWorkflowsAcross(envKey)).get(key)?.length ?? 0) > 0
+    );
+  });
+});
+
+function useActiveBackgroundWorkflows(): ReadonlyMap<
+  string,
+  ReadonlyArray<ThreadBackgroundWorkflow>
+> {
+  const key = useAtomValue(workflowEnvironmentIdsKeyAtom);
+  return useAtomValue(
+    key === "[]"
+      ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
+      : serverEnvironment.activeBackgroundWorkflowsAcross(key),
+  );
+}
 
 function selectHasRunningSubagents(shell: EnvironmentThreadShell | null): boolean {
   return (shell?.runningSubagentCount ?? 0) > 0;
@@ -137,16 +193,29 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
       : environmentThreadShells.quietThreadShellAtom(threadRef),
     selectHasRunningSubagents,
   );
+  const hasActiveWorkflow = useAtomValue(
+    threadRef === null
+      ? NO_BACKGROUND_WORKFLOW_ATOM
+      : threadHasActiveBackgroundWorkflowAtomFamily(threadKey(threadRef)),
+  );
   return useMemo(() => {
     if (threadRef === null) return false;
-    if (hasRunningSubagent) return true;
+    if (hasRunningSubagent || hasActiveWorkflow) return true;
     return hasAnyThreadSubagents({
       currentThreadId: threadRef.threadId,
+      environmentId: threadRef.environmentId,
       projection: subagentsSource,
       shells: descendantShells,
       excludedChildIds,
     });
-  }, [descendantShells, excludedChildIds, hasRunningSubagent, subagentsSource, threadRef]);
+  }, [
+    descendantShells,
+    excludedChildIds,
+    hasActiveWorkflow,
+    hasRunningSubagent,
+    subagentsSource,
+    threadRef,
+  ]);
 }
 
 /**
@@ -252,6 +321,7 @@ type AgentTreeContext = {
   readonly modelNamedOnce: boolean;
   readonly onOpen: (target: SubagentThreadTarget, title: string) => void;
   readonly onShowRequest: (request: CaptainRequest) => void;
+  readonly onOpenWorkflow: (workflow: ThreadBackgroundWorkflow) => void;
   readonly onOpenPullRequest: (
     pr: NonNullable<ReturnType<typeof threadPrBadge>>,
     projectId: ProjectId,
@@ -352,6 +422,39 @@ function AgentRowBody(props: {
   const m = useMessages();
   const { row, tree } = props;
   const { environmentId, reach } = tree;
+  if (row.backgroundWorkflow !== undefined) {
+    const workflow = row.backgroundWorkflow;
+    const { run } = workflow.node;
+    const state = workflowRunState(workflow.node, m);
+    const nowText = workflowRunNow(workflow.node, m);
+    return (
+      <TreeRow
+        level={props.level}
+        branch={props.branch}
+        stem={props.stem}
+        leading={<WorkflowChip name={run.workflow} />}
+        title={run.title || run.workflow}
+        meta={
+          <>
+            <MetaText medium color={workflowToneColor(theme, state.tone)}>
+              {state.word}
+            </MetaText>
+            <MetaSeparator />
+            <MetaText shrink>{run.workflow}</MetaText>
+          </>
+        }
+        footer={
+          nowText ? (
+            <Text fontSize={13} color={theme.muted} numberOfLines={2}>
+              {nowText}
+            </Text>
+          ) : null
+        }
+        onPress={() => tree.onOpenWorkflow(workflow)}
+        stop={null}
+      />
+    );
+  }
   const { childShell } = row;
   const displaySubagent =
     row.subagent ??
@@ -537,6 +640,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const isCaptain = parent?.captain != null;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
 
   const providerLookup = useMemo(() => buildSubagentProviderLookup(serverConfig), [serverConfig]);
   const projectsById = useMemo(() => {
@@ -561,12 +665,22 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     () =>
       deriveThreadSubagentsOverview({
         currentThreadId: threadRef.threadId,
+        environmentId: threadRef.environmentId,
         projection: subagentsSource,
         shells: descendantShells,
         excludedChildIds,
+        activeWorkflowsByThread,
         resolve: m,
       }),
-    [descendantShells, excludedChildIds, m, subagentsSource, threadRef.threadId],
+    [
+      activeWorkflowsByThread,
+      descendantShells,
+      excludedChildIds,
+      m,
+      subagentsSource,
+      threadRef.environmentId,
+      threadRef.threadId,
+    ],
   );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,
@@ -695,6 +809,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       pickCaptainRequest(appAtomRegistry, threadRef, request.key);
       if (inspector === undefined) navigation.goBack();
       else if (inspectorPane?.presentedInSheet) inspectorPane.closeAndRun(() => {});
+    },
+    onOpenWorkflow: (workflow) => {
+      const params = {
+        environmentId: workflow.environmentId,
+        runId: workflow.node.run.runId,
+        title: workflow.node.run.workflow,
+      };
+      if (inspector === undefined) navigation.replace("WorkflowRun", params);
+      else if (inspectorPane?.presentedInSheet) {
+        inspectorPane.closeAndRun(() => navigation.push("WorkflowRun", params));
+      } else navigation.push("WorkflowRun", params);
     },
   };
   const running = overview.liveCount;

@@ -7,6 +7,7 @@ import {
   captainRowThreadKey,
   captainThreadModel,
   captainRowRemoval,
+  groupBackgroundWorkflowsByParent,
   groupCaptainThreads,
   pickCaptainRequest,
   sharedCaptainModel,
@@ -20,6 +21,7 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
@@ -79,6 +81,8 @@ import { Input } from "../ui/input";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { useActiveBackgroundWorkflows } from "../workflows/useWorkflowEnvironmentIds";
+import { WorkflowChip, WorkflowStateWord } from "../workflows/WorkflowRunFeed";
 import { AgentElapsed } from "./AgentElapsed";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { focusCaptainRequest } from "./CaptainRequests";
@@ -257,6 +261,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const hiddenKeys = useHiddenThreadKeys();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const stopThread = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const moveToCaptain = useMoveToCaptain();
@@ -275,13 +280,16 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
 
   const overview = deriveThreadSubagentsOverview({
     currentThreadId: threadId,
+    environmentId,
     projection,
     shells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (id) => hiddenKeys.has(scopedThreadKey(scopeThreadRef(environmentId, id))),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
+    activeWorkflowsByThread,
     resolve: m,
   });
+  const backgroundWorkflowsByParent = groupBackgroundWorkflowsByParent(overview.rows);
   const listed = groupCaptainThreads(overview.rows, requestThreads, environmentId);
   let threadCount = 0;
   const models = new Map<string, CaptainThreadModel | null>();
@@ -297,7 +305,12 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const sharedModel = sharedCaptainModel([...models.values()]);
   const folded = foldSearchQuery(query ?? "");
   const matches = (row: ThreadSubagentOverviewRow) =>
-    foldSearchQuery(rowTitle(row)).includes(folded);
+    foldSearchQuery(rowTitle(row)).includes(folded) ||
+    (backgroundWorkflowsByParent.get(row.key) ?? []).some(
+      ({ node }) =>
+        foldSearchQuery(node.run.title).includes(folded) ||
+        foldSearchQuery(node.run.workflow).includes(folded),
+    );
   const groups =
     folded === ""
       ? listed
@@ -538,6 +551,48 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
                         </span>
                       </CaptainThreadButton>
                       {link === null ? null : <RowPullRequest link={link} captainRef={threadRef} />}
+                      {(backgroundWorkflowsByParent.get(row.key) ?? []).length > 0 ? (
+                        <ul className="ms-4.5 border-s border-border/70 ps-2 pb-1">
+                          {(backgroundWorkflowsByParent.get(row.key) ?? []).map((workflow) => {
+                            const question = workflow.node.questions[0];
+                            return (
+                              <li key={`${workflow.environmentId}:${workflow.node.run.runId}`}>
+                                <button
+                                  type="button"
+                                  data-captain-workflow={workflow.node.run.runId}
+                                  onClick={() =>
+                                    void navigate({
+                                      to: "/workflows",
+                                      search: {
+                                        env: workflow.environmentId,
+                                        run: workflow.node.run.runId,
+                                      },
+                                    })
+                                  }
+                                  className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset focus-visible:outline-none"
+                                >
+                                  <WorkflowChip name={workflow.node.run.workflow} />
+                                  <span
+                                    dir={textDirection(workflow.node.run.title)}
+                                    className="min-w-0 flex-1 truncate text-foreground"
+                                  >
+                                    {workflow.node.run.title}
+                                  </span>
+                                  {question === undefined ? null : (
+                                    <span
+                                      dir="auto"
+                                      className="hidden min-w-0 max-w-1/3 truncate text-muted-foreground sm:inline"
+                                    >
+                                      {readWorkflowQuestion(question).title}
+                                    </span>
+                                  )}
+                                  <WorkflowStateWord node={workflow.node} />
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
                     </li>
                   );
                 })}

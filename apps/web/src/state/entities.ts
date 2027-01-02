@@ -783,17 +783,42 @@ export function useExcludedSubagentIds(ref: ScopedThreadRef | null) {
   );
 }
 
+const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  const envKey = JSON.stringify([ref.environmentId]);
+  return Atom.make((get) => {
+    const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
+    if (
+      presentation?.connection.phase !== "connected" ||
+      presentation.serverConfig?.settings.workflowsEnabled !== true
+    ) {
+      return false;
+    }
+    return (
+      (get(serverEnvironment.activeBackgroundWorkflowsAcross(envKey)).get(key)?.length ?? 0) > 0
+    );
+  }).pipe(Atom.withLabel(`web-thread-has-background-workflow:${key}`));
+});
+
+export function useThreadHasActiveBackgroundWorkflows(ref: ScopedThreadRef | null): boolean {
+  return useAtomValue(
+    ref === null ? NO_SUBAGENTS_ATOM : threadHasActiveBackgroundWorkflowAtomFamily(threadKey(ref)),
+  );
+}
+
 const threadHasSubagentsAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
-  return Atom.make((get) =>
-    hasAnyThreadSubagents({
-      currentThreadId: ref.threadId,
-      projection: get(environmentThreadDetails.threadOutlineAtom(ref))?.projection ?? null,
-      shells: get(environmentThreadShells.descendantSubagentsAtom(ref)),
-      excludedChildIds: get(threadNeedsFamilyAtomFamily(key))
-        ? get(environmentThreadShells.excludedSubagentIdsAtom(ref))
-        : null,
-    }),
+  return Atom.make(
+    (get) =>
+      hasAnyThreadSubagents({
+        currentThreadId: ref.threadId,
+        environmentId: ref.environmentId,
+        projection: get(environmentThreadDetails.threadOutlineAtom(ref))?.projection ?? null,
+        shells: get(environmentThreadShells.descendantSubagentsAtom(ref)),
+        excludedChildIds: get(threadNeedsFamilyAtomFamily(key))
+          ? get(environmentThreadShells.excludedSubagentIdsAtom(ref))
+          : null,
+      }) || get(threadHasActiveBackgroundWorkflowAtomFamily(key)),
   ).pipe(Atom.withLabel(`web-thread-has-subagents:${key}`));
 });
 
