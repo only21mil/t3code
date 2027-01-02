@@ -237,7 +237,9 @@ it.each(["failed", "loaded"] as const)(
     if (continuation === "failed") await screen.fail(1);
     else await screen.succeed(1, patch("second.ts"));
 
-    act(() => screen.current.refresh());
+    act(() => {
+      void screen.current.refresh();
+    });
     expect(screen.requests.map((request) => request.cursor)).toEqual([null, "second", null]);
     // The page already on screen stays there while its replacement loads.
     expect(screen.current.patch).toContain("+new");

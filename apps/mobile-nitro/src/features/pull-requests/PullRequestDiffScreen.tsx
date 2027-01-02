@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/pull-request-diff-fold";
 import {
   pullRequestReviewKey,
+  reloadPullRequestDiffHead,
   reviewDraftReplacement,
 } from "@t3tools/client-runtime/pull-request-review-drafts";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -75,15 +76,29 @@ export function PullRequestDiffScreen() {
   const [markedTargetId, setMarkedTargetId] = useState<string | null>(null);
   // The head the shown diff was read at; line comments anchor to it, as in apps/mobile.
   const scopeKey = pullRequestReviewKey(params);
-  const [diffHead, setDiffHead] = useState({ scopeKey, sha: detail?.headSha ?? null });
+  const [diffHead, setDiffHead] = useState<{
+    scopeKey: string;
+    sha: string | null;
+    unverified: boolean;
+    reloadId: number;
+  }>({ scopeKey, sha: detail?.headSha ?? null, unverified: false, reloadId: 0 });
   if (diffHead.scopeKey !== scopeKey) {
-    setDiffHead({ scopeKey, sha: detail?.headSha ?? null });
+    setDiffHead({ scopeKey, sha: detail?.headSha ?? null, unverified: false, reloadId: 0 });
     setFolds(new Map());
     setMarkedTargetId(null);
-  } else if (diffHead.sha === null && detail?.headSha) {
-    setDiffHead({ scopeKey, sha: detail.headSha });
+  } else if (!diffHead.unverified && diffHead.sha === null && detail?.headSha) {
+    setDiffHead({
+      scopeKey,
+      sha: detail.headSha,
+      unverified: false,
+      reloadId: diffHead.reloadId,
+    });
   }
-  const staleDiff = Boolean(diffHead.sha && detail?.headSha && diffHead.sha !== detail.headSha);
+  const staleDiff = Boolean(
+    diffHead.unverified
+      ? diff.error === null && detail?.headSha
+      : diffHead.sha && detail?.headSha && diffHead.sha !== detail.headSha,
+  );
   const parsed = withoutTestFiles(diff.parsed, hideTests);
   const baseData = useMemo(
     () => getCachedNativeReviewDiffData({ parsedDiff: parsed, locale, resolve: m }),
@@ -110,30 +125,47 @@ export function PullRequestDiffScreen() {
   const canCommentOnDiff =
     permissions.canInlineComment && !staleDiff && !diff.pending && diff.error === null;
 
-  const reload = async () => {
+  const reloadCounter = useRef(0);
+  const reload = async (): Promise<boolean> => {
     if (resetOnReload) navigation.setParams(resetOnReload);
-    // The host keeps each file's revision for a while and would answer a changed file as viewed.
-    await runAtomCommand(
-      appAtomRegistry,
-      pullRequests.invalidate,
-      { environmentId: pullRequest.environmentId, input: { reference: pullRequest.input } },
-      { reportFailure: false },
+    const targetScopeKey = scopeKey;
+    const reloadId = ++reloadCounter.current;
+    setDiffHead((current) =>
+      current.scopeKey === targetScopeKey ? { ...current, reloadId } : current,
     );
-    // Supersede a detail read that started before invalidation. `executeAtomQuery({ refresh: true })`
-    // preserves an already-waiting read, which could otherwise pin the diff to the old head.
-    appAtomRegistry.refresh(pullRequests.detail(pullRequest));
-    const [detailResult] = await Promise.all([
-      executeAtomQuery(appAtomRegistry, pullRequests.detail(pullRequest), {
-        refresh: true,
-        reportFailure: false,
-      }),
-      diff.refresh(),
-    ]);
+    // The host keeps each file's revision for a while and would answer a changed file as viewed.
+    const head = await reloadPullRequestDiffHead({
+      invalidate: () =>
+        runAtomCommand(
+          appAtomRegistry,
+          pullRequests.invalidate,
+          { environmentId: pullRequest.environmentId, input: { reference: pullRequest.input } },
+          { reportFailure: false },
+        ),
+      readDetailHead: async () => {
+        const detailAtom = pullRequests.detail(pullRequest);
+        // Supersede a detail read that started before invalidation. `executeAtomQuery({ refresh: true })`
+        // preserves an already-waiting read, which could otherwise pin the diff to the old head.
+        appAtomRegistry.refresh(detailAtom);
+        const detailResult = await executeAtomQuery(appAtomRegistry, detailAtom, {
+          refresh: true,
+          reportFailure: false,
+        });
+        return detailResult._tag === "Success" ? (detailResult.value.headSha ?? null) : null;
+      },
+      refreshDiff: diff.refresh,
+    });
+    if (reloadCounter.current !== reloadId) return false;
     appAtomRegistry.refresh(pullRequests.activity(pullRequest));
-    // Set with both refreshed queries: until then the old rows are still on screen and must stay
-    // marked stale so a tap cannot anchor a comment to them under the new head.
-    const head = detailResult._tag === "Success" ? (detailResult.value.headSha ?? null) : null;
-    setDiffHead({ scopeKey, sha: head });
+    appAtomRegistry.refresh(pullRequests.filesViewed(pullRequest));
+    // Set only after the diff and both detail reads agree; otherwise keep comments locked until
+    // another reload confirms a shared revision.
+    setDiffHead((current) =>
+      current.scopeKey === targetScopeKey && current.reloadId === reloadId
+        ? { scopeKey: targetScopeKey, sha: head, unverified: head === null, reloadId }
+        : current,
+    );
+    return head !== null;
   };
   const pull = usePullRefresh(reload);
   const commentOnLine = (rowId: string) => {

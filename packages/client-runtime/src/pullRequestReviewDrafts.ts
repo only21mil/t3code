@@ -16,6 +16,25 @@ export type ReviewDraft = {
 };
 export const EMPTY_REVIEW_DRAFT: ReviewDraft = { summary: "", comment: "", comments: [] };
 
+/**
+ * Refreshes a pull request's diff between two invalidated detail reads and returns a head SHA
+ * only when the diff and both detail reads succeed on the same revision.
+ */
+export async function reloadPullRequestDiffHead(steps: {
+  readonly invalidate: () => Promise<unknown>;
+  readonly readDetailHead: () => Promise<string | null>;
+  readonly refreshDiff: () => Promise<boolean>;
+}): Promise<string | null> {
+  await steps.invalidate();
+  const headBefore = await steps.readDetailHead();
+  const diffLoaded = await steps.refreshDiff();
+  if (!diffLoaded || headBefore === null) return null;
+  // Invalidate again so the closing read cannot reuse the server's detail cache from headBefore.
+  await steps.invalidate();
+  const headAfter = await steps.readDetailHead();
+  return headAfter === headBefore ? headAfter : null;
+}
+
 export function reviewDraftReplacement(draft: ReviewDraft, headSha: string | null, id?: string) {
   if (!id || headSha === null) return {};
   return draft.comments.some((comment) => comment.id === id && comment.headSha !== headSha)

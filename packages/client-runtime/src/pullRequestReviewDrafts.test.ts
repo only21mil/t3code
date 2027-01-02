@@ -5,6 +5,7 @@ import {
   EMPTY_REVIEW_DRAFT,
   mergeRestoredReviewDrafts,
   pullRequestReviewKey,
+  reloadPullRequestDiffHead,
   reviewDraftReplacement,
   type ReviewDraft,
 } from "./pullRequestReviewDrafts.ts";
@@ -87,5 +88,66 @@ describe("decodeReviewDrafts", () => {
     ["a malformed draft", '{"version":1,"drafts":{"key":{"summary":1}}}'],
   ])("throws on %s so saved drafts are not overwritten", (_, raw) => {
     expect(() => decodeReviewDrafts(raw)).toThrow();
+  });
+});
+
+describe("reloadPullRequestDiffHead", () => {
+  it("returns the head only when the diff and both invalidated detail reads match", async () => {
+    const events: string[] = [];
+    const heads = ["sha-b", "sha-b"];
+    const head = await reloadPullRequestDiffHead({
+      invalidate: async () => {
+        events.push("invalidate");
+      },
+      readDetailHead: async () => {
+        events.push("detail");
+        return heads.shift() ?? null;
+      },
+      refreshDiff: async () => {
+        events.push("diff");
+        return true;
+      },
+    });
+    expect(head).toBe("sha-b");
+    expect(events).toEqual(["invalidate", "detail", "diff", "invalidate", "detail"]);
+  });
+
+  it("rejects a reload when a push lands between the opening and closing detail reads", async () => {
+    const heads = ["sha-b", "sha-c"];
+    const head = await reloadPullRequestDiffHead({
+      invalidate: async () => undefined,
+      readDetailHead: async () => heads.shift() ?? null,
+      refreshDiff: async () => true,
+    });
+    expect(head).toBeNull();
+  });
+
+  it.each([
+    ["diff fails", ["sha-b", "sha-b"], false, ["invalidate", "detail", "diff"]],
+    ["opening detail fails", [null, "sha-b"], true, ["invalidate", "detail", "diff"]],
+    [
+      "closing detail fails",
+      ["sha-b", null],
+      true,
+      ["invalidate", "detail", "diff", "invalidate", "detail"],
+    ],
+  ] as const)("returns null when %s", async (_, heads, diffLoaded, expectedEvents) => {
+    const events: string[] = [];
+    const remaining = [...heads];
+    const head = await reloadPullRequestDiffHead({
+      invalidate: async () => {
+        events.push("invalidate");
+      },
+      readDetailHead: async () => {
+        events.push("detail");
+        return remaining.shift() ?? null;
+      },
+      refreshDiff: async () => {
+        events.push("diff");
+        return diffLoaded;
+      },
+    });
+    expect(head).toBeNull();
+    expect(events).toEqual(expectedEvents);
   });
 });

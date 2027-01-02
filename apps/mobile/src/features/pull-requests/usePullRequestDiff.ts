@@ -1,4 +1,5 @@
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
@@ -260,8 +261,15 @@ export function usePullRequestDiff(
   };
   return {
     ...query,
-    /** Reads the whole diff again from page one, whichever page was showing or had failed. */
-    refresh: () => reload(refreshFirstPage),
+    /** Reads the whole diff again from page one, resolving to whether page one loaded. */
+    refresh: async (): Promise<boolean> => {
+      reload(refreshFirstPage);
+      const refreshed = await executeAtomQuery(registry, firstPageAtom, {
+        reportFailure: false,
+        reportDefect: false,
+      });
+      return refreshed._tag === "Success";
+    },
     /** Reads only the page that failed again, keeping the files already loaded. */
     retry: query.refresh,
     parsed,

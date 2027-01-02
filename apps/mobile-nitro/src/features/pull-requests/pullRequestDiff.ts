@@ -79,16 +79,17 @@ export function usePullRequestDiff(params: PullRequestParams) {
     if (nextCursor === null || nextCursor === cursor || pending || error !== null) return;
     setState({ key, cursor: nextCursor, pages });
   }, [cursor, error, key, nextCursor, pages, pending]);
-  /** Resolves once the first page was read again, also when that failed. */
+  /** Resolves to whether the first page loaded again. */
   const refresh = useCallback(async () => {
     setState({ key, cursor: null, pages: NO_PAGES });
     appAtomRegistry.refresh(pullRequests.diff(target));
     // The viewed marks shown beside these files may predate the change being reloaded.
     appAtomRegistry.refresh(pullRequests.filesViewed(target));
-    await executeAtomQuery(appAtomRegistry, pullRequests.diff(target), {
+    const refreshed = await executeAtomQuery(appAtomRegistry, pullRequests.diff(target), {
       reportFailure: false,
       reportDefect: false,
     });
+    return refreshed._tag === "Success";
   }, [key, target]);
   return useMemo(
     () => ({

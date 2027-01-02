@@ -65,10 +65,10 @@ import {
   type PullRequestArtifactPage,
   type PullRequestArtifactSelection,
 } from "@t3tools/client-runtime/state/pull-requests";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   pullRequestReviewKey,
+  reloadPullRequestDiffHead,
   reviewDraftReplacement,
 } from "@t3tools/client-runtime/pull-request-review-drafts";
 import { pullRequestReferenceHostTarget } from "@t3tools/client-runtime/change-request-links";
@@ -1312,11 +1312,28 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const [commitViewedPaths, setCommitViewedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const permissions = usePullRequestPermissions(route.params, detail.data);
   const scopeKey = pullRequestReviewKey(route.params);
-  const [diffHead, setDiffHead] = useState({ scopeKey, sha: detail.data?.headSha ?? null });
-  if (diffHead.scopeKey !== scopeKey || (!diffHead.sha && detail.data?.headSha))
-    setDiffHead({ scopeKey, sha: detail.data?.headSha ?? null });
+  const [diffHead, setDiffHead] = useState<{
+    scopeKey: string;
+    sha: string | null;
+    unverified: boolean;
+    reloadId: number;
+  }>({ scopeKey, sha: detail.data?.headSha ?? null, unverified: false, reloadId: 0 });
+  if (
+    diffHead.scopeKey !== scopeKey ||
+    (!diffHead.unverified && !diffHead.sha && detail.data?.headSha)
+  )
+    setDiffHead({
+      scopeKey,
+      sha: detail.data?.headSha ?? null,
+      unverified: false,
+      reloadId: diffHead.scopeKey === scopeKey ? diffHead.reloadId : 0,
+    });
+  const reloadCounter = useRef(0);
   const staleDiff = Boolean(
-    !commit && diffHead.sha && detail.data?.headSha && diffHead.sha !== detail.data.headSha,
+    !commit &&
+    (diffHead.unverified
+      ? result.error === null && detail.data?.headSha
+      : diffHead.sha && detail.data?.headSha && diffHead.sha !== detail.data.headSha),
   );
   const canCommentOnDiff =
     permissions.canInlineComment &&
@@ -1696,22 +1713,45 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
             onPress={() => {
               if (resetOnReload) navigation.setParams(resetOnReload);
               const target = requestTarget(route.params);
+              const targetScopeKey = scopeKey;
+              const reloadId = ++reloadCounter.current;
+              setDiffHead((current) =>
+                current.scopeKey === targetScopeKey ? { ...current, reloadId } : current,
+              );
               // The host keeps answers from before the push, viewed marks among them.
-              void runAtomCommand(
-                registry,
-                composerPullRequests.invalidate,
-                { environmentId: target.environmentId, input: { reference: target.input } },
-                { reportFailure: false },
-              ).finally(() => {
-                result.refresh();
+              void reloadPullRequestDiffHead({
+                invalidate: () =>
+                  runAtomCommand(
+                    registry,
+                    composerPullRequests.invalidate,
+                    { environmentId: target.environmentId, input: { reference: target.input } },
+                    { reportFailure: false },
+                  ),
+                readDetailHead: async () => {
+                  const detailAtom = composerPullRequests.detail(target);
+                  // Supersede a detail read that started before invalidation. `executeAtomQuery({ refresh: true })`
+                  // preserves an already-waiting read, which could otherwise pin the diff to the old head.
+                  registry.refresh(detailAtom);
+                  const detailResult = await executeAtomQuery(registry, detailAtom, {
+                    refresh: true,
+                    reportFailure: false,
+                  });
+                  return detailResult._tag === "Success"
+                    ? (detailResult.value.headSha ?? null)
+                    : null;
+                },
+                refreshDiff: result.refresh,
+              }).then((head) => {
+                if (reloadCounter.current !== reloadId) return;
                 registry.refresh(composerPullRequests.filesViewed(target));
-                // Set with the diff refresh, not before it: until then the old rows are on screen
-                // and must stay stale so a line comment cannot anchor to them under the new head.
-                const head = AsyncResult.getOrElse(
-                  registry.get(composerPullRequests.detail(target)),
-                  () => null,
-                )?.headSha;
-                setDiffHead({ scopeKey, sha: head ?? null });
+                registry.refresh(composerPullRequests.activity(target));
+                // Set only after the diff and both detail reads agree; otherwise keep comments
+                // locked until another reload confirms a shared revision.
+                setDiffHead((current) =>
+                  current.scopeKey === targetScopeKey && current.reloadId === reloadId
+                    ? { scopeKey: targetScopeKey, sha: head, unverified: head === null, reloadId }
+                    : current,
+                );
                 jumpedUnder.current = null;
                 setSelectedRowId(null);
                 setFoldChoices(new Map());
