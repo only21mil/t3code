@@ -14,19 +14,8 @@ final class T3SocksListener {
   private var connections: [ObjectIdentifier: T3SocksConnection] = [:]
   private var outcomes: [UInt16: T3TunnelFailure] = [:]
 
-  /// Why the latest tunnel for `port` failed, or nil once one opened. The page's error alone
-  /// can't tell.
-  func lastFailure(forPort port: UInt16) -> T3TunnelFailure? {
-    queue.sync { outcomes[port] }
-  }
-
-  private func recordOutcome(port: UInt16, failure: T3TunnelFailure?) {
-    if let failure {
-      outcomes[port] = failure
-    } else {
-      outcomes.removeValue(forKey: port)
-    }
-  }
+  /// Why the latest tunnel for `port` failed, or nil once one opened.
+  func lastFailure(forPort port: UInt16) -> T3TunnelFailure? { queue.sync { outcomes[port] } }
 
   init(requestAccess: @escaping AccessRequest) {
     self.requestAccess = requestAccess
@@ -82,9 +71,7 @@ final class T3SocksListener {
         connection: connection,
         queue: queue,
         requestAccess: requestAccess,
-        onOutcome: { [weak self] port, failure in
-          self?.recordOutcome(port: port, failure: failure)
-        },
+        onOutcome: { [weak self] port, failure in self?.outcomes[port] = failure },
         onClose: { [weak self] socks in
           self?.connections.removeValue(forKey: ObjectIdentifier(socks))
         }

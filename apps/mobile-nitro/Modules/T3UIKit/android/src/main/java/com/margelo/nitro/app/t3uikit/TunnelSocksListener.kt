@@ -79,10 +79,8 @@ private fun isLoopbackName(name: String): Boolean {
   return host == "localhost" || host.endsWith(".localhost") || isLoopbackIp
 }
 
-internal fun tunnelPort(url: String): Int? {
-  val parsed = url.toHttpUrlOrNull() ?: return null
-  return if (isLoopbackName(parsed.host)) parsed.port else null
-}
+internal fun tunnelPort(url: String): Int? =
+  url.toHttpUrlOrNull()?.takeIf { isLoopbackName(it.host) }?.port
 
 internal data class TunnelOutcome(val failure: TunnelFailure?, val debug: String)
 
@@ -93,14 +91,6 @@ internal class TunnelSocksListener(private val requestAccess: () -> String?) {
   val port: Int = server.localPort
 
   fun lastOutcome(port: Int): TunnelOutcome? = outcomes[port]
-
-  private fun recordOutcome(port: Int, failure: TunnelFailure?, debug: String) {
-    if (failure == null) {
-      outcomes.remove(port)
-    } else {
-      outcomes[port] = TunnelOutcome(failure, debug)
-    }
-  }
 
   init {
     Thread({
@@ -161,7 +151,8 @@ internal class TunnelSocksListener(private val requestAccess: () -> String?) {
   ) {
     val base = requestAccess()
     if (base == null) {
-      recordOutcome(handshake.port, TunnelFailure.ENVIRONMENT, "access request returned null")
+      outcomes[handshake.port] =
+        TunnelOutcome(TunnelFailure.ENVIRONMENT, "access request returned null")
       output.write(handshake.reply(false))
     } else {
       tunnel(socket, input, output, base, handshake)
@@ -229,7 +220,7 @@ internal class TunnelSocksListener(private val requestAccess: () -> String?) {
     val url = base.replaceFirst(Regex("^ws"), "http").toHttpUrlOrNull()
       ?.newBuilder()?.addQueryParameter("port", handshake.port.toString())?.build()
     if (url == null) {
-      recordOutcome(handshake.port, TunnelFailure.ENVIRONMENT, "invalid tunnel URL")
+      outcomes[handshake.port] = TunnelOutcome(TunnelFailure.ENVIRONMENT, "invalid tunnel URL")
       output.write(handshake.reply(false))
       return
     }
@@ -280,7 +271,7 @@ internal class TunnelSocksListener(private val requestAccess: () -> String?) {
     )
 
     if (!runCatching { opened.get(15, TimeUnit.SECONDS) }.getOrDefault(false)) {
-      recordOutcome(handshake.port, failure, debugInfo.ifEmpty { "tunnel open timeout" })
+      outcomes[handshake.port] = TunnelOutcome(failure, debugInfo.ifEmpty { "tunnel open timeout" })
       replied.completeExceptionally(IOException("tunnel did not open"))
       webSocket.cancel()
       output.write(handshake.reply(false))
@@ -292,7 +283,7 @@ internal class TunnelSocksListener(private val requestAccess: () -> String?) {
       webSocket.cancel()
       return
     }
-    recordOutcome(handshake.port, null, "")
+    outcomes.remove(handshake.port)
     replied.complete(Unit)
     socket.soTimeout = 0
     val reader = Thread({ sendPageBytes(input, webSocket, closed) }, "t3-preview-tunnel-up")

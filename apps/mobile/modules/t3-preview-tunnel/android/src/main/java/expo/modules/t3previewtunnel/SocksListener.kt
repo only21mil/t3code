@@ -54,10 +54,8 @@ private fun isLoopbackName(name: String): Boolean {
   return host == "localhost" || host.endsWith(".localhost") || isLoopbackIp
 }
 
-internal fun tunnelPort(url: String): Int? {
-  val parsed = url.toHttpUrlOrNull() ?: return null
-  return if (isLoopbackName(parsed.host)) parsed.port else null
-}
+internal fun tunnelPort(url: String): Int? =
+  url.toHttpUrlOrNull()?.takeIf { isLoopbackName(it.host) }?.port
 
 /**
  * A SOCKS listener on 127.0.0.1 that carries each loopback CONNECT over one WebSocket to the
@@ -73,19 +71,8 @@ internal class SocksListener(private val requestAccess: () -> String?) {
   private val outcomes = java.util.concurrent.ConcurrentHashMap<Int, TunnelFailure>()
   val port: Int = server.localPort
 
-  /**
-   * Why the latest tunnel for `port` failed, or null once one opened.
-   * The page's error alone can't tell.
-   */
+  /** Why the latest tunnel on `port` failed, or null once opened. Page error alone can't tell. */
   fun lastFailure(port: Int): TunnelFailure? = outcomes[port]
-
-  private fun recordOutcome(port: Int, failure: TunnelFailure?) {
-    if (failure == null) {
-      outcomes.remove(port)
-    } else {
-      outcomes[port] = failure
-    }
-  }
 
   init {
     Thread({
@@ -150,7 +137,7 @@ internal class SocksListener(private val requestAccess: () -> String?) {
   ) {
     val base = requestAccess()
     if (base == null) {
-      recordOutcome(handshake.port, TunnelFailure.ENVIRONMENT)
+      outcomes[handshake.port] = TunnelFailure.ENVIRONMENT
       output.write(handshake.reply(false))
     } else {
       tunnel(socket, input, output, base, handshake)
@@ -221,7 +208,7 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     val url = base.replaceFirst(Regex("^ws"), "http").toHttpUrlOrNull()
       ?.newBuilder()?.addQueryParameter("port", handshake.port.toString())?.build()
     if (url == null) {
-      recordOutcome(handshake.port, TunnelFailure.ENVIRONMENT)
+      outcomes[handshake.port] = TunnelFailure.ENVIRONMENT
       output.write(handshake.reply(false))
       return
     }
@@ -272,7 +259,7 @@ internal class SocksListener(private val requestAccess: () -> String?) {
       }
     )
     if (!runCatching { opened.get(15, TimeUnit.SECONDS) }.getOrDefault(false)) {
-      recordOutcome(handshake.port, failure)
+      outcomes[handshake.port] = failure
       replied.completeExceptionally(java.io.IOException("tunnel did not open"))
       webSocket.cancel()
       output.write(handshake.reply(false))
@@ -285,7 +272,7 @@ internal class SocksListener(private val requestAccess: () -> String?) {
       webSocket.cancel()
       return
     }
-    recordOutcome(handshake.port, null)
+    outcomes.remove(handshake.port)
     replied.complete(Unit)
     socket.soTimeout = 0
     val reader = Thread({ sendPageBytes(input, webSocket, closed) }, "t3-preview-tunnel-up")

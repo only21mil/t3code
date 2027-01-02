@@ -55,16 +55,13 @@ export function LocalPreviewScreen(props: {
   const webView = useRef<TunnelWebViewRef>(null);
   const [requested, setRequested] = useState(initialUrl);
   const [page, setPage] = useState<TunnelNavigation | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setFailed] = useState<false | "environment" | "port" | "outdated" | null>(false);
   const [accessDenied, setAccessDenied] = useState(false);
-  const [explicitCause, setExplicitCause] = useState<"environment" | "port" | "outdated" | null>(
-    null,
-  );
   const [debug, setDebug] = useState<string | undefined>(undefined);
   const [unsupported, setUnsupported] = useState<string | null>(null);
-  const cause = explicitCause ?? (accessDenied ? "environment" : "port");
-  const disconnected = cause === "environment";
-  const outdated = cause === "outdated";
+  const failed = error !== false;
+  const disconnected = error === "environment" || (error === null && accessDenied);
+  const outdated = error === "outdated";
   // After a failed load the webview reports no URL, so the address stays on the one asked for.
   const current = (!failed && page?.url) || requested;
 
@@ -76,13 +73,11 @@ export function LocalPreviewScreen(props: {
       return;
     }
     setFailed(false);
-    setExplicitCause(null);
     setRequested(next);
     void webView.current?.loadUrl(next);
   };
   const retry = () => {
     setFailed(false);
-    setExplicitCause(null);
     void webView.current?.reload();
   };
   const back = () => void webView.current?.goBack();
@@ -121,10 +116,7 @@ export function LocalPreviewScreen(props: {
               url={initialUrl}
               topInset={topInset}
               onNavigationChange={(next) => {
-                if (next.loading) {
-                  setFailed(false);
-                  setExplicitCause(null);
-                }
+                if (next.loading) setFailed(false);
                 setPage(next);
               }}
               onScrollDirection={onScrollDirection}
@@ -135,8 +127,7 @@ export function LocalPreviewScreen(props: {
                 if (failure.url) setRequested(failure.url);
                 setDebug(failure.debug);
                 // Without a cause, a refused tunnel request reported through onAccess stands in.
-                setExplicitCause(failure.cause ?? null);
-                setFailed(true);
+                setFailed(failure.cause ?? null);
               }}
             />
             {tunnelOff ? (
