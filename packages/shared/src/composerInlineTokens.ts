@@ -79,16 +79,28 @@ function excludeMarkdownCode<T extends { readonly start: number; readonly end: n
   return excludeOverlappingRanges(items, markdownCodeRanges(source));
 }
 
+// Bare `$` inside paths or shell expressions closes a remark single-`$` span even though it
+// starts an identifier, substitution (`${BAR}`, `$(pwd)`), or route extension (`$.tsx`).
+// Completed formulas followed by units (`$plan + 1$ms`) end in a value token, not a delimiter.
+function isBareDollarCloser(text: string, end: number): boolean {
+  const after = text[end] ?? "";
+  if (after === "{" || after === "(") return true;
+  const startsExpr =
+    /[A-Za-z0-9_]/.test(after) || (after === "." && /[A-Za-z0-9_]/.test(text[end + 1] ?? ""));
+  if (!startsExpr) return false;
+  return !/[\p{L}\p{N})}\]]/u.test(text[end - 2] ?? "");
+}
+
 function skillMathRanges(text: string): Array<{ start: number; end: number }> {
   if (!mayContainMath(text)) return [];
   const ranges: Array<{ start: number; end: number }> = [];
   for (const { start, end, source } of composerMathRanges(text, markdownMathRanges)) {
-    // Bare `$` inside paths or env assignments (`posts.$postId.tsx`, `FOO=$BAR`) closes
-    // a remark single-`$` span even though an ASCII identifier character immediately follows it.
     if (
+      source.length > 2 &&
       source.startsWith("$") &&
       !source.startsWith("$$") &&
-      /[A-Za-z0-9_]/.test(text[end] ?? "")
+      source.endsWith("$") &&
+      isBareDollarCloser(text, end)
     ) {
       continue;
     }

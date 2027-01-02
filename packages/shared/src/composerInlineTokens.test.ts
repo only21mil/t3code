@@ -548,10 +548,17 @@ describe("matchSkillMentions", () => {
   it.each([
     "$review the routes/posts.$postId.tsx loader",
     "Use $review on src/$id.tsx",
+    "Use $review on src/routes/$.tsx",
+    "Use $review on src/routes/posts.$.tsx",
     "$review @src/routes/posts.$postId.tsx please",
     "Run $review with env FOO=$BAR",
+    "Run $review with env FOO=${BAR}",
+    "Run $review with env FOO=$(pwd)",
+    "$review and ~/${HOME}/x",
+    'Run $review with "${FOO}"',
+    'Run $review with "$(pwd)"',
     "$review the routes/posts.$postId.tsx loader and compute $plan + 1$ please",
-  ])("keeps skills before a bare dollar glued to an identifier: %s", (text) => {
+  ])("keeps skills before a bare dollar starting a path or shell expression: %s", (text) => {
     expect(matchSkillMentions(text).map(({ name }) => name)).toEqual(["review"]);
   });
 
@@ -559,6 +566,15 @@ describe("matchSkillMentions", () => {
     expect(
       matchSkillMentions("Compute $plan + 1$ and run $review please").map(({ name }) => name),
     ).toEqual(["review"]);
+    expect(
+      matchSkillMentions("The latency is $plan + 1$ms and $review please").map(({ name }) => name),
+    ).toEqual(["review"]);
+    expect(matchSkillMentions("Compute $plan + 1$. Then $review").map(({ name }) => name)).toEqual([
+      "review",
+    ]);
+    expect(matchSkillMentions("Compute $f(plan)$s and $review").map(({ name }) => name)).toEqual([
+      "review",
+    ]);
     expect(matchSkillMentions("$$\n$plan\n$$\n\nThen $review").map(({ name }) => name)).toEqual([
       "review",
     ]);

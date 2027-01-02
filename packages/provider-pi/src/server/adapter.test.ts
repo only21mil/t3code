@@ -1235,6 +1235,30 @@ describe("PiAdapter", () => {
       assert.equal(barePathPrompt["message"], barePath);
       yield* fake.emitTurnEnd();
       yield* barePathTurn.awaitTerminal();
+
+      for (const bareShellOrRoute of [
+        "Run $review with env FOO=${BAR}",
+        "Run $review with env FOO=$(pwd)",
+        "Use $review on src/routes/$.tsx",
+      ]) {
+        const bareTurn = yield* thread.startTurn(bareShellOrRoute);
+        const barePrompt = yield* fake.takeRequest("prompt");
+        assert.equal(barePrompt["message"], bareShellOrRoute);
+        yield* fake.emitTurnEnd();
+        yield* bareTurn.awaitTerminal();
+      }
+
+      const unitMath = "The latency is $plan + 1$ms and $review please";
+      const unitMathTurn = yield* thread.startTurn(unitMath);
+      const unitMathCommand = yield* fake.takeRequest("prompt");
+      const unitMathPrompt = yield* fake.takeRequest("prompt");
+      assert.equal(
+        unitMathCommand["message"],
+        `/${PI_T3_INLINE_CONTEXT_COMMAND} 0 ${unitMath.length} 15 25`,
+      );
+      assert.equal(unitMathPrompt["message"], unitMath);
+      yield* fake.emitTurnEnd();
+      yield* unitMathTurn.awaitTerminal();
     }),
   );
 
