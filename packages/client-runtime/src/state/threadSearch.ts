@@ -24,6 +24,7 @@ import {
   type ThreadSearchSubject,
 } from "@t3tools/shared/paletteSearch";
 import { foldLatinDiacritics } from "@t3tools/shared/path";
+import { normalizeThreadSearchQuery } from "@t3tools/shared/String";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 
 import { threadKey } from "./entities.ts";
@@ -159,8 +160,9 @@ let lastTitleSearch: { readonly query: string; readonly words: ReadonlyArray<str
 
 function titleQueryWords(query: string): ReadonlyArray<string> {
   if (lastTitleSearch?.query === query) return lastTitleSearch.words;
+  // Match the server query limit (like threadLinkPicker) before folding.
   // Locale-free like the server: Turkish casing would turn the folded "I" of "İ" into "ı".
-  const needle = foldSearchQuery(foldLatinDiacritics(query));
+  const needle = foldSearchQuery(foldLatinDiacritics(normalizeThreadSearchQuery(query)));
   // An exact query ("fix sidebar") matches its words together; otherwise each word matches anywhere.
   const words =
     needle.length === 0 ? [] : needle.startsWith('"') ? [needle.slice(1, -1)] : needle.split(" ");
