@@ -1332,8 +1332,9 @@ export const layerWithOptions = (
           entry: LiveSessionEntry,
           subscribers: ReadonlyArray<SessionSubscriber>,
           afterDrainDone: Deferred.Deferred<void>,
+          drainState: Ref.Ref<"pending" | "done" | "deferred">,
         ) {
-          if (subscribers.length === 0) return;
+          if (subscribers.length === 0) return false;
           const consuming = subscribers.filter((subscriber) => subscriber.consuming);
           const drained = yield* Effect.forEach(
             consuming,
@@ -1347,12 +1348,20 @@ export const layerWithOptions = (
               providerSessionId: entry.runtime.providerSessionId,
               timeoutMs: SHUTDOWN_DRAIN_TIMEOUT_MS,
             });
-            return;
+            // Keep releasing session/request state on timeout, but defer recovery until
+            // consuming subscribers finish persisting queued events.
+            if (consuming.length === subscribers.length) {
+              return yield* Ref.modify(drainState, (state) =>
+                state === "done" ? ([false, state] as const) : ([true, "deferred"] as const),
+              );
+            }
+            return false;
           }
           // Only wait for afterDrain when every subscriber was consuming and will fire it.
           if (consuming.length === subscribers.length) {
             yield* Deferred.await(afterDrainDone);
           }
+          return false;
         },
       );
 
@@ -2635,27 +2644,37 @@ export const layerWithOptions = (
           threadId: ThreadId,
         ) => ReturnType<typeof writeReleasedWorkEventsForThread>;
         readonly releaseWorkSettled?: Deferred.Deferred<void>;
+        readonly deferBackgroundWork?: boolean;
+        readonly backgroundWorkOnly?: boolean;
       }) =>
         Effect.all(
           [
-            Effect.exit(writeReleasedSessionEvents(input)),
-            Effect.exit(
-              writeReleasedRuntimeRequestEvents(input).pipe(
-                input.entry.requestEventPermit.withPermits(1),
-              ),
-            ),
-            Effect.exit(
-              writeReleasedBackgroundWorkEvents(
-                input.releaseThreadIds,
-                input.writeWorkForThread,
-              ).pipe(
-                Effect.tap(() =>
-                  input.releaseWorkSettled === undefined
-                    ? Effect.void
-                    : Deferred.succeed(input.releaseWorkSettled, undefined),
-                ),
-              ),
-            ),
+            ...(input.backgroundWorkOnly === true
+              ? []
+              : [
+                  Effect.exit(writeReleasedSessionEvents(input)),
+                  Effect.exit(
+                    writeReleasedRuntimeRequestEvents(input).pipe(
+                      input.entry.requestEventPermit.withPermits(1),
+                    ),
+                  ),
+                ]),
+            ...(input.deferBackgroundWork === true
+              ? []
+              : [
+                  Effect.exit(
+                    writeReleasedBackgroundWorkEvents(
+                      input.releaseThreadIds,
+                      input.writeWorkForThread,
+                    ).pipe(
+                      Effect.tap(() =>
+                        input.releaseWorkSettled === undefined
+                          ? Effect.void
+                          : Deferred.succeed(input.releaseWorkSettled, undefined),
+                      ),
+                    ),
+                  ),
+                ]),
           ],
           { concurrency: 1 },
         ).pipe(Effect.flatMap(Exit.asVoidAll));
@@ -2882,15 +2901,42 @@ export const layerWithOptions = (
                     entry.runtime.backgroundTasksEndWithProcess === true
                       ? yield* Deferred.make<void>()
                       : undefined;
+                  const drainState = yield* Ref.make<"pending" | "done" | "deferred">("pending");
                   const afterDrainDone = yield* Deferred.make<void>();
+                  const baseRecords = {
+                    entry,
+                    reason: input.reason,
+                    ...(input.detail === undefined ? {} : { detail: input.detail }),
+                    releaseThreadIds: releaseThreadIdList,
+                    releasedAt,
+                    writeWorkForThread,
+                    ...(releaseWorkSettled === undefined ? {} : { releaseWorkSettled }),
+                    ...detachedThread,
+                  };
                   const afterDrain = Effect.forEach(releaseThreadIdList, writeWorkForThread, {
                     discard: true,
                   }).pipe(
                     Effect.onExit((exit) =>
-                      (Exit.isSuccess(exit) && releaseWorkSettled !== undefined
-                        ? Deferred.succeed(releaseWorkSettled, undefined)
-                        : Effect.void
-                      ).pipe(Effect.andThen(Deferred.succeed(afterDrainDone, undefined))),
+                      Effect.gen(function* () {
+                        const shouldRetry =
+                          Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
+                            ? yield* Ref.modify(drainState, (state) =>
+                                state === "deferred"
+                                  ? ([true, state] as const)
+                                  : ([false, "done"] as const),
+                              )
+                            : yield* Ref.set(drainState, "done").pipe(Effect.as(false));
+                        if (Exit.isSuccess(exit) && releaseWorkSettled !== undefined) {
+                          yield* Deferred.succeed(releaseWorkSettled, undefined);
+                        }
+                        if (shouldRetry) {
+                          yield* retryReleaseRecords({
+                            ...baseRecords,
+                            backgroundWorkOnly: true,
+                          });
+                        }
+                        yield* Deferred.succeed(afterDrainDone, undefined);
+                      }),
                     ),
                     logReleaseFailure(input.providerSessionId),
                   );
@@ -2910,28 +2956,21 @@ export const layerWithOptions = (
                       releaseWorkSettled,
                     );
                   }
-                  const [closeExit] = yield* Effect.all(
+                  const [closeExit, deferBackgroundWork] = yield* Effect.all(
                     [
                       closeScopeWithin(entry.scope, {
                         providerSessionId: input.providerSessionId,
                         reason: input.reason,
                       }),
                       input.reason === "server_shutdown"
-                        ? awaitInterruptedSubscribers(entry, interrupted)
-                        : awaitDrainedSubscribers(entry, draining, afterDrainDone),
+                        ? awaitInterruptedSubscribers(entry, interrupted).pipe(Effect.as(false))
+                        : awaitDrainedSubscribers(entry, draining, afterDrainDone, drainState),
                     ],
                     { concurrency: 2 },
                   );
-                  const records = {
-                    entry,
-                    reason: input.reason,
-                    ...(input.detail === undefined ? {} : { detail: input.detail }),
-                    releaseThreadIds: releaseThreadIdList,
-                    releasedAt,
-                    writeWorkForThread,
-                    ...(releaseWorkSettled === undefined ? {} : { releaseWorkSettled }),
-                    ...detachedThread,
-                  };
+                  const records = deferBackgroundWork
+                    ? { ...baseRecords, deferBackgroundWork: true }
+                    : baseRecords;
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
                   if (Exit.isFailure(recorded)) {
                     yield* retryReleaseRecords(records);
@@ -3938,7 +3977,7 @@ export const layerWithOptions = (
             updated.set(subscriberId, subscriber);
             return updated;
           });
-          const unsubscribe = Ref.modify(subscribers, (current) => {
+          const removeSubscriber = Ref.modify(subscribers, (current) => {
             if (!current.has(subscriberId)) {
               return [false, current] as const;
             }
@@ -3951,16 +3990,6 @@ export const layerWithOptions = (
                 ? Queue.clear(queue).pipe(Effect.andThen(Queue.end(queue)), Effect.asVoid)
                 : Effect.void,
             ),
-            // Detached so the consumer's run failure is not ordered behind release cleanup.
-            Effect.andThen(
-              Effect.suspend(() => {
-                const cleanup = subscriberReleaseCleanup.get(queue)?.();
-                subscriberReleaseCleanup.delete(queue);
-                return cleanup === undefined ? Effect.void : FiberSet.run(releaseCleanups, cleanup);
-              }),
-            ),
-            Effect.andThen(Deferred.succeed(subscriber.drained, undefined)),
-            Effect.asVoid,
           );
           const events = Stream.fromQueue(queue).pipe(
             Stream.onStart(
@@ -3973,10 +4002,20 @@ export const layerWithOptions = (
                 ? Effect.succeed(signal.event)
                 : Effect.failCause(signal.cause),
             ),
-            Stream.ensuring(unsubscribe),
+            Stream.ensuring(removeSubscriber),
           );
-          // The stream ends before its last events are stored, so only the consumer's own close counts.
-          const close = unsubscribe.pipe(
+          // The stream ends before its last events are stored (especially behind Stream.merge),
+          // so only the consumer's own close triggers afterDrain and resolves the drain gate.
+          const close = removeSubscriber.pipe(
+            // Detached so the consumer's run failure is not ordered behind release cleanup.
+            Effect.andThen(
+              Effect.suspend(() => {
+                const cleanup = subscriberReleaseCleanup.get(queue)?.();
+                subscriberReleaseCleanup.delete(queue);
+                return cleanup === undefined ? Effect.void : FiberSet.run(releaseCleanups, cleanup);
+              }),
+            ),
+            Effect.andThen(Deferred.succeed(subscriber.drained, undefined)),
             Effect.andThen(Deferred.succeed(subscriber.closed, undefined)),
             Effect.asVoid,
           );

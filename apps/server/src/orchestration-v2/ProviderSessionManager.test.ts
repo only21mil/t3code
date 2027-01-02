@@ -2533,7 +2533,11 @@ it.effect("ProviderSessionManagerV2 drains subscribers when the provider stops",
         runtimePolicy,
       });
       const subscription = yield* runtime.subscribeEvents!();
-      const collected = yield* subscription.events.pipe(Stream.runCollect, Effect.forkScoped);
+      const collected = yield* subscription.events.pipe(
+        Stream.runCollect,
+        Effect.ensuring(subscription.close),
+        Effect.forkScoped,
+      );
       const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
       assert.isDefined(adapterQueue);
       const providerThreadId = idAllocator.derive.providerThread({
@@ -2623,7 +2627,12 @@ it.effect(
         const consumers = yield* Effect.forEach(Array.from({ length: subscriberCount }), () =>
           runtime.subscribeEvents!().pipe(
             Effect.flatMap((subscription) =>
-              subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+              subscription.events.pipe(
+                Stream.runDrain,
+                Effect.ensuring(subscription.close),
+                Effect.exit,
+                Effect.forkScoped,
+              ),
             ),
           ),
         );
@@ -4733,7 +4742,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -5094,7 +5108,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -5313,7 +5332,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -5568,7 +5592,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -5931,7 +5960,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -6094,7 +6128,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -6438,6 +6477,7 @@ it.effect(
         const secondSub = yield* runtime.subscribeEvents!();
         const firstConsumer = yield* firstSub.events.pipe(
           Stream.runDrain,
+          Effect.ensuring(firstSub.close),
           Effect.exit,
           Effect.tap(() => Deferred.succeed(firstSubSawFailure, undefined)),
           Effect.andThen(ProviderSessionManager.awaitProviderSubscriptionReleaseWork(firstSub)),
@@ -6458,6 +6498,7 @@ it.effect(
               : Effect.void,
           ),
           Stream.runDrain,
+          Effect.ensuring(secondSub.close),
           Effect.exit,
           Effect.forkScoped,
         );
@@ -6656,7 +6697,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
@@ -7046,6 +7092,7 @@ it.effect(
         const subscription = yield* runtime.subscribeEvents!();
         const consumer = yield* subscription.events.pipe(
           Stream.runDrain,
+          Effect.ensuring(subscription.close),
           Effect.exit,
           Effect.andThen(ProviderSessionManager.awaitProviderSubscriptionReleaseWork(subscription)),
           Effect.forkScoped,
@@ -7276,7 +7323,9 @@ it.effect(
         );
         const secondSub = yield* runtime.subscribeEvents!();
         const firstConsumer = yield* firstSub.events.pipe(
+          Stream.merge(Stream.never, { haltStrategy: "left" }),
           Stream.runDrain,
+          Effect.ensuring(firstSub.close),
           Effect.exit,
           Effect.tap(() => Deferred.succeed(firstSubSawFailure, undefined)),
           Effect.andThen(ProviderSessionManager.awaitProviderSubscriptionReleaseWork(firstSub)),
@@ -7320,6 +7369,9 @@ it.effect(
           Effect.forkScoped,
         );
         const secondConsumer = yield* secondSub.events.pipe(
+          // Match RunExecutionService.ts: Stream.merge sits upstream of the async DB write so the
+          // left stream closes as soon as the failure signal is queued.
+          Stream.merge(Stream.never, { haltStrategy: "left" }),
           Stream.mapEffect((event) =>
             event.type === "background_work.updated"
               ? Deferred.succeed(drainStarted, undefined).pipe(
@@ -7337,6 +7389,7 @@ it.effect(
               : Effect.void,
           ),
           Stream.runDrain,
+          Effect.ensuring(secondSub.close),
           Effect.exit,
           Effect.forkScoped,
         );
@@ -7363,14 +7416,9 @@ it.effect(
         yield* Deferred.await(firstSubSawFailure);
         yield* Deferred.await(scopeCloseReached);
         for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
-        assert.isUndefined(firstConsumer.pollUnsafe());
-        assert.isTrue(
-          Option.isNone(yield* effectOutbox.get(`effect:restart-continuation:${runId}`)),
-        );
-
-        yield* Deferred.succeed(drainGate, undefined);
-        const seen = yield* Fiber.join(firstConsumer);
-        yield* Fiber.join(secondConsumer);
+        // Hold the drain gate past the 3-second drain timeout: session release finishes,
+        // while recovery waits for secondSub to persist Child B and close.
+        yield* TestClock.adjust("4 seconds");
         yield* eventSink.stream({ threadId, eventType: "provider-session.updated" }).pipe(
           Stream.filter(
             (stored) =>
@@ -7379,6 +7427,14 @@ it.effect(
           ),
           Stream.runHead,
         );
+        assert.isUndefined(firstConsumer.pollUnsafe());
+        assert.isTrue(
+          Option.isNone(yield* effectOutbox.get(`effect:restart-continuation:${runId}`)),
+        );
+
+        yield* Deferred.succeed(drainGate, undefined);
+        const seen = yield* Fiber.join(firstConsumer);
+        yield* Fiber.join(secondConsumer);
 
         if (Option.isNone(seen.continuation)) {
           assert.fail("Expected continuation effect before first consumer finished waiting");
@@ -7547,7 +7603,12 @@ it.effect(
         });
         const consumer = yield* runtime.subscribeEvents!().pipe(
           Effect.flatMap((subscription) =>
-            subscription.events.pipe(Stream.runDrain, Effect.exit, Effect.forkScoped),
+            subscription.events.pipe(
+              Stream.runDrain,
+              Effect.ensuring(subscription.close),
+              Effect.exit,
+              Effect.forkScoped,
+            ),
           ),
         );
         const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));

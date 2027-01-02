@@ -2808,6 +2808,7 @@ export const layer: Layer.Layer<
           )
           .pipe(
             Effect.ensuring(closeIdleFlush),
+            Effect.ensuring(eventSubscription.close),
             Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
             Effect.flatMap(() =>
               Effect.gen(function* () {
@@ -3213,7 +3214,6 @@ export const layer: Layer.Layer<
                 }),
             ),
             Effect.ensuring(endPreviewActivity),
-            Effect.ensuring(eventSubscription.close),
           );
 
         // A provider turn is a sign that the session is still alive. Keep
