@@ -306,6 +306,47 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect((yield* viaReal.state).installedPath).toBeNull();
       yield* viaReal.uninstall;
       expect(yield* fs.readFileString(link)).toContain(DesktopCliShim.MARKER);
+
+      // A symlinked bin directory with a relative target pointing to another T3 home survives uninstall.
+      const relHome = yield* fs.makeTempDirectoryScoped();
+      const relLocalBin = path.join(relHome, ".local", "bin");
+      const relBin = path.join(relHome, "bin");
+      const relData = path.join(relHome, "data");
+      const relDefault = path.join(relHome, ".t3");
+      const workDir = path.join(relHome, "work");
+      const workBin = path.join(workDir, "bin");
+      const workLauncher = path.join(workDir, ".t3", "bin", "t3");
+      yield* fs.makeDirectory(relData, { recursive: true });
+      yield* fs.symlink(relData, relDefault);
+
+      const relViaData = yield* commandIn({
+        home: relHome,
+        baseDir: relData,
+        env: { PATH: `${relLocalBin}:${relBin}`, SHELL: "/bin/zsh" },
+      });
+      const relLink = path.join(relLocalBin, "t3");
+      yield* relViaData.install;
+
+      yield* fs.makeDirectory(workBin, { recursive: true });
+      yield* fs.symlink(workBin, relBin);
+      yield* fs.makeDirectory(path.dirname(workLauncher), { recursive: true });
+      yield* fs.writeFileString(workLauncher, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`, {
+        mode: 0o755,
+      });
+      yield* fs.symlink("../.t3/bin/t3", path.join(workBin, "t3"));
+
+      expect(yield* relViaData.state).toMatchObject({ installedPath: relLink, onPath: true });
+      expect((yield* relViaData.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(relLink)).toBe(false);
+      expect(yield* fs.readLink(path.join(workBin, "t3"))).toBe("../.t3/bin/t3");
+      expect(yield* fs.readFileString(workLauncher)).toContain(DesktopCliShim.MARKER);
+
+      // Even if the other home's entry links onward to our launcher, the relative link survives.
+      yield* fs.remove(workLauncher);
+      yield* fs.symlink(path.join(relData, "bin", "t3"), workLauncher);
+      expect((yield* relViaData.state).installedPath).toBeNull();
+      yield* relViaData.uninstall;
+      expect(yield* fs.readLink(path.join(workBin, "t3"))).toBe("../.t3/bin/t3");
     }),
   );
 

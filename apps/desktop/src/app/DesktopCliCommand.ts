@@ -420,15 +420,21 @@ export const make = Effect.gen(function* () {
       const resolvedTarget = path.resolve(path.dirname(link), target);
       if (target === launcher || resolvedTarget === launcher) return true;
       // Only match aliases of this T3 home directory, not symlink chains ending at the launcher.
-      const targetBin = path.dirname(resolvedTarget);
-      if (path.basename(resolvedTarget) !== "t3" || path.basename(targetBin) !== "bin") {
+      const linkDir = path.isAbsolute(target)
+        ? path.dirname(link)
+        : yield* fs.realPath(path.dirname(link));
+      const actualTarget = path.resolve(linkDir, target);
+      const targetBin = path.dirname(actualTarget);
+      if (path.basename(actualTarget) !== "t3" || path.basename(targetBin) !== "bin") {
         return false;
       }
-      const [targetHome, ourHome] = yield* Effect.all([
+      const [resolvedLink, ourLauncher, targetHome, ourHome] = yield* Effect.all([
+        fs.realPath(link),
+        fs.realPath(launcher),
         fs.realPath(path.dirname(targetBin)),
         fs.realPath(environment.baseDir),
       ]);
-      return targetHome === ourHome;
+      return resolvedLink === ourLauncher && targetHome === ourHome;
     },
     Effect.orElseSucceed(() => false),
   );
