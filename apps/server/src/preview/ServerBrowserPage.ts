@@ -1589,18 +1589,99 @@ export const hover = async (
   }
 };
 
-// Mirrors Playwright's normalizeWhiteSpace so index is added only when value+label would collide.
+// Mirrors Playwright's normalizeWhiteSpace to detect options that collide under selectOption.
 const normalizeSelectLabel = (label: string) =>
   label
     .replace(/[\u200b\u00ad]/g, "")
     .trim()
     .replace(/\s+/g, " ");
 
+const NOT_SELECT_MESSAGE =
+  "This element is not a <select>. Click a custom dropdown, then click its option.";
+
+// Revalidates exact labels, visibility, and enabled state atomically inside the page so reorders
+// or label edits between read and selection cannot match a whitespace-normalized look-alike.
+const selectExactOptions = async (
+  locator: Locator,
+  entries: ReadonlyArray<string>,
+  timeoutMs: number,
+  deadline: number,
+  remaining: () => number,
+): Promise<ReadonlyArray<string>> => {
+  type SelectOptionElement = {
+    value: string;
+    label: string;
+    selected: boolean;
+    matches: (selector: string) => boolean;
+  };
+  for (;;) {
+    const result = await locator.evaluate(
+      (element, requested) => {
+        if (element.tagName !== "SELECT") return { status: "not-select" as const };
+        const select = element as unknown as {
+          multiple: boolean;
+          options: ArrayLike<SelectOptionElement>;
+          matches: (selector: string) => boolean;
+          closest: (selector: string) => { getAttribute: (name: string) => string | null } | null;
+          checkVisibility: (options?: { visibilityProperty?: boolean }) => boolean;
+          getBoundingClientRect: () => { width: number; height: number };
+          dispatchEvent: (event: Event) => boolean;
+        };
+        const rect = select.getBoundingClientRect();
+        if (
+          select.matches(":disabled") ||
+          select.closest("[aria-disabled]")?.getAttribute("aria-disabled")?.toLowerCase() ===
+            "true" ||
+          !select.checkVisibility({ visibilityProperty: true }) ||
+          rect.width === 0 ||
+          rect.height === 0
+        ) {
+          return { status: "retry" as const };
+        }
+        const options = Array.from(select.options);
+        const matched = new Set<SelectOptionElement>();
+        for (const entry of requested) {
+          const match =
+            options.find((option) => option.value === entry) ??
+            options.find((option) => option.label === entry) ??
+            options.find((option) => option.label.trim() === entry.trim());
+          if (!match || match.matches(":disabled")) return { status: "retry" as const };
+          matched.add(match);
+        }
+        const selected = options.filter((option) => matched.has(option));
+        const finalSelection = select.multiple ? selected : selected.slice(0, 1);
+        for (const option of options) option.selected = false;
+        for (const option of finalSelection) option.selected = true;
+        const values = finalSelection.map((option) => option.value);
+        select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        return { status: "selected" as const, selected: values };
+      },
+      [...entries],
+      { timeout: remaining() },
+    );
+    if (result.status === "not-select")
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: NOT_SELECT_MESSAGE,
+      });
+    if (result.status === "selected") return result.selected;
+    const left = deadline - Date.now();
+    if (left <= 0)
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTimeoutError",
+        message: `Waited ${timeoutMs}ms for the requested <select> option(s) to become selectable.`,
+      });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(WAIT_POLL_MS, left)));
+  }
+};
+
 export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
 ): Promise<PreviewAutomationSelectResult> => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input)!;
   const options = await locator.evaluate(
@@ -1618,25 +1699,36 @@ export const select = async (
   if (options === null)
     throw new ServerBrowserOperationError({
       tag: "PreviewAutomationTargetNotEditableError",
-      message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+      message: NOT_SELECT_MESSAGE,
     });
-  // A label match adds index when another option shares the value and normalized label, because
-  // Playwright matches labels whitespace-normalized and can pick an earlier option (or both).
+  // A label match passes value and label: options can share a value, and Playwright matches labels
+  // whitespace-normalized, so either alone can pick an earlier option. On a collision, select
+  // atomically inside the page so a reorder or edit after this read cannot hit a look-alike.
+  let hasCollision = false;
   const choices = input.values.map((entry) => {
     if (options.some((option) => option.value === entry)) return { value: entry };
-    let index = options.findIndex((option) => option.label === entry);
-    if (index === -1) index = options.findIndex((option) => option.label.trim() === entry.trim());
-    const option = options[index];
+    const option =
+      options.find((option) => option.label === entry) ??
+      options.find((option) => option.label.trim() === entry.trim());
     if (!option) return undefined;
     const normalized = normalizeSelectLabel(option.label);
-    const collides = options.some(
-      (other) =>
-        other.value === option.value &&
-        other.label !== option.label &&
-        normalizeSelectLabel(other.label) === normalized,
-    );
-    return { value: option.value, label: option.label, ...(collides ? { index } : {}) };
+    if (
+      options.some(
+        (other) =>
+          other.value === option.value &&
+          other.label !== option.label &&
+          normalizeSelectLabel(other.label) === normalized,
+      )
+    ) {
+      hasCollision = true;
+    }
+    return { value: option.value, label: option.label };
   });
+  if (hasCollision) {
+    return {
+      selected: await selectExactOptions(locator, input.values, timeoutMs, deadline, remaining),
+    };
+  }
   const resolved = choices.filter((choice) => choice !== undefined);
   // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
   return {

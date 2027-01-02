@@ -576,6 +576,42 @@ describe("server browser element refs", () => {
     ).toEqual([1]);
   });
 
+  it("selects the exact option when options reorder and the select enables after the initial read", async () => {
+    await page.setContent(`
+      <select disabled>
+        <option value="eu" label="Room 1">A</option>
+        <option value="eu" label="Room  1">B</option>
+      </select>
+      <script>
+        window.changed = 0;
+        const select = document.querySelector("select");
+        select.addEventListener("change", () => { window.changed += 1; });
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        let swapped = false;
+        Object.defineProperty(select, "options", {
+          get() {
+            const list = options.call(this);
+            if (!swapped) {
+              swapped = true;
+              setTimeout(() => {
+                select.insertBefore(list[1], list[0]);
+                select.disabled = false;
+              });
+            }
+            return list;
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1"] }),
+    ).resolves.toEqual({ selected: ["eu"] });
+    expect(
+      await page.evaluate(
+        "({ label: document.querySelector('select').selectedOptions[0]?.label, changed: window.changed })",
+      ),
+    ).toEqual({ label: "Room  1", changed: 1 });
+  });
+
   it("keeps a resolved option exact while waiting for another that loads later", async () => {
     // The option list adds "late" only once it has been read, so the lookup always misses it.
     await page.setContent(`
