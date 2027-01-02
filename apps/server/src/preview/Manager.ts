@@ -10,6 +10,7 @@ import {
   type PreviewResizeInput,
   type PreviewAdjustInput,
   type PreviewSessionSnapshot,
+  PREVIEW_URL_MAX_LENGTH,
   PreviewInvalidUrlError,
   FILL_PREVIEW_VIEWPORT,
   PreviewSessionLookupError,
@@ -120,7 +121,19 @@ const normalizeUrl = (rawUrl: string): Effect.Effect<string, PreviewInvalidUrlEr
         cause,
       });
     },
-  });
+  }).pipe(
+    Effect.filterOrFail(
+      (url) => url.length <= PREVIEW_URL_MAX_LENGTH,
+      (url) =>
+        new PreviewInvalidUrlError({
+          inputLength: rawUrl.length,
+          reason: "parse",
+          cause: new Error(
+            `Normalized preview URL exceeds maximum length of ${PREVIEW_URL_MAX_LENGTH} characters (length ${url.length}).`,
+          ),
+        }),
+    ),
+  );
 
 const currentIsoTimestamp = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 

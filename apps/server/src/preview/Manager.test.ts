@@ -2,16 +2,29 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { PreviewEvent } from "@t3tools/contracts/preview";
+import {
+  PREVIEW_URL_MAX_LENGTH,
+  PreviewEvent,
+  PreviewListResult,
+  PreviewOpenInput,
+  PreviewSessionSnapshot,
+} from "@t3tools/contracts/preview";
+import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as PreviewManager from "./Manager.ts";
 
 const DRAIN_LIMIT = 100;
+
+const decodePreviewOpenInput = Schema.decodeEffect(PreviewOpenInput);
+const encodePreviewSessionSnapshot = Schema.encodeEffect(PreviewSessionSnapshot);
+const encodePreviewEvent = Schema.encodeEffect(PreviewEvent);
+const encodePreviewListResult = Schema.encodeEffect(PreviewListResult);
 
 interface EventCollector {
   readonly drain: Effect.Effect<ReadonlyArray<PreviewEvent>>;
@@ -229,5 +242,66 @@ it.layer(layer)("PreviewManager", (it) => {
       const list = yield* manager.list({ threadId });
       expect(list.sessions.map((s) => s.tabId)).toEqual([b.tabId]);
     }),
+  );
+
+  it.effect(
+    "rejects a URL whose normalized form exceeds the snapshot limit without mutating state or publishing events",
+    () =>
+      Effect.gen(function* () {
+        const threadId = freshThreadId();
+        const manager = yield* PreviewManager.PreviewManager;
+        const collector = yield* collectEvents;
+        const before = yield* manager.list({ threadId });
+        let beforePublishCalled = false;
+
+        const prefix = "https://example.com/?q=";
+        const overlongUrl = `${prefix}${"界".repeat(240)}`;
+        expect(overlongUrl.length).toBeLessThan(PREVIEW_URL_MAX_LENGTH);
+        expect(normalizePreviewUrl(overlongUrl).length).toBeGreaterThan(PREVIEW_URL_MAX_LENGTH);
+        const decodedInput = yield* decodePreviewOpenInput({
+          threadId,
+          url: overlongUrl,
+        });
+
+        const rejected = yield* manager
+          .open({
+            ...decodedInput,
+            beforePublish: () => {
+              beforePublishCalled = true;
+            },
+          })
+          .pipe(Effect.flip);
+
+        expect(rejected._tag).toBe("PreviewInvalidUrlError");
+        if (rejected._tag === "PreviewInvalidUrlError") {
+          expect(rejected.inputLength).toBe(overlongUrl.length);
+          expect(rejected.reason).toBe("parse");
+          expect(rejected.message).not.toContain(overlongUrl);
+        }
+        expect(beforePublishCalled).toBe(false);
+        expect(yield* collector.drain).toEqual([]);
+        const after = yield* manager.list({ threadId });
+        expect(after).toEqual(before);
+        yield* encodePreviewListResult(after);
+
+        const encodedChar = encodeURIComponent("界");
+        const maxChars = Math.floor((PREVIEW_URL_MAX_LENGTH - prefix.length) / encodedChar.length);
+        const inLimitUrl = `${prefix}${"界".repeat(maxChars)}`;
+        const expectedUrl = normalizePreviewUrl(inLimitUrl);
+        expect(expectedUrl.length).toBe(PREVIEW_URL_MAX_LENGTH);
+
+        const opened = yield* manager.open({ threadId, url: inLimitUrl });
+        expect(opened.navStatus).toEqual({ _tag: "Loading", url: expectedUrl, title: "" });
+        yield* encodePreviewSessionSnapshot(opened);
+
+        const events = yield* collector.drain;
+        expect(events).toHaveLength(1);
+        expect(events[0]?.type).toBe("opened");
+        yield* encodePreviewEvent(events[0]!);
+
+        const listed = yield* manager.list({ threadId });
+        expect(listed.sessions).toEqual([opened]);
+        yield* encodePreviewListResult(listed);
+      }),
   );
 });
