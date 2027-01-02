@@ -107,11 +107,6 @@ const owedKey = (check: PullRequestCheck) => {
   const run = workflowRunOf(check.url);
   return run !== null && !isRunJob(check) ? `${run}/` : check.name;
 };
-const owedMatches = (key: string, check: PullRequestCheck) => {
-  if (check.name === key) return true;
-  const run = workflowRunOf(check.url);
-  return run !== null && key === `${run}/`;
-};
 
 const runningReview = Schema.Struct({
   status: Schema.Literal("running"),
@@ -359,34 +354,28 @@ export function evaluatePullRequestWatch(
     gate.length > 0 &&
     awaitingApproval.every((key) => apart.includes(key)) &&
     gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
+  const gateNames = gate.map((check) => check.name);
+  // A pass told on this head stays told through reruns until a gate check fails.
+  const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
+  const gateFailed = gate.some(isFailedCheck);
+  const rerunChecks = failedBefore.filter((name) => !failedChecks.includes(name));
+  const rerun = rerunChecks.length > 0;
+  const owedRerun = rerun && !gateFailed && told.length > 0;
   if (checks.length > 0 && !(unread && passedNow)) {
-    const gateNames = gate.map((check) => check.name);
-    // A pass told on this head stays told through reruns until a gate check fails.
-    const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
-    const gateFailed = gate.some(isFailedCheck);
     // Checks can start and finish between sweeps; a new name in the gate is news.
     const gateGrew = gateNames.some((name) => !told.includes(name));
-    // Other checks still pending when required ones passed are owed one wake when all settle.
-    // Only those are owed, so later advisory churn never wakes. One turned required is gate news.
-    const owed =
-      !gateFailed && told.length > 0
-        ? owedChecks.filter((key) =>
-            checks.some((check) => check.required !== true && owedMatches(key, check)),
-          )
-        : [];
+    // Keep owed completion wakes until CI settles or the gate fails, even if an entry is
+    // renamed, superseded, queued under its run name, or disappears before any job starts.
+    const owed = !gateFailed && told.length > 0 ? owedChecks : [];
     const settled =
       failed.length === 0 &&
       awaitingApproval.length === 0 &&
       checks.every((check) => check.status !== "pending");
-    // A read can miss a hold, so nothing owed is dropped while one is known.
-    owedChecks = !gateFailed && told.length > 0 && awaitingApproval.length > 0 ? owedChecks : owed;
+    owedChecks = owed;
     const running =
       unread ||
       awaitingApproval.length > 0 ||
       checks.some((check) => check.status === "pending" || check.status === "action-required");
-    const rerunChecks = failedBefore.filter((name) => !failedChecks.includes(name));
-    const rerun = rerunChecks.length > 0;
-    const owedRerun = rerun && !gateFailed && told.length > 0;
     if (passedNow && (told.length === 0 || gateGrew)) {
       // CI running or unknown at the start that has since settled green is news. The start rollup
       // can be pending only on optional checks, so a passed gate alone is not.
@@ -440,6 +429,9 @@ export function evaluatePullRequestWatch(
         : required.length > 0
           ? gateNames
           : [...new Set([...told, ...gateNames])];
+  } else if (checks.length > 0 && owedRerun) {
+    // Unread reads skip completion above after dropping rerun checks from failedChecks.
+    owedChecks = [...new Set([...owedChecks, ...rerunChecks])];
   }
   const awaiting = changes.some((change) => change.kind === "checks-passed") ? held : newlyAwaiting;
   if (awaiting.length > 0) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });

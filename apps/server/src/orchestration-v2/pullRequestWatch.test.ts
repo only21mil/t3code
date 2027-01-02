@@ -1131,6 +1131,194 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(jumped.next.owedChecks, []);
   });
 
+  it("wakes when the first read of an optional rerun has an unavailable approval status", () => {
+    const build = { ...check("build", "success"), required: true };
+    const placeholder = { ...check("Workflow approval status", "pending"), placeholder: true };
+    const lint = (status: PullRequestCheck["status"], attemptId: string): PullRequestCheck => ({
+      ...check("lint", status),
+      required: false,
+      attemptId,
+    });
+    const first = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, lint("pending", "CR_1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-passed", count: 1, required: true }]);
+    assert.deepEqual(first.next.owedChecks, ["lint"]);
+
+    const failed = evaluatePullRequestWatch(
+      first.next,
+      detail({ checks: [build, lint("failure", "CR_1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(failed.changes, [
+      { kind: "checks-failed", failed: [lint("failure", "CR_1")] },
+      { kind: "checks-finished", passed: 1, failing: [lint("failure", "CR_1")] },
+    ]);
+    assert.deepEqual(failed.next.owedChecks, []);
+
+    const unreadRerun = evaluatePullRequestWatch(
+      failed.next,
+      detail({ checks: [build, lint("pending", "CR_2"), placeholder] }),
+      noRemarks,
+    );
+    assert.deepEqual(unreadRerun.changes, []);
+    assert.deepEqual(unreadRerun.next.owedChecks, ["lint"]);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: unreadRerun.next }),
+    );
+
+    const pending = evaluatePullRequestWatch(
+      unreadRerun.next,
+      detail({ checks: [build, lint("pending", "CR_2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(pending.changes, []);
+    assert.deepEqual(pending.next.owedChecks, ["lint"]);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: pending.next }),
+    );
+
+    const passed = evaluatePullRequestWatch(
+      pending.next,
+      detail({ checks: [build, lint("success", "CR_2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(passed.next.owedChecks, []);
+    assert.isFalse(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: passed.next }),
+    );
+  });
+
+  it("keeps owed wakes across queued reruns, vanished queued runs, and renamed matrix replacements", () => {
+    const build = { ...check("build", "success"), required: true };
+
+    // (a) A failed job rerun appears as a synthetic queued workflow run across multiple reads.
+    const lint = (status: PullRequestCheck["status"], attemptId: string): PullRequestCheck => ({
+      ...check("lint", status),
+      required: false,
+      attemptId,
+      url: `${run(202)}/job/1`,
+    });
+    const lintStart = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, lint("pending", "CR_1")] }),
+      noRemarks,
+    );
+    const lintFailed = evaluatePullRequestWatch(
+      lintStart.next,
+      detail({ checks: [build, lint("failure", "CR_1")] }),
+      noRemarks,
+    );
+    assert.deepEqual(lintFailed.changes, [
+      { kind: "checks-failed", failed: [lint("failure", "CR_1")] },
+      { kind: "checks-finished", passed: 1, failing: [lint("failure", "CR_1")] },
+    ]);
+    const queuedRun = { ...check("CI", "pending"), required: false, url: run(202) };
+    const queued1 = evaluatePullRequestWatch(
+      lintFailed.next,
+      detail({ checks: [build, queuedRun] }),
+      noRemarks,
+    );
+    assert.deepEqual(queued1.next.owedChecks, ["lint"]);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: queued1.next }),
+    );
+    const queued2 = evaluatePullRequestWatch(
+      queued1.next,
+      detail({ checks: [build, queuedRun] }),
+      noRemarks,
+    );
+    assert.deepEqual(queued2.next.owedChecks, ["lint"]);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: queued2.next }),
+    );
+    const lintRerunning = evaluatePullRequestWatch(
+      queued2.next,
+      detail({ checks: [build, lint("pending", "CR_2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(lintRerunning.next.owedChecks, ["lint"]);
+    const lintPassed = evaluatePullRequestWatch(
+      lintRerunning.next,
+      detail({ checks: [build, lint("success", "CR_2")] }),
+      noRemarks,
+    );
+    assert.deepEqual(lintPassed.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(lintPassed.next.owedChecks, []);
+
+    // (b) A queued optional workflow run cancelled before any job starts still emits checks-finished.
+    const failedLint = lint("failure", "CR_1");
+    const queuedE2e = { ...check("E2E", "pending"), required: false, url: run(303) };
+    const e2eStart = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, failedLint, queuedE2e] }),
+      noRemarks,
+    );
+    assert.deepEqual(e2eStart.changes, [
+      { kind: "checks-failed", failed: [failedLint] },
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+    assert.deepEqual(e2eStart.next.owedChecks, [`${run(303)}/`]);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: e2eStart.next }),
+    );
+    const vanished = evaluatePullRequestWatch(
+      e2eStart.next,
+      detail({ checks: [build, failedLint] }),
+      noRemarks,
+    );
+    assert.deepEqual(vanished.changes, [
+      { kind: "checks-finished", passed: 1, failing: [failedLint] },
+    ]);
+    assert.deepEqual(vanished.next.owedChecks, []);
+    assert.isFalse(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: vanished.next }),
+    );
+
+    // (c) A superseded cancelled matrix job replaced by an expanded job name still emits checks-passed.
+    const unexpanded = {
+      ...check("tests (runner ${{ matrix.slice }})", "cancelled"),
+      required: false,
+      attemptId: "CR_10",
+    };
+    const expanded = (status: PullRequestCheck["status"]): PullRequestCheck => ({
+      ...check("tests (runner 1)", status),
+      required: false,
+      attemptId: "CR_11",
+    });
+    const matrixStart = evaluatePullRequestWatch(
+      watch(),
+      detail({ checks: [build, unexpanded] }),
+      noRemarks,
+    );
+    assert.deepEqual(matrixStart.changes, [
+      { kind: "checks-failed", failed: [unexpanded] },
+      { kind: "checks-passed", count: 1, required: true },
+    ]);
+    const matrixPending = evaluatePullRequestWatch(
+      matrixStart.next,
+      detail({ checks: [build, expanded("pending")] }),
+      noRemarks,
+    );
+    assert.deepEqual(matrixPending.changes, []);
+    assert.isTrue(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: matrixPending.next }),
+    );
+    const matrixPassed = evaluatePullRequestWatch(
+      matrixPending.next,
+      detail({ checks: [build, expanded("success")] }),
+      noRemarks,
+    );
+    assert.deepEqual(matrixPassed.changes, [{ kind: "checks-passed", count: 2, required: false }]);
+    assert.deepEqual(matrixPassed.next.owedChecks, []);
+    assert.isFalse(
+      pullRequestWatchWillWake({ source: "agent", snapshot: null, watch: matrixPassed.next }),
+    );
+  });
+
   const checkNotice = (report: ReturnType<typeof evaluate>) =>
     pullRequestWatchMessage({
       number: 1,
