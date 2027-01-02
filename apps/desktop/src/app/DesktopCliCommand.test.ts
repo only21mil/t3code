@@ -243,6 +243,47 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
+  it.effect("recognizes and removes the same T3 home's link through a symlink alias", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const localBin = path.join(home, ".local", "bin");
+      const bin = path.join(home, "bin");
+      const env = { PATH: `${localBin}:${bin}`, SHELL: "/bin/zsh" };
+      const realHome = path.join(home, "work-data");
+      const aliasHome = path.join(home, "work-alias");
+      yield* fs.makeDirectory(realHome, { recursive: true });
+      yield* fs.symlink(realHome, aliasHome);
+
+      const viaAlias = yield* commandIn({ home, baseDir: aliasHome, env });
+      const viaReal = yield* commandIn({ home, baseDir: realHome, env });
+      const other = yield* commandIn({ home, baseDir: path.join(home, "other"), env });
+      const link = path.join(localBin, "t3");
+
+      // Install via alias, inspect and remove via the physical directory.
+      yield* viaAlias.install;
+      expect(yield* viaReal.state).toMatchObject({ installedPath: link, onPath: true });
+      expect((yield* other.state).installedPath).toBeNull();
+      yield* other.uninstall;
+      expect(yield* fs.exists(link)).toBe(true);
+      expect((yield* viaReal.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
+
+      // Install via the physical directory, inspect and remove via alias.
+      yield* viaReal.install;
+      expect(yield* viaAlias.state).toMatchObject({ installedPath: link, onPath: true });
+      expect((yield* viaAlias.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
+
+      // A regular non-link file containing the marker is neither installed nor removed.
+      yield* fs.writeFileString(link, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`, { mode: 0o755 });
+      expect((yield* viaReal.state).installedPath).toBeNull();
+      yield* viaReal.uninstall;
+      expect(yield* fs.readFileString(link)).toContain(DesktopCliShim.MARKER);
+    }),
+  );
+
   it.effect("never replaces or removes a t3 it did not create", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };

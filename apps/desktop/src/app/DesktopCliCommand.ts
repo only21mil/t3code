@@ -413,14 +413,18 @@ export const make = Effect.gen(function* () {
   });
 
   /** A link to this home's launcher; another home's link is marked too. */
-  const leadsHere = (link: string) =>
-    fs.readLink(link).pipe(
+  const leadsHere = Effect.fn("DesktopCliCommand.leadsHere")(
+    function* (link: string) {
+      const target = yield* fs.readLink(link);
       // A relative T3CODE_HOME leaves the launcher, and so the link's target, relative.
-      Effect.map(
-        (target) => target === launcher || path.resolve(path.dirname(link), target) === launcher,
-      ),
-      Effect.orElseSucceed(() => false),
-    );
+      if (target === launcher || path.resolve(path.dirname(link), target) === launcher) {
+        return true;
+      }
+      const [resolved, ours] = yield* Effect.all([fs.realPath(link), fs.realPath(launcher)]);
+      return resolved === ours;
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
   const installedAt = Effect.gen(function* () {
     if (windows) {
