@@ -462,6 +462,45 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect(
+    "matches a gh-resolved parent remote across ssh.github.com and github.com, keeping HTTP ports distinct",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-resolved-ssh-host-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "origin", "ssh://git@ssh.github.com:443/me/app.git"]);
+        yield* git(cwd, ["remote", "add", "parent", "git@github.com:acme/app.git"]);
+        yield* git(cwd, ["config", "remote.origin.gh-resolved", "acme/app"]);
+
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        const identity = yield* resolver.resolve(cwd);
+
+        expect(identity?.canonicalKey).toBe("github.com/acme/app");
+        expect(identity?.locator.remoteName).toBe("parent");
+        expect(identity?.origin).toEqual({
+          canonicalKey: "github.com/me/app",
+          remoteUrl: "ssh://git@ssh.github.com:443/me/app.git",
+          displayName: "me/app",
+        });
+
+        const portCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-resolved-http-port-",
+        });
+        yield* git(portCwd, ["init"]);
+        yield* git(portCwd, ["remote", "add", "origin", "ssh://git@ssh.github.com:443/me/app.git"]);
+        yield* git(portCwd, ["remote", "add", "parent", "http://github.com:8080/acme/app.git"]);
+        yield* git(portCwd, ["config", "remote.origin.gh-resolved", "acme/app"]);
+
+        const portIdentity = yield* resolver.resolve(portCwd);
+        expect(portIdentity?.canonicalKey).toBe("github.com/me/app");
+        expect(portIdentity?.locator.remoteName).toBe("origin");
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("uses the last remote path segment as the repository name for nested groups", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

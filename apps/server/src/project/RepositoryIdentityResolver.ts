@@ -150,6 +150,17 @@ function parseRemoteFetchUrls(
   return remotes;
 }
 
+function markedRemoteHost(url: string): string | undefined {
+  const remote = parseGitRemoteHost(url);
+  if (remote === null) return undefined;
+  // Preserve distinct HTTP ports: one hostname can serve separate forges on two ports.
+  if (remote.host !== remote.hostname) return remote.host;
+  const recognized = sourceControlDefinitions.recognizeRemote(url);
+  return recognized?.kind === "github"
+    ? (URL.parse(recognized.baseUrl)?.host.toLowerCase() ?? remote.host)
+    : remote.host;
+}
+
 // `gh repo set-default` marks one remote with `base`, or with OWNER/REPO when it picked a
 // parent repository. gh reads PRs from that repository, so the identity follows the mark when
 // a remote fetches it. The locator must name a real remote: review checkouts fetch through it.
@@ -168,13 +179,13 @@ function pickMarkedRemote(
   const [mark, ...others] = marks;
   if (!mark || others.length > 0) return null;
   if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
-  // Compare hosts with HTTP ports kept: one hostname can serve separate forges on two ports.
-  const host = parseGitRemoteHost(mark.remoteUrl)?.host;
+  const host = markedRemoteHost(mark.remoteUrl);
+  if (host === undefined) return null;
   const markedPath = mark.value.toLowerCase();
   const [remoteName, remoteUrl] =
     [...remotes.entries()].find(
       ([, url]) =>
-        parseGitRemoteHost(url)?.host === host &&
+        markedRemoteHost(url) === host &&
         normalizeGitRemoteUrl(url).split("/").slice(1).join("/") === markedPath,
     ) ?? [];
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;

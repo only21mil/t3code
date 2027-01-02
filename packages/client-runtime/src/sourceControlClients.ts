@@ -151,8 +151,10 @@ export function appSignInTargetForRemote(remoteUrl: string): {
   const provider = sourceControlClients.recognizeRemote(remoteUrl);
   const definition = provider ? sourceControlClients.find(provider.kind) : undefined;
   const appSignIn = definition?.credentials?.appSignIn;
-  if (parsed === null || definition === undefined || appSignIn === undefined) return null;
-  if (!appSignIn.hosts.includes(parsed.host)) return null;
+  if (parsed === null || provider === null || definition === undefined || appSignIn === undefined)
+    return null;
+  const host = URL.parse(provider.baseUrl)?.host.toLowerCase();
+  if (host === undefined || !appSignIn.hosts.includes(host)) return null;
   // The parser lowercases; keep the remote's own casing for display when it names the same path.
   const asWritten = decodeGitRemotePathSeparators(remoteUrl.trim())
     .replace(/\.git\/?$/i, "")
@@ -163,7 +165,7 @@ export function appSignInTargetForRemote(remoteUrl: string): {
   return {
     definition,
     appSignIn,
-    input: { provider: definition.kind, host: parsed.host, repository },
+    input: { provider: definition.kind, host, repository },
   };
 }
 

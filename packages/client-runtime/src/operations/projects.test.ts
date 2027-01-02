@@ -411,6 +411,63 @@ describe("add project shared logic", () => {
     );
   });
 
+  it("matches an existing project saved under ssh.github.com when cloning it again", () => {
+    const env = EnvironmentId.make("env");
+    const projects: EnvironmentProject[] = [
+      {
+        environmentId: env,
+        id: ProjectId.make("ssh-project"),
+        title: "App",
+        workspaceRoot: "/work/app",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        repositoryIdentity: {
+          canonicalKey: "ssh.github.com/acme/app",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "ssh://git@ssh.github.com:443/acme/app.git",
+          },
+        },
+        defaultModelSelection: null,
+        scripts: [],
+      },
+    ];
+
+    expect(
+      findExistingAddProject({
+        projects,
+        environmentId: env,
+        path: "/work/app",
+        cloneRemoteUrl: "ssh://git@ssh.github.com:443/acme/app.git",
+      })?.id,
+    ).toBe("ssh-project");
+    expect(
+      findExistingAddProject({
+        projects,
+        environmentId: env,
+        path: "/work/app",
+        cloneRemoteUrl: "https://github.com/acme/app.git",
+      })?.id,
+    ).toBe("ssh-project");
+    expect(
+      findExistingAddProject({
+        projects,
+        environmentId: env,
+        path: "/work/app",
+        cloneRemoteUrl: "https://github.com/acme/other.git",
+      }),
+    ).toBeNull();
+    expect(
+      findExistingAddProject({
+        projects: [{ ...projects[0]!, repositoryIdentity: null }],
+        environmentId: env,
+        path: "/work/app",
+        cloneRemoteUrl: "ssh://git@ssh.github.com:443/acme/app.git",
+      }),
+    ).toBeNull();
+  });
+
   // Git for Windows reports its top-level with forward slashes, whatever the project path uses.
   it.each([
     ["C:/Users/dev/monorepo", "C:\\Users\\dev\\monorepo\\apps\\web", "apps/web"],

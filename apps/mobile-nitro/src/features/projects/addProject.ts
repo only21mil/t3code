@@ -6,7 +6,6 @@ import {
   type OfferedSourceControlProviders,
 } from "@t3tools/client-runtime/operations/projects";
 import { appSignInTargetForRemote } from "@t3tools/client-runtime/source-control-clients";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import {
   type AtomCommandResult,
@@ -171,15 +170,9 @@ export async function openExistingProject(
     projects: appAtomRegistry.get(environmentProjects.projectsAtom),
     environmentId,
     path,
+    ...(cloneRemoteUrl !== undefined ? { cloneRemoteUrl } : {}),
   });
   if (existing === null) return false;
-  if (
-    cloneRemoteUrl !== undefined &&
-    existing.repositoryIdentity?.canonicalKey !==
-      sourceControlClients.repositoryKeyFromRemote(cloneRemoteUrl)
-  ) {
-    return false;
-  }
   const unarchived =
     existing.archivedAt == null ||
     (

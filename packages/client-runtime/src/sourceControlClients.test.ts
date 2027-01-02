@@ -236,12 +236,17 @@ describe("appSignInTargetForRemote", () => {
     for (const remote of [
       "https://github.com/octocat/Hello-World.git",
       "git@github.com:octocat/Hello-World.git",
+      "ssh://git@ssh.github.com:443/octocat/Hello-World.git",
+      "git@ssh.github.com:octocat/Hello-World.git",
     ]) {
-      expect(appSignInTargetForRemote(remote)?.input).toEqual({
+      expect(appSignInTargetForRemote(remote)?.input, remote).toEqual({
         provider: "github",
         host: "github.com",
         repository: "octocat/Hello-World",
       });
     }
+    expect(
+      appSignInTargetForRemote("git@ssh.github.com.evil.example:octocat/Hello-World.git"),
+    ).toBeNull();
   });
 });

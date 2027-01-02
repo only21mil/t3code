@@ -533,13 +533,23 @@ export function findExistingAddProject(input: {
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly environmentId: EnvironmentId;
   readonly path: string;
+  readonly cloneRemoteUrl?: string;
 }): EnvironmentProject | null {
-  return (
+  const existing =
     findProjectByPath(
       input.projects.filter((project) => project.environmentId === input.environmentId),
       input.path,
-    ) ?? null
-  );
+    ) ?? null;
+  if (existing === null || input.cloneRemoteUrl === undefined) return existing;
+  // A folder holding another repository is not this clone; let the clone report it occupied.
+  const existingKey = existing.repositoryIdentity?.canonicalKey;
+  if (existingKey === undefined) return null;
+  return sourceControlClients.canonicalRepositoryKey(existingKey.toLowerCase()) ===
+    sourceControlClients.canonicalRepositoryKey(
+      sourceControlClients.repositoryKeyFromRemote(input.cloneRemoteUrl),
+    )
+    ? existing
+    : null;
 }
 
 export function buildProjectCreateCommand(input: {
