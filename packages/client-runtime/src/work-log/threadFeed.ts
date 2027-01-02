@@ -1741,12 +1741,11 @@ function groupFeedEntriesByRun(
     const runId = foldTargets?.get(resolvedRunId) ?? previousKey;
     let group = groupsByRunId.get(runId);
     if (!group) {
-      // A prompt starts only its own run. After a gap in the history the run's prompt can
-      // be unloaded, and the last prompt above the gap is not when this run began.
+      // After a history gap, only a mismatched run ID rules out the preceding prompt.
       group = {
         entries: [],
         runless: runId === runlessKey,
-        startBoundary: responseKey === runId ? pendingUserBoundary : null,
+        startBoundary: runlessKey !== null || responseKey === runId ? pendingUserBoundary : null,
         steerSegments: [],
         wakeSegments: [],
         wakeNoticeIndexes: new Set(),
