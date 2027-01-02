@@ -542,6 +542,20 @@ export function findExistingAddProject(input: {
   );
 }
 
+export function isExistingAddProjectForClone(
+  project: Pick<EnvironmentProject, "repositoryIdentity">,
+  cloneRemoteUrl: string,
+): boolean {
+  const identity = project.repositoryIdentity;
+  if (!identity) return false;
+  const cloneKey = sourceControlClients.repositoryKeyFromRemote(cloneRemoteUrl);
+  // SSH config aliases resolve on the server, so the client key may only match the locator.
+  return (
+    identity.canonicalKey === cloneKey ||
+    sourceControlClients.repositoryKeyFromRemote(identity.locator.remoteUrl) === cloneKey
+  );
+}
+
 export function buildProjectCreateCommand(input: {
   readonly commandId: CommandId;
   readonly projectId: ProjectId;

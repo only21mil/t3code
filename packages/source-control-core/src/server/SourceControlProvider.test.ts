@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
+import { parseGitRemoteHost } from "../shared/definition.ts";
 import {
   repositoryPathFromRemoteUrl,
   transportSafeSourceControlErrorValue,
@@ -23,6 +24,12 @@ it.each([
   ["https://dev.azure.com/Acme/My Project/_git/My Repo", "Acme/My Project/_git/My Repo"],
   ["ssh://git@git.example.test/Team Repos/My App.git", "Team Repos/My App"],
   ["ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
+  ["git+ssh://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
+  ["ssh+git://git@git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
+  ["git+ssh://git@git.example.test:22/Team%2fDocs%2F/Repo.git?ref=main", "Team/Docs/Repo"],
+  ["ssh+git://git@git.example.test:2222/Team%2fDocs%2F/Repo.git?ref=main", "Team/Docs/Repo"],
+  ["GIT+SSH://git@git.example.test/T3Tools/t3code.git", null],
+  ["SSH+GIT://git@git.example.test/T3Tools/t3code.git", null],
   ["git://git.example.test/team#1/spec#2026.git", "team#1/spec#2026"],
   ["git://git.example.test/Team%2fDocs%2F/Repo.git", "Team/Docs/Repo"],
   ["git@git.example.test:Team%2FDocs/Repo.git", "Team%2FDocs/Repo"],
@@ -33,4 +40,13 @@ it.each([
   ["file:///tmp/T3Tools/t3code.git", null],
 ])("reads the repository path of %s", (remoteUrl, expected) => {
   assert.strictEqual(repositoryPathFromRemoteUrl(remoteUrl), expected);
+});
+
+it.each([
+  ["git+ssh://git@github.com:22/owner/repo.git", "github.com"],
+  ["ssh+git://git@github.com:2222/owner/repo.git", "github.com"],
+  ["GIT+SSH://git@github.com:22/owner/repo.git", "github.com:22"],
+  ["SSH+GIT://git@github.com:2222/owner/repo.git", "github.com:2222"],
+])("parses the remote host of %s", (remoteUrl, expectedHost) => {
+  assert.strictEqual(parseGitRemoteHost(remoteUrl)?.host, expectedHost);
 });

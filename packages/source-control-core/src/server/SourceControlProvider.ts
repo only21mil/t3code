@@ -13,6 +13,7 @@ import type {
   SourceControlRepositoryVisibility,
 } from "@t3tools/contracts/sourceControl";
 import { decodeGitRemotePathSeparators } from "@t3tools/shared/git";
+import { isGitPlusSshRemoteScheme } from "@t3tools/shared/sourceControl";
 
 export interface SourceControlLinkSubject {
   readonly title: string;
@@ -117,17 +118,20 @@ export function sourceControlRefFromInput(input: {
 
 export function repositoryPathFromRemoteUrl(url: string | null): string | null {
   const remote = decodeGitRemotePathSeparators(url?.trim() ?? "");
-  const trimmed = /^(?:ssh|git):\/\//iu.test(remote)
-    ? remote.split("?", 1)[0]!
-    : /^https?:\/\//iu.test(remote)
-      ? remote.split(/[?#]/u, 1)[0]!
-      : remote;
+  const gitPlusSsh = isGitPlusSshRemoteScheme(remote);
+  const trimmed =
+    gitPlusSsh || /^(?:ssh|git):\/\//iu.test(remote)
+      ? remote.split("?", 1)[0]!
+      : /^https?:\/\//iu.test(remote)
+        ? remote.split(/[?#]/u, 1)[0]!
+        : remote;
   if (trimmed.length === 0) {
     return null;
   }
 
   // Split the host first so a short path cannot backtrack into an IPv6 address.
   const prefix =
+    (gitPlusSsh ? /^(?:git\+ssh|ssh\+git):\/\/[^/\s]+\//u.exec(trimmed) : null) ??
     /^(?:(?:ssh|https?|git):\/\/[^/\s]+\/|(?:[^/:\s]+@)?\[[^/\s[\]]+\]:\/?|[^@/:\s]+@[^:/\s]+:\/?|[^@:/\\\s]{2,}:(?!:)\/?)/iu.exec(
       trimmed,
     );

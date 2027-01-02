@@ -17,7 +17,7 @@ import {
   normalizeGitRemoteUrl,
   parseGitRemoteRepository,
 } from "@t3tools/shared/git";
-import { userlessScpRemoteHost } from "@t3tools/shared/sourceControl";
+import { isGitPlusSshRemoteScheme, userlessScpRemoteHost } from "@t3tools/shared/sourceControl";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -674,7 +674,8 @@ export function parseGitRemoteHost(remoteUrl: string): GitRemoteHost | null {
   } else {
     try {
       const url = new URL(trimmed);
-      host = (url.protocol === "ssh:" ? url.hostname : url.host).toLowerCase();
+      const isSsh = url.protocol === "ssh:" || isGitPlusSshRemoteScheme(trimmed);
+      host = (isSsh ? url.hostname : url.host).toLowerCase();
     } catch {
       return null;
     }

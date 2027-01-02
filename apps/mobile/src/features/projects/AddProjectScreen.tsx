@@ -15,6 +15,7 @@ import {
   buildProjectCreateCommand,
   canCreateProjectInEnvironment,
   findExistingAddProject,
+  isExistingAddProjectForClone,
   getAddProjectInitialQuery,
   getCloneDestinationBrowsePath,
   getCloneDestinationPath,
@@ -867,11 +868,7 @@ function useOpenExistingProject(environment: EnvironmentOption | null) {
     });
     if (!existing) return false;
     // A folder holding another repository is not this clone; let the clone report it occupied.
-    if (
-      clone &&
-      existing.repositoryIdentity?.canonicalKey !==
-        sourceControlClients.repositoryKeyFromRemote(clone.remoteUrl)
-    ) {
+    if (clone && !isExistingAddProjectForClone(existing, clone.remoteUrl)) {
       return false;
     }
     const prompt = clone?.prompt;

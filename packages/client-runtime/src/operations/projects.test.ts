@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 
 import {
   findExistingAddProject,
+  isExistingAddProjectForClone,
   getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
   getCloneDirectoryLeafName,
@@ -410,6 +411,29 @@ describe("add project shared logic", () => {
       "project",
     );
   });
+
+  it.each(["git+ssh://", "ssh+git://"] as const)(
+    "matches an existing %s project via its preserved SSH-alias locator",
+    (scheme) => {
+      const aliasUrl = `${scheme}git@github.com-personal/owner/repo.git`;
+      const project = {
+        repositoryIdentity: {
+          canonicalKey: "github.com/owner/repo",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: aliasUrl,
+          },
+        },
+      };
+
+      expect(isExistingAddProjectForClone(project, aliasUrl)).toBe(true);
+      expect(isExistingAddProjectForClone(project, "https://github.com/owner/repo.git")).toBe(true);
+      expect(
+        isExistingAddProjectForClone(project, `${scheme}git@github.com-personal/owner/other.git`),
+      ).toBe(false);
+    },
+  );
 
   // Git for Windows reports its top-level with forward slashes, whatever the project path uses.
   it.each([

@@ -4,6 +4,11 @@ const SCP_SSH_REMOTE_PATTERN = /^[^-@/\\:\s][^/\\:\s]*@[^@:/]+:/;
 const USERLESS_SCP_SSH_REMOTE_PATTERN =
   /^([^@:/\\\s-][^@:/\\\s]+):(?!:)\/?(?:[^/\s]| )+(?:\/+(?:[^/\s]| )+)*\/*$/u;
 
+// Git invokes ssh for these exact lowercase schemes (`get_protocol` in connect.c).
+export function isGitPlusSshRemoteScheme(remoteUrl: string): boolean {
+  return remoteUrl.startsWith("git+ssh://") || remoteUrl.startsWith("ssh+git://");
+}
+
 /** Null unless the remote is `host:path`, with no user. */
 export function userlessScpRemoteHost(remoteUrl: string): string | null {
   return USERLESS_SCP_SSH_REMOTE_PATTERN.exec(remoteUrl.trim())?.[1] ?? null;
@@ -13,6 +18,7 @@ export function isSshRemoteUrl(remoteUrl: string): boolean {
   const trimmed = remoteUrl.trim();
   return (
     SCP_SSH_REMOTE_PATTERN.test(trimmed) ||
+    isGitPlusSshRemoteScheme(trimmed) ||
     trimmed.toLowerCase().startsWith("ssh://") ||
     userlessScpRemoteHost(trimmed) !== null
   );

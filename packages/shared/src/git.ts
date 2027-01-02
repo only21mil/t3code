@@ -11,6 +11,7 @@ import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
 import { foldLatinDiacritics, foldSearchText } from "./path.ts";
+import { isGitPlusSshRemoteScheme } from "./sourceControl.ts";
 
 export const WORKTREE_BRANCH_PREFIX = "t3";
 const TEMP_WORKTREE_HEX_TOKEN = "[0-9a-f]{8}";
@@ -186,18 +187,21 @@ export function canonicalScpRepositoryPath(host: string, path: string): string {
 /** Git's `<helper>::<address>` remote form, which names a transport helper rather than a host. */
 const GIT_REMOTE_HELPER = /^\s*([a-z][a-z0-9+.-]*)::([\s\S]*)$/i;
 
-// Git decodes %2F before opening an ssh:// or git:// path. SCP-style paths keep it literal.
+// Git decodes %2F before opening an ssh://, git+ssh://, ssh+git:// or git:// path. SCP-style paths keep it literal.
 export function decodeGitRemotePathSeparators(remote: string): string {
-  const prefix = /^(?:ssh|git):\/\/[^/]+/i.exec(remote)?.[0];
+  const prefix = isGitPlusSshRemoteScheme(remote)
+    ? /^(?:git\+ssh|ssh\+git):\/\/[^/]+/u.exec(remote)?.[0]
+    : /^(?:ssh|git):\/\/[^/]+/i.exec(remote)?.[0];
   return prefix ? prefix + remote.slice(prefix.length).replace(/(?:%2f|\/)+/gi, "/") : remote;
 }
 
 function normalizeRemoteForParsing(value: string): string {
-  const remote = decodeGitRemotePathSeparators(value.trim()).replace(/\/+$/g, "").toLowerCase();
-  // Git sends a literal # in ssh:// and git:// paths. URL would discard the rest of the name.
-  return remote.startsWith("ssh://") || remote.startsWith("git://")
-    ? remote.replaceAll("#", "%23")
-    : remote;
+  const trimmed = value.trim();
+  const preservesHash = isGitPlusSshRemoteScheme(trimmed) || /^(?:ssh|git):\/\//i.test(trimmed);
+  const remote = decodeGitRemotePathSeparators(trimmed).replace(/\/+$/g, "").toLowerCase();
+  // Git sends a literal # in ssh://, git+ssh://, ssh+git:// and git:// paths.
+  // URL would discard the rest of the name.
+  return preservesHash ? remote.replaceAll("#", "%23") : remote;
 }
 
 /** A non-ASCII host in punycode, as `URL` spells it for https; SCP keeps it raw and ssh:// escapes it. */
@@ -222,9 +226,10 @@ export function parseGitRemoteRepository(
 ): { readonly host: string; readonly path: string } | null {
   if (GIT_REMOTE_HELPER.test(value)) return null;
   const dropSuffix = options?.keepGitSuffix ? (path: string) => path : stripGitSuffix;
-  const normalized = normalizeRemoteForParsing(value);
+  const trimmed = value.trim();
+  const normalized = normalizeRemoteForParsing(trimmed);
 
-  if (/^(?:ssh|https?|git):\/\//i.test(normalized)) {
+  if (isGitPlusSshRemoteScheme(trimmed) || /^(?:ssh|https?|git):\/\//i.test(trimmed)) {
     try {
       // Apply suffix policy to the path: `.git` may sit before a query or fragment.
       const url = new URL(normalized);
@@ -282,8 +287,9 @@ export function normalizeGitRemoteUrl(value: string): string {
   const [, scheme = "", userinfo = "", rest = ""] = url;
   const colonIndex = userinfo.indexOf(":");
   const user = colonIndex === -1 ? userinfo : userinfo.slice(0, colonIndex);
+  const keepUser = scheme === "ssh" || isGitPlusSshRemoteScheme(value.trim());
   return stripGitSuffix(
-    normalizeRemoteForParsing(`${scheme}://${scheme === "ssh" && user ? `${user}@` : ""}${rest}`),
+    normalizeRemoteForParsing(`${scheme}://${keepUser && user ? `${user}@` : ""}${rest}`),
   ).replace(/\/+$/, "");
 }
 
