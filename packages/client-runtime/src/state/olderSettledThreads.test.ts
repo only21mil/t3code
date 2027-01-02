@@ -425,6 +425,133 @@ it("keeps unloaded count when a non-moved tag-hidden idle thread auto-settles be
   }
 });
 
+it("defers subtracting a newly qualifying moved source until counts include its settlement", () => {
+  const registry = AtomRegistry.make();
+  try {
+    const envB = EnvironmentId.make("env-b");
+    const initialOlder: OlderSettled = {
+      before,
+      beforeMs: 50 * DAY,
+      counts: new Map([[project, 1]]),
+      asOfSequence: 10,
+    };
+    const visibleNewest = Array.from({ length: 10 }, (_, index) =>
+      row(`visible-${index}`, { settledDay: 60 + index }),
+    );
+    const hiddenNewest = Array.from({ length: 15 }, (_, index) =>
+      row(`hidden-${index}`, { settledDay: 60 + index }),
+    );
+    const departedSource = {
+      ...row("departed-source", { createdDay: 10 }),
+      handoff: departed(envB, "continuation-b"),
+    };
+    const olderAtom = Atom.make<OlderSettled | null>(initialOlder);
+    const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([...visibleNewest, ...hiddenNewest, departedSource], 10),
+    );
+    const snapshotBAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([
+        {
+          ...row("continuation-b", { createdDay: 60 }),
+          archivedAt: null,
+          movedFrom: { environmentId, threadId: ThreadId.make("departed-source") },
+        },
+      ]),
+    );
+    const loadedAtomFor = createOlderSettledLoadedThreadsAtom({
+      snapshotAtom: (id) =>
+        id === environmentId ? snapshotAtom : id === envB ? snapshotBAtom : Atom.make(null),
+      olderSettledAtom: (id) => (id === environmentId ? olderAtom : Atom.make(null)),
+    });
+    const scopes = [
+      { environmentId, projectIds: [project] },
+      { environmentId: envB, projectIds: null },
+    ];
+    const loadedAtom = loadedAtomFor(scopes);
+    registry.mount(loadedAtom);
+
+    const unloaded = () =>
+      unloadedOlderSettledCount({
+        olderSettled: (id) => (id === environmentId ? registry.get(olderAtom) : null),
+        scopes,
+        threads: visibleNewest.map((source) => ({ environmentId, source })),
+        loadedThreads: registry.get(loadedAtom),
+      });
+
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+    expect(unloaded()).toBe(1);
+
+    // Backdated inactivity settlement arrives at sequence 12 while older counts reflect sequence 10.
+    const settledSnapshot = applyShellStreamEvent(
+      registry.get(snapshotAtom)!,
+      patched("departed-source", 12, {
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe(20 * DAY),
+      }),
+    );
+    registry.set(snapshotAtom, settledSnapshot);
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+    expect(unloaded()).toBe(1);
+
+    // A streaming patch on an unrelated row or a stale refresh before sequence 12 keeps it deferred.
+    registry.set(
+      snapshotAtom,
+      applyShellStreamEvent(settledSnapshot, patched("visible-0", 13, { itemCount: 2 })),
+    );
+    registry.set(olderAtom, {
+      ...initialOlder,
+      counts: new Map([[project, 1]]),
+      asOfSequence: 11,
+    });
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+    expect(unloaded()).toBe(1);
+
+    // Once counts reflect sequence >= 12, the moved source subtracts against the updated count.
+    registry.set(olderAtom, {
+      ...initialOlder,
+      counts: new Map([[project, 2]]),
+      asOfSequence: 12,
+    });
+    expect(registry.get(loadedAtom).map((t) => t.source.id)).toEqual(["departed-source"]);
+    expect(unloaded()).toBe(1);
+
+    // Without asOfSequence, deferral holds until a new counts map arrives.
+    const noSeqOlder: OlderSettled = {
+      before,
+      beforeMs: 50 * DAY,
+      counts: new Map([[project, 1]]),
+    };
+    const noSeqOlderAtom = Atom.make<OlderSettled | null>(noSeqOlder);
+    const noSeqSource = {
+      ...row("no-seq-source", { createdDay: 10 }),
+      handoff: departed(envB, "continuation-c"),
+    };
+    const noSeqSnapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([noSeqSource], 1),
+    );
+    const noSeqLoadedAtom = createOlderSettledLoadedThreadsAtom({
+      snapshotAtom: (id) => (id === environmentId ? noSeqSnapshotAtom : Atom.make(null)),
+      olderSettledAtom: (id) => (id === environmentId ? noSeqOlderAtom : Atom.make(null)),
+    })([{ environmentId, projectIds: [project] }]);
+    registry.mount(noSeqLoadedAtom);
+    registry.set(
+      noSeqSnapshotAtom,
+      applyShellStreamEvent(
+        registry.get(noSeqSnapshotAtom)!,
+        patched("no-seq-source", 2, {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(20 * DAY),
+        }),
+      ),
+    );
+    expect(registry.get(noSeqLoadedAtom)).toHaveLength(0);
+    registry.set(noSeqOlderAtom, { ...noSeqOlder, counts: new Map([[project, 2]]) });
+    expect(registry.get(noSeqLoadedAtom).map((t) => t.source.id)).toEqual(["no-seq-source"]);
+  } finally {
+    registry.dispose();
+  }
+});
+
 describe("wantedOlderSettledPages", () => {
   const otherEnvironment = EnvironmentId.make("env-b");
   const full = (settledAt: string): OlderSettledPages => ({
@@ -821,6 +948,100 @@ describe("createOlderSettledThreadAtoms", () => {
       patch("pre-cut", 6, { settledOverride: "settled", settledAt: DateTime.makeUnsafe(20 * DAY) });
       yield* TestClock.adjust("500 millis");
       expect(requests).toHaveLength(1);
+    }),
+  );
+
+  it.effect("keeps a newly settled moved source deferred while count refresh waits or fails", () =>
+    Effect.gen(function* () {
+      const { atoms, registry, setShell, replies, until } = yield* makeAtoms();
+      const envB = EnvironmentId.make("env-b");
+      const visibleNewest = Array.from({ length: 10 }, (_, index) =>
+        row(`visible-${index}`, { settledDay: 60 + index }),
+      );
+      const hiddenNewest = Array.from({ length: 15 }, (_, index) =>
+        row(`hidden-${index}`, { settledDay: 60 + index }),
+      );
+      const departedSource = {
+        ...row("departed-source", { createdDay: 10 }),
+        handoff: departed(envB, "continuation-b"),
+      };
+      let snapshot: OrchestrationV2ShellSnapshot = {
+        ...liveSnapshot([...visibleNewest, ...hiddenNewest, departedSource], 10),
+        olderSettled: {
+          before,
+          asOfSequence: 10,
+          counts: [{ projectId: project, count: 1 }],
+        },
+      };
+      const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(snapshot);
+      const olderSettled = atoms.olderSettledAtom(environmentId);
+      const scopes = [{ environmentId, projectIds: [project] }];
+      const loadedAtom = createOlderSettledLoadedThreadsAtom({
+        snapshotAtom: (id) => (id === environmentId ? snapshotAtom : Atom.make(null)),
+        olderSettledAtom: (id) => (id === environmentId ? olderSettled : Atom.make(null)),
+      })(scopes);
+      setShell({ snapshot: Option.some(snapshot), generation: 1 });
+      registry.mount(olderSettled);
+      registry.mount(loadedAtom);
+
+      const unloaded = () =>
+        unloadedOlderSettledCount({
+          olderSettled: (id) => (id === environmentId ? registry.get(olderSettled) : null),
+          scopes,
+          threads: visibleNewest.map((source) => ({ environmentId, source })),
+          loadedThreads: registry.get(loadedAtom),
+        });
+
+      expect(unloaded()).toBe(1);
+
+      snapshot = applyShellStreamEvent(
+        snapshot,
+        patched("departed-source", 12, {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(20 * DAY),
+        }),
+      );
+      setShell({ snapshot: Option.some(snapshot), generation: 1 });
+      registry.set(snapshotAtom, snapshot);
+
+      // Waiting during debounce keeps the real older row reachable.
+      expect(registry.get(loadedAtom)).toHaveLength(0);
+      expect(unloaded()).toBe(1);
+
+      // A failed refresh retains the stale count and keeps the moved source deferred.
+      yield* Queue.offer(
+        replies,
+        Effect.fail(new OrchestrationV2GetShellSnapshotError({ message: "read failed" })),
+      );
+      yield* TestClock.adjust("500 millis");
+      expect(registry.get(olderSettled)?.asOfSequence).toBe(10);
+      expect(registry.get(loadedAtom)).toHaveLength(0);
+      expect(unloaded()).toBe(1);
+
+      // A subsequent refresh that includes sequence 12 resolves the deferral cleanly.
+      yield* Queue.offer(
+        replies,
+        Effect.succeed({
+          snapshotSequence: 12,
+          threads: [],
+          counts: [{ projectId: project, count: 2 }],
+        }),
+      );
+      snapshot = applyShellStreamEvent(
+        snapshot,
+        patched("departed-source", 13, { projectId: project }),
+      );
+      // Force a fresh count key after the failure by moving another old thread into the older set.
+      snapshot = {
+        ...snapshot,
+        threads: [...snapshot.threads, row("other-old", { settledDay: 15 })],
+      };
+      setShell({ snapshot: Option.some(snapshot), generation: 1 });
+      registry.set(snapshotAtom, snapshot);
+      yield* TestClock.adjust("500 millis");
+      yield* until(olderSettled, (value) => value?.asOfSequence === 12);
+      expect(registry.get(loadedAtom).map((t) => t.source.id)).toEqual(["departed-source"]);
+      expect(unloaded()).toBe(1);
     }),
   );
 });

@@ -38,6 +38,8 @@ export interface OlderSettled {
   readonly before: string;
   readonly beforeMs: number;
   readonly counts: ReadonlyMap<ProjectId, number>;
+  /** Server sequence that `counts` reflect, when known. */
+  readonly asOfSequence?: number;
   /** Environments whose delegated tasks `counts` include. */
   readonly delegatedFrom?: ReadonlyArray<EnvironmentId>;
 }
@@ -306,20 +308,75 @@ export function createOlderSettledLoadedThreadsAtom(sources: {
     );
   };
   const environmentAtom = Atom.family((environmentId: EnvironmentId) => {
+    type DeferredVersion = {
+      readonly atSequence: number;
+      readonly counts: OlderSettled["counts"];
+    };
+    const isCaughtUp = (older: OlderSettled, version: DeferredVersion): boolean =>
+      older.asOfSequence !== undefined
+        ? older.asOfSequence >= version.atSequence
+        : older.counts !== version.counts;
+    const nonOlderIds = new Set<ThreadId>();
+    const deferred = new Map<ThreadId, DeferredVersion>();
+    const unsettledPending = new Map<ThreadId, DeferredVersion>();
+    let previousOlderIds = new Set<ThreadId>();
     let last: {
       threads: ReadonlyArray<OrchestrationV2ThreadShell>;
       older: OlderSettled | null;
       readonly key: string;
       readonly summary: EnvironmentMovedSummary;
     } | null = null;
+    const resetTracking = () => {
+      nonOlderIds.clear();
+      deferred.clear();
+      unsettledPending.clear();
+      previousOlderIds.clear();
+    };
     return Atom.make((get): EnvironmentMovedSummary => {
       const older = get(sources.olderSettledAtom(environmentId));
       const snapshot = get(sources.snapshotAtom(environmentId));
       if (snapshot === null) {
+        resetTracking();
         last = null;
         return EMPTY_ENV_SUMMARY;
       }
+      const sequenceReset =
+        last !== null &&
+        last.older !== null &&
+        older !== null &&
+        older.asOfSequence !== undefined &&
+        last.older.asOfSequence !== undefined &&
+        older.asOfSequence < last.older.asOfSequence;
+      const resetBaseline =
+        last === null ||
+        older === null ||
+        last.older === null ||
+        !sameOlderRule(last.older, older) ||
+        sequenceReset;
+      let deferredChanged = false;
       if (
+        last !== null &&
+        last.older !== null &&
+        older !== null &&
+        !resetBaseline &&
+        (older.counts !== last.older.counts || older.asOfSequence !== last.older.asOfSequence)
+      ) {
+        for (const [id, version] of deferred) {
+          if (isCaughtUp(older, version)) {
+            deferred.delete(id);
+            deferredChanged = true;
+          }
+        }
+        for (const [id, version] of unsettledPending) {
+          if (isCaughtUp(older, version)) {
+            unsettledPending.delete(id);
+            nonOlderIds.add(id);
+          }
+        }
+      }
+      if (
+        !resetBaseline &&
+        !deferredChanged &&
         last !== null &&
         sameOlderRule(last.older, older) &&
         (last.threads === snapshot.threads ||
@@ -329,25 +386,55 @@ export function createOlderSettledLoadedThreadsAtom(sources: {
         last.older = older;
         return last.summary;
       }
+      if (resetBaseline) {
+        resetTracking();
+      }
+      const version: DeferredVersion | null =
+        older === null ? null : { atSequence: snapshot.snapshotSequence, counts: older.counts };
+      const nextOlderIds = new Set<ThreadId>();
       const departedRows: OlderSettledLoadedThread[] = [];
       let olderRowsByKey: Map<string, OlderSettledLoadedThread> | null = null;
       let movedFromTargets: Set<string> | null = null;
       const keys: string[] = [];
       for (const thread of snapshot.threads) {
         const part = rowSummaryKey(thread, older);
+        const isOlder =
+          older !== null && thread.archivedAt == null && isCountedOlderSettled(thread, older);
+        if (older !== null && thread.archivedAt == null && version !== null) {
+          if (resetBaseline) {
+            if (isOlder) nextOlderIds.add(thread.id);
+            else nonOlderIds.add(thread.id);
+          } else if (isOlder) {
+            nextOlderIds.add(thread.id);
+            if (nonOlderIds.delete(thread.id)) {
+              deferred.set(thread.id, version);
+            } else {
+              unsettledPending.delete(thread.id);
+            }
+          } else if (deferred.delete(thread.id)) {
+            nonOlderIds.add(thread.id);
+          } else if (!nonOlderIds.has(thread.id) && !unsettledPending.has(thread.id)) {
+            if (previousOlderIds.has(thread.id)) {
+              unsettledPending.set(thread.id, version);
+            } else {
+              nonOlderIds.add(thread.id);
+            }
+          }
+        }
         if (part === null) continue;
-        keys.push(part);
+        keys.push(deferred.has(thread.id) ? `${part}\u0001d` : part);
         if (thread.movedFrom !== undefined) {
           movedFromTargets ??= new Set();
           movedFromTargets.add(threadKey(thread.movedFrom));
         }
-        if (older !== null && isCountedOlderSettled(thread, older)) {
+        if (isOlder && !deferred.has(thread.id)) {
           const entry: OlderSettledLoadedThread = { environmentId, source: thread };
           olderRowsByKey ??= new Map();
           olderRowsByKey.set(threadKey({ environmentId, threadId: thread.id }), entry);
           if (thread.handoff?.state === "departed") departedRows.push(entry);
         }
       }
+      previousOlderIds = nextOlderIds;
       const key = keys.sort().join("\u0002");
       if (last !== null && sameOlderRule(last.older, older) && last.key === key) {
         last.threads = snapshot.threads;
@@ -540,6 +627,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
           before: cut.before,
           beforeMs: DateTime.toEpochMillis(DateTime.makeUnsafe(cut.before)),
           counts: countsOf(cut),
+          asOfSequence: cut.asOfSequence,
         };
       }
       // Most shell updates move only the cursor; the key needs new rows or removals.
@@ -573,7 +661,11 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
       );
       if (read !== null && read !== lastReadPage) {
         lastReadPage = read;
-        lastRead = { ...fromSnapshot, counts: countsOf(read) };
+        lastRead = {
+          ...fromSnapshot,
+          counts: countsOf(read),
+          asOfSequence: read.snapshotSequence,
+        };
       }
       return lastRead ?? fromSnapshot;
     }).pipe(Atom.withLabel(`environment-older-settled:${environmentId}`));
