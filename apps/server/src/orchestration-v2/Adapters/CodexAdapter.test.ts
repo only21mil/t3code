@@ -1356,14 +1356,43 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       expected: ["First\n\nAudit summary", "Second"],
     },
     {
-      name: "keeps the intro message on the later titled field without duplicating it",
+      name: "shows the intro message on a described required first field and drops the later titled copy",
+      message: "Choose the region for the production deployment.",
+      properties: {
+        region: {
+          type: "string",
+          title: "Region",
+          description: "Select one.",
+          enum: ["East", "West"],
+        },
+        notes: { type: "string", title: "Notes" },
+      },
+      required: ["region"],
+      expected: ["Choose the region for the production deployment.\n\nSelect one.", "Notes"],
+    },
+    {
+      name: "shows the intro message on the first field without stripping an untitled second field",
       message: "Audit summary",
       properties: {
         first: { type: "string", title: "First", description: "First details" },
-        second: { type: "string", title: "Second" },
+        second: { type: "string" },
       },
-      required: ["second"],
-      expected: ["First details", "Second\n\nAudit summary"],
+      required: ["first"],
+      expected: ["Audit summary\n\nFirst details", "Audit summary"],
+    },
+    {
+      name: "keeps a later field's explicit description that ends with the intro message",
+      message: "Audit summary",
+      properties: {
+        first: { type: "string", title: "First", description: "First details" },
+        second: {
+          type: "string",
+          title: "Second",
+          description: "Second details\n\nAudit summary",
+        },
+      },
+      required: ["first"],
+      expected: ["Audit summary\n\nFirst details", "Second details\n\nAudit summary"],
     },
     {
       name: "prepends the intro message when every field has its own description",
