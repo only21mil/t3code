@@ -374,4 +374,39 @@ describe("SettingsServerControlsRouteScreen", () => {
       input: { patch: { revokeCodexMcpToolApprovals: [schedule] } },
     });
   });
+
+  it("enables auto-archive on off targets without overwriting existing delays", async () => {
+    const makeEnv = (id: string, label: string, minutes: number | null) => ({
+      ...environment(id, label),
+      serverConfig: {
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          autoArchiveSettledSubagentsAfterMinutes: minutes,
+        },
+        environment: {
+          capabilities: {
+            projectSettingsOverrides: true,
+            threadAutoSettlement: true,
+            threadAutoArchiveSubagents: true,
+          },
+        },
+      },
+    });
+    mocks.targets = [
+      makeEnv("fast", "Fast", 1),
+      makeEnv("slow", "Slow", 1440),
+      makeEnv("off", "Off", null),
+    ];
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === "Auto-archive settled subagents",
+    )!;
+    await act(async () => toggle.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "off",
+      input: { patch: { autoArchiveSettledSubagentsAfterMinutes: 1 } },
+    });
+  });
 });

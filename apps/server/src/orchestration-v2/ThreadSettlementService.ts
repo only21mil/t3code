@@ -43,6 +43,7 @@ import { makeForegroundWorkTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
+  hasOpenOrWatchedPullRequest,
   legacyThreadPullRequestKey,
   resolveThreadPullRequestChains,
   threadPullRequestKeysEqual,
@@ -278,14 +279,6 @@ export function isAutoSettlementCandidate(
   if (visibleThreadPullRequests(thread.pullRequests ?? []).some((link) => link.watch !== undefined))
     return false;
   return !threadHasQueuedTurnStart(thread, nowMs);
-}
-
-function hasOpenOrWatchedPullRequest(
-  thread: Pick<ProjectionStore.ProjectionAutoArchiveCandidate, "pullRequests">,
-): boolean {
-  return visibleThreadPullRequests(thread.pullRequests ?? []).some(
-    (link) => link.watch !== undefined || link.snapshot === null || link.snapshot.state === "open",
-  );
 }
 
 export function isAutoArchiveCandidate(
@@ -948,7 +941,10 @@ export const make = Effect.gen(function* () {
           const decisionNowMs = DateTime.toEpochMillis(yield* DateTime.now);
           if (!isAutoArchiveCandidate(thread, decisionNowMs, afterMinutes)) return;
           if (pendingSettleScripts.has(thread.id)) return;
-          if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return;
+          if (
+            yield* terminals.hasActiveSubprocess({ threadId: thread.id, includeStopOnSettle: true })
+          )
+            return;
           const uuid = yield* random.uuidV4();
           yield* orchestrator.dispatch({
             type: "thread.auto-archive",

@@ -1405,6 +1405,18 @@ it.effect(
           updatedAt: eligibleSettledAt,
           pullRequests: [pullRequestLink(99)],
         });
+        const branchPr = yield* createThread("sweep-archive-branch-pr", {
+          lineage: subagentLineage,
+          settledOverride: "settled",
+          settledAt: eligibleSettledAt,
+          updatedAt: eligibleSettledAt,
+          branchPullRequest: {
+            projectId: ProjectId.make("project:settlement"),
+            repository: "acme/repo",
+            number: 100,
+            url: "https://github.com/acme/repo/pull/100",
+          },
+        });
 
         const service = yield* ThreadSettlementService.make;
         yield* service.start();
@@ -1455,6 +1467,20 @@ it.effect(
         assert.isNull((yield* store.getThread(topLevel)).archivedAt);
         assert.isNull((yield* store.getThread(pinned)).archivedAt);
         assert.isNull((yield* store.getThread(openPr)).archivedAt);
+        assert.isNull((yield* store.getThread(branchPr)).archivedAt);
+
+        // Discovered branchPullRequest without an explicit link entry blocks direct auto-archive too.
+        const blockedBranchPr = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make("auto-archive:branch-pr"),
+            threadId: branchPr,
+            snapshotAt: eligibleSettledAt,
+            expectedSettledAt: eligibleSettledAt,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(blockedBranchPr, Orchestrator.OrchestratorDispatchError);
+        assert.isNull((yield* store.getThread(branchPr)).archivedAt);
 
         // Concurrent freshness guard: stale snapshotAt is rejected cleanly.
         const stale = yield* orchestrator

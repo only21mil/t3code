@@ -598,19 +598,39 @@ export const layer: Layer.Layer<
           const thread = yield* settledThread;
           if (thread === null) return [];
           const now = yield* DateTime.now;
-          const event = yield* makeDomainEvent(input, {
-            type: "thread.unsettled",
-            threadId: thread.id,
-            payload: {
-              ...thread,
-              settledOverride: null,
-              settledAt: null,
-              unsettledAt: now,
-              updatedAt: now,
-            },
-            occurredAt: now,
-          });
-          return yield* eventSink.write({ events: [event] }).pipe(retryLockTimeout);
+          const wasAutoArchived =
+            thread.archivedAt !== null &&
+            thread.autoArchivedAt != null &&
+            DateTime.toEpochMillis(thread.archivedAt) ===
+              DateTime.toEpochMillis(thread.autoArchivedAt);
+          const unarchivedThread = wasAutoArchived
+            ? { ...thread, archivedAt: null, autoArchivedAt: null, updatedAt: now }
+            : thread;
+          const events = [
+            ...(wasAutoArchived
+              ? [
+                  yield* makeDomainEvent(input, {
+                    type: "thread.unarchived",
+                    threadId: thread.id,
+                    payload: unarchivedThread,
+                    occurredAt: now,
+                  }),
+                ]
+              : []),
+            yield* makeDomainEvent(input, {
+              type: "thread.unsettled",
+              threadId: thread.id,
+              payload: {
+                ...unarchivedThread,
+                settledOverride: null,
+                settledAt: null,
+                unsettledAt: now,
+                updatedAt: now,
+              },
+              occurredAt: now,
+            }),
+          ];
+          return yield* eventSink.write({ events }).pipe(retryLockTimeout);
         }),
       );
     });

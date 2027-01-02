@@ -116,6 +116,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
+  hasOpenOrWatchedPullRequest,
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
   visibleThreadPullRequests,
@@ -6316,7 +6317,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    origin: "direct" | "side-chat" | "auto-settle" | "parent-move" = "direct",
+    origin: "direct" | "side-chat" | "auto-settle" | "auto-archive" | "parent-move" = "direct",
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -7162,6 +7163,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             archivedAt: now,
+            autoArchivedAt: origin === "auto-archive" ? now : null,
             titleRegeneration: null,
             guestShare: null,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
@@ -7182,6 +7184,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             archivedAt: null,
+            autoArchivedAt: null,
             ...(stale ? { limitRecovery: { ...recovery, autoResume: false } } : {}),
             updatedAt: now,
           };
@@ -22292,12 +22295,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             `Thread ${command.threadId} has not stayed settled long enough to auto-archive.`,
           );
         }
-        if (
-          visibleThreadPullRequests(thread.pullRequests ?? []).some(
-            (link) =>
-              link.watch !== undefined || link.snapshot === null || link.snapshot.state === "open",
-          )
-        ) {
+        if (hasOpenOrWatchedPullRequest(thread)) {
           return yield* reject("The thread has an open or watched pull request.");
         }
         const sideChatIds = yield* liveSideChatIds(command.threadId);
@@ -22355,6 +22353,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          "auto-archive",
         );
         if (archived !== undefined && archived.effectTypes.length > 0) {
           cancelUnsettledEffects = {

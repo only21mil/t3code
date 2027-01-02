@@ -519,6 +519,25 @@ export const Thread = {
     }),
   }),
 
+  autoArchive: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.auto-archive",
+    threadId,
+    build: Effect.fn("Story.Thread.autoArchive")(function* (ctx, tid) {
+      const { thread } = yield* projectionOf(ctx.orchestrator, tid);
+      if (thread.settledAt === null) {
+        return yield* Effect.die(new Error(`Thread ${tid} is not settled.`));
+      }
+      return {
+        type: "thread.auto-archive" as const,
+        commandId: ctx.nextCommandId("auto-archive"),
+        threadId: tid,
+        snapshotAt: thread.updatedAt,
+        expectedSettledAt: thread.settledAt,
+      };
+    }),
+  }),
+
   unsettle: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.unsettle",

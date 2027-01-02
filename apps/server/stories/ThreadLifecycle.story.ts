@@ -183,6 +183,59 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
     );
   });
 
+  it.effect("unarchives an auto-archived native child on resume, not a manual archive", () => {
+    const story = Story.make({
+      name: "lifecycle-native-child-auto-archive-resume",
+      settings: { autoArchiveSettledSubagentsAfterMinutes: 1 },
+    });
+    const parent = Thread.ref("native-auto-archive-parent");
+    const autoChild = Thread.ref("native-auto-archive-child");
+    const manualChild = Thread.ref("native-manual-archive-child");
+    return story(
+      Story.runningTurn(parent, "spawn subagents"),
+      Story.emit(Provider.nativeChild(parent, { child: autoChild, status: "running" })),
+      Story.emit(Provider.nativeChild(parent, { child: manualChild, status: "running" })),
+      Story.emit(
+        Provider.nativeChild(parent, { child: autoChild, status: "completed", result: "done" }),
+      ),
+      Story.emit(
+        Provider.nativeChild(parent, { child: manualChild, status: "completed", result: "done" }),
+      ),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.settle(autoChild)),
+      Story.when(Thread.settle(manualChild)),
+      Story.advance("2 minutes"),
+      Story.when(Thread.autoArchive(autoChild)),
+      Story.when(Thread.archive(manualChild)),
+      Story.projection(autoChild, (p) => {
+        assert.isNotNull(p.thread.archivedAt);
+        assert.isNotNull(p.thread.autoArchivedAt);
+      }),
+      Story.projection(manualChild, (p) => {
+        assert.isNotNull(p.thread.archivedAt);
+        assert.isNull(p.thread.autoArchivedAt ?? null);
+      }),
+
+      Story.when(Thread.send(parent, "continue both subagents")),
+      Story.turnStarts(parent, "continue both subagents"),
+      Story.emit(Provider.nativeChild(parent, { child: autoChild, status: "running" })),
+      Story.emit(Provider.nativeChild(parent, { child: manualChild, status: "running" })),
+      Story.projection(autoChild, (p) => {
+        assert.isNull(p.thread.archivedAt);
+        assert.isNull(p.thread.autoArchivedAt ?? null);
+        assert.isNull(p.thread.settledOverride);
+        assert.isNull(p.thread.settledAt);
+      }),
+      Story.shell(autoChild, (shell) => {
+        assert.isNull(shell.archivedAt);
+        assert.equal(shell.activityRunStatus, "running");
+      }),
+      Story.projection(manualChild, (p) => {
+        assert.isNotNull(p.thread.archivedAt);
+      }),
+    );
+  });
+
   it.effect("scheduled runs with no reply keep the last result until the thread settles", () => {
     const story = Story.make({ name: "lifecycle-quiet-run-keeps-result" });
     const t1 = Thread.ref("quiet-run-keeps-result");

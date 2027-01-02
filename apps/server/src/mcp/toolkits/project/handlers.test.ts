@@ -1377,33 +1377,44 @@ it.effect("a project read reports the workspace and automatic pull saved in Sett
   ),
 );
 
-it.effect("t3_project_update sets and disables the project auto-archive delay override", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { projectId, call } = yield* clientLaunchHarness({
-        runtimeModeCeiling: "full-access",
-        launched: [],
-      });
+it.effect(
+  "t3_project_update sets, disables, and clears the project auto-archive delay override",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { projectId, call } = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched: [],
+        });
 
-      const updated = yield* call("t3_project_update", {
-        projectId,
-        autoArchiveSettledSubagentsAfterMinutes: 30,
-      });
-      expect(updated.at(-1)?.result).toMatchObject({
-        id: projectId,
-        autoArchiveSettledSubagentsAfterMinutes: 30,
-      });
+        const updated = yield* call("t3_project_update", {
+          projectId,
+          autoArchiveSettledSubagentsAfterMinutes: 30,
+        });
+        expect(updated.at(-1)?.result).toMatchObject({
+          id: projectId,
+          autoArchiveSettledSubagentsAfterMinutes: 30,
+        });
 
-      const disabled = yield* call("t3_project_update", {
-        projectId,
-        autoArchiveSettledSubagentsAfterMinutes: null,
-      });
-      expect(disabled.at(-1)?.result).toMatchObject({
-        id: projectId,
-        autoArchiveSettledSubagentsAfterMinutes: null,
-      });
-    }),
-  ),
+        const disabled = yield* call("t3_project_update", {
+          projectId,
+          autoArchiveSettledSubagentsAfterMinutes: null,
+        });
+        expect(disabled.at(-1)?.result).toMatchObject({
+          id: projectId,
+          autoArchiveSettledSubagentsAfterMinutes: null,
+        });
+
+        const inherited = yield* call("t3_project_update", {
+          projectId,
+          autoArchiveSettledSubagentsAfterMinutes: "inherit",
+        });
+        expect(inherited.at(-1)?.result).toMatchObject({ id: projectId });
+        expect(inherited.at(-1)?.result).not.toHaveProperty(
+          "autoArchiveSettledSubagentsAfterMinutes",
+        );
+      }),
+    ),
 );
 
 it.live("notifyOnCompletion wakes the caller after a restart resumes the launched thread", () =>

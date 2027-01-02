@@ -62,6 +62,7 @@ export interface StoryOptions extends Pick<
   readonly settings?: {
     readonly backgroundCompactionEnabled?: boolean;
     readonly captainsEnabled?: boolean;
+    readonly autoArchiveSettledSubagentsAfterMinutes?: number | null;
   };
   /** Effect types the story makes fail on purpose; any other failed effect fails the story. */
   readonly expectedFailedEffects?: ReadonlyArray<string>;

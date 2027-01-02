@@ -53,7 +53,9 @@ export function SettingSwitch(
       saving={false}
       onChange={(on) => {
         const open = settingAvailability(targets, [setting], page.access, m).targets.filter(
-          (target) => !on || denied?.(target) === undefined,
+          (target) =>
+            (!on || denied?.(target) === undefined) &&
+            (!on || !("isOn" in props) || !props.isOn(target.settings)),
         );
         const save = () =>
           void page.write(

@@ -475,7 +475,8 @@ export const layerProduction = Layer.mergeAll(
         Orchestrator.ActiveTerminalSubprocessCheck,
         Effect.map(
           TerminalManager.TerminalManager,
-          (terminals) => (threadId: ThreadId) => terminals.hasActiveSubprocess({ threadId }),
+          (terminals) => (threadId: ThreadId) =>
+            terminals.hasActiveSubprocess({ threadId, includeStopOnSettle: true }),
         ),
       ),
     ),

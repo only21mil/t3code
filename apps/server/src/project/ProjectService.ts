@@ -628,7 +628,8 @@ export const make = Effect.gen(function* () {
               ? {}
               : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
             ...(input.autoPull === undefined ? {} : { defaultAutoPull: input.autoPull }),
-            ...(input.autoArchiveSettledSubagentsAfterMinutes === undefined
+            ...(input.autoArchiveSettledSubagentsAfterMinutes === undefined ||
+            input.autoArchiveSettledSubagentsAfterMinutes === "inherit"
               ? {}
               : {
                   autoArchiveSettledSubagentsAfterMinutes:
@@ -643,6 +644,9 @@ export const make = Effect.gen(function* () {
                 // A cleared project default inherits the machine's setting again.
                 if (input.defaultModelSelection === null) delete entry.defaultModelSelection;
                 if (input.defaultThreadEnvMode === null) delete entry.defaultThreadEnvMode;
+                if (input.autoArchiveSettledSubagentsAfterMinutes === "inherit") {
+                  delete entry.autoArchiveSettledSubagentsAfterMinutes;
+                }
                 return entry;
               },
               patch,

@@ -2507,13 +2507,22 @@ export function ThreadsSettingsPanel() {
                   <Switch
                     mixed={autoArchiveEnabledMixed}
                     checked={autoArchiveEnabledMixed ? false : autoArchive.onEverywhere}
-                    onCheckedChange={(checked) =>
-                      updateSettings({
-                        autoArchiveSettledSubagentsAfterMinutes: checked
-                          ? autoArchive.minutes
-                          : null,
-                      })
-                    }
+                    onCheckedChange={(checked) => {
+                      const disabledTargets = checked
+                        ? targets.filter(
+                            (entry) =>
+                              entry.settings.autoArchiveSettledSubagentsAfterMinutes === null,
+                          )
+                        : undefined;
+                      updateSettings(
+                        {
+                          autoArchiveSettledSubagentsAfterMinutes: checked
+                            ? autoArchive.minutes
+                            : null,
+                        },
+                        disabledTargets === undefined ? undefined : { targets: disabledTargets },
+                      );
+                    }}
                     aria-label={gt`Auto-archive settled subagents`}
                   />
                 }

@@ -73,8 +73,32 @@ export function useUpdateScopedSettings() {
    */
   return (
     patch: ScopedSettingsPatch,
-    options?: { readonly onFailed?: () => void; readonly source?: ScopedSettingsTarget },
+    options?: {
+      readonly onFailed?: () => void;
+      readonly source?: ScopedSettingsTarget;
+      readonly targets?: ReadonlyArray<Pick<ScopedSettingsTarget, "environmentId" | "projectId">>;
+    },
   ) => {
+    const allowedTargets = options?.targets;
+    if (allowedTargets !== undefined && allowedTargets.length === 0) return;
+    const scopedEnvironments =
+      allowedTargets === undefined
+        ? environments
+        : environments.filter((env) =>
+            allowedTargets.some((entry) => entry.environmentId === env.environmentId),
+          );
+    const scopedScope =
+      allowedTargets === undefined || (scope.kind !== "project" && scope.kind !== "checkout")
+        ? scope
+        : {
+            ...scope,
+            members: scope.members.filter((member) =>
+              allowedTargets.some(
+                (entry) =>
+                  entry.environmentId === member.environmentId && entry.projectId === member.id,
+              ),
+            ),
+          };
     const source = options?.source ?? target;
     const lacking = source && targets.length > 1 ? targetsLackingModel(targets, source, patch) : [];
     const lacks =
@@ -100,8 +124,8 @@ export function useUpdateScopedSettings() {
         ? lacks
         : null;
     run(
-      environments,
-      (current) => planScopedSettingsPatch(scope, current, patch, { deviceOnly, refuses }, m),
+      scopedEnvironments,
+      (current) => planScopedSettingsPatch(scopedScope, current, patch, { deviceOnly, refuses }, m),
       options?.onFailed,
     );
   };

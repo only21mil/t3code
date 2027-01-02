@@ -241,9 +241,12 @@ export const ProjectUpdatePayload = Schema.Struct({
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   autoArchiveSettledSubagentsAfterMinutes: Schema.optional(
-    Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes).annotate({
+    Schema.Union([
+      Schema.Literal("inherit"),
+      Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes),
+    ]).annotate({
       description:
-        "Minutes after settling before auto-archiving subagents. `null` disables for this project; omit to leave unchanged.",
+        'Minutes after settling before auto-archiving subagents. `null` disables for this project; `"inherit"` clears the override.',
     }),
   ),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
