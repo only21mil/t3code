@@ -750,6 +750,10 @@ function codexNativeItemRef(nativeItemId: string) {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function trimText(value: string | null | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
@@ -8036,12 +8040,32 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 questions: [],
               });
               const message = trimText(payload.message);
-              const messageShown =
+              const firstQuestion = form.questions[0]?.question.trim();
+              const messageShownOnFirst =
                 message === undefined ||
-                form.questions.some((question) => {
-                  const questionText = question.question.trim();
-                  return questionText === message || questionText.endsWith(`\n\n${message}`);
-                });
+                firstQuestion === message ||
+                firstQuestion?.endsWith(`\n\n${message}`) === true;
+              const messageSuffix = message === undefined ? undefined : `\n\n${message}`;
+              const schemaProperties =
+                payload.mode !== "url" &&
+                isRecord(payload.requestedSchema) &&
+                isRecord(payload.requestedSchema.properties)
+                  ? payload.requestedSchema.properties
+                  : undefined;
+              // parseElicitationForm appends the form message to the first field without a description.
+              const firstWithoutDescriptionIndex =
+                schemaProperties === undefined
+                  ? -1
+                  : form.questions.findIndex((question) => {
+                      const property = Object.hasOwn(schemaProperties, question.id)
+                        ? schemaProperties[question.id]
+                        : undefined;
+                      return !(
+                        isRecord(property) &&
+                        typeof property.description === "string" &&
+                        trimText(property.description) !== undefined
+                      );
+                    });
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
@@ -8049,10 +8073,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   // A field's own description replaces the form's message, which says what is asked.
                   questions: form.questions.map((question, index) => ({
                     ...question,
-                    question:
-                      index === 0 && !messageShown
-                        ? nonEmptyText(`${message}\n\n${question.question}`, question.header)
-                        : nonEmptyText(question.question, question.header),
+                    question: nonEmptyText(
+                      index === 0 && !messageShownOnFirst
+                        ? `${message}\n\n${question.question}`
+                        : index > 0 &&
+                            index === firstWithoutDescriptionIndex &&
+                            messageSuffix !== undefined &&
+                            question.question.endsWith(messageSuffix)
+                          ? question.question.slice(0, -messageSuffix.length)
+                          : question.question,
+                      question.header,
+                    ),
                   })),
                 },
               });

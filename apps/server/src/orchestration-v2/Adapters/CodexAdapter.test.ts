@@ -1398,7 +1398,75 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               required: ["scope"],
             },
             answers: { scope: "prod" },
-            expectedQuestions: ["First description", "Second title\n\nAudit summary"],
+            expectedQuestions: ["Audit summary\n\nFirst description", "Second title"],
+          },
+          {
+            message: "Enter the replacement revision for production",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                revision: {
+                  type: "string",
+                  title: "Revision",
+                  description: "Commit or tag",
+                },
+                notes: { type: "string", title: "Notes" },
+              },
+              required: ["revision"],
+            },
+            answers: { revision: "abc123" },
+            expectedQuestions: [
+              "Enter the replacement revision for production\n\nCommit or tag",
+              "Notes",
+            ],
+          },
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                summary: { type: "string", title: "Summary", description: "Audit summary" },
+                notes: { type: "string", title: "Notes" },
+              },
+              required: ["summary"],
+            },
+            answers: { summary: "ok" },
+            expectedQuestions: ["Audit summary", "Notes"],
+          },
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                target: { type: "string", title: "Audit summary" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["Audit summary\n\nFirst description", "Audit summary"],
+          },
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                target: { type: "string", title: "Second title" },
+                details: {
+                  type: "string",
+                  title: "Details",
+                  description: "Extra context\n\nAudit summary",
+                },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: [
+              "Audit summary\n\nFirst description",
+              "Second title",
+              "Extra context\n\nAudit summary",
+            ],
           },
           {
             message: "  Audit summary  ",
