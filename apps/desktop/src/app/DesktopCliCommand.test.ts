@@ -276,6 +276,31 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect((yield* viaAlias.uninstall).installedPath).toBeNull();
       expect(yield* fs.exists(link)).toBe(false);
 
+      // Independent user-managed symlink chains to the launcher survive uninstall.
+      const userLink = path.join(bin, "t3");
+      const realLauncher = path.join(realHome, "bin", "t3");
+      yield* fs.makeDirectory(bin, { recursive: true });
+      for (const intermediate of [
+        path.join(home, ".config", "alternatives", "t3"),
+        path.join(home, ".config", "alternatives", "bin", "t3"),
+      ]) {
+        yield* viaReal.install;
+        yield* fs.makeDirectory(path.dirname(intermediate), { recursive: true });
+        yield* fs.symlink(realLauncher, intermediate);
+        yield* fs.symlink(intermediate, userLink);
+        expect(yield* viaReal.state).toMatchObject({ installedPath: link, onPath: true });
+        expect((yield* viaReal.uninstall).installedPath).toBeNull();
+        expect(yield* fs.exists(link)).toBe(false);
+        expect(yield* fs.readLink(userLink)).toBe(intermediate);
+        expect((yield* viaReal.state).installedPath).toBeNull();
+        expect(yield* viaReal.state).toMatchObject({ onPath: true });
+        expect((yield* viaReal.state).shadowedBy).toBeUndefined();
+        yield* viaReal.uninstall;
+        expect(yield* fs.readLink(userLink)).toBe(intermediate);
+        yield* fs.remove(userLink);
+        yield* fs.remove(intermediate);
+      }
+
       // A regular non-link file containing the marker is neither installed nor removed.
       yield* fs.writeFileString(link, `#!/bin/sh\n# ${DesktopCliShim.MARKER}\n`, { mode: 0o755 });
       expect((yield* viaReal.state).installedPath).toBeNull();

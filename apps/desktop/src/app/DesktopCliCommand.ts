@@ -417,11 +417,18 @@ export const make = Effect.gen(function* () {
     function* (link: string) {
       const target = yield* fs.readLink(link);
       // A relative T3CODE_HOME leaves the launcher, and so the link's target, relative.
-      if (target === launcher || path.resolve(path.dirname(link), target) === launcher) {
-        return true;
+      const resolvedTarget = path.resolve(path.dirname(link), target);
+      if (target === launcher || resolvedTarget === launcher) return true;
+      // Only match aliases of this T3 home directory, not symlink chains ending at the launcher.
+      const targetBin = path.dirname(resolvedTarget);
+      if (path.basename(resolvedTarget) !== "t3" || path.basename(targetBin) !== "bin") {
+        return false;
       }
-      const [resolved, ours] = yield* Effect.all([fs.realPath(link), fs.realPath(launcher)]);
-      return resolved === ours;
+      const [targetHome, ourHome] = yield* Effect.all([
+        fs.realPath(path.dirname(targetBin)),
+        fs.realPath(environment.baseDir),
+      ]);
+      return targetHome === ourHome;
     },
     Effect.orElseSucceed(() => false),
   );
