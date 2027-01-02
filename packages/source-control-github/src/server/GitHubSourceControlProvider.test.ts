@@ -1183,3 +1183,39 @@ it.effect.each([{ host: "github.com", resolved: "", envRepository: "", expected:
     );
   },
 );
+
+it.effect.each([
+  {
+    name: "unrelated mirror with gh-resolved=base and ssh.github.com upstream",
+    remotes: remotesOutput(
+      ["origin", "git@github.com:me/app.git"],
+      ["upstream", "ssh://git@ssh.github.com:443/acme/app.git"],
+      ["mirror", "git@gitlab.com:me/app.git"],
+    ),
+    resolved: "remote.origin.gh-resolved base",
+  },
+  {
+    name: "ssh.github.com origin with gh-resolved pointing at different HTTP port",
+    remotes: remotesOutput(
+      ["origin", "ssh://git@ssh.github.com:443/me/app.git"],
+      ["parent", "http://github.com:8080/acme/app.git"],
+    ),
+    resolved: "remote.origin.gh-resolved acme/app",
+  },
+])("resolves PR 42 on the marked fork remote for $name", ({ remotes, resolved }) => {
+  const { layer, graphqlCalls } = harness({
+    remotes,
+    resolved,
+    graphql: () => ({ pullRequest: node(42, "feature", "me") }),
+  });
+  return Effect.gen(function* () {
+    const provider = yield* GitHubSourceControlProvider.make;
+    yield* provider.getChangeRequest({ cwd: "/repo", reference: "42" });
+    assert.deepStrictEqual(
+      graphqlCalls.flatMap((call) =>
+        call.lookups.map(({ owner, name, number }) => [call.host, owner, name, number]),
+      ),
+      [["github.com", "me", "app", 42]],
+    );
+  }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+});

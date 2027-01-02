@@ -498,6 +498,24 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const portIdentity = yield* resolver.resolve(portCwd);
         expect(portIdentity?.canonicalKey).toBe("github.com/me/app");
         expect(portIdentity?.locator.remoteName).toBe("origin");
+
+        const mirrorCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-resolved-mirror-",
+        });
+        yield* git(mirrorCwd, ["init"]);
+        yield* git(mirrorCwd, ["remote", "add", "origin", "git@github.com:me/app.git"]);
+        yield* git(mirrorCwd, [
+          "remote",
+          "add",
+          "upstream",
+          "ssh://git@ssh.github.com:443/acme/app.git",
+        ]);
+        yield* git(mirrorCwd, ["remote", "add", "mirror", "git@gitlab.com:me/app.git"]);
+        yield* git(mirrorCwd, ["config", "remote.origin.gh-resolved", "base"]);
+
+        const mirrorIdentity = yield* resolver.resolve(mirrorCwd);
+        expect(mirrorIdentity?.canonicalKey).toBe("github.com/me/app");
+        expect(mirrorIdentity?.locator.remoteName).toBe("origin");
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 

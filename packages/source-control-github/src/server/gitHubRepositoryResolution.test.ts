@@ -149,6 +149,90 @@ describe("ssh.github.com fork remotes", () => {
       { owner: "me", name: "app" },
     );
   });
+
+  it("applies gh-resolved marks on github.com even with an unrelated mirror", () => {
+    const remotes = [
+      "origin\tgit@github.com:me/app.git (fetch)",
+      "origin\tgit@github.com:me/app.git (push)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (fetch)",
+      "upstream\tssh://git@ssh.github.com:443/acme/app.git (push)",
+      "mirror\tgit@gitlab.com:me/app.git (fetch)",
+      "mirror\tgit@gitlab.com:me/app.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved base",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "app" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.upstream.gh-resolved base",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "app" },
+      },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved acme/app",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "app" },
+      },
+    );
+  });
+
+  it("keeps distinct HTTP ports separate when resolving gh-resolved parent marks", () => {
+    const remotes = [
+      "origin\tssh://git@ssh.github.com:443/me/app.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/app.git (push)",
+      "parent\thttp://github.com:8080/acme/app.git (fetch)",
+      "parent\thttp://github.com:8080/acme/app.git (push)",
+    ].join("\n");
+    assert.strictEqual(
+      gitHubApiHostForRemote("http://github.com:8080/acme/app.git"),
+      "github.com:8080",
+    );
+    assert.strictEqual(
+      selectGitHubBaseRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved acme/app",
+        host: "github.com",
+      }),
+      null,
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "remote.origin.gh-resolved acme/app",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "app" },
+      },
+    );
+    assert.strictEqual(
+      gitHubApiHostForRemote("http://ssh.github.com:8080/acme/app.git"),
+      "ssh.github.com:8080",
+    );
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {

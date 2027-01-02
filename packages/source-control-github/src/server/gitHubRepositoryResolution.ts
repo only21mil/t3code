@@ -22,6 +22,39 @@ export function parseFetchRemotes(
     .map((match) => ({ name: match[1]!, url: match[2]! }));
 }
 
+function parseGhResolvedMarks(
+  resolved: string,
+  repositories: ReadonlyMap<string, unknown>,
+): ReadonlyArray<{ readonly remoteName: string; readonly value: string }> {
+  return resolved
+    .split("\n")
+    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
+    .filter(
+      (match): match is RegExpExecArray =>
+        match !== null && match[1] !== undefined && repositories.has(match[1]),
+    )
+    .map((match) => ({ remoteName: match[1]!, value: match[2]! }));
+}
+
+function gitHubRemoteHost(remoteUrl: string): string | undefined {
+  const remote = parseGitRemoteHost(remoteUrl);
+  if (remote === null) return undefined;
+  // Preserve distinct HTTP ports: one hostname can serve separate forges on two ports.
+  if (remote.host !== remote.hostname) return remote.host;
+  const parsed = URL.parse(`https://${remote.host}`);
+  const host = parsed?.host.toLowerCase() ?? remote.host;
+  if (isSshRemoteUrl(remoteUrl)) return apiHostForSshAlias(host) ?? host;
+  return host;
+}
+
+function repositoryNameFromRemote(remoteUrl: string): {
+  readonly owner: string;
+  readonly name: string;
+} | null {
+  const [owner, name, ...rest] = normalizeGitRemoteUrl(remoteUrl).split("/").slice(1);
+  return owner && name && rest.length === 0 ? { owner, name } : null;
+}
+
 /** gh priority: marked default, upstream/github/origin, sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
@@ -31,23 +64,16 @@ export function selectGitHubBaseRepository(input: {
   const host = input.host.toLowerCase();
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
   for (const remote of parseFetchRemotes(input.remotes)) {
-    const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
-    const remoteHost =
-      normalizedHost && isSshRemoteUrl(remote.url)
-        ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
-        : normalizedHost;
-    if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
-    repositories.set(remote.name, { owner, name });
+    const repo = repositoryNameFromRemote(remote.url);
+    if (gitHubRemoteHost(remote.url) !== host || repo === null) return null;
+    repositories.set(remote.name, repo);
   }
-  const marks = input.resolved
-    .split("\n")
-    .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
-    .filter((match): match is RegExpExecArray => match !== null && repositories.has(match[1]!));
+  const marks = parseGhResolvedMarks(input.resolved, repositories);
   if (marks.length > 1) return null;
   const [mark] = marks;
   if (mark) {
-    if (mark[2] === "base") return repositories.get(mark[1]!) ?? null;
-    const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
+    if (mark.value === "base") return repositories.get(mark.remoteName) ?? null;
+    const [owner, name, ...rest] = mark.value.toLowerCase().split("/");
     return owner && name && rest.length === 0 ? { owner, name } : null;
   }
   // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
@@ -89,19 +115,37 @@ export function resolveGitHubRepository(input: {
   const candidates = fetchRemotes
     .filter(
       (remote) =>
-        remote.host === host ||
-        (remote.host === null && normalizeGitRemoteUrl(remote.url).split("/")[0] === host),
+        remote.host === host || (remote.host === null && gitHubRemoteHost(remote.url) === host),
     )
     .toSorted((left, right) => {
       const l = rank(left.name);
       const r = rank(right.name);
       return (l === -1 ? 99 : l) - (r === -1 ? 99 : r);
     });
+  const candidateRepositories = new Map<
+    string,
+    { readonly owner: string; readonly name: string }
+  >();
   for (const remote of candidates) {
-    const [owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/").slice(1);
-    if (owner && name && rest.length === 0) return { host, locator: { host, owner, name } };
+    const repo = repositoryNameFromRemote(remote.url);
+    if (repo !== null) candidateRepositories.set(remote.name, repo);
   }
-  return { host, locator: null };
+  const marks = parseGhResolvedMarks(input.resolved, candidateRepositories);
+  if (marks.length === 1) {
+    const mark = marks[0]!;
+    if (mark.value === "base") {
+      const marked = candidateRepositories.get(mark.remoteName);
+      if (marked !== undefined) return { host, locator: { host, ...marked } };
+    } else {
+      const markedPath = mark.value.toLowerCase();
+      const matched = [...candidateRepositories.values()].find(
+        (repo) => `${repo.owner}/${repo.name}` === markedPath,
+      );
+      if (matched !== undefined) return { host, locator: { host, ...matched } };
+    }
+  }
+  const [first] = candidateRepositories.values();
+  return { host, locator: first === undefined ? null : { host, ...first } };
 }
 
 export function parseGitHubRepositorySelector(
@@ -189,7 +233,11 @@ export function gitHubApiHostForRemote(remoteUrl: string): string | null {
     if (aliased !== undefined) return aliased;
   }
   const recognized = definition.recognizeRemote(remote);
-  return recognized === null ? null : new URL(recognized.baseUrl).host;
+  return recognized === null
+    ? null
+    : remote.host !== remote.hostname
+      ? remote.host
+      : new URL(recognized.baseUrl).host;
 }
 
 function apiHostForHint(host: string, remotes: ReadonlyArray<{ readonly url: string }>): string {
