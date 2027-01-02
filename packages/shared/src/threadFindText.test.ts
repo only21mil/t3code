@@ -264,12 +264,14 @@ it("searches skill chip labels inside table cells as the chat renders them", () 
 });
 
 it.each([
-  "- Cache the result\n★ Insight ─────\nThe cache is warm.\n─────",
-  "1. Cache the result\n   ★ Insight ─────\n   The cache is warm.\n   ─────",
-])("hides insight fences that follow a list item: %j", (text) => {
+  "- Cache the result\n★ Insight ─────\nFirst line\nSecond line\n─────",
+  "1. Cache the result\n   ★ Insight ─────\n   First line\n   Second line\n   ─────",
+  "- Cache the result\n  `★ Insight ─────`\n  First line\n  Second line\n  `─────`",
+])("hides insight fences after a list item and preserves line breaks: %j", (text) => {
   expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
     "Cache the result",
-    "The cache is warm.",
+    "First line",
+    " Second line",
   ]);
 });
 

@@ -9,5 +9,8 @@ export function shouldPreserveAssistantLineBreaks(text: string): boolean {
   visitMarkdownLines(source, (line, start, code) => {
     if (!code) prose += line + (source[start + line.length] === "\n" ? "\n" : "");
   });
-  return /^★ Insight(?:\s|─)|(?<![^\r\n])`★ Insight[ \t]+─{3,}`[ \t]*(?![^\r\n])/mu.test(prose);
+  return (
+    /^★ Insight(?:\s|─)/mu.test(prose) ||
+    /(?<![^\r\n]) {0,3}(`?)★ Insight[ \t]+─{3,}\1[ \t]*(?![^\r\n])/u.test(prose)
+  );
 }
