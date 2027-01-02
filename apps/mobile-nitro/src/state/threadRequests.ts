@@ -179,12 +179,12 @@ async function respondToUserInput<A>(
 }
 
 export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput) {
+  const answers = buildPendingUserInputAnswers(
+    request.questions,
+    userInputDrafts(appAtomRegistry.get(userInputDraftsAtom), ref, request),
+  );
+  if (answers === null) return Promise.resolve(undefined);
   return respondToUserInput(ref, request, async () => {
-    const answers = buildPendingUserInputAnswers(
-      request.questions,
-      userInputDrafts(appAtomRegistry.get(userInputDraftsAtom), ref, request),
-    );
-    if (answers === null) return;
     const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
     const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
     const selection = questionAnswerModel(request, thread?.projection.thread.modelSelection, pick);

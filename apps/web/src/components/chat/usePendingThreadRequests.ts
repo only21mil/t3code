@@ -424,9 +424,9 @@ export function usePendingThreadRequests(input: {
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
-    const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
     return whileResponding(registry, answerDraftKey, async () => {
       if (answers === "dismiss") return dismissQuestion(activeThreadId, requestId);
+      const answerDraftBeforePreparation = usePendingUserInputAnswers.getState()[answerDraftKey];
       const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
       const providerAnswers = { ...answers };
       const threadDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);

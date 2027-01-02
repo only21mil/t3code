@@ -1,5 +1,5 @@
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -31,7 +31,10 @@ const prompt: PendingUserInput = {
   ],
 };
 
-function panel(onToggleOption: (questionId: string, optionValue: string) => boolean) {
+function panel(
+  onToggleOption: (questionId: string, optionValue: string) => boolean,
+  overrides: Partial<ComponentProps<typeof ComposerPendingUserInputPanel>> = {},
+) {
   return (
     <ComposerPendingUserInputPanel
       pendingUserInputs={[prompt]}
@@ -43,39 +46,35 @@ function panel(onToggleOption: (questionId: string, optionValue: string) => bool
       onToggleOption={onToggleOption}
       onAdvance={vi.fn()}
       onDismiss={vi.fn()}
+      {...overrides}
     />
   );
 }
 
-it("blocks repeat dismissals without collapsing the question while a response is pending", async () => {
-  const onDismiss = vi.fn();
-  const question = (responding: boolean) => (
-    <ComposerPendingUserInputPanel
-      pendingUserInputs={[{ ...prompt, dismissible: true, responseCapability: "message" }]}
-      cwd={undefined}
-      threadRef={threadRef}
-      respondingRequestIds={responding ? [prompt.requestId] : []}
-      answers={{}}
-      questionIndex={0}
-      onToggleOption={vi.fn(() => true)}
-      onAdvance={vi.fn()}
-      onDismiss={onDismiss}
-    />
-  );
-  await using screen = await render(question(false));
-  const dismiss = screen.getByRole("button", { name: "Dismiss question without answering" });
-  dismiss.element().focus();
-  await userEvent.keyboard("{Enter}");
-  expect(onDismiss).toHaveBeenCalledWith(prompt.requestId);
+it.each([{ disabled: true }, { respondingRequestIds: [prompt.requestId] }])(
+  "blocks dismissal without collapsing the question for %o",
+  async (blocked) => {
+    const onDismiss = vi.fn();
+    const props = {
+      pendingUserInputs: [{ ...prompt, dismissible: true, responseCapability: "message" as const }],
+      onDismiss,
+    };
+    const toggle = () => true;
+    await using screen = await render(panel(toggle, props));
+    const dismiss = screen.getByRole("button", { name: "Dismiss question without answering" });
+    dismiss.element().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onDismiss).toHaveBeenCalledWith(prompt.requestId);
 
-  await screen.rerender(question(true));
-  (dismiss.element() as HTMLElement).click();
-  await userEvent.keyboard("{Enter} ");
-  expect(onDismiss).toHaveBeenCalledTimes(1);
-  await expect.element(dismiss).toHaveAttribute("aria-disabled", "true");
-  await expect.element(dismiss).toHaveAttribute("tabindex", "-1");
-  await expect.element(screen.getByText("Incremental")).toBeVisible();
-});
+    await screen.rerender(panel(toggle, { ...props, ...blocked }));
+    (dismiss.element() as HTMLElement).click();
+    await userEvent.keyboard("{Enter} ");
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    await expect.element(dismiss).toHaveAttribute("aria-disabled", "true");
+    await expect.element(dismiss).toHaveAttribute("tabindex", "-1");
+    await expect.element(screen.getByText("Incremental")).toBeVisible();
+  },
+);
 
 function CommandPaletteMount({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
