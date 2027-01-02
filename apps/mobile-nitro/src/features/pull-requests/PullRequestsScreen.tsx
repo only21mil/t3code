@@ -255,7 +255,7 @@ export function PullRequestsScreen() {
   );
   const selectedPrKey =
     splitRole === "sidebar" && selectedSplitDetail?.name === "PullRequest"
-      ? selectedPullRequestKey(selectedSplitDetail.params, allProjects, listing?.entries ?? [])
+      ? selectedPullRequestKey(selectedSplitDetail.params, allProjects)
       : null;
 
   // Labels and authors seen in this environment scope stay offered after the rows that carried

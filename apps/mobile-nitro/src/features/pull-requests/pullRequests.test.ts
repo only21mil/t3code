@@ -433,7 +433,7 @@ describe("pull request row selection", () => {
     expect(key).not.toBe(scopedPullRequestListKey(gheRow));
   });
 
-  it("matches a tracked folder repository without borrowing the root project's host", () => {
+  it("leaves selection empty for a tracked folder when the route omits host", () => {
     const trackedProjects = [
       {
         id: githubProjectId,
@@ -444,27 +444,19 @@ describe("pull request row selection", () => {
           displayName: "acme/tools",
         },
       },
-      {
-        id: gheProjectId,
-        environmentId: env,
-        repositoryIdentity: {
-          provider: SourceControlProviderKind.make("github"),
-          canonicalKey: "github.com/acme/app",
-          displayName: "acme/app",
-        },
-      },
     ];
-    const trackedGheRow = {
+    const trackedGithubOpenRow = {
+      ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
+      environmentId: env,
+      projectId: githubProjectId,
+      host: "github.com",
+    };
+    const trackedGheClosedRow = {
       ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
       environmentId: env,
       projectId: githubProjectId,
       host: "ghe.example.com",
-    };
-    const otherGithubRow = {
-      ...entry(42, "2026-11-01T00:00:00Z", "acme/app"),
-      environmentId: env,
-      projectId: gheProjectId,
-      host: "github.com",
+      state: "closed" as const,
     };
     const route = {
       environmentId: env,
@@ -473,18 +465,16 @@ describe("pull request row selection", () => {
       number: 42,
     };
 
-    const key = selectedPullRequestKey(route, trackedProjects, [trackedGheRow, otherGithubRow]);
-    expect(key).toBe(scopedPullRequestListKey(trackedGheRow));
-    expect(key).not.toBe(scopedPullRequestListKey(otherGithubRow));
+    // Partial/open list only sees GitHub's unrelated #42 while Enterprise #42 is displayed.
+    const key = selectedPullRequestKey(route, trackedProjects);
+    expect(key).toBeNull();
+    expect(key).not.toBe(scopedPullRequestListKey(trackedGithubOpenRow));
+    expect(key).not.toBe(scopedPullRequestListKey(trackedGheClosedRow));
 
-    expect(selectedPullRequestKey(route, trackedProjects, [otherGithubRow])).toBeNull();
-    expect(
-      selectedPullRequestKey(route, trackedProjects, [
-        trackedGheRow,
-        { ...trackedGheRow, host: "gitlab.example.com" },
-        otherGithubRow,
-      ]),
-    ).toBeNull();
+    // Explicit host still selects the matching row case-insensitively.
+    expect(selectedPullRequestKey({ ...route, host: "GHE.Example.Com" }, trackedProjects)).toBe(
+      scopedPullRequestListKey(trackedGheClosedRow),
+    );
   });
 
   it("preserves nondefault provider ports when resolving a missing route host", () => {

@@ -44,11 +44,6 @@ type SelectedPullRequestProject = {
     | undefined;
 };
 
-type SelectedPullRequestEntry = Pick<
-  EnvironmentPullRequestListEntry,
-  "environmentId" | "projectId" | "host" | "repository"
->;
-
 function projectRepository(
   identity: NonNullable<SelectedPullRequestProject["repositoryIdentity"]>,
 ): string | null {
@@ -76,34 +71,9 @@ function projectRootHost(
   return sourceControlClients.changeRequestHost(identity, identity.provider);
 }
 
-function uniqueProjectEntryHost(
-  entries: ReadonlyArray<SelectedPullRequestEntry>,
-  environmentId: string,
-  projectId: string,
-  repository: string,
-): string | undefined {
-  const lowerRepository = repository.toLowerCase();
-  let matchedHost: string | undefined;
-  for (const entry of entries) {
-    if (
-      entry.environmentId !== environmentId ||
-      entry.projectId !== projectId ||
-      entry.repository.toLowerCase() !== lowerRepository
-    ) {
-      continue;
-    }
-    const host = entry.host.trim().toLowerCase();
-    if (host.length === 0) continue;
-    if (matchedHost !== undefined && matchedHost !== host) return undefined;
-    matchedHost = host;
-  }
-  return matchedHost;
-}
-
 export function selectedPullRequestKey(
   params: object | undefined,
   projects: ReadonlyArray<SelectedPullRequestProject> = [],
-  entries: ReadonlyArray<SelectedPullRequestEntry> = [],
 ): string | null {
   if (
     !params ||
@@ -126,12 +96,7 @@ export function selectedPullRequestKey(
           (project) => project.environmentId === params.environmentId && project.id === projectId,
         )?.repositoryIdentity
       : undefined;
-  const host =
-    explicitHost ||
-    projectRootHost(projectIdentity, params.repository) ||
-    (projectId === undefined
-      ? undefined
-      : uniqueProjectEntryHost(entries, params.environmentId, projectId, params.repository));
+  const host = explicitHost || projectRootHost(projectIdentity, params.repository);
   if (!host) return null;
   return `${params.environmentId}:${pullRequestListKey({
     host,
