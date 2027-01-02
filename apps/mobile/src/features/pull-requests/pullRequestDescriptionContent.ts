@@ -47,6 +47,7 @@ export function pullRequestDescriptionContent(
   visit(document);
   const collect = (segment: PullRequestBodySegment) => {
     if (segment.kind === "table") {
+      segment.caption?.forEach(collect);
       segment.rows.flat().forEach((cell) => cell.segments.forEach(collect));
       return;
     }

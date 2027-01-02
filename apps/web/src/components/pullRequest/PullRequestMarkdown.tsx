@@ -121,6 +121,21 @@ function PullRequestBodySegmentView({
   if (segment.kind === "table") {
     return (
       <div className="space-y-3">
+        {segment.caption ? (
+          <div className="space-y-3 font-medium">
+            {segment.caption.map((captionSegment) => (
+              <PullRequestBodySegmentView
+                key={captionSegment.id}
+                segment={captionSegment}
+                cwd={cwd}
+                environmentId={environmentId}
+                threadRef={threadRef}
+                lineBreaks={lineBreaks}
+                onTaskListChange={onTaskListChange}
+              />
+            ))}
+          </div>
+        ) : null}
         {segment.rows.map((cells, rowIndex) => (
           <div
             // oxlint-disable-next-line react/no-array-index-key -- rows have no identity besides position

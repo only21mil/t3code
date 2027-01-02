@@ -44,4 +44,18 @@ describe("PR attachments", () => {
       { uri: "https://forge.dev/uploads/demo.mp4", caption: "Demo", kind: "video" },
     ]);
   });
+
+  it("collects attachments inside a captioned media table and its caption", () => {
+    const captionImage = "https://drop.example.com/caption.png";
+    const cellVideo = "https://drop.example.com/demo.mp4";
+    const document = { type: "root", children: [] } as MarkdownNode;
+    const media = splitPullRequestBody(
+      `<table>\n<caption>\n\n${captionImage}\n\n</caption>\n<tr><td>\n<video src="${cellVideo}" controls></video>\n</td></tr>\n</table>`,
+      markdownReferenceDefinitions,
+    );
+    expect(pullRequestDescriptionContent(document, media).attachments).toEqual([
+      { uri: captionImage, caption: "caption.png", kind: "image" },
+      { uri: cellVideo, caption: "Video", kind: "video" },
+    ]);
+  });
 });

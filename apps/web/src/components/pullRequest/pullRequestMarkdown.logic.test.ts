@@ -178,6 +178,38 @@ describe("splitPullRequestBody", () => {
       ["user-content-user-content-fnref-1", "#user-content-fn-1"],
     ]);
   });
+
+  it("numbers a footnote cited in a media table caption before its cells", () => {
+    const body = [
+      "<table>",
+      "<caption>",
+      "",
+      "Results[^a]",
+      "",
+      "</caption>",
+      "<tr><td>",
+      "",
+      "https://example.com/demo.mp4",
+      "",
+      "After[^b]",
+      "",
+      "</td></tr>",
+      "</table>",
+      "",
+      "[^a]: Caption note",
+      "",
+      "[^b]: Cell note",
+    ].join("\n");
+    const segments = splitPullRequestBody(body);
+    const table = segments[0]?.kind === "table" ? segments[0] : null;
+    expect(renderFootnotes(table!.caption![0]!).anchors).toEqual([
+      ["user-content-user-content-fnref-1", "#user-content-fn-1"],
+    ]);
+    expect(renderFootnotes(table!.rows[0]![0]!.segments[1]!).anchors).toEqual([
+      ["user-content-user-content-fnref-2", "#user-content-fn-2"],
+    ]);
+    expect(renderFootnotes(segments.at(-1)!).text).toMatch(/Caption note.*Cell note/su);
+  });
 });
 
 describe("pullRequestMarkdownExtensions", () => {

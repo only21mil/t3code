@@ -562,7 +562,9 @@ describe("media tables", () => {
     ]);
   });
 
-  it("keeps a balanced captioned table in one markdown segment while still lifting media outside it", () => {
+  it("keeps a captioned media table together with its caption and cell media intact", () => {
+    const insideImage = "https://example.org/before.png";
+    const insideVideo = "https://example.org/demo.mp4";
     const outside = "https://example.org/outside.png";
     const table = [
       "<table>",
@@ -570,24 +572,119 @@ describe("media tables", () => {
       "<tr><th>Version</th><th>Preview</th></tr>",
       "<tr><td>Before</td><td>",
       "",
-      "https://example.org/before.png",
+      insideImage,
       "",
       "</td></tr>",
-      "<tr><td>After</td><td>Fixed</td></tr>",
+      "<tr><td>Video</td><td>",
+      `<video src="${insideVideo}" controls></video>`,
+      "</td></tr>",
+      "<tr><td>Upload</td><td>",
+      "",
+      before,
+      "",
+      "</td></tr>",
       "</table>",
     ].join("\n");
     const body = `Intro\n\n${table}\n\n${outside}\n\n- [ ] Done`;
     const segments = split(body);
     expect(segments).toEqual([
+      { id: "markdown:0", kind: "markdown", text: "Intro", sourceOffset: 0 },
       {
-        id: "markdown:0",
-        kind: "markdown",
-        text: `Intro\n\n${table}`,
-        sourceOffset: 0,
+        id: "table:1",
+        kind: "table",
+        caption: [
+          {
+            id: "markdown:0",
+            kind: "markdown",
+            text: "Results",
+            sourceOffset: body.indexOf("Results"),
+          },
+        ],
+        rows: [
+          [
+            {
+              header: true,
+              segments: [
+                {
+                  id: "markdown:0",
+                  kind: "markdown",
+                  text: "Version",
+                  sourceOffset: body.indexOf("Version"),
+                },
+              ],
+            },
+            {
+              header: true,
+              segments: [
+                {
+                  id: "markdown:0",
+                  kind: "markdown",
+                  text: "Preview",
+                  sourceOffset: body.indexOf("Preview"),
+                },
+              ],
+            },
+          ],
+          [
+            {
+              header: false,
+              segments: [
+                {
+                  id: "markdown:0",
+                  kind: "markdown",
+                  text: "Before",
+                  sourceOffset: body.indexOf("Before"),
+                },
+              ],
+            },
+            {
+              header: false,
+              segments: [
+                { id: "attachment:0", kind: "attachment", url: insideImage, media: "image" },
+              ],
+            },
+          ],
+          [
+            {
+              header: false,
+              segments: [
+                {
+                  id: "markdown:0",
+                  kind: "markdown",
+                  text: "Video",
+                  sourceOffset: body.indexOf("Video"),
+                },
+              ],
+            },
+            {
+              header: false,
+              segments: [
+                { id: "attachment:0", kind: "attachment", url: insideVideo, media: "video" },
+              ],
+            },
+          ],
+          [
+            {
+              header: false,
+              segments: [
+                {
+                  id: "markdown:0",
+                  kind: "markdown",
+                  text: "Upload",
+                  sourceOffset: body.indexOf("Upload"),
+                },
+              ],
+            },
+            {
+              header: false,
+              segments: [{ id: "attachment:0", kind: "attachment", url: before, media: "unknown" }],
+            },
+          ],
+        ],
       },
-      { id: "attachment:1", kind: "attachment", url: outside, media: "image" },
+      { id: "attachment:2", kind: "attachment", url: outside, media: "image" },
       {
-        id: "markdown:2",
+        id: "markdown:3",
         kind: "markdown",
         text: "- [ ] Done",
         sourceOffset: body.indexOf("- [ ] Done"),
@@ -598,6 +695,115 @@ describe("media tables", () => {
     expect(split(unclosed)).toEqual([
       { id: "markdown:0", kind: "markdown", text: "<table>\n<tr><td>Oops", sourceOffset: 0 },
       { id: "attachment:1", kind: "attachment", url: outside, media: "image" },
+    ]);
+  });
+
+  it("keeps video tags and bare media URLs playable inside tables that fall back", () => {
+    const videoTag = '<video src="https://example.org/v.mp4" controls></video>';
+    const spanning = `<table>\n<tr><td colspan="2">\n${videoTag}\n</td></tr>\n</table>`;
+    expect(split(spanning)).toEqual([
+      {
+        id: "markdown:0",
+        kind: "markdown",
+        text: '<table>\n<tr><td colspan="2">',
+        sourceOffset: 0,
+      },
+      { id: "attachment:1", kind: "attachment", url: "https://example.org/v.mp4", media: "video" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: "</td></tr>\n</table>",
+        sourceOffset: spanning.indexOf("</td></tr>"),
+      },
+    ]);
+
+    const upload = `<table>\n<tr><td colspan="2">\n\n${before}\n\n</td></tr>\n</table>`;
+    expect(split(upload)).toEqual([
+      {
+        id: "markdown:0",
+        kind: "markdown",
+        text: '<table>\n<tr><td colspan="2">',
+        sourceOffset: 0,
+      },
+      { id: "attachment:1", kind: "attachment", url: before, media: "unknown" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: "</td></tr>\n</table>",
+        sourceOffset: upload.indexOf("</td></tr>"),
+      },
+    ]);
+  });
+
+  it("keeps fence and comment tracking intact across tables containing closing tags", () => {
+    const afterImage = "https://example.org/x.png";
+    const fencedTable = [
+      "<table>",
+      "<tr><td>",
+      "",
+      "```html",
+      "</table>",
+      "```",
+      "",
+      "</td></tr>",
+      "</table>",
+    ].join("\n");
+    const fencedBody = `${fencedTable}\n\n${afterImage}\n\ntext`;
+    expect(split(fencedBody)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: fencedTable, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: afterImage, media: "image" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: "text",
+        sourceOffset: fencedBody.indexOf("text"),
+      },
+    ]);
+
+    const visibleImage = "https://example.org/visible.png";
+    const commentedTable = [
+      "<table>",
+      "<caption>Results</caption>",
+      "<tr><td>Before</td></tr>",
+      "",
+      "<!-- Previous ending",
+      "</table>",
+      "",
+      "https://example.org/hidden.png",
+      "-->",
+      "",
+      "<tr><td>After</td></tr>",
+      "</table>",
+    ].join("\n");
+    expect(split(`${commentedTable}\n\n${visibleImage}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: commentedTable, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: visibleImage, media: "image" },
+    ]);
+
+    const captionedWithCommentAndMedia = [
+      "<table>",
+      "<caption>Results</caption>",
+      "<tr><td>",
+      "",
+      visibleImage,
+      "",
+      "</td></tr>",
+      "<!-- Previous ending",
+      "</table>",
+      "",
+      "https://example.org/hidden.png",
+      "-->",
+      "</table>",
+    ].join("\n");
+    const segments = split(captionedWithCommentAndMedia);
+    expect(segments.map((segment) => segment.kind)).toEqual(["table"]);
+    const table = segments[0]!;
+    if (table.kind !== "table") throw new Error("expected a table segment");
+    expect(
+      table.caption?.map((segment) => (segment.kind === "markdown" ? segment.text : null)),
+    ).toEqual(["Results"]);
+    expect(table.rows.flat().flatMap((cell) => cell.segments)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: visibleImage, media: "image" },
     ]);
   });
 });

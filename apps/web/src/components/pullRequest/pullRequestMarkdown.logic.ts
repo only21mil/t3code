@@ -66,9 +66,12 @@ export function splitPullRequestBody(
   };
   const inReadingOrder = (segment: BodySegment): ReadonlyArray<BodySegment> =>
     segment.kind === "table"
-      ? segment.rows
-          .flat()
-          .flatMap((cell) => cell.segments.filter(readAsMarkdown).flatMap(inReadingOrder))
+      ? [
+          ...(segment.caption ?? []).filter(readAsMarkdown).flatMap(inReadingOrder),
+          ...segment.rows
+            .flat()
+            .flatMap((cell) => cell.segments.filter(readAsMarkdown).flatMap(inReadingOrder)),
+        ]
       : [segment];
   const cited: string[] = [];
   const withStubs = new Map<BodySegment, PullRequestBodySegment>();
@@ -115,6 +118,7 @@ export function splitPullRequestBody(
     segment.kind === "table"
       ? {
           ...segment,
+          ...(segment.caption ? { caption: segment.caption.map(stubbed) } : {}),
           rows: segment.rows.map((cells) =>
             cells.map((cell) => ({ ...cell, segments: cell.segments.map(stubbed) })),
           ),

@@ -275,6 +275,7 @@ function collectGalleryItems(
       if (seg.kind === "attachment" && seg.media !== "video") {
         add(seg.url, seg.label);
       } else if (seg.kind === "table") {
+        if (seg.caption) visit(seg.caption);
         for (const row of seg.rows) {
           for (const cell of row) visit(cell.segments);
         }
@@ -413,6 +414,9 @@ export const ForgeMarkdown = memo(function ForgeMarkdown(props: {
       }));
       return (
         <View key={segment.id} layout={{ gap: 8 }}>
+          {segment.caption ? (
+            <View layout={{ gap: 6 }}>{renderSegments(segment.caption)}</View>
+          ) : null}
           {rows.map((row) => (
             <View key={row.key} layout={{ flexDirection: "row", gap: 8 }}>
               {row.cells.map(({ key, cell }) => (

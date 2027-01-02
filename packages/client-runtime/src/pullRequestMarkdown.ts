@@ -47,6 +47,7 @@ export type PullRequestBodySegment =
   | {
       readonly id: string;
       readonly kind: "table";
+      readonly caption?: ReadonlyArray<PullRequestBodySegment>;
       readonly rows: ReadonlyArray<ReadonlyArray<PullRequestBodyTableCell>>;
     };
 
@@ -116,14 +117,13 @@ const VIDEO_TAG_CLOSE_PATTERN = /<\/video>/iu;
 const TABLE_MAX_LINES = 64;
 const TABLE_START_PATTERN = /^\s*<table\b/iu;
 const TABLE_END_PATTERN = /<\/table>\s*$/iu;
-const TABLE_OPEN_PATTERN = /<table\b/giu;
-const TABLE_CLOSE_PATTERN = /<\/table\s*>/giu;
+const TABLE_SCAN_TOKEN_PATTERN = /<!--|-->|<table\b|<\/table\s*>/giu;
 /**
  * Quoted attribute values may hold `>`. The alternatives start on disjoint characters and an
  * unquoted run stops at the next `<`, so a run of unterminated tags stays linear.
  */
 const TABLE_STRUCTURE_TAG_PATTERN =
-  /<(\/?)(table|thead|tbody|tfoot|tr|td|th)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/giu;
+  /<!--.*?(?:-->|$)|<(\/?)(table|thead|tbody|tfoot|tr|td|th|caption)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/gisu;
 /** Rows are laid out independently, so a spanning cell would shift the cells after it. */
 const CELL_SPAN_PATTERN = /\b(?:col|row)span\b/iu;
 
@@ -325,37 +325,61 @@ export function makePullRequestMediaKindAtom(
 }
 
 type TableRows = ReadonlyArray<ReadonlyArray<PullRequestBodyTableCell>>;
+type ParsedTable = {
+  readonly caption?: ReadonlyArray<PullRequestBodySegment>;
+  readonly rows: TableRows;
+};
 
 /**
- * Cells of a table made only of rows and cells, or null when anything else is in it: a caption,
- * text between cells, a nested table. Cell contents are split on their own, so tables never nest.
+ * Cells (and optional caption) of a table made only of rows and cells, or null when anything else
+ * is in it: text between cells, a nested table, spanning cells. Contents are split on their own,
+ * so tables never nest.
  */
 function tableRows(
   html: string,
   htmlOffset: number,
   mediaHost: string | undefined,
   resolveUrl: ((url: string) => string) | undefined,
-): TableRows | null {
+): ParsedTable | null {
   const rows: PullRequestBodyTableCell[][] = [];
+  let caption: ReadonlyArray<PullRequestBodySegment> | undefined;
+  let captionStart: number | null = null;
+  let sawCaption = false;
+  let sawSectionOrRow = false;
   let row: PullRequestBodyTableCell[] | null = null;
   let cell: { tag: string; contentStart: number } | null = null;
   let opened = false;
   let closed = false;
   let cursor = 0;
+  const hasIndentedCode = (content: string) =>
+    content.split("\n").some((line) => INDENTED_CODE_PATTERN.test(line) && line.trim());
   for (const match of html.matchAll(TABLE_STRUCTURE_TAG_PATTERN)) {
+    if (match[1] === undefined) {
+      if (cell === null && captionStart === null) {
+        if (html.slice(cursor, match.index).trim().length > 0) return null;
+        cursor = match.index + match[0].length;
+      }
+      continue;
+    }
     const closing = match[1] === "/";
     const tag = match[2]!.toLowerCase();
     if (cell !== null) {
       if (!closing || tag !== cell.tag) return null;
       const content = html.slice(cell.contentStart, match.index);
       // Indented HTML would render as a code block once the cell is markdown on its own.
-      if (content.split("\n").some((line) => INDENTED_CODE_PATTERN.test(line) && line.trim()))
-        return null;
+      if (hasIndentedCode(content)) return null;
       row!.push({
         header: tag === "th",
         segments: splitBodyAt(content, htmlOffset + cell.contentStart, mediaHost, resolveUrl),
       });
       cell = null;
+    } else if (captionStart !== null) {
+      if (!closing || tag !== "caption") return null;
+      const content = html.slice(captionStart, match.index);
+      if (hasIndentedCode(content)) return null;
+      const segments = splitBodyAt(content, htmlOffset + captionStart, mediaHost, resolveUrl);
+      if (segments.length > 0) caption = segments;
+      captionStart = null;
     } else {
       if (html.slice(cursor, match.index).trim().length > 0) return null;
       const tableOpen = opened && !closed;
@@ -363,8 +387,13 @@ function tableRows(
         if (closing ? !tableOpen || row !== null : opened) return null;
         opened = true;
         closed = closing;
+      } else if (tag === "caption") {
+        if (closing || !tableOpen || row !== null || sawCaption || sawSectionOrRow) return null;
+        sawCaption = true;
+        captionStart = match.index + match[0].length;
       } else if (tag === "tr") {
         if (!tableOpen || closing === (row === null)) return null;
+        sawSectionOrRow = true;
         if (closing) rows.push(row!);
         row = closing ? null : [];
       } else if (tag === "td" || tag === "th") {
@@ -372,12 +401,15 @@ function tableRows(
         cell = { tag, contentStart: match.index + match[0].length };
       } else if (!tableOpen || row !== null) {
         return null;
+      } else {
+        sawSectionOrRow = true;
       }
     }
     cursor = match.index + match[0].length;
   }
   if (!closed || html.slice(cursor).trim().length > 0) return null;
-  return rows.filter((cells) => cells.length > 0);
+  const nonEmptyRows = rows.filter((cells) => cells.length > 0);
+  return caption ? { caption, rows: nonEmptyRows } : { rows: nonEmptyRows };
 }
 
 /**
@@ -390,31 +422,99 @@ function mediaTableAt(
   startOffset: number,
   mediaHost: string | undefined,
   resolveUrl: ((url: string) => string) | undefined,
-): { end: number; balanced: boolean; rows: TableRows | null } {
+): { end: number; table: ParsedTable | null } {
   const lastCandidate = Math.min(start + TABLE_MAX_LINES, lines.length) - 1;
   let depth = 0;
   let end = start;
+  let openFence: { readonly marker: string; readonly itemIndent: number } | null = null;
+  let openComment = false;
+  let openPre = false;
   for (; ; end += 1) {
     const line = lines[end]!;
-    depth +=
-      (line.match(TABLE_OPEN_PATTERN)?.length ?? 0) -
-      (line.match(TABLE_CLOSE_PATTERN)?.length ?? 0);
+    if (!openComment && !openPre) {
+      if (
+        openFence !== null &&
+        openFence.itemIndent > 0 &&
+        line.trim() &&
+        indentColumns(line) < openFence.itemIndent
+      ) {
+        openFence = null;
+      }
+      const fenceMatch = FENCE_PATTERN.exec(line);
+      const isText =
+        openFence === null && fenceMatch?.[1]![0] === "`" && fenceMatch[2]!.includes("`");
+      if (
+        fenceMatch !== null &&
+        !isText &&
+        !(openFence === null && INDENTED_CODE_PATTERN.test(line))
+      ) {
+        const fence = fenceMatch[1]!;
+        const closes =
+          openFence !== null &&
+          fence[0] === openFence.marker[0] &&
+          fence.length >= openFence.marker.length &&
+          fenceMatch[2]!.trim().length === 0 &&
+          !LIST_ITEM_PATTERN.test(line) &&
+          !(openFence.itemIndent > 0 && indentColumns(line) > openFence.itemIndent + 3);
+        if (openFence === null) {
+          openFence = {
+            marker: fence,
+            itemIndent: LIST_ITEM_PATTERN.test(line) ? line.indexOf(fence) : 0,
+          };
+        } else if (closes) {
+          openFence = null;
+        }
+        if (end === lastCandidate) break;
+        continue;
+      }
+    }
+    if (openFence === null) {
+      if (openPre || (!openComment && HTML_PRE_START_PATTERN.test(line))) {
+        openPre = !HTML_PRE_END_PATTERN.test(line);
+      } else if (openComment || !INDENTED_CODE_PATTERN.test(line)) {
+        TABLE_SCAN_TOKEN_PATTERN.lastIndex = 0;
+        for (;;) {
+          if (openComment) {
+            const close = line.indexOf("-->", TABLE_SCAN_TOKEN_PATTERN.lastIndex);
+            if (close < 0) break;
+            openComment = false;
+            TABLE_SCAN_TOKEN_PATTERN.lastIndex = close + 3;
+            continue;
+          }
+          const token = TABLE_SCAN_TOKEN_PATTERN.exec(line);
+          if (token === null) break;
+          const value = token[0].toLowerCase();
+          if (value === "<!--") {
+            openComment = true;
+            // `<!-->` closes itself, so the closer is searched from just after `<!`.
+            TABLE_SCAN_TOKEN_PATTERN.lastIndex = token.index + 2;
+          } else if (value === "-->") {
+            continue;
+          } else if (value.startsWith("</")) {
+            depth -= 1;
+          } else {
+            depth += 1;
+          }
+        }
+      }
+    }
     if (depth <= 0 || end === lastCandidate) break;
   }
-  if (depth !== 0 || !TABLE_END_PATTERN.test(lines[end]!)) {
-    return { end, balanced: false, rows: null };
-  }
+  if (depth !== 0 || !TABLE_END_PATTERN.test(lines[end]!)) return { end, table: null };
   // Lifting attachment links out of a table's cells would tear the table apart.
-  const rows = tableRows(
+  const table = tableRows(
     lines.slice(start, end + 1).join("\n"),
     startOffset,
     mediaHost,
     resolveUrl,
   );
-  const hasMedia = rows?.some((cells) =>
-    cells.some((cell) => cell.segments.some((segment) => segment.kind === "attachment")),
-  );
-  return { end, balanced: true, rows: hasMedia ? rows : null };
+  const hasMedia =
+    table !== null &&
+    ((table.caption?.some((segment) => segment.kind === "attachment") ?? false) ||
+      table.rows.some((cells) =>
+        cells.some((cell) => cell.segments.some((segment) => segment.kind === "attachment")),
+      ));
+  return { end, table: hasMedia ? table : null };
 }
 
 /**
@@ -429,6 +529,9 @@ function withDefinitions(
   if (segment.kind === "table") {
     return {
       ...segment,
+      ...(segment.caption
+        ? { caption: segment.caption.map((inner) => withDefinitions(inner, definitions)) }
+        : {}),
       rows: segment.rows.map((cells) =>
         cells.map((cell) => ({
           ...cell,
@@ -460,6 +563,7 @@ function segmentsWithReferences(segments: ReadonlyArray<PullRequestBodySegment>)
   for (const segment of segments) {
     if (segment.kind === "markdown") count += segment.text.includes("[") ? 1 : 0;
     else if (segment.kind === "table") {
+      if (segment.caption) count += segmentsWithReferences(segment.caption);
       for (const cells of segment.rows)
         for (const cell of cells) count += segmentsWithReferences(cell.segments);
     }
@@ -654,17 +758,13 @@ function splitBodyAt(
     }
 
     if (index > tableScannedThrough && TABLE_START_PATTERN.test(line)) {
-      const table = mediaTableAt(lines, index, lineStart, mediaHost, resolveUrl);
-      tableScannedThrough = table.end;
-      if (table.rows !== null || table.balanced) {
-        if (table.rows !== null) {
-          flushMarkdown();
-          segments.push({ id: `table:${segments.length}`, kind: "table", rows: table.rows });
-        } else {
-          // Keep balanced fallback tables in one document so cell media cannot split them.
-          markdown.push(...lines.slice(index, table.end + 1));
-        }
-        for (; index < table.end; index += 1) lineStart += lines[index]!.length + 1;
+      const { end, table } = mediaTableAt(lines, index, lineStart, mediaHost, resolveUrl);
+      tableScannedThrough = end;
+      if (table !== null) {
+        flushMarkdown();
+        segments.push({ id: `table:${segments.length}`, kind: "table", ...table });
+        commentOpener = false;
+        for (; index < end; index += 1) lineStart += lines[index]!.length + 1;
         continue;
       }
     }

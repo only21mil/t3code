@@ -233,6 +233,17 @@ function PullRequestBodySegmentView(props: {
   }
   return (
     <View style={{ gap: 12 }}>
+      {segment.caption ? (
+        <View style={{ gap: 12 }}>
+          {segment.caption.map((captionSegment) => (
+            <PullRequestBodySegmentView
+              key={captionSegment.id}
+              {...props}
+              segment={captionSegment}
+            />
+          ))}
+        </View>
+      ) : null}
       {segment.rows.map((cells, rowIndex) => (
         // oxlint-disable-next-line react/no-array-index-key -- rows have no identity besides position
         <View key={rowIndex} style={{ flexDirection: "row", gap: 12 }}>
