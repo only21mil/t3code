@@ -37,14 +37,14 @@ function parseGhResolvedMarks(
 }
 
 function gitHubRemoteHost(remoteUrl: string): string | undefined {
+  const apiHost = gitHubApiHostForRemote(remoteUrl);
+  if (apiHost !== null) return apiHost;
   const remote = parseGitRemoteHost(remoteUrl);
   if (remote === null) return undefined;
   // Preserve distinct HTTP ports: one hostname can serve separate forges on two ports.
-  if (remote.host !== remote.hostname) return remote.host;
-  const parsed = URL.parse(`https://${remote.host}`);
-  const host = parsed?.host.toLowerCase() ?? remote.host;
-  if (isSshRemoteUrl(remoteUrl)) return apiHostForSshAlias(host) ?? host;
-  return host;
+  return remote.host !== remote.hostname
+    ? remote.host
+    : (URL.parse(`https://${remote.host}`)?.host.toLowerCase() ?? remote.host);
 }
 
 function repositoryNameFromRemote(remoteUrl: string): {

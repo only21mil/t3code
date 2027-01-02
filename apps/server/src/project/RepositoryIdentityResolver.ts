@@ -150,15 +150,54 @@ function parseRemoteFetchUrls(
   return remotes;
 }
 
-function markedRemoteHost(url: string): string | undefined {
+// Matches gitHubRepositoryResolution.ts so gh-resolved marks agree across both resolvers.
+const GITHUB_DOT_COM_SSH_ALIAS = /^github\.com-[a-z0-9_-]+$/u;
+
+function gitHubSshAliasHost(remoteUrl: string, host: string): string | undefined {
+  if (!isSshRemoteUrl(remoteUrl)) return undefined;
+  if (!host.includes(".")) return host.includes("github") ? "github.com" : undefined;
+  return host === "ssh.github.com" || GITHUB_DOT_COM_SSH_ALIAS.test(host)
+    ? "github.com"
+    : undefined;
+}
+
+function markedRemoteInfo(
+  url: string,
+): { readonly host: string; readonly isGitHub: boolean } | null {
   const remote = parseGitRemoteHost(url);
-  if (remote === null) return undefined;
+  if (remote === null) return null;
   // Preserve distinct HTTP ports: one hostname can serve separate forges on two ports.
-  if (remote.host !== remote.hostname) return remote.host;
+  if (remote.host !== remote.hostname) {
+    return {
+      host: remote.host,
+      isGitHub: sourceControlDefinitions.recognizeRemote(url)?.kind === "github",
+    };
+  }
+  const host = URL.parse(`https://${remote.host}`)?.host.toLowerCase() ?? remote.host;
+  const aliased = gitHubSshAliasHost(url, host);
+  if (aliased !== undefined) return { host: aliased, isGitHub: true };
   const recognized = sourceControlDefinitions.recognizeRemote(url);
-  return recognized?.kind === "github"
-    ? (URL.parse(recognized.baseUrl)?.host.toLowerCase() ?? remote.host)
-    : remote.host;
+  if (recognized?.kind === "github") {
+    return { host: URL.parse(recognized.baseUrl)?.host.toLowerCase() ?? host, isGitHub: true };
+  }
+  return { host, isGitHub: false };
+}
+
+function markedRemoteHost(url: string): string | undefined {
+  return markedRemoteInfo(url)?.host;
+}
+
+function selectedMarkedHost(remotes: ReadonlyMap<string, string>): string | undefined {
+  const originUrl = remotes.get("origin");
+  if (originUrl !== undefined) {
+    const origin = markedRemoteInfo(originUrl);
+    if (origin?.isGitHub) return origin.host;
+  }
+  for (const url of remotes.values()) {
+    const info = markedRemoteInfo(url);
+    if (info?.isGitHub) return info.host;
+  }
+  return undefined;
 }
 
 // `gh repo set-default` marks one remote with `base`, or with OWNER/REPO when it picked a
@@ -168,12 +207,13 @@ function pickMarkedRemote(
   remotes: ReadonlyMap<string, string>,
   resolved: string,
 ): { readonly remoteName: string; readonly remoteUrl: string } | null {
+  const selectedHost = selectedMarkedHost(remotes);
   const marks = resolved.split("\n").flatMap((line) => {
     const match = /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim());
     const remoteUrl = match?.[1] === undefined ? undefined : remotes.get(match[1]);
-    return match?.[1] && match[2] && remoteUrl
-      ? [{ remoteName: match[1], remoteUrl, value: match[2] }]
-      : [];
+    if (!match?.[1] || !match[2] || remoteUrl === undefined) return [];
+    if (selectedHost !== undefined && markedRemoteHost(remoteUrl) !== selectedHost) return [];
+    return [{ remoteName: match[1], remoteUrl, value: match[2] }];
   });
   // gh's choice is ambiguous with several marks; GitHubSourceControlProvider ignores them too.
   const [mark, ...others] = marks;

@@ -233,6 +233,59 @@ describe("ssh.github.com fork remotes", () => {
       "ssh.github.com:8080",
     );
   });
+
+  it("filters gh-resolved marks to the selected host and equates github.com SSH aliases", () => {
+    const dualMarkedRemotes = [
+      "origin\tgit@github.com:me/app.git (fetch)",
+      "origin\tgit@github.com:me/app.git (push)",
+      "upstream\tgit@github.com:acme/app.git (fetch)",
+      "upstream\tgit@github.com:acme/app.git (push)",
+      "mirror\tgit@github.example.com:me/app.git (fetch)",
+      "mirror\tgit@github.example.com:me/app.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: dualMarkedRemotes,
+        resolved: ["remote.origin.gh-resolved base", "remote.mirror.gh-resolved base"].join("\n"),
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "me", name: "app" },
+      },
+    );
+
+    const aliasParentRemotes = [
+      "origin\tssh://git@ssh.github.com:443/me/app.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/app.git (push)",
+      "parent\tgit@github.com-work:acme/app.git (fetch)",
+      "parent\tgit@github.com-work:acme/app.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: aliasParentRemotes,
+        resolved: "remote.origin.gh-resolved acme/app",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "acme", name: "app" },
+      },
+    );
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes: [
+          "origin\thttps://ssh.github.com/me/app.git (fetch)",
+          "origin\thttps://ssh.github.com/me/app.git (push)",
+        ].join("\n"),
+        resolved: "",
+        host: "github.com",
+      }),
+      { owner: "me", name: "app" },
+    );
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {

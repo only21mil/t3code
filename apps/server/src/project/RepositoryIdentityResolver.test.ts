@@ -476,7 +476,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         yield* git(cwd, ["remote", "add", "parent", "git@github.com:acme/app.git"]);
         yield* git(cwd, ["config", "remote.origin.gh-resolved", "acme/app"]);
 
-        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        const resolver = yield* RepositoryIdentityResolver.make();
         const identity = yield* resolver.resolve(cwd);
 
         expect(identity?.canonicalKey).toBe("github.com/acme/app");
@@ -516,7 +516,63 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const mirrorIdentity = yield* resolver.resolve(mirrorCwd);
         expect(mirrorIdentity?.canonicalKey).toBe("github.com/me/app");
         expect(mirrorIdentity?.locator.remoteName).toBe("origin");
-      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+
+        const dualMarkCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-resolved-dual-mark-",
+        });
+        yield* git(dualMarkCwd, ["init"]);
+        yield* git(dualMarkCwd, ["remote", "add", "origin", "git@github.com:me/app.git"]);
+        yield* git(dualMarkCwd, ["remote", "add", "upstream", "git@github.com:acme/app.git"]);
+        yield* git(dualMarkCwd, ["remote", "add", "mirror", "git@github.example.com:me/app.git"]);
+        yield* git(dualMarkCwd, ["config", "remote.origin.gh-resolved", "base"]);
+        yield* git(dualMarkCwd, ["config", "remote.mirror.gh-resolved", "base"]);
+
+        const dualMarkIdentity = yield* resolver.resolve(dualMarkCwd);
+        expect(dualMarkIdentity?.canonicalKey).toBe("github.com/me/app");
+        expect(dualMarkIdentity?.locator.remoteName).toBe("origin");
+
+        const aliasParentCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gh-resolved-alias-parent-",
+        });
+        yield* git(aliasParentCwd, ["init"]);
+        yield* git(aliasParentCwd, [
+          "remote",
+          "add",
+          "origin",
+          "ssh://git@ssh.github.com:443/me/app.git",
+        ]);
+        yield* git(aliasParentCwd, ["remote", "add", "parent", "git@github.com-work:acme/app.git"]);
+        yield* git(aliasParentCwd, ["config", "remote.origin.gh-resolved", "acme/app"]);
+
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const aliasResolver = yield* RepositoryIdentityResolver.make().pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              input.command === "ssh" && input.args.includes("-G")
+                ? Effect.succeed({
+                    stdout: input.args.some((arg) => arg.includes("github.com-work"))
+                      ? "user git\nhostname github.com\nport 22\n"
+                      : `hostname ${input.args.at(-1) ?? ""}\nport 22\n`,
+                    stderr: "",
+                    code: ChildProcessSpawner.ExitCode(0),
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  })
+                : runner.run(input),
+          }),
+        );
+        const aliasParentIdentity = yield* aliasResolver.resolve(aliasParentCwd);
+        expect(aliasParentIdentity?.canonicalKey).toBe("github.com/acme/app");
+        expect(aliasParentIdentity?.locator.remoteName).toBe("parent");
+        expect(aliasParentIdentity?.origin).toEqual({
+          canonicalKey: "github.com/me/app",
+          remoteUrl: "ssh://git@ssh.github.com:443/me/app.git",
+          displayName: "me/app",
+        });
+      }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 
   it.effect("uses the last remote path segment as the repository name for nested groups", () =>
