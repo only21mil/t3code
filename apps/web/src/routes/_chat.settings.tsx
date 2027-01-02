@@ -83,18 +83,18 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     searchTarget?.scope === "checkout"
       ? searchTarget.scope
       : "all";
-  // When All scope would fail the capability gate, skip offering it and list eligible environments directly.
+  // When All scope is already blocked and eligible environments are ready, offer them directly even while the selected target connects.
   const allScopeBlockedByCapability =
     scopeUnavailable &&
     scopeTarget === "all" &&
     capabilityAvailability !== null &&
-    !capabilityAvailability.isAllScopeAvailable;
+    !capabilityAvailability.isAllScopeAvailable &&
+    capabilityAvailability.eligibleEnvironmentIds.length > 0;
   if (
     scope.kind !== "unavailable" &&
-    !configPending &&
     searchTarget &&
     targetAvailability &&
-    (!targetAvailability.isTargetAvailable || allScopeBlockedByCapability)
+    ((!configPending && !targetAvailability.isTargetAvailable) || allScopeBlockedByCapability)
   ) {
     return (
       <SettingsScopeNotice
