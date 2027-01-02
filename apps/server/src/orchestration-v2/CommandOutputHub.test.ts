@@ -354,4 +354,43 @@ layer("CommandOutputHub", (it) => {
       assert.equal(yield* hub.withLiveOutput(settled), settled);
     }),
   );
+
+  it.effect(
+    "preserves the recovery boundary across running replaces and restores cut-off Sixel lines on settle",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* CommandOutputHub.CommandOutputHub;
+        const threadId = yield* seedThread;
+        const running = yield* writeCommandItem(threadId, { status: "running" });
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "Plot:\n\u001bPq~-\n" });
+
+        const late = yield* subscribeFrames(threadId);
+        const first = yield* takeFrame(late);
+        assert.equal(first.kind, "replace");
+        let client = applyFrame(EMPTY_TERMINAL_OUTPUT, first);
+        assert.equal(client.text, "Plot:\n");
+
+        yield* TestClock.adjust("1 second");
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "fatal: plot failed\n" });
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retrying\n" });
+        const append = yield* takeFrame(late);
+        client = applyFrame(client, append);
+        assert.equal(client.text, "Plot:\n\nfatal: plot failed\nretrying\n");
+
+        yield* TestClock.adjust("1 second");
+        yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "\u001bPq~-\nFAILED\n" });
+        yield* hub.finish({ threadId, itemId: ITEM_ID });
+        assert.deepInclude(yield* hub.withLiveOutput(running), {
+          output: "Plot:\n\nfatal: plot failed\nretrying\n\nFAILED\n",
+        });
+        yield* writeCommandItem(threadId, { status: "interrupted" });
+        const final = yield* takeFrame(late);
+        assert.deepEqual(final, {
+          kind: "replace",
+          text: "Plot:\n\nfatal: plot failed\nretrying\n\nFAILED\n",
+          truncated: false,
+          running: false,
+        });
+      }),
+  );
 });

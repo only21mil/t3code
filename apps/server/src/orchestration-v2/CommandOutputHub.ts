@@ -6,9 +6,11 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  finishTerminalOutput,
   normalizeTerminalOutput,
   TERMINAL_OUTPUT_TAIL_CHARS,
   TerminalOutputBuffer,
+  terminalOutputReplaceText,
 } from "@t3tools/shared/terminalOutput";
 import { commandItemOutput } from "@t3tools/shared/commandOutput";
 import * as Cause from "effect/Cause";
@@ -272,7 +274,7 @@ export const make = Effect.gen(function* () {
           if (settled !== undefined) {
             const output =
               settled.output === undefined && tail !== undefined
-                ? { text: tail.read().text, truncated: tail.truncated }
+                ? finishTerminalOutput(tail.read())
                 : persistedCommandOutput(commandItemOutput(settled));
             if (settledAtSubscribe) {
               observeRead?.("command", [{ ...settled, output: output.text }]);
@@ -294,12 +296,12 @@ export const make = Effect.gen(function* () {
             if (tail === undefined) {
               return { kind: "replace", ...persistedCommandOutput(snapshotOutput), running: true };
             }
-            const { text, pending, truncated } = tail.read();
+            const state = tail.read();
             // The next append may finish a pending escape.
             return {
               kind: "replace",
-              text: text + pending,
-              truncated,
+              text: terminalOutputReplaceText(state),
+              truncated: state.truncated,
               running: true,
             };
           }
@@ -330,8 +332,12 @@ export const make = Effect.gen(function* () {
         return item;
       }
       const key = commandKey({ threadId: item.threadId, itemId: item.id });
-      const tail = tails.get(key) ?? finished.get(key);
-      return tail === undefined ? item : { ...item, output: tail.read().text };
+      const live = tails.get(key);
+      if (live !== undefined) return { ...item, output: live.read().text };
+      const done = finished.get(key);
+      return done === undefined
+        ? item
+        : { ...item, output: finishTerminalOutput(done.read()).text };
     });
 
   return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });

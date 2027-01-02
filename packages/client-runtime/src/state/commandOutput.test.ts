@@ -39,6 +39,31 @@ describe("applyCommandOutputFrame", () => {
     expect(view.output.text).toBe("Plot:\ndone\n");
   });
 
+  it("restores post-newline text after a running replace or final frame on a cut-off Sixel", () => {
+    let view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "Plot:\n\u001bPq\n",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("Plot:\n");
+    view = applyCommandOutputFrame(view, {
+      kind: "append",
+      text: "fatal: plot failed\n",
+      truncated: false,
+      running: true,
+    });
+    expect(view.output.text).toBe("Plot:\n\nfatal: plot failed\n");
+
+    const settled = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "Plot:\n\u001bPq~-\nFAILED\n",
+      truncated: false,
+      running: false,
+    });
+    expect(settled.output.text).toBe("Plot:\n\nFAILED\n");
+  });
+
   it("removes the old server's scroll padding only from a running replacement", () => {
     const padding = "\n".repeat(63);
     const text = `before\n${padding}\u001b[2Jafter`;

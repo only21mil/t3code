@@ -3,10 +3,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
+  finishTerminalOutput,
   normalizeTerminalOutput,
   TERMINAL_PALETTES,
   TerminalOutputBuffer,
   terminalOutputPlainText,
+  terminalOutputReplaceText,
   terminalOutputSpans,
   type TerminalOutputState,
 } from "./terminalOutput.ts";
@@ -56,6 +58,12 @@ describe("appendTerminalOutput", () => {
       "Plot:\n\u001bP0;1;0q#0;2;100;0;0!50~-\r\n!50~-\n!50~\u001b\\done\n",
       "Plot:\ndone\n",
     ],
+    [
+      "cut-off Sixel followed by diagnostic line",
+      "Plot:\n\u001bPq~-\nfatal: plot failed\nretrying\n",
+      "Plot:\n\nfatal: plot failed\nretrying\n",
+    ],
+    ["split non-Sixel DCS with q after intermediate byte", "ok\u001bP$qm\nREADY\n", "ok\nREADY\n"],
     ["interrupted escape", "a\u001b[1;\u001b[32mb\u001b[0m", "a\u001b[32mb\u001b[0m"],
     ["redraw inside a cut-off escape", "50%\u001b[1\r\u001b]0;zsh\u0007\u001b[K100%\n", "100%\n"],
     ["cursor movement between rows", "a: 10%\n\u001b[1A\u001b[2Ka: 90%\n", "a: 10%\na: 90%\n"],
@@ -86,8 +94,45 @@ describe("appendTerminalOutput", () => {
     const sixel = feed(["a\u001bPq#0;2;100;0;0!50~-\n", `${"~".repeat(200_000)}\n`]);
     expect(sixel.text).toBe("a");
     expect(sixel.pending.length).toBeLessThan(10);
-    expect(appendTerminalOutput(sixel, "!50~\u001b\\b").text).toBe("ab");
+    expect(sixel.truncated).toBe(false);
+    expect(appendTerminalOutput(sixel, "!50~\u001b\\b")).toMatchObject({
+      text: "ab",
+      truncated: false,
+    });
+    expect(finishTerminalOutput(sixel).truncated).toBe(true);
+    expect(appendTerminalOutput(sixel, "fatal: err\n").truncated).toBe(true);
     expect(feed([`a\u001b[${"1".repeat(200_000)}`])).toMatchObject({ text: "a", pending: "" });
+  });
+
+  it("restores post-newline text after a cut-off Sixel when disproved or settled", () => {
+    const cutOff = '\u001bP0;0;0q"1;1;40;24#0;2;100;0;0!40~-\nFAILED\n';
+    expect(normalizeTerminalOutput(cutOff)).toEqual({ text: "\nFAILED\n", truncated: false });
+    expect(terminalOutputPlainText(cutOff)).toBe("\nFAILED\n");
+    const buffer = new TerminalOutputBuffer();
+    buffer.append(cutOff);
+    expect(finishTerminalOutput(buffer.read())).toEqual({ text: "\nFAILED\n", truncated: false });
+
+    const disproved = feed([
+      '\u001bP0;0;0q"1;1;40;24#0;2;100;0;0!40~-\n',
+      "exit code: 1\n",
+      "see the log file\n",
+    ]);
+    expect(disproved).toMatchObject({
+      text: "\nexit code: 1\nsee the log file\n",
+      pending: "",
+    });
+    expect(feed(["Plot:\n\u001bPq~-\n\u001b", "\\done\n"]).text).toBe("Plot:\ndone\n");
+    expect(feed(["Plot:\n\u001bPq~-\n\u001b", "[31mred\n"]).text).toBe("Plot:\n\n\u001b[31mred\n");
+
+    const openWithEsc = feed(["Plot:\n\u001bPq~-\n!50~\u001b"]);
+    const roundTripped = feed([terminalOutputReplaceText(openWithEsc)]);
+    expect(roundTripped).toEqual(openWithEsc);
+    expect(appendTerminalOutput(roundTripped, "\\done\n").text).toBe("Plot:\ndone\n");
+    expect(appendTerminalOutput(roundTripped, "[31merr\n").text).toBe(
+      "Plot:\n\n!50~\u001b[31merr\n",
+    );
+
+    expect(feed(["ok\u001bP0;1$", "q~-\nREADY\n"]).text).toBe("ok\nREADY\n");
   });
 
   it("keeps a bounded tail that starts on a fresh line and never inside an escape", () => {
@@ -143,6 +188,19 @@ describe("TerminalOutputBuffer", () => {
         ][i % 4]!,
     ],
     ["one oversized write", (i: number) => (i === 100 ? "big\n".repeat(500) : `${i}\n`)],
+    [
+      "split Sixel and non-Sixel DCS writes",
+      (i: number) =>
+        [
+          "Plot:\n\u001bPq~-\n",
+          "fatal: plot failed\n",
+          "ok\u001bP$",
+          "qm\nREADY\n",
+          "a\u001bPq~-\n",
+          "~".repeat(300),
+          "\n!50~\u001b\\done\n",
+        ][i % 7]!,
+    ],
   ])("keeps what appending each chunk would: %s", (_name, chunk) => {
     const buffer = new TerminalOutputBuffer(200);
     let state = EMPTY_TERMINAL_OUTPUT;

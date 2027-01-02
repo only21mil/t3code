@@ -2,6 +2,7 @@ import type { OrchestrationV2CommandOutputFrame } from "@t3tools/contracts/orche
 import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
+  finishTerminalOutput,
   type TerminalOutputState,
 } from "@t3tools/shared/terminalOutput";
 
@@ -32,13 +33,14 @@ export function applyCommandOutputFrame(
   frame: OrchestrationV2CommandOutputFrame,
 ): CommandOutputView {
   const base = frame.kind === "replace" ? EMPTY_TERMINAL_OUTPUT : view.output;
+  const output = appendTerminalOutput(
+    { ...base, truncated: base.truncated || frame.truncated },
+    frame.kind === "replace" && frame.running
+      ? frame.text.replace(LEGACY_SCROLL_PADDING, "\n")
+      : frame.text,
+  );
   return {
-    output: appendTerminalOutput(
-      { ...base, truncated: base.truncated || frame.truncated },
-      frame.kind === "replace" && frame.running
-        ? frame.text.replace(LEGACY_SCROLL_PADDING, "\n")
-        : frame.text,
-    ),
+    output: frame.running ? output : { ...EMPTY_TERMINAL_OUTPUT, ...finishTerminalOutput(output) },
     savedOutputPath: frame.savedOutputPath,
     running: frame.running,
   };

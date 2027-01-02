@@ -12,6 +12,10 @@ export interface TerminalOutputState {
   readonly truncated: boolean;
   /** The style in effect where the last line starts. */
   readonly linePen: Pen;
+  /** Post-newline bytes held while a multiline Sixel image remains open. */
+  readonly sixelTail?: string;
+  /** Earlier buffered Sixel bytes were dropped before the image resolved. */
+  readonly sixelTruncated?: boolean;
 }
 
 export const EMPTY_TERMINAL_OUTPUT: TerminalOutputState = {
@@ -25,17 +29,21 @@ const ESC = "\u001b";
 const PLAIN_SGR = penSgr({});
 const SGR = new RegExp(`${ESC}\\[[\\d;:]*m`, "gu");
 
-// A new line or escape ends a control string (OSC, DCS, SOS, PM, APC) that never terminates, and
-// any character outside its grammar ends an escape, so broken output cannot hide what follows.
+// A new line or escape ends an unterminated control string so broken output cannot hide what
+// follows; unfinished Sixel images hold post-newline bytes until terminated, disproved, or settled.
 // At the end of a chunk, a control string keeps only its opener and an overlong escape is dropped.
 const CONTROLS = new RegExp(
   [
     // A complete image may span lines.
     `${ESC}P[^${ESC}]*${ESC}\\\\`,
-    // An unfinished Sixel image may span lines; keep its opener so later chunks stay hidden.
-    `(${ESC}P)[\\d;]*q[#"$!\\d;?-~\\r\\n-]*(${ESC}?)$`,
+    // An unfinished Sixel image may span lines; keep its opener and buffer post-newline bytes.
+    `(${ESC}P)[\\d;]*q[#"$!\\d;?-~\\r-]*(\\n[#"$!\\d;?-~\\r\\n-]*)?(${ESC}?)$`,
+    // A DCS still awaiting parameters or q may become Sixel.
+    `(${ESC}P)[\\d;]*(${ESC}?)$`,
+    // Any other unfinished DCS is rejected so a later q cannot start a Sixel image.
+    `(${ESC}P)[^\\u0007${ESC}\\n]*(${ESC}?)$`,
     `${ESC}[\\]PX^_][^\\u0007${ESC}\\n]*(?:\\u0007|${ESC}\\\\|(?=\\n|${ESC}[^\\\\]))`,
-    `(${ESC}[\\]PX^_])[^\\u0007${ESC}\\n]*(${ESC}?)$`,
+    `(${ESC}[\\]X^_])[^\\u0007${ESC}\\n]*(${ESC}?)$`,
     `${ESC}\\[[ -?]*(?:[@-~]|(?=[^ -~]))`,
     `${ESC}(?:[ -/]+[0-~]|[0-OQ-WYZ\\\\\`-~]|[ -/]*(?=[^ -~]))`,
     `${ESC}\\[?[ -?]{65,}$`,
@@ -43,11 +51,14 @@ const CONTROLS = new RegExp(
   ].join("|"),
   "gu",
 );
+const SIXEL_DATA = `[#"$!\\d;?-~\\r\\n-]`;
+const SIXEL_TAIL_END = new RegExp(`^(${SIXEL_DATA}*)(${ESC})?$`, "u");
+const SIXEL_TERMINATED = new RegExp(`^${SIXEL_DATA}*${ESC}\\\\`, "u");
 const KEPT_CONTROL = new RegExp(`^${ESC}\\[(?:[\\d;:]*m|\\d*[CDGK])$`, "u");
 const CURSOR_MOVE = new RegExp(`\\r(?!\\n)|\\x08|${ESC}\\[\\d*[CDGK]`, "u");
 const LINE_TOKEN = new RegExp(`${ESC}\\[([\\d;:]*)([CDGKm])|[\\r\\b\\t]|[^\\r\\b\\t${ESC}]+`, "gu");
 const UNFINISHED_ESCAPE = new RegExp(
-  `(?:${ESC}(?:\\[[ -?]*|[ -/]*|(?:[\\]PX^_]|Pq)${ESC}?))?$`,
+  `(?:${ESC}(?:\\[[ -?]*|[ -/]*|(?:[\\]PX^_]|P[$q])${ESC}?))?$`,
   "u",
 );
 /** How far past a line's end a cursor escape can move. */
@@ -57,17 +68,31 @@ const TAB_WIDTH = 8;
  * later tabs moving the cursor. */
 const REDRAWN = `${ESC}[K`;
 
-function simplifyControl(
-  sequence: string,
-  sixelOpener?: string,
-  sixelEscape = "",
-  unfinishedString?: string,
-  escape = "",
-): string {
-  if (sixelOpener !== undefined) return `${sixelOpener}q${sixelEscape}`;
-  if (unfinishedString !== undefined) return unfinishedString + escape;
-  if (KEPT_CONTROL.test(sequence)) return sequence;
-  return sequence === `${ESC}[J` || sequence === `${ESC}[0J` ? `${ESC}[K` : "";
+function appendSixelTail(
+  existing: string,
+  addition: string,
+  existingTruncated: boolean,
+  maxChars: number,
+): { readonly sixelTail: string; readonly sixelTruncated: boolean } {
+  const combined = existing + addition;
+  if (combined.length <= maxChars) {
+    return { sixelTail: combined, sixelTruncated: existingTruncated };
+  }
+  const keep = Math.max(0, maxChars - 1);
+  // Keep a leading newline so running replace frames preserve the recovery boundary.
+  const sliced = keep === 0 ? "\n" : `\n${combined.slice(combined.length - keep)}`;
+  const sixelTail = addition.length > 2 * maxChars ? copyTail(sliced) : sliced;
+  return { sixelTail, sixelTruncated: true };
+}
+
+function stripPendingSixelOpener(pending: string): {
+  readonly prefix: string;
+  readonly trailingEsc: boolean;
+} {
+  const trailingEsc = pending.endsWith(ESC);
+  const withoutEsc = trailingEsc ? pending.slice(0, -1) : pending;
+  const prefix = withoutEsc.endsWith(`${ESC}Pq`) ? withoutEsc.slice(0, -3) : withoutEsc;
+  return { prefix, trailingEsc };
 }
 
 /** Runs one line's cursor moves and erases, so later characters overwrite earlier ones. */
@@ -139,16 +164,99 @@ function foldLine(raw: string, linePen: Pen) {
   return { text, cursor, pen };
 }
 
+interface FoldedTerminalOutput {
+  readonly text: string;
+  readonly pending: string;
+  readonly linePen: Pen;
+  readonly sixelTail: string;
+  readonly sixelTruncated: boolean;
+  readonly recoveredTruncated: boolean;
+}
+
 function foldTerminalOutput(
   line: string,
   linePending: string,
   chunk: string,
   linePen: Pen,
-): Pick<TerminalOutputState, "text" | "pending" | "linePen"> {
+  priorSixelTail = "",
+  priorSixelTruncated = false,
+  maxChars = TERMINAL_OUTPUT_TAIL_CHARS,
+): FoldedTerminalOutput {
+  if (priorSixelTail !== "") {
+    const { prefix, trailingEsc } = stripPendingSixelOpener(linePending);
+    const body = (trailingEsc ? ESC : "") + chunk;
+    const tailMatch = SIXEL_TAIL_END.exec(body);
+    if (tailMatch !== null) {
+      const next = appendSixelTail(priorSixelTail, tailMatch[1]!, priorSixelTruncated, maxChars);
+      return {
+        text: line,
+        pending: `${prefix}${ESC}Pq${tailMatch[2] ?? ""}`,
+        linePen,
+        sixelTail: next.sixelTail,
+        sixelTruncated: next.sixelTruncated,
+        recoveredTruncated: false,
+      };
+    }
+    const termMatch = SIXEL_TERMINATED.exec(body);
+    if (termMatch !== null) {
+      return foldTerminalOutput(
+        line,
+        prefix,
+        body.slice(termMatch[0].length),
+        linePen,
+        "",
+        false,
+        maxChars,
+      );
+    }
+    const recovered = foldTerminalOutput(
+      line,
+      prefix,
+      priorSixelTail + body,
+      linePen,
+      "",
+      false,
+      maxChars,
+    );
+    return {
+      ...recovered,
+      recoveredTruncated: recovered.recoveredTruncated || priorSixelTruncated,
+    };
+  }
   // Only a tab needs to know the line was redrawn, so other chunks do not fold the line again.
   const redrawn = linePending.startsWith(REDRAWN) && !chunk.includes("\t");
   const raw = line + (redrawn ? linePending.slice(REDRAWN.length) : linePending) + chunk;
-  const controlled = raw.replace(CONTROLS, simplifyControl);
+  let sixelTail = "";
+  let sixelTruncated = false;
+  const controlled = raw.replace(
+    CONTROLS,
+    (
+      sequence: string,
+      sixelOpener?: string,
+      sixelPostNewline?: string,
+      sixelEscape = "",
+      dcsHeader?: string,
+      dcsHeaderEscape = "",
+      rejectedDcs?: string,
+      rejectedDcsEscape = "",
+      unfinishedString?: string,
+      escape = "",
+    ) => {
+      if (sixelOpener !== undefined) {
+        if (sixelPostNewline !== undefined) {
+          const next = appendSixelTail("", sixelPostNewline, false, maxChars);
+          sixelTail = next.sixelTail;
+          sixelTruncated = next.sixelTruncated;
+        }
+        return `${sixelOpener}q${sixelEscape}`;
+      }
+      if (dcsHeader !== undefined) return dcsHeader + dcsHeaderEscape;
+      if (rejectedDcs !== undefined) return `${rejectedDcs}$${rejectedDcsEscape}`;
+      if (unfinishedString !== undefined) return unfinishedString + escape;
+      if (KEPT_CONTROL.test(sequence)) return sequence;
+      return sequence === `${ESC}[J` || sequence === `${ESC}[0J` ? `${ESC}[K` : "";
+    },
+  );
   const end = controlled.includes(ESC) ? controlled.search(UNFINISHED_ESCAPE) : controlled.length;
   const complete = controlled.slice(0, end);
   const pending = controlled.slice(end);
@@ -161,6 +269,9 @@ function foldTerminalOutput(
       text: complete.replaceAll("\r\n", "\n"),
       pending: redrawn && settled === "" ? REDRAWN + pending : pending,
       linePen: pen,
+      sixelTail,
+      sixelTruncated,
+      recoveredTruncated: false,
     };
   }
   const lines = complete.split("\n");
@@ -176,6 +287,9 @@ function foldTerminalOutput(
     text: text + folded.text,
     pending: (last.endsWith("\r") ? "\r" : folded.cursor) + pending,
     linePen: pen,
+    sixelTail,
+    sixelTruncated,
+    recoveredTruncated: false,
   };
 }
 
@@ -224,7 +338,15 @@ export function appendTerminalOutput(
 ): TerminalOutputState {
   // Only the current line can still change.
   const settled = state.text.lastIndexOf("\n") + 1;
-  const folded = foldTerminalOutput(state.text.slice(settled), state.pending, chunk, state.linePen);
+  const folded = foldTerminalOutput(
+    state.text.slice(settled),
+    state.pending,
+    chunk,
+    state.linePen,
+    state.sixelTail ?? "",
+    state.sixelTruncated === true,
+    maxChars,
+  );
   const full = state.text.slice(0, settled) + folded.text;
   const { text, truncated } = keepTail(full, maxChars);
   const oversized = chunk.length > 2 * maxChars;
@@ -233,7 +355,43 @@ export function appendTerminalOutput(
     pending: oversized ? copyTail(folded.pending) : folded.pending,
     // Truncating past the last newline leaves the open line starting with its own restored style.
     linePen: truncated && !text.includes("\n") ? {} : folded.linePen,
-    truncated: state.truncated || truncated,
+    truncated: state.truncated || truncated || folded.recoveredTruncated,
+    ...(folded.sixelTail !== "" ? { sixelTail: folded.sixelTail } : {}),
+    ...(folded.sixelTruncated ? { sixelTruncated: true } : {}),
+  };
+}
+
+/** Reconstructs the running replacement text, keeping any buffered Sixel tail before a trailing ESC. */
+export function terminalOutputReplaceText(state: TerminalOutputState): string {
+  const sixelTail = state.sixelTail;
+  if (!sixelTail) return state.text + state.pending;
+  const trailingEsc = state.pending.endsWith(ESC);
+  const opener = trailingEsc ? state.pending.slice(0, -1) : state.pending;
+  return state.text + opener + sixelTail + (trailingEsc ? ESC : "");
+}
+
+/** Restores any post-newline bytes held for an unterminated Sixel image once output settles. */
+export function finishTerminalOutput(
+  state: TerminalOutputState,
+  maxChars: number = TERMINAL_OUTPUT_TAIL_CHARS,
+): { readonly text: string; readonly truncated: boolean } {
+  if (!state.sixelTail) return { text: state.text, truncated: state.truncated };
+  const settled = state.text.lastIndexOf("\n") + 1;
+  const { prefix } = stripPendingSixelOpener(state.pending);
+  const folded = foldTerminalOutput(
+    state.text.slice(settled),
+    prefix,
+    state.sixelTail,
+    state.linePen,
+    "",
+    false,
+    maxChars,
+  );
+  const full = state.text.slice(0, settled) + folded.text;
+  const { text, truncated } = keepTail(full, maxChars);
+  return {
+    text,
+    truncated: state.truncated || truncated || state.sixelTruncated === true,
   };
 }
 
@@ -247,6 +405,8 @@ export class TerminalOutputBuffer {
   private recent = "";
   private line = "";
   private pending = "";
+  private sixelTail = "";
+  private sixelTruncated = false;
   private linePen: Pen = {};
   private hasDropped = false;
   private readonly maxChars: number;
@@ -260,11 +420,22 @@ export class TerminalOutputBuffer {
   }
 
   append(chunk: string): void {
-    const folded = foldTerminalOutput(this.line, this.pending, chunk, this.linePen);
+    const folded = foldTerminalOutput(
+      this.line,
+      this.pending,
+      chunk,
+      this.linePen,
+      this.sixelTail,
+      this.sixelTruncated,
+      this.maxChars,
+    );
     const lineStart = folded.text.lastIndexOf("\n") + 1;
     this.recent += folded.text.slice(0, lineStart);
     this.line = folded.text.slice(lineStart);
     this.linePen = folded.linePen;
+    this.sixelTail = folded.sixelTail;
+    this.sixelTruncated = folded.sixelTruncated;
+    this.hasDropped ||= folded.recoveredTruncated;
     const oversized = chunk.length > 2 * this.maxChars;
     this.pending = oversized ? copyTail(folded.pending) : folded.pending;
     if (oversized || !this.dropSettledLines()) {
@@ -283,6 +454,8 @@ export class TerminalOutputBuffer {
       pending: this.pending,
       truncated: this.hasDropped,
       linePen: this.linePen,
+      ...(this.sixelTail !== "" ? { sixelTail: this.sixelTail } : {}),
+      ...(this.sixelTruncated ? { sixelTruncated: true } : {}),
     };
   }
 
@@ -329,12 +502,15 @@ export function normalizeTerminalOutput(
   text: string,
   maxChars: number = TERMINAL_OUTPUT_TAIL_CHARS,
 ): { readonly text: string; readonly truncated: boolean } {
-  const state = appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, text, maxChars);
-  return { text: state.text, truncated: state.truncated };
+  return finishTerminalOutput(
+    appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, text, maxChars),
+    maxChars,
+  );
 }
 
 export function terminalOutputPlainText(text: string): string {
-  return foldTerminalOutput("", "", text, {}).text.replace(SGR, "");
+  const state = appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, text, Number.MAX_SAFE_INTEGER);
+  return finishTerminalOutput(state, Number.MAX_SAFE_INTEGER).text.replace(SGR, "");
 }
 
 export interface TerminalSpan {
