@@ -255,19 +255,49 @@ it("counts older threads the client does not hold, once", () => {
   ).toBe(2);
 });
 
-it("tracks loaded older rows across streaming updates, removals, and rule changes", () => {
+const departed = (
+  targetEnv: EnvironmentId,
+  targetId: string,
+): OrchestrationV2ThreadShell["handoff"] => ({
+  state: "departed",
+  handoffId: "handoff-1",
+  environmentId: targetEnv,
+  label: "Machine B",
+  threadId: ThreadId.make(targetId),
+});
+
+it("tracks suppressed moved copies across streaming updates, removals, and rule changes", () => {
   const registry = AtomRegistry.make();
   try {
+    const envB = EnvironmentId.make("env-b");
     const olderAtom = Atom.make<OlderSettled | null>(older);
+    const movedSource = {
+      ...row("moved-source", { settledDay: 20 }),
+      handoff: departed(envB, "moved-dest"),
+    };
+    const hiddenIdle = row("hidden-idle", { createdDay: 10 });
     const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
-      liveSnapshot([row("active", { createdDay: 60 }), row("moved-source", { settledDay: 20 })]),
+      liveSnapshot([row("active", { createdDay: 60 }), movedSource, hiddenIdle]),
     );
+    const snapshotBAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([
+        {
+          ...row("moved-dest", { createdDay: 60 }),
+          archivedAt: null,
+          movedFrom: { environmentId, threadId: ThreadId.make("stale-source") },
+        },
+        row("stale-source-ignored", { createdDay: 60 }),
+      ]),
+    );
+    const staleSource = row("stale-source", { settledDay: 15 });
     const loadedAtomFor = createOlderSettledLoadedThreadsAtom({
-      snapshotAtom: (id) => (id === environmentId ? snapshotAtom : Atom.make(null)),
+      snapshotAtom: (id) =>
+        id === environmentId ? snapshotAtom : id === envB ? snapshotBAtom : Atom.make(null),
       olderSettledAtom: (id) => (id === environmentId ? olderAtom : Atom.make(null)),
     });
     const scopes = [
       { environmentId, projectIds: [project] },
+      { environmentId: envB, projectIds: null },
       { environmentId, projectIds: null },
     ];
     const loadedAtom = loadedAtomFor(scopes);
@@ -289,12 +319,24 @@ it("tracks loaded older rows across streaming updates, removals, and rule change
     registry.set(olderAtom, { ...older, counts: new Map([[project, 4]]) });
     expect(registry.get(loadedAtom)).toBe(first);
 
+    // A non-moved tag-hidden idle thread auto-settling before the cut must not be subtracted
+    // while the server count is still stale (keeps the previous reference).
+    const afterHiddenSettle = applyShellStreamEvent(
+      nextSnapshot,
+      patched("hidden-idle", 5, {
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe(15 * DAY),
+      }),
+    );
+    registry.set(snapshotAtom, afterHiddenSettle);
+    expect(registry.get(loadedAtom)).toBe(first);
+
     // Unsettling the moved source drops it from loadedThreads.
     registry.set(
       snapshotAtom,
       applyShellStreamEvent(
-        nextSnapshot,
-        patched("moved-source", 5, {
+        afterHiddenSettle,
+        patched("moved-source", 6, {
           settledOverride: null,
           settledAt: null,
         }),
@@ -303,11 +345,81 @@ it("tracks loaded older rows across streaming updates, removals, and rule change
     expect(registry.get(loadedAtom)).toHaveLength(0);
 
     // Re-adding a moved source and changing the cut below its settle time drops it too.
-    const moved = row("moved-source", { settledDay: 20 });
-    registry.set(snapshotAtom, liveSnapshot([moved], 6));
+    registry.set(snapshotAtom, liveSnapshot([movedSource], 7));
     expect(registry.get(loadedAtom)).toHaveLength(1);
     registry.set(olderAtom, { ...older, beforeMs: 10 * DAY });
     expect(registry.get(loadedAtom)).toHaveLength(0);
+
+    // A stale source lacking `handoff` is included while an unarchived continuation names it.
+    registry.set(olderAtom, older);
+    registry.set(snapshotAtom, liveSnapshot([staleSource], 8));
+    expect(registry.get(loadedAtom).map((t) => t.source.id)).toEqual(["stale-source"]);
+
+    // Archiving that continuation stops treating the stale source as a suppressed moved copy.
+    registry.set(
+      snapshotBAtom,
+      liveSnapshot([
+        {
+          ...row("moved-dest", { createdDay: 60 }),
+          archivedAt: DateTime.makeUnsafe(61 * DAY),
+          movedFrom: { environmentId, threadId: ThreadId.make("stale-source") },
+        },
+      ]),
+    );
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("keeps unloaded count when a non-moved tag-hidden idle thread auto-settles before a count refresh", () => {
+  const registry = AtomRegistry.make();
+  try {
+    const staleOlder: OlderSettled = {
+      before,
+      beforeMs: 50 * DAY,
+      counts: new Map([[project, 1]]),
+    };
+    const visibleNewest = Array.from({ length: 10 }, (_, index) =>
+      row(`visible-${index}`, { settledDay: 60 + index }),
+    );
+    const hiddenNewest = Array.from({ length: 15 }, (_, index) =>
+      row(`hidden-${index}`, { settledDay: 60 + index }),
+    );
+    const hiddenIdle = row("hidden-idle", { createdDay: 10 });
+    const olderAtom = Atom.make<OlderSettled | null>(staleOlder);
+    const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([...visibleNewest, ...hiddenNewest, hiddenIdle]),
+    );
+    const loadedAtomFor = createOlderSettledLoadedThreadsAtom({
+      snapshotAtom: (id) => (id === environmentId ? snapshotAtom : Atom.make(null)),
+      olderSettledAtom: (id) => (id === environmentId ? olderAtom : Atom.make(null)),
+    });
+    const scopes = [{ environmentId, projectIds: [project] }];
+    const loadedAtom = loadedAtomFor(scopes);
+    registry.mount(loadedAtom);
+
+    // Auto-settle the tag-hidden idle thread before the cutoff while staleOlder still reports 1.
+    registry.set(
+      snapshotAtom,
+      applyShellStreamEvent(
+        registry.get(snapshotAtom)!,
+        patched("hidden-idle", 4, {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe(20 * DAY),
+        }),
+      ),
+    );
+    const loadedThreads = registry.get(loadedAtom);
+    expect(loadedThreads).toHaveLength(0);
+    expect(
+      unloadedOlderSettledCount({
+        olderSettled: () => staleOlder,
+        scopes,
+        threads: visibleNewest.map((source) => ({ environmentId, source })),
+        loadedThreads,
+      }),
+    ).toBe(1);
   } finally {
     registry.dispose();
   }

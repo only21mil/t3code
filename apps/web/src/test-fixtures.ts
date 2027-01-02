@@ -135,6 +135,8 @@ export function makeThreadFixture(overrides: ThreadFixtureOverrides = {}): Threa
         ? null
         : DateTime.makeUnsafe(overrides.settledAt),
     deletedAt,
+    ...(overrides.handoff == null ? {} : { handoff: overrides.handoff }),
+    ...(overrides.movedFrom == null ? {} : { movedFrom: overrides.movedFrom }),
   });
 
   return { ...shell, ...overrides };
