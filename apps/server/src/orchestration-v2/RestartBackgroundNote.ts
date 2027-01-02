@@ -44,6 +44,51 @@ function labelWithId(name: unknown, fallback: string, suffix: string): string {
   return `${compactLabel(name, budget) ?? compactLabel(fallback, budget)}${suffix}`;
 }
 
+function subagentWork(
+  input: {
+    readonly id: string;
+    readonly runId: RunId | null;
+    readonly origin: OrchestrationV2Subagent["origin"];
+    readonly driver: OrchestrationV2Subagent["driver"];
+    readonly nativeItemRef: OrchestrationV2Subagent["nativeTaskRef"];
+    readonly title: string | null;
+    readonly prompt: string;
+  },
+  resumeId?: string,
+): Work {
+  const owner = input.runId === null ? {} : { runId: input.runId };
+  const nativeId =
+    input.origin === "provider_native" ? (resumeId ?? input.nativeItemRef?.nativeId) : undefined;
+  return {
+    kind: "subagent",
+    label: labelWithId(
+      compactLabel(input.title) === undefined ? input.prompt : input.title,
+      "subagent",
+      nativeId == null
+        ? ""
+        : input.nativeItemRef?.driver === "claudeAgent"
+          ? ` (id ${nativeId}; resume it with SendMessage to '${nativeId}')`
+          : ` (id ${nativeId})`,
+    ),
+    // Resuming a native child can give it a new turn item on each restart.
+    id:
+      input.origin === "provider_native" && resumeId !== undefined
+        ? `resume:${input.driver}:${resumeId}`
+        : input.id,
+    ...owner,
+  };
+}
+
+export function cancelledSubagentWork(
+  subagent: Pick<
+    OrchestrationV2Subagent,
+    "id" | "runId" | "origin" | "driver" | "nativeTaskRef" | "title" | "prompt"
+  >,
+  resumeId?: string,
+): Work {
+  return subagentWork({ ...subagent, nativeItemRef: subagent.nativeTaskRef }, resumeId);
+}
+
 /** resumeId overrides the item id for native resume, such as Codex's child provider-thread id. */
 export function cancelledTurnItemWork(
   item: OrchestrationV2TurnItem,
@@ -51,28 +96,8 @@ export function cancelledTurnItemWork(
 ): Work | undefined {
   const owner = item.runId === null ? {} : { runId: item.runId };
   switch (item.type) {
-    case "subagent": {
-      const nativeId =
-        item.origin === "provider_native" ? (resumeId ?? item.nativeItemRef?.nativeId) : undefined;
-      return {
-        kind: "subagent",
-        label: labelWithId(
-          compactLabel(item.title) === undefined ? item.prompt : item.title,
-          "subagent",
-          nativeId == null
-            ? ""
-            : item.nativeItemRef?.driver === "claudeAgent"
-              ? ` (id ${nativeId}; resume it with SendMessage to '${nativeId}')`
-              : ` (id ${nativeId})`,
-        ),
-        // Resuming a native child can give it a new turn item on each restart.
-        id:
-          item.origin === "provider_native" && resumeId !== undefined
-            ? `resume:${item.driver}:${resumeId}`
-            : item.id,
-        ...owner,
-      };
-    }
+    case "subagent":
+      return subagentWork(item, resumeId);
     case "command_execution":
       return {
         kind: item.monitor === true ? "monitor" : "shell",
