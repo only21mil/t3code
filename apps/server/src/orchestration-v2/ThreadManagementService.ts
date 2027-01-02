@@ -3032,6 +3032,7 @@ const make = Effect.gen(function* () {
   )(function* (input, walk) {
     const { failures } = walk;
     const requestedAt = input.requestedAt ?? DateTime.formatIso(yield* DateTime.now);
+    const requestedAtMs = Date.parse(requestedAt);
     const { subagents, thread } = yield* orchestrator.getThreadRecords(input.threadId, [
       "subagents",
     ]);
@@ -3066,7 +3067,8 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
         const takenOverAt = thread.takenOver?.at;
-        if (takenOverAt !== undefined && Date.parse(takenOverAt) > Date.parse(requestedAt)) return;
+        if (takenOverAt !== undefined && Date.parse(takenOverAt) > requestedAtMs) return;
+        if (DateTime.toEpochMillis(thread.createdAt) > requestedAtMs) return;
         let shouldStop = activeChildThreadIds.has(threadId);
         if (!shouldStop) {
           const child = yield* orchestrator.getThreadRecords(
@@ -3087,7 +3089,22 @@ const make = Effect.gen(function* () {
             itemRunIds.length === 0
               ? { runs: [] }
               : yield* orchestrator.getThreadRecords(threadId, ["runs"], { runIds: itemRunIds });
-          shouldStop = childNeedsStop({ ...child, runs: [...itemRuns, ...child.runs] });
+          const allRuns = [...itemRuns, ...child.runs];
+          const excludedRunIds = new Set(
+            allRuns
+              .filter((run) => DateTime.toEpochMillis(run.requestedAt) > requestedAtMs)
+              .map((run) => run.id),
+          );
+          shouldStop = childNeedsStop({
+            ...child,
+            runs: allRuns.filter((run) => !excludedRunIds.has(run.id)),
+            turnItems: child.turnItems.filter(
+              (item) => item.runId === null || !excludedRunIds.has(item.runId),
+            ),
+            subagents: child.subagents.filter(
+              (task) => task.runId === null || !excludedRunIds.has(task.runId),
+            ),
+          });
         }
         let childClaimStops: ReadonlyArray<StoppedClaim> = [];
         if (shouldStop) {
@@ -3217,6 +3234,8 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
+    const doneCommandId = CommandId.make(`${input.commandId}:delegated-tasks-done`);
+    if (yield* hasAcceptedReceipt(doneCommandId)) return;
     const walk: Parameters<typeof stopRunningDelegatedTasks>[1] = {
       failures: [],
       finishedRemoteTasks: [],
@@ -3257,6 +3276,27 @@ const make = Effect.gen(function* () {
       );
     }
     if (walk.failures[0] !== undefined) return yield* walk.failures[0];
+    yield* Effect.gen(function* () {
+      const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);
+      yield* receipts.insertIfAbsent({
+        commandId: doneCommandId,
+        threadId: input.threadId,
+        commandType: "delegated-tasks.stop",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: Math.max(0, sequence),
+        status: "accepted",
+        error: null,
+      });
+    }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to record delegated-tasks.stop completion receipt", {
+          threadId: input.threadId,
+          commandId: input.commandId,
+          cause,
+        }),
+      ),
+      Effect.ignore,
+    );
   });
 
   return ThreadManagementService.of({

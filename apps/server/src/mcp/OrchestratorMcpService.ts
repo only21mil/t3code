@@ -5231,6 +5231,9 @@ const make = Effect.gen(function* () {
           yield* threadManagement.stopDelegatedTasks({
             threadId: input.threadId,
             commandId,
+            ...(stopped.acceptedAt === undefined
+              ? {}
+              : { requestedAt: DateTime.formatIso(stopped.acceptedAt) }),
             reason,
             stoppedBy,
             ...(claimStops === undefined ? {} : { claimStops }),

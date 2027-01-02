@@ -694,6 +694,8 @@ function withQueuedContextLinks(
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+  /** When the command receipt was first accepted (for replay cutoffs). */
+  readonly acceptedAt?: DateTime.Utc;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
 }
@@ -14243,6 +14245,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const captain = yield* projectionStore
         .getThread(command.threadId)
         .pipe(mapDispatchError(command));
+      if (captain.deletedAt !== null) return;
       const claims = captain.linkedThreads;
       if (claims === undefined) return;
       const target = claims.find((claim) => claim.claimId === command.claimId);
@@ -18899,9 +18902,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...input.projection,
       },
     ).thread;
-    if (!isCaptainHere(latestThread) || !latestThread.linkedThreads?.length) return [];
+    if (!isCaptainHere(latestThread)) return [];
+    const existingClaims = latestThread.linkedThreads ?? [];
+    if (
+      existingClaims.length === 0 &&
+      !(input.command.type === "thread.stop" && input.command.stopDelegatedTasks === false)
+    ) {
+      return [];
+    }
     const now = yield* DateTime.now;
-    const linkedThreads = latestThread.linkedThreads.map((claim) => {
+    const linkedThreads = existingClaims.map((claim) => {
       const { stopReason: _previousReason, ...rest } = claim;
       return {
         ...rest,
@@ -23053,6 +23063,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       sequence: receipt.resultSequence,
       storedEvents,
+      acceptedAt: receipt.acceptedAt,
       replayed: true,
     } satisfies OrchestratorV2DispatchResult;
   });
@@ -23161,6 +23172,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.group.set" ||
           // A claim released before, or one that no longer matches, changes nothing.
           command.type === "thread.delegated-from.release" ||
+          // A released claim, deleted captain, or newer stop leaves nothing to acknowledge.
+          command.type === "thread.linked-thread.stopped" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -23254,13 +23267,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
       // A settle that ended nothing still records its receipt: a replayed Stop
       // effect then finds it instead of settling work that appeared since.
+      const acceptedAt = yield* DateTime.now;
       const { resultSequence, inserted } = yield* Effect.gen(function* () {
         const sequence = yield* eventSink.latestSequence({ threadId: commandThreadId(command) });
         const inserted = yield* commandReceipts.insertIfAbsent({
           commandId: command.commandId,
           threadId: commandThreadId(command),
           commandType: command.type,
-          acceptedAt: yield* DateTime.now,
+          acceptedAt,
           resultSequence: sequence,
           status: "accepted",
           error: null,
@@ -23299,6 +23313,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return {
         sequence: resultSequence,
         storedEvents: [],
+        acceptedAt,
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
@@ -23528,6 +23543,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
+      acceptedAt: committed.receipt.acceptedAt,
       ...(committed.committed ? {} : { replayed: true as const }),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);

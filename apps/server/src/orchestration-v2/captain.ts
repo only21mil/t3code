@@ -402,10 +402,8 @@ export interface StoppedClaim {
 }
 
 /**
- * Claims and stop generations whose whole-thread stop was committed by this
- * `thread.stop` or `run.interrupt`. Returns `undefined` when the command
- * wrote no claim-stop update (such as a Stop committed before claim stops were
- * recorded), so callers still forward remote task stops instead of skipping them.
+ * Claims stopped by this `thread.stop` or `run.interrupt`. Returns `[]` for an explicit
+ * zero-claim Stop, and `undefined` when no claim-stop update was recorded (legacy Stops).
  */
 export const stoppedClaimsFromEvents = (
   threadId: ThreadId,
@@ -416,9 +414,11 @@ export const stoppedClaimsFromEvents = (
       event.threadId === threadId &&
       event.type === "thread.tags-updated" &&
       isCaptainHere(event.payload) &&
-      event.payload.linkedThreads?.some(
-        (claim) => claim.stoppedThere === false && claim.stopCount !== undefined,
-      ) === true,
+      event.payload.linkedThreads !== undefined &&
+      (event.payload.linkedThreads.length === 0 ||
+        event.payload.linkedThreads.some(
+          (claim) => claim.stoppedThere === false && claim.stopCount !== undefined,
+        )),
   );
   if (claimStopEvent?.event.type !== "thread.tags-updated") return undefined;
   return (claimStopEvent.event.payload.linkedThreads ?? []).flatMap((claim) =>
