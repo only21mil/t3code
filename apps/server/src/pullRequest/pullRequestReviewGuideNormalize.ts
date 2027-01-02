@@ -110,44 +110,32 @@ function mergeExcerpts(
       merged.push(excerpt);
       continue;
     }
-    const start = Math.min(excerpt.start, ...group.map((other) => other.start));
-    const end = Math.max(excerpt.end, ...group.map((other) => other.end));
-    if (end - start + 1 > MAX_EXCERPT_LINES) {
-      let remaining = [excerpt];
-      for (const other of group) {
-        remaining = remaining.flatMap((part) => [
-          ...(part.start < other.start
-            ? [{ ...part, end: Math.min(part.end, other.start - 1) }]
-            : []),
-          ...(part.end > other.end
-            ? [{ ...part, start: Math.max(part.start, other.end + 1) }]
-            : []),
-        ]);
-      }
-      if (remaining.length === 0) {
-        if (excerpt.caption) {
-          const covering = group.find(
-            (other) => other.start <= excerpt.end && excerpt.start <= other.end,
-          );
-          if (covering !== undefined && !covering.caption) {
-            merged = merged.map((other) =>
-              other === covering ? { ...other, caption: excerpt.caption } : other,
-            );
-          }
-        }
-        continue;
-      }
-      merged.push(
-        ...remaining.map((part, index) => (index === 0 ? part : { ...part, caption: "" })),
-      );
-      continue;
-    }
     const combined = {
       ...first,
-      start,
-      end,
+      start: Math.min(excerpt.start, ...group.map((other) => other.start)),
+      end: Math.max(excerpt.end, ...group.map((other) => other.end)),
       caption: group.find((other) => other.caption)?.caption ?? excerpt.caption,
     };
+    if (combined.end - combined.start + 1 > MAX_EXCERPT_LINES) {
+      let cursor = excerpt.start;
+      let caption = excerpt.caption;
+      for (const other of [...group].sort((a, b) => a.start - b.start)) {
+        if (cursor < other.start) {
+          merged.push({ ...excerpt, start: cursor, end: other.start - 1, caption });
+          caption = "";
+        }
+        cursor = Math.max(cursor, other.end + 1);
+      }
+      if (cursor <= excerpt.end) {
+        merged.push({ ...excerpt, start: cursor, caption });
+      } else if (caption) {
+        const cover = group.find((o) => o.start <= excerpt.end && excerpt.start <= o.end);
+        if (cover && !cover.caption) {
+          merged = merged.map((o) => (o === cover ? { ...o, caption } : o));
+        }
+      }
+      continue;
+    }
     merged = merged.flatMap((other) =>
       other === first ? [combined] : touches(other) ? [] : [other],
     );
