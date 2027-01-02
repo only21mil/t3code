@@ -1379,6 +1379,20 @@ it.effect(
               await trigger();
             });
             assert.isTrue((yield* service.state).shortcutVerified);
+            if (desktop === "niri") {
+              assert.isTrue(state.shortcutActionRegistered);
+              const window = yield* DesktopWindow.DesktopWindow;
+              const nextEvent = yield* Deferred.make<DesktopSnapShotEvent>();
+              vi.spyOn(window, "dispatchSnapShotEvent").mockImplementationOnce((event) =>
+                Deferred.succeed(nextEvent, event).pipe(Effect.asVoid),
+              );
+              niriShortcutMock.mock.calls.at(-1)![2]();
+              const event = yield* Deferred.await(nextEvent);
+              const disconnected = yield* service.state;
+              assert.isFalse(disconnected.shortcutActionRegistered);
+              assert.isFalse(disconnected.shortcutVerified);
+              assert.equal(event.type, "shortcut-changed");
+            }
           }),
         ).pipe(Effect.provide(layerTest("linux", {}, Option.some(settings))));
       }

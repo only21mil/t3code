@@ -123,49 +123,54 @@ it.each(["niri"] as const)(
   },
 );
 
-it("keeps setup open when Niri disconnects while saving the shortcut", async () => {
+it("requires a registered Niri action to install or confirm a shortcut, but not to remove it", async () => {
   using _env = setup();
   await using screen = await renderConfig();
+  await screen.rerender(screen.config({ ...screen.state, shortcutActionRegistered: undefined }));
   await screen.click("Review changes");
-  const disconnected = {
-    ...screen.state,
-    shortcutActionRegistered: false,
-    shortcutMessage: "The Niri capture endpoint disconnected. Restart T3 Code.",
-  };
-  screen.onSaved.mockResolvedValue(disconnected);
-  await screen.click("Save shortcut");
-  expect(bridge.applySnapShotConfig).toHaveBeenCalledExactlyOnceWith(preview.id);
-  expect(complete).not.toHaveBeenCalled();
-  expect(toast).not.toHaveBeenCalled();
-  await screen.rerender(screen.config(disconnected));
-  expect(screen.container.textContent).toContain("Restart T3 Code to finish connecting");
-  expect(screen.container.textContent).not.toContain("from another app");
-  expect(screen.advanced().textContent).toContain("/config/backup");
+  expect(screen.button("Save shortcut")?.disabled).toBe(true);
+  expect(screen.button("I've added the shortcut")?.disabled).toBe(true);
+  bridge.previewSnapShotConfig.mockResolvedValue({ ...preview, operation: "remove" });
+  await screen.click("Remove shortcut…");
+  expect(screen.button("Remove shortcut")?.disabled).toBe(false);
 });
 
-it("ignores a registered shortcut reply superseded by a disconnect after saving", async () => {
-  using _env = setup();
-  await using screen = await renderConfig();
-  const registry = AtomRegistry.make();
-  using _registry = { [Symbol.dispose]: () => registry.dispose() };
-  bridge.onSnapShotEvent.mockReset().mockReturnValue(() => {});
-  bridge.getSnapShotState.mockResolvedValue(screen.state);
-  registry.mount(desktopSnapShotAtom);
-  await screen.click("Review changes");
+it.each(["save response", "newer shortcut event"])(
+  "keeps setup open when a %s reports a Niri disconnect",
+  async (source) => {
+    using _env = setup();
+    await using screen = await renderConfig();
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    bridge.onSnapShotEvent.mockReset().mockReturnValue(() => {});
+    bridge.getSnapShotState.mockResolvedValue(screen.state);
+    registry.mount(desktopSnapShotAtom);
+    await screen.click("Review changes");
 
-  const [notify] = bridge.onSnapShotEvent.mock.calls[0]!;
-  bridge.getSnapShotState
-    .mockImplementationOnce(async () => {
-      notify({ type: "shortcut-changed" });
-      return screen.state;
-    })
-    .mockResolvedValue({ ...screen.state, shortcutActionRegistered: false });
-  screen.onSaved.mockImplementation(() => refreshDesktopSnapShotState(registry, vi.fn()));
-  await screen.click("Save shortcut");
+    const disconnected = {
+      ...screen.state,
+      shortcutActionRegistered: false,
+      shortcutMessage: "The Niri capture endpoint disconnected. Restart T3 Code.",
+    };
+    bridge.getSnapShotState.mockResolvedValue(disconnected);
+    if (source === "newer shortcut event") {
+      const [notify] = bridge.onSnapShotEvent.mock.calls[0]!;
+      bridge.getSnapShotState.mockImplementationOnce(async () => {
+        notify({ type: "shortcut-changed" });
+        return screen.state;
+      });
+    }
+    screen.onSaved.mockImplementation(() => refreshDesktopSnapShotState(registry, vi.fn()));
+    await screen.click("Save shortcut");
 
-  expect(registry.get(desktopSnapShotAtom).state?.shortcutActionRegistered).toBe(false);
-  expect(complete).not.toHaveBeenCalled();
-  expect(toast).not.toHaveBeenCalled();
-  expect(screen.container.textContent).toContain("Saved, but the shortcut needs attention");
-  expect(screen.advanced().textContent).toContain("/config/backup");
-});
+    expect(bridge.applySnapShotConfig).toHaveBeenCalledExactlyOnceWith(preview.id);
+    expect(registry.get(desktopSnapShotAtom).state).toEqual(disconnected);
+    expect(complete).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    await screen.rerender(screen.config(disconnected));
+    expect(screen.container.textContent).toContain("Saved, but the shortcut needs attention");
+    expect(screen.container.textContent).toContain("Restart T3 Code to finish connecting");
+    expect(screen.container.textContent).not.toContain("from another app");
+    expect(screen.advanced().textContent).toContain("/config/backup");
+  },
+);

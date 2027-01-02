@@ -52,6 +52,7 @@ export function CaptureShortcutConfig({
   const busy = disabled || working !== null;
   const changed = preview !== null && preview.before !== preview.after;
   const niri = state.linuxBackend === "niri";
+  const actionReady = state.shortcutActionRegistered ?? !niri;
   const desktop = niri ? "Niri" : "Hyprland";
   const shortcutKeys = (keys ?? preview?.shortcut)?.trim();
   const recorder = useSnapShotShortcutRecorder({
@@ -205,10 +206,7 @@ export function CaptureShortcutConfig({
           <div className="flex gap-2">
             {changed || preview.operation === "install" ? (
               <Button
-                disabled={
-                  actionBusy ||
-                  (preview.operation === "install" && state.shortcutActionRegistered === false)
-                }
+                disabled={actionBusy || (preview.operation === "install" && !actionReady)}
                 aria-busy={working === "writing"}
                 onClick={() => void apply()}
               >
@@ -360,7 +358,7 @@ export function CaptureShortcutConfig({
             <Button
               size="sm"
               variant="outline"
-              disabled={actionBusy || state.shortcutActionRegistered === false}
+              disabled={actionBusy || !actionReady}
               onClick={() => void onComplete()}
             >
               <T>I've added the shortcut</T>
