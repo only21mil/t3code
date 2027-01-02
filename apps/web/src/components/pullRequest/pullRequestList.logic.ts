@@ -370,8 +370,7 @@ export function groupPullRequestsByInvolvement<Entry extends ScopedEntry>(
     .map((key) => ({ key, label: GROUP_LABELS[key], entries: buckets[key] }));
 }
 
-export function pullRequestEntryKey(entry: ScopedEntry): string {
-  const scope = entry.environmentId === undefined ? "" : `${entry.environmentId}:`;
+function canonicalPullRequestKey(entry: PullRequestListEntry): string {
   if (entry.provider === "azure-devops") {
     const parsed = sourceControlClients.parseChangeRequestUrl(entry.url);
     if (parsed?.definition.kind === "azure-devops") {
@@ -381,13 +380,33 @@ export function pullRequestEntryKey(entry: ScopedEntry): string {
       );
       const separator = canonical.indexOf("/");
       if (separator > 0) {
-        return `${scope}${canonical.slice(0, separator)}:${canonical.slice(separator + 1)}#${link.number}`;
+        return `${canonical.slice(0, separator)}:${canonical.slice(separator + 1)}#${link.number}`;
       }
     }
     const url = entry.url.trim();
-    if (url.length > 0) return `${scope}${url.toLowerCase()}`;
+    if (url.length > 0) return url.toLowerCase();
   }
-  return `${scope}${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
+  return `${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
+}
+
+export function pullRequestEntryKey(entry: ScopedEntry): string {
+  const scope = entry.environmentId === undefined ? "" : `${entry.environmentId}:`;
+  return `${scope}${canonicalPullRequestKey(entry)}`;
+}
+
+export function dedupePullRequestEntries<Entry extends ScopedEntry>(
+  rows: ReadonlyArray<Entry>,
+): ReadonlyArray<Entry> {
+  if (rows.length < 2) return rows;
+  const seen = new Set<string>();
+  const out: Entry[] = [];
+  for (const row of rows) {
+    const key = pullRequestEntryKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out.length === rows.length ? rows : out;
 }
 
 export interface PullRequestStatsTarget {
@@ -543,16 +562,20 @@ export function partitionPullRequestsWithPriority<Entry extends PullRequestListE
   authored: ReadonlyArray<Entry>,
   reviewRequested: ReadonlyArray<Entry>,
 ): ReadonlyArray<PullRequestGroup<Entry>> {
-  // Matched by URL: each list may hold the pull request under a different environment.
-  const authoredByKey = new Map(authored.map((entry) => [entry.url, entry]));
-  const reviewByKey = new Map(
-    reviewRequested.flatMap((entry) =>
-      authoredByKey.has(entry.url) ? [] : [[entry.url, entry] as const],
-    ),
-  );
+  // Matched without environmentId: each list may hold the pull request under a different environment.
+  const authoredByKey = new Map<string, Entry>();
+  for (const entry of authored) {
+    const key = canonicalPullRequestKey(entry);
+    if (!authoredByKey.has(key)) authoredByKey.set(key, entry);
+  }
+  const reviewByKey = new Map<string, Entry>();
+  for (const entry of reviewRequested) {
+    const key = canonicalPullRequestKey(entry);
+    if (!authoredByKey.has(key) && !reviewByKey.has(key)) reviewByKey.set(key, entry);
+  }
   const others: Entry[] = [];
   for (const entry of entries) {
-    const key = entry.url;
+    const key = canonicalPullRequestKey(entry);
     if (authoredByKey.has(key)) {
       authoredByKey.set(key, entry);
     } else if (reviewByKey.has(key)) {

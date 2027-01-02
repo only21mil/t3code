@@ -12,6 +12,7 @@ import { matchesPullRequestQuery } from "@t3tools/shared/pullRequestComposerTrig
 import type { PullRequestTabStatusSeed } from "~/components/RightPanelTabs";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
 import {
+  dedupePullRequestEntries,
   filterPullRequestsByInvolvement,
   groupPullRequestsByInvolvement,
   matchesPullRequestFilters,
@@ -74,13 +75,16 @@ export function pullRequestGroups({
   const entries = (() => {
     const narrowedEntries = narrowRows(known);
     if (text.length === 0) {
-      return sortPullRequestsByRecency(narrowedEntries);
+      return dedupePullRequestEntries(sortPullRequestsByRecency(narrowedEntries));
     }
     // Host text searches cover fields absent from rows, so do not narrow their matches locally.
     // Filter text locally while results are pending or when the host has no text search.
-    const matched = narrowedEntries.filter(
-      (entry) =>
-        (answeredLocally && searchingHosts.has(entry.host)) || matchesPullRequestQuery(entry, text),
+    const matched = dedupePullRequestEntries(
+      narrowedEntries.filter(
+        (entry) =>
+          (answeredLocally && searchingHosts.has(entry.host)) ||
+          matchesPullRequestQuery(entry, text),
+      ),
     );
     // Host search matches whole words, so it can miss loaded rows a partial word matches here.
     // Those follow the host's ranked answer rather than reshuffling it.
@@ -88,7 +92,9 @@ export function pullRequestGroups({
     const missed = narrowRows(baseline ?? []).filter(
       (entry) => !listed.has(pullRequestEntryKey(entry)) && matchesPullRequestQuery(entry, text),
     );
-    return missed.length === 0 ? matched : [...matched, ...rankPullRequestMatches(missed, text)];
+    return missed.length === 0
+      ? matched
+      : [...matched, ...dedupePullRequestEntries(rankPullRequestMatches(missed, text))];
   })();
 
   const groups = (() => {

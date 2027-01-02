@@ -306,6 +306,81 @@ describe("ranking what a search found", () => {
     expect(pullRequestEntryKey(orgARest)).not.toBe(pullRequestEntryKey(orgBRest));
   });
 
+  it("deduplicates equivalent Azure DevOps URL forms in known and priority partitions", () => {
+    const azureDevOps = SourceControlProviderKind.make("azure-devops");
+    const modern = row({
+      provider: azureDevOps,
+      host: "dev.azure.com",
+      repository: "Web",
+      number: 7,
+      url: "https://dev.azure.com/org-a/project/_git/Web/pullrequest/7",
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    const legacy = row({
+      provider: azureDevOps,
+      host: "org-a.visualstudio.com",
+      repository: "web",
+      number: 7,
+      url: "https://Org-A.visualstudio.com/Project/_git/Web/pullrequest/7",
+      updatedAt: "2026-07-01T00:00:00Z",
+    });
+    const legacyOtherEnv = { ...legacy, environmentId: "env-2" as EnvironmentId };
+
+    const unlisted = pullRequestGroups({
+      known: [legacy, modern],
+      baseline: undefined,
+      providers: [],
+      viewers: VIEWERS,
+      involvement: "all",
+      localFilters: {},
+      hasLocalFilters: false,
+      text: "",
+      answeredLocally: false,
+      baselineEmpty: false,
+      held: undefined,
+      authored: [legacyOtherEnv],
+      reviewing: [legacy],
+      partitionsWanted: true,
+    });
+    expect(unlisted.entries).toEqual([modern]);
+    expect(unlisted.groups).toHaveLength(1);
+    expect(unlisted.groups[0]!.key).toBe("authored");
+    expect(unlisted.groups[0]!.entries).toEqual([modern]);
+
+    const searched = pullRequestGroups({
+      known: [modern, legacy],
+      baseline: [legacy, { ...modern, title: "pull request 7 extra" }],
+      providers: [],
+      viewers: VIEWERS,
+      involvement: "all",
+      localFilters: {},
+      hasLocalFilters: false,
+      text: "pull",
+      answeredLocally: false,
+      baselineEmpty: false,
+      held: undefined,
+      authored: undefined,
+      reviewing: undefined,
+      partitionsWanted: false,
+    });
+    expect(searched.entries).toEqual([modern]);
+
+    const other = row({
+      provider: azureDevOps,
+      host: "dev.azure.com",
+      repository: "web",
+      number: 8,
+      url: "https://dev.azure.com/org-a/project/_git/web/pullrequest/8",
+    });
+    const partitioned = partitionPullRequestsWithPriority([], [modern, legacy], [legacy, other]);
+    expect(
+      partitioned.map((group) => [group.key, group.entries.map((item) => item.number)]),
+    ).toEqual([
+      ["authored", [7]],
+      ["reviewRequested", [8]],
+    ]);
+  });
+
   it("matches whitespace-separated terms anywhere in a pull request", () => {
     const pr = row({ number: 42, title: "Fix bitbucket pull request commit links" });
     expect(matchesPullRequestQuery(pr, "bitbucket comm")).toBe(true);
