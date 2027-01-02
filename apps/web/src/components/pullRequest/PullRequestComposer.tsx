@@ -247,6 +247,8 @@ export function PullRequestComposer({
                   verdicts.length > 0
                 ) {
                   setRequestedMode("review");
+                } else if (!legacyReviewStarted && legacyCommentStarted && canComment) {
+                  setRequestedMode("comment");
                 }
               }}
             >
