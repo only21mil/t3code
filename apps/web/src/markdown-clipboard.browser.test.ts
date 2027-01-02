@@ -294,3 +294,42 @@ it("keeps the partly selected first block of another window's selection", () => 
     frame.remove();
   }
 });
+
+it("keeps column alignment when copying a table selection starting at an earlier cell boundary", () => {
+  const root = document.createElement("div");
+  root.innerHTML = toHtml(
+    wordsHast("| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |", {
+      math: false,
+      breaks: false,
+      escapeHtml: false,
+      insights: false,
+      extensions: {},
+    }),
+  );
+  document.body.append(root);
+  try {
+    const selection = window.getSelection()!;
+    const thA = root.querySelectorAll("th")[0]!;
+    const [td1, td2, , , td5] = root.querySelectorAll("td");
+
+    // Header row into body row (range.commonAncestorContainer is <table>).
+    selection.setBaseAndExtent(thA.firstChild!, 1, td2!.firstChild!, 1);
+    const headerPayload = chatMarkdownClipboardPayload(selection)!;
+    const headerExpected = "|  | B | C |\n| --- | --- | --- |\n| 1 | 2 |  |";
+    expect(headerPayload.text).toBe(headerExpected);
+    const headerHtml = new DOMParser().parseFromString(headerPayload.html, "text/html");
+    expect(serializeRenderedMarkdownFragment(headerHtml.body)).toBe(headerExpected);
+    expect(headerHtml.querySelectorAll("table thead tr th")).toHaveLength(3);
+
+    // Body row into next body row (range.commonAncestorContainer is <tbody>).
+    selection.setBaseAndExtent(td1!.firstChild!, 1, td5!.firstChild!, 1);
+    const bodyPayload = chatMarkdownClipboardPayload(selection)!;
+    const bodyExpected = "|  | 2 | 3 |\n| --- | --- | --- |\n| 4 | 5 |  |";
+    expect(bodyPayload.text).toBe(bodyExpected);
+    const bodyHtml = new DOMParser().parseFromString(bodyPayload.html, "text/html");
+    expect(serializeRenderedMarkdownFragment(bodyHtml.body)).toBe(bodyExpected);
+    expect(bodyHtml.querySelectorAll("table tr:first-child td")).toHaveLength(3);
+  } finally {
+    root.remove();
+  }
+});

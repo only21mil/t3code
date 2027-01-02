@@ -1626,8 +1626,11 @@ function cloneWithListMarkers(range: Range, container: Element): void {
     clone = clone?.firstChild ?? null;
     if (!isElementNode(clone) || !isElementNode(source)) continue;
     const firstCopied = chain[depth + 1] ?? source.childNodes[range.startOffset];
-    if (source.tagName === "TR" && isElementNode(firstCopied)) {
-      rowPadding.push([clone, firstCopied]);
+    if (source.tagName === "TR") {
+      // GFM HTML keeps newline text nodes between cells, so range.setStartAfter(cell) lands on #text.
+      let firstCell: Node | null = firstCopied ?? null;
+      while (firstCell && !isElementNode(firstCell)) firstCell = firstCell.nextSibling;
+      if (firstCell) rowPadding.push([clone, firstCell]);
     }
     if (source.tagName === "LI" && clone.tagName === "LI") {
       // The wrapper preserves nesting, but its checkbox belongs to the unselected parent task.
