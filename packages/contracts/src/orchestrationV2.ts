@@ -1291,6 +1291,11 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /**
+   * Bounded stop request id from a cancelled task's initial request that failed to reach the
+   * peer, kept until recovery finishes so retries stay tied to the same stop.
+   */
+  cancelRequestId: Schema.optional(TrimmedNonEmptyString),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
@@ -4692,6 +4697,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /** Bounded stop request id to preserve when this cancel could not reach the peer yet. */
+    cancelRequestId: Schema.optional(TrimmedNonEmptyString),
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on

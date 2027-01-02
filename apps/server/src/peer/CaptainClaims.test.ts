@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Hex from "effect/encoding/Hex";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -1016,6 +1017,379 @@ live(
     assert.isUndefined(interruptCalls[1]?.stop);
     assert.strictEqual(interruptCalls[0]?.clientRequestId, expectedLongCancelId);
     assert.strictEqual(interruptCalls[1]?.clientRequestId, expectedLongCancelId);
+    assert.strictEqual(interruptCalls[2]?.stop, true);
+  }),
+);
+
+const setupSharedQueuedCancel = Effect.fn(function* (threadSuffix: string) {
+  const { here, there } = yield* setup();
+  const realFetch = yield* FetchHttpClient.Fetch;
+  const remoteThreadId = ThreadId.make(`thread:shared-remote-${threadSuffix}`);
+  yield* there.addThread(remoteThreadId);
+  yield* here.setRun(captainId, "running");
+  const activeRunId = yield* there.setRun(remoteThreadId, "running");
+  const now = yield* DateTime.now;
+  const addQueuedRun = (suffix: string, ordinal: number) => {
+    const runId = RunId.make(`run:${remoteThreadId}:${suffix}`);
+    const nodeId = NodeId.make(`node:${remoteThreadId}:${suffix}`);
+    return Context.get(there.context, EventSink.EventSinkV2)
+      .write({
+        commandId: CommandId.make(`command:run:${remoteThreadId}:${suffix}`),
+        events: [
+          {
+            threadId: remoteThreadId,
+            runId,
+            nodeId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            id: EventId.make(`event:node:${remoteThreadId}:${suffix}`),
+            type: "node.updated",
+            driver,
+            payload: {
+              id: nodeId,
+              threadId: remoteThreadId,
+              runId,
+              parentNodeId: null,
+              rootNodeId: nodeId,
+              kind: "root_turn",
+              status: "running",
+              countsForRun: true,
+              providerThreadId: ProviderThreadId.make(`provider-thread:${remoteThreadId}`),
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            threadId: remoteThreadId,
+            runId,
+            nodeId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            id: EventId.make(`event:run:${remoteThreadId}:${suffix}`),
+            type: "run.updated",
+            payload: {
+              id: runId,
+              threadId: remoteThreadId,
+              ordinal,
+              providerInstanceId: instanceId,
+              modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make(`message:${remoteThreadId}:${suffix}`),
+              rootNodeId: nodeId,
+              activeAttemptId: null,
+              status: "queued",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      })
+      .pipe(Effect.as(runId));
+  };
+  const queuedTaskRunId = yield* addQueuedRun("b", 2);
+  const otherQueuedRunId = yield* addQueuedRun("c", 3);
+  assert.deepEqual(
+    yield* here.claims.move({
+      captainThreadId: captainId,
+      environmentId: box.environmentId,
+      threadId: remoteThreadId,
+      move: "take",
+    }),
+    { settled: true },
+  );
+  const taken = (yield* tasks(here)).find((task) => task.remoteChild?.threadId === remoteThreadId)!;
+  const queuedTask = {
+    ...taken,
+    remoteChild: { ...taken.remoteChild!, runId: queuedTaskRunId },
+  };
+  yield* Context.get(here.context, EventSink.EventSinkV2).write({
+    commandId: CommandId.make(`command:attach-queued-run:${remoteThreadId}`),
+    events: [
+      {
+        id: EventId.make(`event:attach-queued-run:${remoteThreadId}`),
+        type: "subagent.updated",
+        threadId: captainId,
+        ...(taken.runId === null ? {} : { runId: taken.runId }),
+        nodeId: taken.id,
+        driver: taken.driver,
+        occurredAt: now,
+        payload: queuedTask,
+      },
+    ],
+  });
+  const scope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "cancel-ns",
+    thread: {
+      threadId: captainId,
+      providerSessionId: "captain",
+      providerInstanceId: instanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"] as const),
+    issuedAt: 0,
+  };
+  const taskWithQueuedRun = Effect.fnUntraced(function* () {
+    const current = (yield* tasks(here)).find((task) => task.id === taken.id)!;
+    return {
+      ...current,
+      remoteChild: { ...current.remoteChild!, runId: queuedTaskRunId },
+    };
+  });
+  return {
+    here,
+    there,
+    realFetch,
+    remoteThreadId,
+    activeRunId,
+    queuedTaskRunId,
+    otherQueuedRunId,
+    queuedTask,
+    scope,
+    taskWithQueuedRun,
+  };
+});
+
+live(
+  "retrying a run-scoped 256-char cancel stays scoped when the follower records stoppedThere first",
+  Effect.gen(function* () {
+    const {
+      here,
+      there,
+      realFetch,
+      remoteThreadId,
+      activeRunId,
+      queuedTaskRunId,
+      otherQueuedRunId,
+      queuedTask,
+      scope,
+      taskWithQueuedRun,
+    } = yield* setupSharedQueuedCancel("follower-race");
+    const interruptCalls: Array<{
+      readonly clientRequestId?: string;
+      readonly stop?: boolean;
+      readonly runId?: string;
+    }> = [];
+    const interruptDone = Promise.withResolvers<void>();
+    const releaseInterrupt = Promise.withResolvers<void>();
+    let followerBeatCancel = false;
+    const racingFetch: typeof FetchHttpClient.Fetch.Service = async (input, init) => {
+      const response = await realFetch(input, init);
+      if (init?.body instanceof Uint8Array) {
+        const text = new TextDecoder().decode(init.body);
+        if (text.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(text) as {
+            params?: {
+              arguments?: { clientRequestId?: string; stop?: boolean; runId?: string };
+            };
+          };
+          interruptCalls.push(parsed.params?.arguments ?? {});
+          if (!followerBeatCancel) {
+            followerBeatCancel = true;
+            interruptDone.resolve();
+            await releaseInterrupt.promise;
+          }
+        }
+      }
+      return response;
+    };
+    const longKey = "r".repeat(256);
+    const runWithCapture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, FetchHttpClient.Fetch, racingFetch);
+
+    const cancelFiber = yield* Effect.forkScoped(
+      runWithCapture(
+        here.remote.cancel(scope, queuedTask, {
+          reason: "Cancel queued follow-up",
+          clientRequestId: longKey,
+        }),
+      ),
+    );
+    yield* Effect.promise(() => interruptDone.promise);
+    // Simulate the follower observing B's cancellation and committing stoppedThere: true
+    // before cancel()'s own delayed interrupt response returns.
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:follower-beat-cancel"),
+      parentThreadId: captainId,
+      taskId: queuedTask.id,
+      status: "cancelled",
+      result: "Cancelled on peer",
+      stoppedThere: "ran-out",
+      remoteResultRunId: queuedTaskRunId,
+    });
+    releaseInterrupt.resolve();
+    yield* Fiber.join(cancelFiber);
+    const cancelledTask = yield* taskWithQueuedRun();
+    assert.strictEqual(cancelledTask.status, "cancelled");
+    assert.strictEqual(cancelledTask.remoteChild?.stoppedThere, true);
+
+    yield* runWithCapture(
+      here.remote.cancel(scope, cancelledTask, {
+        reason: "Cancel queued follow-up",
+        clientRequestId: longKey,
+      }),
+    );
+    let runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === queuedTaskRunId)?.status, "cancelled");
+    assert.strictEqual(runs.find((run) => run.id === activeRunId)?.status, "running");
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld ?? false, false);
+
+    yield* runWithCapture(
+      here.remote.cancel(scope, cancelledTask, {
+        reason: "Stop later work",
+        clientRequestId: "fresh-stop-after-race",
+      }),
+    );
+    runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld, true);
+
+    assert.lengthOf(interruptCalls, 3);
+    assert.strictEqual(interruptCalls[0]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[0]?.stop);
+    assert.strictEqual(interruptCalls[1]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[1]?.stop);
+    assert.strictEqual(interruptCalls[1]?.clientRequestId, interruptCalls[0]?.clientRequestId);
+    assert.strictEqual(interruptCalls[2]?.stop, true);
+  }),
+);
+
+live(
+  "retrying a 256-char cancel after an offline read failure and follower recovery stays scoped",
+  Effect.gen(function* () {
+    const {
+      here,
+      there,
+      realFetch,
+      remoteThreadId,
+      activeRunId,
+      queuedTaskRunId,
+      otherQueuedRunId,
+      queuedTask,
+      scope,
+      taskWithQueuedRun,
+    } = yield* setupSharedQueuedCancel("offline-recovery");
+    const interruptCalls: Array<{
+      readonly clientRequestId?: string;
+      readonly stop?: boolean;
+      readonly runId?: string;
+    }> = [];
+    let readUnavailable = true;
+    const flakyFetch: typeof FetchHttpClient.Fetch.Service = async (input, init) => {
+      if (init?.body instanceof Uint8Array) {
+        const text = new TextDecoder().decode(init.body);
+        if (readUnavailable && text.includes('"t3_thread_read"')) {
+          throw new TypeError("peer temporarily unreachable");
+        }
+        if (text.includes('"t3_thread_interrupt"')) {
+          const parsed = JSON.parse(text) as {
+            params?: {
+              arguments?: { clientRequestId?: string; stop?: boolean; runId?: string };
+            };
+          };
+          interruptCalls.push(parsed.params?.arguments ?? {});
+        }
+      }
+      return realFetch(input, init);
+    };
+    const longKey = "f".repeat(256);
+    const runWithCapture = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, FetchHttpClient.Fetch, flakyFetch);
+
+    // First cancel happens while the peer cannot be read.
+    yield* runWithCapture(
+      here.remote.cancel(scope, queuedTask, {
+        reason: "Cancel queued follow-up offline",
+        clientRequestId: longKey,
+      }),
+    );
+    const pendingTask = yield* taskWithQueuedRun();
+    assert.strictEqual(pendingTask.status, "cancelled");
+    assert.isUndefined(pendingTask.remoteChild?.stoppedThere);
+    assert.isString(pendingTask.remoteChild?.cancelRequestId);
+    assert.lengthOf(interruptCalls, 0);
+
+    // Restore the link and let the follower recover and cancel B using the preserved cancel key.
+    readUnavailable = false;
+    yield* Effect.provideService(
+      Effect.gen(function* () {
+        yield* here.remote.start();
+        const recovered = yield* here.threads
+          .streamStoredEventsFrom({
+            threadId: captainId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.id === queuedTask.id &&
+                stored.event.payload.remoteChild?.stoppedThere === true,
+            ),
+            Stream.runHead,
+          );
+        assert.isTrue(Option.isSome(recovered));
+      }),
+      FetchHttpClient.Fetch,
+      flakyFetch,
+    );
+    const recoveredTask = yield* taskWithQueuedRun();
+    assert.strictEqual(recoveredTask.remoteChild?.stoppedThere, true);
+    assert.isUndefined(recoveredTask.remoteChild?.cancelRequestId);
+    assert.lengthOf(interruptCalls, 1);
+    const crypto = Context.get(here.context, Digest.Digest);
+    const expectedForwardedCancelId = yield* crypto
+      .digest(
+        Digest.sha256,
+        new TextEncoder().encode(
+          `remote-task:${captainId}\n${pendingTask.remoteChild!.cancelRequestId}`,
+        ),
+      )
+      .pipe(
+        Effect.map((digest) => `fwd:${Hex.encode(digest)}`),
+        Effect.orDie,
+      );
+    assert.strictEqual(interruptCalls[0]?.clientRequestId, expectedForwardedCancelId);
+    let runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === queuedTaskRunId)?.status, "cancelled");
+    assert.strictEqual(runs.find((run) => run.id === activeRunId)?.status, "running");
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld ?? false, false);
+
+    // Retry the original 256-char request: it must stay scoped to B.
+    yield* runWithCapture(
+      here.remote.cancel(scope, recoveredTask, {
+        reason: "Cancel queued follow-up offline",
+        clientRequestId: longKey,
+      }),
+    );
+    runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === activeRunId)?.status, "running");
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld ?? false, false);
+
+    // A fresh request stops later work on the thread.
+    yield* runWithCapture(
+      here.remote.cancel(scope, recoveredTask, {
+        reason: "Stop later work",
+        clientRequestId: "fresh-stop-after-recovery",
+      }),
+    );
+    runs = (yield* there.threads.getThreadRecords(remoteThreadId, ["runs"])).runs;
+    assert.strictEqual(runs.find((run) => run.id === otherQueuedRunId)?.queueHeld, true);
+
+    assert.lengthOf(interruptCalls, 3);
+    assert.strictEqual(interruptCalls[0]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[0]?.stop);
+    assert.strictEqual(interruptCalls[1]?.runId, queuedTaskRunId);
+    assert.isUndefined(interruptCalls[1]?.stop);
+    assert.strictEqual(interruptCalls[1]?.clientRequestId, interruptCalls[0]?.clientRequestId);
     assert.strictEqual(interruptCalls[2]?.stop, true);
   }),
 );
