@@ -1315,12 +1315,34 @@ export function inlineCodeRanges(text: string): ReadonlyMap<number, number> {
 }
 
 /** Where each inline image starts, leaving out escaped ones and those in code. */
-export function markdownImageStarts(text: string): ReadonlySet<number> {
+function markdownImageStarts(text: string): ReadonlySet<number> {
   const starts = new Set<number>();
   visitLinkTails(normalizeLoneCarriageReturns(text), (_href, _from, _to, start, image) => {
     if (image) starts.add(start);
   });
   return starts;
+}
+
+// Only a list, heading or quote marker on every line. A marker with text after it is real Markdown.
+const BARE_MARKERS = /^(?:(?: {0,3}(?:[-+*]|>+|#{1,6}|\d{1,9}[.)]))?[ \t]*(?:\r?\n|$))+$/;
+
+const MARK_BEFORE_CONTEXT_LINK = /!(?=\[[^[\]\n]*\]\(t3-context:\/\/v1\/(?!image\/))/g;
+const MARK_BEFORE_ANY_CONTEXT_LINK = /!(?=\[[^[\]\n]*\]\(t3-context:\/\/v1\/)/g;
+
+/**
+ * Markdown draws a message like "1." or "#" as an empty block, and "!" before a context link as
+ * an image, so both are escaped. Pass `imageChipsAreLinks` when image chips were rewritten to
+ * plain links, so a "!" before one is typed text too.
+ */
+export function withLiteralBareMarkers(text: string, imageChipsAreLinks = false): string {
+  if (BARE_MARKERS.test(text)) return text.replace(/[-+*>#.)]+/g, "\\$&");
+  if (!text.includes("](t3-context:")) return text;
+  let images: ReadonlySet<number> | undefined;
+  return text.replace(
+    imageChipsAreLinks ? MARK_BEFORE_ANY_CONTEXT_LINK : MARK_BEFORE_CONTEXT_LINK,
+    (mark, index: number) =>
+      (images ??= markdownImageStarts(text)).has(index) ? `\\${mark}` : mark,
+  );
 }
 
 /** Blank code blocks, code spans and HTML block comments, keeping every offset. */

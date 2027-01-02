@@ -24,6 +24,7 @@ import {
   inlineCodeFilePathCandidate,
   resolveMarkdownFileLink,
   shouldRenderMarkdownImageAsFileLink,
+  withLiteralBareMarkers,
 } from "./markdownLinks.ts";
 import { mediaKindFromPath } from "./mediaPreview.ts";
 import { fileBasename, isWindowsDrivePath } from "./path.ts";
@@ -476,7 +477,7 @@ export function searchableMessageSegments(
     // Clients hide this prompt, so find must not match text nobody can see.
     if (isAttachmentOnlyBootstrapPrompt(message.text)) return [];
     const text = message.context ? message.text : upgradeLegacyContextMessage(message.text).text;
-    return markdownThreadFindText(text, {
+    return markdownThreadFindText(withLiteralBareMarkers(text), {
       userMessage: true,
       cwd,
       skills,

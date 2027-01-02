@@ -461,6 +461,29 @@ describe("V2 thread find", () => {
     ),
   );
 
+  it.effect("finds user replies consisting only of bare Markdown markers", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* putItems([
+        item("list-marker", 1, "1.", "user_message"),
+        item("heading-marker", 2, "##", "user_message"),
+        item("quote-marker", 3, ">", "user_message"),
+        item("bullet-marker", 4, "-", "user_message"),
+        item("assistant-marker", 5, "1."),
+      ]);
+      for (const [query, entryId] of [
+        ["1.", "list-marker"],
+        ["##", "heading-marker"],
+        [">", "quote-marker"],
+        ["-", "bullet-marker"],
+      ] as const) {
+        const result = yield* projection.searchThread({ threadId, query });
+        assert.equal(result.totalMatches, 1, query);
+        assert.deepEqual(result.match, { entryId, runId, occurrence: 0 }, query);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("finds a message sent with send_to_user as the chat shows it", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

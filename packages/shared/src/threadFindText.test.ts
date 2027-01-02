@@ -469,3 +469,35 @@ it("never rules out a message whose rendered text has the query", () => {
       expect(canShow(text, word.slice(pick([0, 1, 2]))), `${word} in ${text}`).toBe(true);
   }
 });
+
+it.each([
+  ["1.", ["1."]],
+  ["##", ["##"]],
+  ["-", ["-"]],
+  ["+", ["+"]],
+  ["*", ["*"]],
+  [">", [">"]],
+  [">>", [">>"]],
+  ["1.\r\n\n2)", ["1.", "2)"]],
+  ["1.\n2.", ["1.", " 2."]],
+  ["   1.", ["   1."]],
+  ["1. a\n2.", ["a"]],
+  ["# Title", ["Title"]],
+  ["---", []],
+  ["![Plan](t3-context://v1/thread/thread_1)", ["!"]],
+])("matches user rendering of bare Markdown markers in %j", (text, expected) => {
+  expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual(expected);
+  const words = threadFindSourceWords({ role: "user", text, context: undefined }, []);
+  if (expected.length > 0 && words !== undefined) {
+    expect(threadFindSourceFilter(expected[0]!, [])(words)).toBe(true);
+  }
+});
+
+it("keeps bare Markdown markers out of assistant message segments", () => {
+  expect(searchableMessageSegments({ role: "assistant", text: "1.", streaming: false })).toEqual(
+    [],
+  );
+  expect(searchableMessageSegments({ role: "assistant", text: "##", streaming: false })).toEqual(
+    [],
+  );
+});
