@@ -387,6 +387,7 @@ let contextFailure: Error | null = null;
 let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let desktopRendersNext = false;
+let desktopProfileId: string | undefined;
 let desktopPageUrl = "about:blank";
 /** Runs before a connected desktop page answers its setup commands. */
 let desktopSetup: (() => Promise<void>) | null = null;
@@ -482,12 +483,14 @@ const dependencies = Layer.mergeAll(
           }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(false) })),
     loadFailure: () => undefined,
     endpoint: (key) =>
-      Effect.acquireRelease(Effect.succeed(`ws://desktop/${key.tabId}`), () =>
-        Effect.sync(() => {
-          releasedDesktopTabs.push(key.tabId);
-          desktopDetaches.emit("release", key.tabId);
-          desktopReleased.resolve();
-        }),
+      Effect.acquireRelease(
+        Effect.succeed({ url: `ws://desktop/${key.tabId}`, profileId: desktopProfileId }),
+        () =>
+          Effect.sync(() => {
+            releasedDesktopTabs.push(key.tabId);
+            desktopDetaches.emit("release", key.tabId);
+            desktopReleased.resolve();
+          }),
       ),
     pointer: () => Effect.void,
     viewerSize: () => Effect.void,
@@ -561,6 +564,7 @@ beforeEach(() => {
   pageCopy = "";
   keyCopy = "";
   desktopTabs.clear();
+  desktopProfileId = undefined;
   shownDesktopTabs.clear();
   desktopRendersNext = false;
   desktopPageUrl = "about:blank";
@@ -4470,18 +4474,48 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect("preview_open respects the profile attached by the desktop for an unprofiled tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      desktopProfileId = "profile-work";
+      const { tabId, viewer } = yield* openDesktopViewer;
+      yield* viewer.input({ type: "releaseControl" });
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const report = yield* browser.profileReporter;
+      yield* report({
+        profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+        defaultProfileId: "default",
+      });
+      const open = (profileId: string) =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "open",
+          input: { show: false, profileId },
+        });
+      const reused = yield* open("Work");
+      expect(reused.tabId).toBe(tabId);
+      expect(reused.tabs).toMatchObject([{ tabId, profileId: "profile-work" }]);
+      expect((yield* open("default").pipe(Effect.flip))._tag).toBe(
+        "PreviewAutomationExecutionError",
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["default", "incognito"])(
   "preview_open does not reuse an unprofiled isolated tab for %s",
   (profileId) =>
     Effect.scoped(
       Effect.gen(function* () {
         const { broker, tabId } = yield* ready;
-        const open = (target?: PreviewTabId) =>
+        const open = (target?: PreviewTabId, reuseExistingTab = true) =>
           broker.invoke<PreviewAutomationStatus>({
             scope,
             ...(target === undefined ? {} : { tabId: target }),
             operation: "open",
-            input: { show: false, profileId },
+            input: { show: false, profileId, reuseExistingTab },
           });
         const opened = yield* open();
         expect(opened.tabId).not.toBe(tabId);
@@ -4497,8 +4531,11 @@ it.effect.each(["default", "incognito"])(
         const error = yield* open(tabId).pipe(Effect.flip);
         expect(error).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
-          reason: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+          reason: "A tab keeps its browser profile. Set reuseExistingTab=false to open a new tab.",
         });
+        const fresh = yield* open(tabId, false);
+        expect(fresh.tabId).not.toBe(tabId);
+        expect(fresh.tabId).not.toBe(opened.tabId);
       }),
     ).pipe(Effect.provide(layer)),
 );

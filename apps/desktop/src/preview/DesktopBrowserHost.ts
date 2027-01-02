@@ -3,6 +3,7 @@
 import {
   DesktopBrowserCommand,
   DesktopBrowserEvent,
+  type DesktopBrowserTab,
   type DesktopBrowserEvent as DesktopBrowserEventType,
 } from "@t3tools/contracts/desktopBrowser";
 import type { PreviewAutomationLoadError } from "@t3tools/contracts/previewAutomation";
@@ -68,10 +69,7 @@ const FIRST_PAGE_TIMEOUT = "5 seconds";
 const DOWNLOAD_COPY_TIMEOUT = "30 seconds";
 const ERR_ABORTED = -3;
 
-export interface DesktopBrowserTabKey {
-  readonly threadId: string;
-  readonly tabId: string;
-}
+export type DesktopBrowserTabKey = DesktopBrowserTab;
 
 export interface DesktopBrowserTabDebugger {
   readonly webContents: Electron.WebContents;

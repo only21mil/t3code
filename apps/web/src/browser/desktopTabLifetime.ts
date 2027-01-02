@@ -1,4 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { DesktopBrowserTab } from "@t3tools/contracts/desktopBrowser";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -93,7 +94,7 @@ export interface AcquiredDesktopTab {
 
 export function acquireDesktopTab(
   tabId: string,
-  serverTab?: { readonly threadId: string; readonly tabId: string },
+  serverTab?: DesktopBrowserTab,
 ): AcquiredDesktopTab {
   const current =
     leases.get(tabId) ??

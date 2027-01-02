@@ -1,14 +1,22 @@
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { BrowserProfileId } from "./browserProfile.ts";
 
 const TabKey = {
   threadId: TrimmedNonEmptyString,
   tabId: TrimmedNonEmptyString,
 };
 
+/** The profile Electron selected when the webview attached, including a configured default. */
+export const DesktopBrowserTab = Schema.Struct({
+  ...TabKey,
+  profileId: Schema.optional(BrowserProfileId),
+});
+export type DesktopBrowserTab = typeof DesktopBrowserTab.Type;
+
 export const DesktopBrowserEvent = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("attached"), ...TabKey }),
+  Schema.Struct({ type: Schema.Literal("attached"), ...DesktopBrowserTab.fields }),
   /** Its `<webview>` went away: closed, crashed, swapped, or devtools took the debugger. */
   Schema.Struct({ type: Schema.Literal("detached"), ...TabKey }),
   Schema.Struct({ type: Schema.Literal("cdp"), ...TabKey, message: Schema.String }),

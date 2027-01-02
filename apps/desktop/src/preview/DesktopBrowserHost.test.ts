@@ -272,10 +272,11 @@ describe("DesktopBrowserHost", () => {
   it.effect("announces tabs already attached to a backend that starts later", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
-      host.attach(key, makeDebuggee().tab);
+      const attached = { ...key, profileId: "profile-work" };
+      host.attach(attached, makeDebuggee().tab);
 
-      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...key }]);
-      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...key }]);
+      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...attached }]);
+      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...attached }]);
     }),
   );
 

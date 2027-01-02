@@ -126,7 +126,7 @@ export interface PreviewTabState {
   capturing: boolean;
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
-  serverTab?: { readonly threadId: string; readonly tabId: string };
+  serverTab?: DesktopPreviewTabDefaults["serverTab"];
   updatedAt: string;
 }
 
