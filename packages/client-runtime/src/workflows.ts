@@ -1,5 +1,6 @@
 import { mSource, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { IssueRef } from "@t3tools/contracts/issue";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import {
@@ -23,6 +24,8 @@ import { isTableDelimiter, markdownLinkDestinationScanner } from "@t3tools/share
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { isWebUrl, parseUrl } from "@t3tools/shared/url";
+
+import { threadKey } from "./state/entities.ts";
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
@@ -1198,4 +1201,90 @@ export function workflowRunsAboutIssue(
       ...(host === "" ? {} : { host }),
     },
   };
+}
+
+/** Whether a run is an active top-level background workflow (excluding child runs nested under a parent). */
+export function isActiveBackgroundWorkflowRun(
+  run: Pick<WorkflowRun, "status" | "endedAt" | "parentRunId">,
+): boolean {
+  return (
+    run.parentRunId === null &&
+    run.endedAt === null &&
+    (run.status === "running" || run.status === "waiting" || run.status === "paused")
+  );
+}
+
+/** Thread ids attached to a run via its subject or recorded thread references. */
+export function workflowRunThreadIds(
+  run: Pick<WorkflowRun, "subject" | "threadIds">,
+): ReadonlyArray<string> {
+  const ids: string[] = [];
+  if (run.subject?.kind === WorkflowReferenceKind.thread) {
+    const key = run.subject.key.trim();
+    if (key.length > 0) ids.push(key);
+  }
+  for (const raw of run.threadIds ?? []) {
+    const id = raw.trim();
+    if (id.length > 0 && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+export interface WorkflowRunSnapshotSource {
+  readonly environmentId: EnvironmentId;
+  readonly snapshot: WorkflowRunsSnapshot;
+}
+
+export interface ThreadBackgroundWorkflow {
+  readonly environmentId: EnvironmentId;
+  readonly node: WorkflowRunNode;
+}
+
+export function workflowRunNeedsPerson(node: WorkflowRunNode): boolean {
+  return needsPerson(node);
+}
+
+function backgroundWorkflowRank(node: WorkflowRunNode): number {
+  if (needsPerson(node)) return 0;
+  return node.run.status === "running" ? 1 : 2;
+}
+
+/**
+ * Indexes active top-level background workflow runs by scoped thread key (`envId:threadId`).
+ * Excludes child runs (`parentRunId !== null`) and terminal runs (`completed`, `stopped`, `skipped`,
+ * `cancelled`, or any run with `endedAt !== null`).
+ */
+export function indexActiveBackgroundWorkflowsByThread(
+  sources: ReadonlyArray<WorkflowRunSnapshotSource>,
+): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
+  const byThread = new Map<string, ThreadBackgroundWorkflow[]>();
+  const seenRunKeys = new Set<string>();
+  for (const { environmentId, snapshot } of sources) {
+    const groups = groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions);
+    const activeTopLevel = [
+      ...groups.needsYou,
+      ...groups.workflows.flatMap((section) => section.active),
+    ].filter((node) => isActiveBackgroundWorkflowRun(node.run));
+    for (const node of activeTopLevel) {
+      const runKey = `${environmentId}:${node.run.runId}`;
+      if (seenRunKeys.has(runKey)) continue;
+      seenRunKeys.add(runKey);
+      for (const rawThreadId of workflowRunThreadIds(node.run)) {
+        const key = threadKey({ environmentId, threadId: ThreadId.make(rawThreadId) });
+        const list = byThread.get(key);
+        const entry = { environmentId, node };
+        if (list === undefined) byThread.set(key, [entry]);
+        else list.push(entry);
+      }
+    }
+  }
+  for (const list of byThread.values()) {
+    list.sort(
+      (left, right) =>
+        backgroundWorkflowRank(left.node) - backgroundWorkflowRank(right.node) ||
+        right.node.run.startedAt.localeCompare(left.node.run.startedAt) ||
+        left.node.run.runId.localeCompare(right.node.run.runId),
+    );
+  }
+  return byThread;
 }

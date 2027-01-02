@@ -39,7 +39,11 @@ const makeRun = (status: WorkflowRun["status"]): WorkflowRun => ({
 });
 
 /** Runs `t3 workflow <args>` against a live-looking server whose t3_workflow is `call`. */
-const runCli = (args: ReadonlyArray<string>, call: McpToolSession["call"]) =>
+const runCli = (
+  args: ReadonlyArray<string>,
+  call: McpToolSession["call"],
+  env: Readonly<Record<string, string>> = {},
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -72,7 +76,7 @@ const runCli = (args: ReadonlyArray<string>, call: McpToolSession["call"]) =>
   }).pipe(
     Effect.scoped,
     // Not this process's own: a test run inside an agent's thread would answer as that thread.
-    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provideService(HostProcess.Environment, env),
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
@@ -132,5 +136,47 @@ it.effect("list pages with --limit and --before, and says on stderr when more ru
     const first = yield* runCli(["list", "--limit", "1"], page(true));
     assert.deepStrictEqual(first.calls, [{ action: "list", limit: 1 }]);
     assert.include(first.errors, "More runs follow: pass --before run-1 for the next page.");
+  }),
+);
+
+it.effect("start attributes the calling thread and preserves an explicit --subject", () =>
+  Effect.gen(function* () {
+    const inferred = yield* runCli(["start", "review", "--key", "k1"], serving("running"), {
+      T3CODE_THREAD_ID: "thread-lead",
+    });
+    assert.isUndefined(inferred.error);
+    assert.deepStrictEqual(inferred.calls, [
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k1",
+        threadId: "thread-lead",
+      },
+    ]);
+
+    const explicit = yield* runCli(
+      ["start", "review", "--key", "k2", "--subject", "https://github.com/pingdotgg/t3code/pull/9"],
+      serving("running"),
+      { T3CODE_THREAD_ID: "thread-lead" },
+    );
+    assert.isUndefined(explicit.error);
+    assert.deepStrictEqual(explicit.calls, [
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k2",
+        subject: "https://github.com/pingdotgg/t3code/pull/9",
+        threadId: "thread-lead",
+      },
+    ]);
+
+    const blankSubject = yield* runCli(
+      ["start", "review", "--key", "k3", "--subject", "   "],
+      serving("running"),
+    );
+    assert.isDefined(blankSubject.error);
+    assert.deepStrictEqual(blankSubject.calls, []);
   }),
 );

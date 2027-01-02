@@ -89,6 +89,8 @@ export class Workflows extends Context.Service<
         readonly version?: number;
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
+        /** The launching thread to record on a new run without replacing an explicit subject. */
+        readonly ownerThreadId?: string;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**

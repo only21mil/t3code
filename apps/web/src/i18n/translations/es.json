@@ -13418,5 +13418,7 @@
   "c48b9620cac2f1b7": "Falta el secreto",
   "e883d93c25adae8f": ["Activada · ", ["header"]],
   "6f931c9ab8fa5f6e": "Marcadores vacíos",
-  "e861546c2df47d46": "Motivo"
+  "e861546c2df47d46": "Motivo",
+  "4e39bc24b8d5cb2b": "Abrir ejecución del flujo",
+  "8cb2eb25875eb98e": [["count", "plural", { "one": [["count"], " flujo"], "other": [["count"], " flujos"] }]]
 }

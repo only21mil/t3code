@@ -8746,5 +8746,6 @@
   "e883d93c25adae8f": ["Activée · ", ["header"]],
   "18c38d0acecbeb81": "T3 Connect peut conserver les requêtes jusqu’à 24 heures pendant que cet environnement est hors ligne.",
   "3f86cc87e47a6ad1": "Conservées jusqu’à 24 heures pendant que cet environnement est hors ligne.",
-  "4817af01c5d016f0": "Transférées en direct. Les requêtes échouent pendant que cet environnement est hors ligne."
+  "4817af01c5d016f0": "Transférées en direct. Les requêtes échouent pendant que cet environnement est hors ligne.",
+  "89fb4ecc9001b794": "Ouvre cette exécution du workflow"
 }

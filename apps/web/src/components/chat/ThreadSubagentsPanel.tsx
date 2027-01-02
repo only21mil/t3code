@@ -24,6 +24,11 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  type ThreadBackgroundWorkflow,
+  workflowRunNow,
+  workflowRunState,
+} from "@t3tools/client-runtime/workflows";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -67,6 +72,7 @@ import {
 import {
   useEnvironmentConnected,
   useEnvironmentProvidersIgnoringCheckedAt,
+  useEnvironments,
 } from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
@@ -85,6 +91,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { useActiveBackgroundWorkflows } from "../workflows/useWorkflowEnvironmentIds";
+import { WorkflowChip, WorkflowStateWord } from "../workflows/WorkflowRunFeed";
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
@@ -126,6 +134,8 @@ interface PanelCtxValue {
   readonly setPhaseOpen: (rowKey: string, phaseIndex: number, open: boolean) => void;
   readonly canOperate: boolean;
   readonly canOperateWorkflow: boolean;
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly openWorkflowRun: (workflow: ThreadBackgroundWorkflow) => void;
   readonly openSideThread: (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
   readonly openInMain: (threadId: ThreadId) => void;
   readonly stopTarget: (stopKey: string, target: PanelSubagentStopTarget) => void;
@@ -447,6 +457,67 @@ function RemoteSubagentRow(props: {
   );
 }
 
+function BackgroundWorkflowRow(props: {
+  readonly row: ThreadSubagentOverviewRow;
+  readonly workflow: ThreadBackgroundWorkflow;
+  readonly depthOverride?: number | undefined;
+}) {
+  const ctx = use(PanelCtx)!;
+  const gt = useGT();
+  const m = useMessages();
+  const { row, workflow } = props;
+  const { run } = workflow.node;
+  const isRemote = workflow.environmentId !== ctx.threadRef.environmentId;
+  const envLabel = isRemote ? (ctx.environmentLabels.get(workflow.environmentId) ?? null) : null;
+  const nowText = workflowRunNow(workflow.node, m);
+  const state = workflowRunState(workflow.node, m);
+  const title = nonEmptyTitle(run.title) ?? run.workflow;
+  return (
+    <div role="listitem">
+      <SubagentRowLayout
+        rowId={row.key}
+        depth={props.depthOverride ?? row.depth}
+        avatar={
+          <span className="flex size-6 shrink-0 items-center justify-center">
+            <WorkflowChip name={run.workflow} />
+          </span>
+        }
+        title={title}
+        titleBadge={
+          envLabel === null ? undefined : (
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              <T>
+                on <Var>{envLabel}</Var>
+              </T>
+            </span>
+          )
+        }
+        trailing={<WorkflowStateWord node={workflow.node} />}
+        meta={
+          <>
+            <span className="shrink-0">{run.workflow}</span>
+            {nowText ? (
+              <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground/85">
+                · {nowText}
+              </span>
+            ) : null}
+          </>
+        }
+        triggerProps={{
+          onClick: () => ctx.openWorkflowRun(workflow),
+          "aria-label": `${title}, ${state.word}`,
+        }}
+        tooltip={
+          <TooltipPopup side="left">
+            <span className="block font-medium">{title}</span>
+            <span className="block text-muted-foreground">{gt`Open workflow run`}</span>
+          </TooltipPopup>
+        }
+      />
+    </div>
+  );
+}
+
 function SubagentRowItem(props: {
   readonly row: ThreadSubagentOverviewRow;
   readonly depthOverride?: number;
@@ -456,6 +527,15 @@ function SubagentRowItem(props: {
   const m = useMessages();
   const trigger = useSideThreadTrigger();
   const { row } = props;
+  if (row.backgroundWorkflow !== undefined) {
+    return (
+      <BackgroundWorkflowRow
+        row={row}
+        workflow={row.backgroundWorkflow}
+        depthOverride={props.depthOverride}
+      />
+    );
+  }
   const { subagent, rawSubagent, childShell, childThreadId, workflowGroup, status, active } = row;
   const depth = props.depthOverride ?? row.depth;
   const workflowExpanded =
@@ -869,6 +949,8 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const currentShell = useQuietThreadShell(threadRef);
   const descendantShells = useDescendantSubagentShells(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const { environments } = useEnvironments();
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows();
   const hiddenKeys = useHiddenThreadKeys();
   const allProjects = useProjects();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
@@ -894,11 +976,13 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const currentThread = projection?.thread ?? currentShell?.source ?? null;
   const overview = deriveThreadSubagentsOverview({
     currentThreadId: threadId,
+    environmentId,
     projection,
     shells: descendantShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (targetId) => hiddenKeys.has(threadKey({ environmentId, threadId: targetId })),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
+    activeWorkflowsByThread,
     resolve: m,
   });
 
@@ -922,6 +1006,16 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   for (const provider of providers ?? []) {
     providersByInstanceId.set(provider.instanceId, provider);
   }
+  const environmentLabels = new Map<EnvironmentId, string>();
+  for (const environment of environments) {
+    environmentLabels.set(environment.environmentId, environment.label);
+  }
+  const openWorkflowRun = (workflow: ThreadBackgroundWorkflow) => {
+    void navigate({
+      to: "/workflows",
+      search: { env: workflow.environmentId, run: workflow.node.run.runId },
+    });
+  };
   const openInMain = (targetThreadId: ThreadId) => {
     if (targetThreadId === threadId) return;
     void navigate({
@@ -1015,6 +1109,8 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
             ),
           canOperate,
           canOperateWorkflow,
+          environmentLabels,
+          openWorkflowRun,
           openSideThread: (targetThreadId, intent) => {
             const target = openSideThread({
               threadRef: scopeThreadRef(environmentId, targetThreadId),
@@ -1074,14 +1170,30 @@ export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate tabular-nums">
               {summarizeSubagentStatuses(overview.statuses, m)}
-              {" · "}
-              {gt`${plural(
-                { count: overview.totalCount },
-                {
-                  one: part`${{ count: overview.totalCount }} subagent`,
-                  other: part`${{ count: overview.totalCount }} subagents`,
-                },
-              )}`}
+              {overview.totalCount > 0 ? (
+                <>
+                  {" · "}
+                  {gt`${plural(
+                    { count: overview.totalCount },
+                    {
+                      one: part`${{ count: overview.totalCount }} subagent`,
+                      other: part`${{ count: overview.totalCount }} subagents`,
+                    },
+                  )}`}
+                </>
+              ) : null}
+              {overview.backgroundWorkflowCount > 0 ? (
+                <>
+                  {" · "}
+                  {gt`${plural(
+                    { count: overview.backgroundWorkflowCount },
+                    {
+                      one: part`${{ count: overview.backgroundWorkflowCount }} workflow`,
+                      other: part`${{ count: overview.backgroundWorkflowCount }} workflows`,
+                    },
+                  )}`}
+                </>
+              ) : null}
             </span>
           </footer>
         </div>
