@@ -3932,18 +3932,22 @@ export const layer: Layer.Layer<
         );
       // Every failed or interrupted run is in projection.runs even on bounded reads, so skip
       // injected handoffs without one before calling getProviderWakeUpIds or handoffRuns.
-      const injectedSwitchHandoffs = projection.contextHandoffs.filter(
-        (handoff) =>
-          !effectiveHandoffIds.has(handoff.id) &&
-          handoff.status === "ready" &&
-          handoff.threadId === projection.thread.id &&
-          handoff.toProviderThreadId === providerThread.id &&
-          handoff.delivery?.status === "injected" &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
-          missedIn(handoff, projection.runs).length > 0,
-      );
-      // A fresh-session schedule run (and any follow-up continuing it) is a side conversation
-      // that never saw the thread's handoff or files, so it does not answer owed attachments.
+      const injectedSwitchHandoffs = projection.contextHandoffs.flatMap((handoff) => {
+        if (
+          effectiveHandoffIds.has(handoff.id) ||
+          handoff.status !== "ready" ||
+          handoff.threadId !== projection.thread.id ||
+          handoff.toProviderThreadId !== providerThread.id ||
+          handoff.delivery?.status !== "injected" ||
+          (handoff.transferId != null && subagentResultTransfers.has(handoff.transferId))
+        ) {
+          return [];
+        }
+        const missed = missedIn(handoff, projection.runs);
+        return missed.length > 0 ? [{ handoff, missed }] : [];
+      });
+      // A fresh-session schedule run (and any follow-up on a different scheduled fresh session)
+      // never saw the missed run's files; a later run on the missed run's own session still can.
       const scheduledFreshProviderThreadIds =
         effectiveHandoffs.length === 0 && injectedSwitchHandoffs.length === 0
           ? new Set<OrchestrationV2ProviderThread["id"]>()
@@ -3955,30 +3959,35 @@ export const layer: Layer.Layer<
                   : [],
               ),
             );
-      const isScheduledFreshSideRun = (source: OrchestrationV2Run) =>
-        isScheduledFreshRun(source, projection.turnItems) ||
-        (source.providerThreadId !== null &&
-          scheduledFreshProviderThreadIds.has(source.providerThreadId));
-      const recentCompletedAfter = (handoff: OrchestrationV2ContextHandoff) =>
+      const answersMissedRun = (source: OrchestrationV2Run, missed: OrchestrationV2Run) =>
+        source.ordinal > missed.ordinal &&
+        !isScheduledFreshRun(source, projection.turnItems) &&
+        (source.providerThreadId === null ||
+          source.providerThreadId === missed.providerThreadId ||
+          !scheduledFreshProviderThreadIds.has(source.providerThreadId));
+      const recentCompletedAfter = (
+        handoff: OrchestrationV2ContextHandoff,
+        missed: ReadonlyArray<OrchestrationV2Run>,
+      ) =>
         projection.runs.findLast(
           (source) =>
             source.status === "completed" &&
             source.ordinal > handoff.coveredRunOrdinals.to &&
             source.ordinal < run.ordinal &&
             !deferringMessageIds.has(source.userMessageId) &&
-            !isScheduledFreshSideRun(source),
+            missed.every((missedRun) => answersMissedRun(source, missedRun)),
         );
       // On a long thread that skipped loading full history, a later completed prompt in the
       // recent window already took any files from an older injected switch handoff.
-      let injectedCandidates = injectedSwitchHandoffs;
+      let injectedCandidates = injectedSwitchHandoffs.map(({ handoff }) => handoff);
       if (
         projection.omittedCompletedRuns &&
         effectiveHandoffs.length === 0 &&
         injectedSwitchHandoffs.length > 0
       ) {
-        const latest = injectedSwitchHandoffs.map((handoff) => ({
+        const latest = injectedSwitchHandoffs.map(({ handoff, missed }) => ({
           handoff,
-          answer: recentCompletedAfter(handoff),
+          answer: recentCompletedAfter(handoff, missed),
         }));
         const answerIds = [
           ...new Set(
@@ -4011,16 +4020,14 @@ export const layer: Layer.Layer<
         )
           return [];
         // Merge-back ranges number another thread's runs, so only this thread's provider
-        // threads count. A later non-scheduled answer in the thread ends what is owed.
+        // threads count. A later non-scheduled answer (or same-session run) ends what is owed.
         const missed = missedIn(handoff, deliveryRuns);
-        const [firstMissed] = missed;
-        if (firstMissed === undefined) return [];
+        if (missed.length === 0) return [];
         const answers = deliveryRuns.filter(
           (source) =>
-            source.ordinal > firstMissed.ordinal &&
             source.ordinal < run.ordinal &&
             !deferringMessageIds.has(source.userMessageId) &&
-            !isScheduledFreshSideRun(source) &&
+            missed.some((missedRun) => answersMissedRun(source, missedRun)) &&
             (source.status === "completed" ||
               (source.status !== "rolled_back" &&
                 source.providerThreadId === providerThread.id &&
@@ -4036,15 +4043,14 @@ export const layer: Layer.Layer<
       );
       const unansweredRunIds = new Set(
         switched.flatMap(({ missed, answers }) => {
-          const lastAnswered = Math.max(
-            0,
-            ...answers
-              .filter((source) => !switchedWakeUps.has(source.userMessageId))
-              .map((source) => source.ordinal),
+          const nonWakeAnswers = answers.filter(
+            (source) => !switchedWakeUps.has(source.userMessageId),
           );
           return missed
-            .filter((source) => source.ordinal > lastAnswered)
-            .map((source) => source.id);
+            .filter(
+              (missedRun) => !nonWakeAnswers.some((source) => answersMissedRun(source, missedRun)),
+            )
+            .map((missedRun) => missedRun.id);
         }),
       );
       const handedOffAttachments =

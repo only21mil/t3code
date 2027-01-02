@@ -1374,4 +1374,61 @@ describe("Regressions: Provider turn startup", () => {
       );
     },
   );
+
+  it.effect(
+    "does not resend a file answered by a retry on a fresh-session schedule thread after switching providers",
+    () => {
+      const thread = Thread.ref("scheduled-launch-retry-before-switch");
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const claudeModel = {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      };
+      const task = ScheduledTaskId.make("task:daily");
+      const launch = { scheduledTaskId: task };
+      const daily = { freshContext: true, scheduledTaskId: task };
+      const story = Story.make({
+        name: "scheduled-launch-retry-before-switch",
+        defaultModel: claudeModel,
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+      });
+      const { claude, codex } = story.providers;
+      return story(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "daily check", launch)),
+        Story.turnStarts(thread, /daily check/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "daily check", daily)),
+        Story.turnStarts(thread, /daily check/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "Transcribe this", { attachments: [recording] })),
+        Story.call(claude.startTurn, { threadId: thread, attachments: ["recording.wav"] }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        Story.when(Thread.send(thread, "try again")),
+        Story.call(claude.startTurn, {
+          threadId: thread,
+          text: /Transcribe this[\s\S]*try again$/,
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.switchProvider(thread, codexModel)),
+        Story.when(Thread.send(thread, "next step")),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(codex.startTurn, { threadId: thread, text: "next step", attachments: [] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
 });
