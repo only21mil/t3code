@@ -117,6 +117,18 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
 
+export const MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1;
+export const MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES = 1440;
+export const AutoArchiveSettledSubagentsAfterMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+    maximum: MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
+  }),
+);
+export type AutoArchiveSettledSubagentsAfterMinutes =
+  typeof AutoArchiveSettledSubagentsAfterMinutes.Type;
+export const DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES: AutoArchiveSettledSubagentsAfterMinutes = 60;
+
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
 export const SnoozePresetDay = Schema.Literals([
@@ -1345,6 +1357,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "sidebarAutoSettleOnMerge",
   "sidebarAutoSettleAfterDays",
   "sidebarAutoSettleKeepPullRequests",
+  "autoArchiveSettledSubagentsAfterMinutes",
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
@@ -1385,6 +1398,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
+  autoArchiveSettledSubagentsAfterMinutes: Schema.optionalKey(
+    Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes),
+  ),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
@@ -1421,6 +1437,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
+  "autoArchiveSettledSubagentsAfterMinutes",
 ]);
 
 /** Free bytes from which a database is worth reclaiming, offline or by faster automatic shrinking. */
@@ -1659,6 +1676,9 @@ export const ServerSettings = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
   ),
+  autoArchiveSettledSubagentsAfterMinutes: Schema.NullOr(
+    AutoArchiveSettledSubagentsAfterMinutes,
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   compactIdleThreads: LegacyCompactIdleThreads.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -2464,6 +2484,9 @@ export const ServerSettingsPatch = Schema.Struct({
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
+  autoArchiveSettledSubagentsAfterMinutes: Schema.optionalKey(
+    Schema.NullOr(AutoArchiveSettledSubagentsAfterMinutes),
+  ),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),

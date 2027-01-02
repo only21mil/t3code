@@ -13471,5 +13471,14 @@
   "c48b9620cac2f1b7": "Secret requis",
   "e883d93c25adae8f": ["Activée · ", ["header"]],
   "6f931c9ab8fa5f6e": "Champs vides",
-  "e861546c2df47d46": "Raison"
+  "e861546c2df47d46": "Raison",
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minute"], "other": [["count"], " minutes"] }]],
+  "27adc4243ebd2308": "Archiver automatiquement les sous-agents réglés",
+  "2bfe82418870de52": "Minutes avant l'archivage automatique",
+  "3e8efa380132e263": "Archive les sous-agents ponctuels et les tâches déléguées terminés une fois qu'ils restent réglés. Les fils protégés restent intacts.",
+  "b65ae69dfb622846": "Réinitialiser l'archivage automatique des sous-agents réglés",
+  "dbb51c3b81e44373": "Minutes après le règlement d'un sous-agent avant son archivage automatique.",
+  "e2f25106a990eb79": "archiver sous-agent délégué enfant réglé nettoyage automatiquement",
+  "63cf23c8ba0f203d": "Minutes après règlement avant archivage automatique",
+  "9092b803ac3d5156": "archiver sous-agent délégué délai minutes attente"
 }

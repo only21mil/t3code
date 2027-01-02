@@ -924,6 +924,21 @@ const SETTINGS_ROWS = [
     scope: "project-defaults",
   },
   {
+    id: "auto-archive-settled-subagents",
+    title: msg("Auto-archive settled subagents"),
+    to: "/settings/threads",
+    searchTerms: [msg("archive subagent delegated child settled cleanup automatically")],
+    scope: "project-defaults",
+  },
+  {
+    id: "minutes-before-auto-archive",
+    title: msg("Minutes after settling before auto-archive"),
+    to: "/settings/threads",
+    targetId: "auto-archive-settled-subagents",
+    searchTerms: [msg("archive subagent delegated timeout minutes delay")],
+    scope: "project-defaults",
+  },
+  {
     id: "thread-notifications",
     title: msg("Thread notifications"),
     to: "/settings/general",
@@ -1920,6 +1935,8 @@ const SETTINGS_SUBSECTIONS = {
       "auto-settle-inactive-threads",
       "days-before-auto-settle",
       "keep-threads-with-pull-requests",
+      "auto-archive-settled-subagents",
+      "minutes-before-auto-archive",
     ],
   },
   "text-generation": {

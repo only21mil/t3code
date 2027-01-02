@@ -76,7 +76,7 @@ function formatValue(
   if (value === null || value === undefined) {
     return key === "pullRequestMergeMethod"
       ? resolve(msg("Last selected"))
-      : key === "sidebarAutoSettleAfterDays"
+      : key === "sidebarAutoSettleAfterDays" || key === "autoArchiveSettledSubagentsAfterMinutes"
         ? resolve(msg("Never"))
         : key === "defaultModelSelection"
           ? resolve(msg("Automatic"))
@@ -104,7 +104,17 @@ function formatValue(
             },
           )}`,
         )
-      : String(value);
+      : key === "autoArchiveSettledSubagentsAfterMinutes"
+        ? resolve(
+            msg`${plural(
+              { count: value },
+              {
+                one: part`${{ count: value }} minute`,
+                other: part`${{ count: value }} minutes`,
+              },
+            )}`,
+          )
+        : String(value);
   }
   if (typeof value === "string") {
     if (key === "defaultThreadEnvMode" && (value === "local" || value === "worktree")) {

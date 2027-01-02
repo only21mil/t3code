@@ -13418,5 +13418,14 @@
   "c48b9620cac2f1b7": "Falta el secreto",
   "e883d93c25adae8f": ["Activada · ", ["header"]],
   "6f931c9ab8fa5f6e": "Marcadores vacíos",
-  "e861546c2df47d46": "Motivo"
+  "e861546c2df47d46": "Motivo",
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minuto"], "other": [["count"], " minutos"] }]],
+  "27adc4243ebd2308": "Archivar automáticamente subagentes resueltos",
+  "2bfe82418870de52": "Minutos antes de archivar automáticamente",
+  "3e8efa380132e263": "Archiva subagentes puntuales y tareas delegadas terminadas tras permanecer resueltos. Los hilos protegidos no se modifican.",
+  "b65ae69dfb622846": "Restablecer el archivado automático de subagentes resueltos",
+  "dbb51c3b81e44373": "Minutos después de que un subagente se resuelva antes de archivarlo automáticamente.",
+  "e2f25106a990eb79": "archivar subagente delegado hijo resuelto limpieza automáticamente",
+  "63cf23c8ba0f203d": "Minutos tras resolverse antes del archivado automático",
+  "9092b803ac3d5156": "archivar subagente delegado límite minutos retraso"
 }

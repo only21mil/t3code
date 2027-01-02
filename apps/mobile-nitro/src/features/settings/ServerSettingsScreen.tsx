@@ -8,8 +8,12 @@ import {
 import { toAsciiDecimal } from "@t3tools/client-runtime/ascii-digits";
 import type { ModelSettingKey } from "@t3tools/client-runtime/settings-models";
 import { scopedSettingsAreMixed } from "@t3tools/client-runtime/scoped-settings";
-import { autoSettleDays } from "@t3tools/client-runtime/setting-switch";
 import {
+  autoArchiveSettledSubagentsMinutes,
+  autoSettleDays,
+} from "@t3tools/client-runtime/setting-switch";
+import {
+  clampAutoArchiveMinutes,
   clampAutoSettleDays,
   planEnvironmentPatches,
   uniformMobileSetting,
@@ -31,7 +35,9 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
   codexMcpToolApprovalKey,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
 } from "@t3tools/contracts/settings";
 import { msg, part, plural, type Msg } from "gt-i18n";
@@ -87,6 +93,7 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
     "sidebarAutoSettleKeepPullRequests",
+    "autoArchiveSettledSubagentsAfterMinutes",
     "textGenerationModelSelection",
     "threadTitleInstructions",
   ],
@@ -210,6 +217,74 @@ type BooleanSettingKey = {
 
 const dayCount = (count: number) =>
   msg`${plural({ count }, { one: part`${{ count }} day`, other: part`${{ count }} days` })}`;
+
+const minuteCount = (count: number) =>
+  msg`${plural({ count }, { one: part`${{ count }} minute`, other: part`${{ count }} minutes` })}`;
+
+function AutoArchiveMinutesField(props: {
+  readonly value: number;
+  readonly disabled: boolean;
+  readonly onValueChange: (value: number) => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const canDecrease =
+    !props.disabled && props.value > MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES;
+  const canIncrease =
+    !props.disabled && props.value < MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES;
+  const label = m(minuteCount(props.value));
+  const enterMinutes = async () => {
+    if (props.disabled) return;
+    const raw = await prompt({
+      title: m(msg("Minutes before auto-archive")),
+      initialValue: String(props.value),
+      confirmText: m(msg("Save")),
+    });
+    if (raw === undefined) return;
+    const parsed = Number(toAsciiDecimal(raw));
+    if (!Number.isFinite(parsed)) return;
+    const clamped = clampAutoArchiveMinutes(parsed);
+    if (clamped !== props.value) props.onValueChange(clamped);
+  };
+  return (
+    <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <Pressable
+        onPress={() => {
+          if (canDecrease) props.onValueChange(clampAutoArchiveMinutes(props.value - 1));
+        }}
+        layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+        style={{ background: theme.subtle, cornerRadius: 16, opacity: canDecrease ? 1 : 0.4 }}
+      >
+        <Icon name="minus" size={14} color={theme.foreground} />
+      </Pressable>
+      <Pressable
+        onPress={() => void enterMinutes()}
+        layout={{
+          minWidth: 72,
+          height: 32,
+          paddingLeft: 10,
+          paddingRight: 10,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+        style={{ background: theme.subtle, cornerRadius: 10, opacity: props.disabled ? 0.5 : 1 }}
+      >
+        <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+          {label}
+        </Text>
+      </Pressable>
+      <Pressable
+        onPress={() => {
+          if (canIncrease) props.onValueChange(clampAutoArchiveMinutes(props.value + 1));
+        }}
+        layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+        style={{ background: theme.subtle, cornerRadius: 16, opacity: canIncrease ? 1 : 0.4 }}
+      >
+        <Icon name="plus" size={14} color={theme.foreground} />
+      </Pressable>
+    </View>
+  );
+}
 
 function AutoSettleDaysField(props: {
   readonly value: number;
@@ -476,6 +551,9 @@ export function ServerSettingsScreen() {
 
   const inactive = availability(["sidebarAutoSettleAfterDays"]);
   const { days, inUse, onEverywhere } = autoSettleDays(inactive.targets);
+  const autoArchive = autoArchiveSettledSubagentsMinutes(
+    availability(["autoArchiveSettledSubagentsAfterMinutes"]).targets,
+  );
   // An older environment would settle these threads anyway.
   const offersKeepPullRequests =
     inUse.length > 0 &&
@@ -638,6 +716,18 @@ export function ServerSettingsScreen() {
                     m(msg("Until it merges or closes")),
                   )
                 : null}
+              <SettingSwitch
+                page={settingsPage}
+                setting="autoArchiveSettledSubagentsAfterMinutes"
+                isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
+                patch={(on) => ({
+                  autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
+                })}
+                icon="archivebox"
+                title={m(msg("Auto-archive settled subagents"))}
+                description={m(msg("After minutes settled"))}
+              />
+              {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={settingsPage} /> : null}
             </GroupedSection>
             <GroupedSection separated title={m(msg("Text generation"))}>
               {modelRow("textGenerationModelSelection", "brain", m(msg("Model")))}
@@ -883,6 +973,63 @@ function InactiveDaysRow({ page }: { readonly page: ScopedSettings }) {
         )}
       </View>
       <AutoSettleDaysField value={days} disabled={disabled} onValueChange={write} />
+    </View>
+  );
+}
+
+/** The count of minutes before archiving settled subagents, or a menu while targets differ. */
+function AutoArchiveMinutesRow({ page }: { readonly page: ScopedSettings }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { targets, disabled, note } = page.availability([
+    "autoArchiveSettledSubagentsAfterMinutes",
+  ]);
+  const { minutes, inUse } = autoArchiveSettledSubagentsMinutes(targets);
+  const write = (value: number) =>
+    void page.write({ autoArchiveSettledSubagentsAfterMinutes: value });
+  const title = m(msg("Delay before archiving"));
+  if (inUse.length > 1) {
+    return (
+      <ChoiceMenuRow
+        indented
+        label={title}
+        options={inUse.map(({ count, setOn }) => ({
+          id: String(count),
+          title: minuteCount(count),
+          description: setOn,
+        }))}
+        selected={null}
+        unselected={m(msg({ context: "values differ across targets" })`Mixed`)}
+        disabled={disabled}
+        {...(note === undefined ? {} : { line: note })}
+        onSelect={(id) => write(Number(id))}
+      />
+    );
+  }
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        minHeight: 52,
+        paddingLeft: 54,
+        paddingRight: 18,
+        paddingTop: 10,
+        paddingBottom: 10,
+      }}
+    >
+      <View layout={{ flex: 1, gap: 2 }}>
+        <Text fontSize={17} color={theme.foreground} numberOfLines={1}>
+          {title}
+        </Text>
+        {note === undefined ? null : (
+          <Text fontSize={14} color={theme.muted} numberOfLines={1} ellipsizeMode="tail">
+            {note}
+          </Text>
+        )}
+      </View>
+      <AutoArchiveMinutesField value={minutes} disabled={disabled} onValueChange={write} />
     </View>
   );
 }

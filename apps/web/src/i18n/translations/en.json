@@ -12870,5 +12870,14 @@
   "c48b9620cac2f1b7": "Secret needed",
   "e883d93c25adae8f": ["On · ", ["header"]],
   "6f931c9ab8fa5f6e": "Empty placeholders",
-  "e861546c2df47d46": "Reason"
+  "e861546c2df47d46": "Reason",
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minute"], "other": [["count"], " minutes"] }]],
+  "27adc4243ebd2308": "Auto-archive settled subagents",
+  "2bfe82418870de52": "Minutes before auto-archive",
+  "3e8efa380132e263": "Archive finished one-off subagents and delegated tasks after they stay settled. Protected threads stay untouched.",
+  "b65ae69dfb622846": "Reset auto-archive settled subagents to default",
+  "dbb51c3b81e44373": "Minutes after a subagent settles before archiving it automatically.",
+  "e2f25106a990eb79": "archive subagent delegated child settled cleanup automatically",
+  "63cf23c8ba0f203d": "Minutes after settling before auto-archive",
+  "9092b803ac3d5156": "archive subagent delegated timeout minutes delay"
 }

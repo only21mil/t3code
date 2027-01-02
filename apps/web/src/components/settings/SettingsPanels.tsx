@@ -24,8 +24,11 @@ import {
   AgentFeedbackMode,
   IDLE_COMPACTION_MODES,
   globalIdleCompaction,
+  DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   DEFAULT_UNIFIED_SETTINGS,
+  MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
@@ -115,6 +118,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   autoSettleDaysField,
   cancelAutoSettleDaysField,
+  commitAutoArchiveMinutesField,
   commitAutoSettleDaysField,
   editAutoSettleDaysField,
   failAutoSettleDaysField,
@@ -559,6 +563,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarAutoSettleOnMerge !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge
       ? [gt`Auto-settle merged threads`]
       : []),
+    ...(settings.autoArchiveSettledSubagentsAfterMinutes !==
+    DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes
+      ? [gt`Auto-archive settled subagents`]
+      : []),
     ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
       ? [gt`Resume after usage limits`]
       : []),
@@ -770,6 +778,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
+      autoArchiveSettledSubagentsAfterMinutes:
+        DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
@@ -829,6 +839,56 @@ export function useSettingsRestore(onRestored?: () => void) {
 }
 
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
+
+function AutoArchiveMinutesInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (minutes: number, options: { onFailed: () => void }) => void;
+}) {
+  const gt = useGT();
+  const [stored, setField] = useState(() => autoSettleDaysField(value));
+  const field = syncAutoSettleDaysField(stored, value);
+  if (field !== stored) setField(field);
+
+  const commit = () => {
+    const next = commitAutoArchiveMinutesField(field);
+    setField(next.field);
+    if (next.submit === null) return;
+    const { revision } = next.field;
+    onCommit(next.submit, {
+      onFailed: () => setField((current) => failAutoSettleDaysField(current, revision)),
+    });
+  };
+
+  return (
+    <Input
+      size="sm"
+      type="number"
+      min={MIN_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES}
+      max={MAX_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES}
+      className="w-full sm:w-24"
+      value={field.draft}
+      onBeforeInput={insertLocalizedDigits}
+      onChange={(event) => setField(editAutoSettleDaysField(field, event.target.value))}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Enter") commit();
+        if (event.key === "Escape" && field.dirty) {
+          event.preventDefault();
+          event.stopPropagation();
+          setField(cancelAutoSettleDaysField(field));
+        }
+      }}
+      aria-label={gt`Minutes before auto-archive`}
+    />
+  );
+}
 
 function AutoSettleDaysInput({
   value,
@@ -2407,6 +2467,57 @@ export function ThreadsSettingsPanel() {
                     updateSettings({ sidebarAutoSettleKeepPullRequests: checked })
                   }
                   aria-label={gt`Keep threads with a PR`}
+                />
+              }
+            />
+          ) : null}
+
+          <SettingsRow
+            serverScoped
+            settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
+            {...setting("auto-archive-settled-subagents")}
+            description={gt`Archive finished one-off subagents and delegated tasks after they stay settled. Protected threads stay untouched.`}
+            resetAction={
+              settings.autoArchiveSettledSubagentsAfterMinutes !==
+              DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset auto-archive settled subagents to default`}
+                  onClick={() =>
+                    updateSettings({
+                      autoArchiveSettledSubagentsAfterMinutes:
+                        DEFAULT_UNIFIED_SETTINGS.autoArchiveSettledSubagentsAfterMinutes,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <ScopedSwitch
+                settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
+                checked={settings.autoArchiveSettledSubagentsAfterMinutes !== null}
+                onCheckedChange={(checked) =>
+                  updateSettings({
+                    autoArchiveSettledSubagentsAfterMinutes: checked
+                      ? DEFAULT_AUTO_ARCHIVE_SETTLED_SUBAGENTS_AFTER_MINUTES
+                      : null,
+                  })
+                }
+                aria-label={gt`Auto-archive settled subagents`}
+              />
+            }
+          />
+          {settings.autoArchiveSettledSubagentsAfterMinutes !== null ? (
+            <SettingsRow
+              serverScoped
+              settingKeys={["autoArchiveSettledSubagentsAfterMinutes"]}
+              title={setting("minutes-before-auto-archive").title}
+              description={gt`Minutes after a subagent settles before archiving it automatically.`}
+              control={
+                <AutoArchiveMinutesInput
+                  value={settings.autoArchiveSettledSubagentsAfterMinutes}
+                  onCommit={(minutes, options) =>
+                    updateSettings({ autoArchiveSettledSubagentsAfterMinutes: minutes }, options)
+                  }
                 />
               }
             />

@@ -14296,5 +14296,14 @@
   "c48b9620cac2f1b7": "Brak sekretu",
   "e883d93c25adae8f": ["Włączony · ", ["header"]],
   "6f931c9ab8fa5f6e": "Puste symbole zastępcze",
-  "e861546c2df47d46": "Powód"
+  "e861546c2df47d46": "Powód",
+  "cf569fa5c17be3bc": [["count", "plural", { "few": [["count"], " minuty"], "many": [["count"], " minut"], "one": [["count"], " minuta"], "other": [["count"], " minuty"] }]],
+  "27adc4243ebd2308": "Automatycznie archiwizuj rozliczone podagenty",
+  "2bfe82418870de52": "Minuty przed automatyczną archiwizacją",
+  "3e8efa380132e263": "Archiwizuje ukończone jednorazowe podagenty i delegowane zadania, gdy pozostają rozliczone. Chronione wątki pozostają nietknięte.",
+  "b65ae69dfb622846": "Przywróć domyślne ustawienie automatycznej archiwizacji podagentów",
+  "dbb51c3b81e44373": "Liczba minut po rozliczeniu podagenta przed automatyczną archiwizacją.",
+  "e2f25106a990eb79": "archiwizuj podagent delegowany dziecko rozliczony porządkowanie automatycznie",
+  "63cf23c8ba0f203d": "Minuty po rozliczeniu przed automatyczną archiwizacją",
+  "9092b803ac3d5156": "archiwizuj podagent delegowany limit minuty opóźnienie"
 }

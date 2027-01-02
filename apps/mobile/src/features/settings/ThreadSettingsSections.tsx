@@ -1,11 +1,15 @@
 import { part, plural, useGT, useMessages } from "gt-react-native";
+import { AutoArchiveMinutesField } from "./components/AutoArchiveMinutesField";
 import { AutoSettleDaysField } from "./components/AutoSettleDaysField";
 import { useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ComponentProps } from "react";
 import { View } from "react-native";
 
-import { autoSettleDays } from "@t3tools/client-runtime/setting-switch";
+import {
+  autoArchiveSettledSubagentsMinutes,
+  autoSettleDays,
+} from "@t3tools/client-runtime/setting-switch";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { ScopedSwitchRow } from "../../components/ui/ScopedSwitchRow";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -24,6 +28,9 @@ export function AutoSettleSettingsRows({ page }: { readonly page: ScopedSettings
   if (targets.length === 0) return null;
   const { days, inUse, onEverywhere } = autoSettleDays(
     availability(["sidebarAutoSettleAfterDays"]).targets,
+  );
+  const autoArchive = autoArchiveSettledSubagentsMinutes(
+    availability(["autoArchiveSettledSubagentsAfterMinutes"]).targets,
   );
   // An older environment would settle these threads anyway.
   const offersKeepPullRequests =
@@ -98,6 +105,18 @@ export function AutoSettleSettingsRows({ page }: { readonly page: ScopedSettings
               gt`Until it merges or closes`,
             )
           : null}
+        <SettingSwitch
+          page={page}
+          setting="autoArchiveSettledSubagentsAfterMinutes"
+          isOn={(settings) => settings.autoArchiveSettledSubagentsAfterMinutes !== null}
+          patch={(on) => ({
+            autoArchiveSettledSubagentsAfterMinutes: on ? autoArchive.minutes : null,
+          })}
+          icon="archivebox"
+          label={gt`Auto-archive settled subagents`}
+          description={gt`After minutes settled`}
+        />
+        {autoArchive.onEverywhere ? <AutoArchiveMinutesRow page={page} /> : null}
       </SettingsSection>
     </View>
   );
@@ -145,6 +164,54 @@ function InactiveDaysRow({ page }: { readonly page: ScopedSettings }) {
         )}
       </View>
       <AutoSettleDaysField value={days} disabled={disabled} onValueChange={write} />
+    </View>
+  );
+}
+
+/** The count of minutes before archiving settled subagents, or a menu while targets differ. */
+function AutoArchiveMinutesRow({ page }: { readonly page: ScopedSettings }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { targets, disabled, note } = page.availability([
+    "autoArchiveSettledSubagentsAfterMinutes",
+  ]);
+  const { minutes, inUse } = autoArchiveSettledSubagentsMinutes(targets);
+  const write = (value: number) =>
+    void page.write({ autoArchiveSettledSubagentsAfterMinutes: value });
+  if (inUse.length > 1) {
+    return (
+      <SettingsSelectRow
+        indented
+        label={gt`Delay before archiving`}
+        value={gt({ context: "values differ across targets" })`Mixed`}
+        description={note}
+        disabled={disabled}
+        actions={inUse.map(({ count, setOn }) => ({
+          id: String(count),
+          title: gt`${plural(
+            { count },
+            { one: part`${{ count }} minute`, other: part`${{ count }} minutes` },
+          )}`,
+          subtitle: m(setOn),
+        }))}
+        onSelect={(id) => write(Number(id))}
+      />
+    );
+  }
+  return (
+    <View className="min-h-18 flex-row items-center gap-3 px-4 py-1">
+      <View className="size-6" />
+      <View className="min-w-0 flex-1 gap-1">
+        <Text textRole="body" className="text-foreground">
+          {gt`Delay before archiving`}
+        </Text>
+        {note === undefined ? null : (
+          <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
+            {note}
+          </Text>
+        )}
+      </View>
+      <AutoArchiveMinutesField value={minutes} disabled={disabled} onValueChange={write} />
     </View>
   );
 }

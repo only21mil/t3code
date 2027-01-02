@@ -871,6 +871,7 @@ const unreadableSettings = (
   defaultRuntimeMode: "approval-required",
   sidebarAutoSettleAfterDays: null,
   sidebarAutoSettleOnMerge: false,
+  autoArchiveSettledSubagentsAfterMinutes: null,
   promptSuggestionsEnabled: false,
   telemetryTier: "off",
 });

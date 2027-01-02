@@ -51,6 +51,7 @@ vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
   saveMobilePreferences: {},
 }));
+vi.mock("./components/AutoArchiveMinutesField", () => ({ AutoArchiveMinutesField: () => null }));
 vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
 vi.mock("./components/IssueTrackerList", () => ({ IssueTrackerList: () => null }));
 vi.mock("./components/SourceControlAccounts", () => ({ ProjectAccountSection: () => null }));
