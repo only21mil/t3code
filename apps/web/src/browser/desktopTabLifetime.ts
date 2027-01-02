@@ -93,7 +93,11 @@ export interface AcquiredDesktopTab {
 
 export function acquireDesktopTab(
   tabId: string,
-  serverTab?: { readonly threadId: string; readonly tabId: string },
+  serverTab?: {
+    readonly threadId: string;
+    readonly tabId: string;
+    readonly profileId?: string;
+  },
 ): AcquiredDesktopTab {
   const current =
     leases.get(tabId) ??

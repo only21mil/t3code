@@ -387,6 +387,7 @@ let contextFailure: Error | null = null;
 let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let desktopRendersNext = false;
+let desktopProfileNext: string | undefined;
 let desktopPageUrl = "about:blank";
 /** Runs before a connected desktop page answers its setup commands. */
 let desktopSetup: (() => Promise<void>) | null = null;
@@ -396,10 +397,15 @@ const desktopDetaches = new NodeEvents.EventEmitter();
 let desktopDetachReady = Promise.withResolvers<void>();
 let desktopReleased = Promise.withResolvers<void>();
 const desktopTabs = new Set<string>();
+const desktopProfiles = new Map<string, string>();
 const desktopRenders = (tabId: string) => {
   if (desktopRendersNext) {
     desktopRendersNext = false;
     desktopTabs.add(tabId);
+    if (desktopProfileNext !== undefined) {
+      desktopProfiles.set(tabId, desktopProfileNext);
+      desktopProfileNext = undefined;
+    }
   }
   return desktopTabs.has(tabId);
 };
@@ -468,6 +474,7 @@ const dependencies = Layer.mergeAll(
       ),
     ),
     isAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
+    attachedProfileId: (key) => desktopProfiles.get(key.tabId),
     isShown: (key) => shownDesktopTabs.has(key.tabId),
     isRecording: () => false,
     awaitShown: (key, timeout) =>
@@ -561,8 +568,10 @@ beforeEach(() => {
   pageCopy = "";
   keyCopy = "";
   desktopTabs.clear();
+  desktopProfiles.clear();
   shownDesktopTabs.clear();
   desktopRendersNext = false;
+  desktopProfileNext = undefined;
   desktopPageUrl = "about:blank";
   desktopSetup = null;
   desktopSizeAnswer = null;
@@ -4497,8 +4506,70 @@ it.effect.each(["default", "incognito"])(
         const error = yield* open(tabId).pipe(Effect.flip);
         expect(error).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
-          reason: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+          reason:
+            "A tab keeps its browser profile. Pass reuseExistingTab=false to open a new tab instead.",
         });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "preview_open matches an unprofiled desktop tab against the profile the desktop reported",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const reportProfiles = yield* browser.profileReporter;
+        yield* reportProfiles({
+          defaultProfileId: "profile-work",
+          profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+        });
+        const open = (tabId: PreviewTabId, profileId: string) =>
+          broker.invoke<PreviewAutomationStatus>({
+            scope,
+            tabId,
+            operation: "open",
+            input: { show: false, profileId },
+          });
+
+        desktopRendersNext = true;
+        desktopProfileNext = "profile-work";
+        const workTab = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+        yield* browser.attachViewer(viewerInput(workTab.tabId, false));
+
+        const defaultMismatch = yield* open(PreviewTabId.make(workTab.tabId), "default").pipe(
+          Effect.flip,
+        );
+        expect(defaultMismatch).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+          reason:
+            "A tab keeps its browser profile. Pass reuseExistingTab=false to open a new tab instead.",
+        });
+        const reusedWork = yield* open(PreviewTabId.make(workTab.tabId), "profile-work");
+        expect(reusedWork.tabId).toBe(workTab.tabId);
+
+        const events = yield* manager.subscribeEvents;
+        desktopConnections[0]!.context.page.emit("popup", makeContext().page);
+        let event = yield* PubSub.take(events);
+        while (event.type !== "opened") event = yield* PubSub.take(events);
+        const popupDefaultMismatch = yield* open(
+          PreviewTabId.make(event.snapshot.tabId),
+          "default",
+        ).pipe(Effect.flip);
+        expect(popupDefaultMismatch._tag).toBe("PreviewAutomationExecutionError");
+
+        desktopRendersNext = true;
+        const unknownTab = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+        });
+        yield* browser.attachViewer(viewerInput(unknownTab.tabId, false));
+        const unknownMismatch = yield* open(PreviewTabId.make(unknownTab.tabId), "default").pipe(
+          Effect.flip,
+        );
+        expect(unknownMismatch._tag).toBe("PreviewAutomationExecutionError");
       }),
     ).pipe(Effect.provide(layer)),
 );

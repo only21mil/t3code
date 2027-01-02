@@ -1895,6 +1895,60 @@ describe("PreviewManager", () => {
     }).pipe(Effect.provide(managerLayer())),
   );
 
+  effectIt.effect(
+    "reports the server tab's resolved profile on attach and clears it on close",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* DesktopBrowserHost.DesktopBrowserHost;
+        const lines = yield* Queue.unbounded<string>();
+        yield* host.events.pipe(
+          Stream.runForEach((line) => Queue.offer(lines, new TextDecoder().decode(line))),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const makeGuest = (id: number) =>
+          Object.assign(
+            makeTestPreviewWebContents(
+              async () => ({
+                toJPEG: () => Buffer.from("jpeg"),
+                getSize: () => ({ width: 100, height: 80 }),
+              }),
+              id,
+            ),
+            {
+              isDevToolsOpened: () => false,
+              getUserAgent: () => "Electron",
+              once: vi.fn(),
+              on: vi.fn(),
+            },
+          );
+        const serverTab = { threadId: "thread-1", tabId: "server-tab-profile" };
+        const first = makeGuest(51);
+        const second = makeGuest(52);
+        const manager = yield* PreviewManager.PreviewManager;
+
+        yield* manager.createTab("tab_profile", {
+          serverTab: { ...serverTab, profileId: "profile-work" },
+        });
+        yield* manager.prepareWebview(first);
+        fromId.mockReturnValue(first);
+        yield* manager.registerWebview("tab_profile", 51);
+        expect(JSON.parse(yield* Queue.take(lines))).toEqual({
+          type: "attached",
+          ...serverTab,
+          profileId: "profile-work",
+        });
+
+        yield* manager.closeTab("tab_profile");
+        expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "detached", ...serverTab });
+
+        yield* manager.createTab("tab_profile", { serverTab });
+        yield* manager.prepareWebview(second);
+        fromId.mockReturnValue(second);
+        yield* manager.registerWebview("tab_profile", 52);
+        expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "attached", ...serverTab });
+      }).pipe(Effect.provide(managerLayer())),
+  );
+
   effectIt.effect("grants each concurrent preview recording its own tab frame", () =>
     withManager((manager) =>
       Effect.gen(function* () {

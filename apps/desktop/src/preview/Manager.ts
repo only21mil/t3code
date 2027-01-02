@@ -619,6 +619,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   const annotationThemeRef = yield* Ref.make(DEFAULT_ANNOTATION_THEME);
   const annotationSendEnabled = new Map<string, boolean>();
+  const serverTabProfiles = new Map<string, string>();
   const mainWindowRef = yield* Ref.make<Option.Option<BrowserWindow>>(Option.none());
   const tabsRef = yield* SynchronizedRef.make<ReadonlyMap<string, PreviewTabState>>(new Map());
   const attachedRef = yield* Ref.make<ReadonlyMap<number, ManagedListeners>>(new Map());
@@ -1953,7 +1954,14 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           zoomFactor: normalizeZoomFactor(defaults?.zoomFactor),
           pictureInPicture: false,
           colorScheme: defaults?.colorScheme ?? "system",
-          ...(defaults?.serverTab === undefined ? {} : { serverTab: defaults.serverTab }),
+          ...(defaults?.serverTab === undefined
+            ? {}
+            : {
+                serverTab: {
+                  threadId: defaults.serverTab.threadId,
+                  tabId: defaults.serverTab.tabId,
+                },
+              }),
           audioMuted: false,
           audible: false,
           controller: "none",
@@ -1971,6 +1979,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
     if (result.created) {
       tabLifecycleGenerations.set(tabId, (tabLifecycleGenerations.get(tabId) ?? 0) + 1);
+      if (defaults?.serverTab?.profileId !== undefined) {
+        serverTabProfiles.set(tabId, defaults.serverTab.profileId);
+      }
     }
     yield* emit(tabId, result.state);
     return result.state;
@@ -1987,6 +1998,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (!(yield* SynchronizedRef.get(tabsRef)).has(tabId)) return;
     clearPendingRecording(tabId);
     annotationSendEnabled.delete(tabId);
+    serverTabProfiles.delete(tabId);
     yield* Effect.all(
       [
         cancelPickElement(tabId),
@@ -2787,9 +2799,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         return;
       }
       if (afterAttach.serverTab) {
+        const profileId = serverTabProfiles.get(tabId);
         browserHost.attach(afterAttach.serverTab, {
           webContents: wc,
           debugger: control.debugger,
+          ...(profileId === undefined ? {} : { profileId }),
           cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
           annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
           flattenScreenshot: flattenScreenshotOntoWhite,

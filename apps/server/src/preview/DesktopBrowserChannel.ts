@@ -45,6 +45,8 @@ export class DesktopBrowserChannel extends Context.Service<
     readonly detached: Stream.Stream<DesktopTabKey>;
     readonly attached: Stream.Stream<DesktopTabKey>;
     readonly isAttached: (key: DesktopTabKey) => Effect.Effect<boolean>;
+    /** The browser profile the desktop reported when attaching this tab, if known. */
+    readonly attachedProfileId: (key: DesktopTabKey) => string | undefined;
     /** Whether a desktop window draws the tab on screen, which no streamed viewer counts. */
     readonly isShown: (key: DesktopTabKey, ifUnknown?: boolean) => boolean;
     /** Whether the desktop app itself records the tab, which it can do while the tab is hidden. */
@@ -72,7 +74,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
   writeLine: (line: string) => Effect.Effect<void, E>,
 ) {
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
-  const attachedTabs = new Set<string>();
+  const attachedTabs = new Map<string, string | undefined>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
   const shownTabs = new Map<string, boolean>();
   const recordingTabs = new Set<string>();
@@ -105,7 +107,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
           return queue ? Queue.offer(queue, event.message).pipe(Effect.asVoid) : Effect.void;
         }
         case "attached":
-          attachedTabs.add(id);
+          attachedTabs.set(id, event.profileId);
           return PubSub.publish(changes, { key, attached: true });
         case "loadFailed":
           loadFailures.set(id, {
@@ -236,6 +238,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
     isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function (key) {
       return Effect.sync(() => attachedTabs.has(keyOf(key)));
     }),
+    attachedProfileId: (key) => attachedTabs.get(keyOf(key)),
     isShown,
     isRecording: (key) => recordingTabs.has(keyOf(key)),
     awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function (key, timeout) {
@@ -283,6 +286,7 @@ const make = Effect.gen(function* () {
       isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function () {
         return Effect.succeed(false);
       }),
+      attachedProfileId: () => undefined,
       endpoint: Effect.fn("DesktopBrowserChannel.endpoint")(function () {
         return Effect.die("No desktop app is attached to this server.");
       }),

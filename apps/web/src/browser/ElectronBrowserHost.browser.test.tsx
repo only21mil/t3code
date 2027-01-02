@@ -3,6 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopPreviewBridge } from "@t3tools/contracts/ipc";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
@@ -15,6 +16,12 @@ const mocks = vi.hoisted(() => ({
   registerWebview: vi.fn<DesktopPreviewBridge["registerWebview"]>(),
   getPreviewConfig: vi.fn<DesktopPreviewBridge["getPreviewConfig"]>(),
 }));
+
+vi.mock(import("~/state/primaryEnvironment"), async (original) => {
+  const actual = await original();
+  const { make } = await import("effect/reactivity/Atom");
+  return { ...actual, primaryEnvironmentIdAtom: make<EnvironmentId | null>(null) };
+});
 
 vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
 
@@ -53,8 +60,15 @@ import {
   ensureClientSettingsHydrated,
 } from "~/hooks/useSettings";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
-import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { ElectronBrowserHost } from "./ElectronBrowserHost";
+
+const setPrimaryEnvironmentId = (environmentId: EnvironmentId | null) => {
+  if (Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom)) {
+    appAtomRegistry.set(primaryEnvironmentIdAtom, environmentId);
+  }
+};
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -84,6 +98,7 @@ function setup(): Disposable {
   });
   return {
     [Symbol.dispose]() {
+      setPrimaryEnvironmentId(null);
       resetPreviewStateForTests();
       __resetClientSettingsPersistenceForTests();
     },
@@ -156,5 +171,34 @@ describe("ElectronBrowserHost", () => {
     const after = webviews();
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
+  });
+
+  it("passes the resolved default profile to desktop when a server tab omits profileId", async () => {
+    using _state = setup();
+    setPrimaryEnvironmentId(threadRef.environmentId);
+    mocks.getClientSettings.mockResolvedValue({
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }],
+      browserDefaultProfileId: "work",
+    });
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [{ ...snapshot("tab_work", "2026-01-01T00:00:01.000Z"), runtime: "server" }],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    await using _screen = await renderHost();
+
+    await vi.waitFor(() => {
+      expect(mocks.createTab).toHaveBeenCalledWith(
+        expect.stringContaining("tab_work"),
+        expect.objectContaining({
+          serverTab: {
+            threadId: threadRef.threadId,
+            tabId: "tab_work",
+            profileId: "work",
+          },
+        }),
+      );
+    });
   });
 });

@@ -76,6 +76,8 @@ export interface DesktopBrowserTabKey {
 export interface DesktopBrowserTabDebugger {
   readonly webContents: Electron.WebContents;
   readonly debugger: Electron.Debugger;
+  /** The resolved browser profile partition attached by the renderer for this tab. */
+  readonly profileId?: string;
   /** Runs after the server clears the tab's cookies, so state kept beside them goes too. */
   readonly cookiesCleared?: () => Promise<void>;
   /** Whether the person at this window is annotating the page, whose overlay is theirs alone. */
@@ -314,8 +316,9 @@ export const make = Effect.gen(function* () {
   const emit = (event: DesktopBrowserEventType) => runFork(PubSub.publish(outbox, event));
   const announcement = (key: DesktopBrowserTabKey): ReadonlyArray<DesktopBrowserEventType> => {
     const shown = shownTabs.get(keyOf(key));
+    const profileId = tabs.get(keyOf(key))?.debuggee.profileId;
     return [
-      { type: "attached", ...key },
+      { type: "attached", ...key, ...(profileId === undefined ? {} : { profileId }) },
       ...(shown === undefined ? [] : [{ type: "shown" as const, ...key, shown }]),
       ...(recordingTabs.has(keyOf(key))
         ? [{ type: "recording" as const, ...key, recording: true }]

@@ -16,9 +16,10 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
         Queue.offer(input, new TextEncoder().encode(`${JSON.stringify(event)}\n`));
 
       expect(channel.isShown(key)).toBe(true);
-      yield* send({ type: "attached", ...key });
+      yield* send({ type: "attached", ...key, profileId: "profile-work" });
       yield* channel.awaitAttached(key, "5 seconds");
       expect(channel.isShown(key)).toBe(true);
+      expect(channel.attachedProfileId(key)).toBe("profile-work");
 
       yield* send({ type: "shown", ...key, shown: false });
       yield* send({ type: "recording", ...key, recording: true });
@@ -26,6 +27,9 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       yield* channel.awaitAttached({ threadId: key.threadId, tabId: "sentinel-1" }, "5 seconds");
       expect(channel.isShown(key)).toBe(false);
       expect(channel.isRecording(key)).toBe(true);
+      expect(channel.attachedProfileId({ threadId: key.threadId, tabId: "sentinel-1" })).toBe(
+        undefined,
+      );
 
       const shown = yield* channel.awaitShown(key, "5 seconds").pipe(Effect.forkChild);
       yield* send({ type: "shown", ...key, shown: true });
@@ -38,6 +42,7 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       yield* channel.awaitAttached({ threadId: key.threadId, tabId: "sentinel-3" }, "5 seconds");
       expect(channel.isShown(key)).toBe(true);
       expect(channel.isRecording(key)).toBe(false);
+      expect(channel.attachedProfileId(key)).toBe(undefined);
     }).pipe(
       Effect.provideServiceEffect(
         DesktopBrowserChannel.DesktopBrowserChannel,
