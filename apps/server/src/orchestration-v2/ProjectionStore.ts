@@ -1230,6 +1230,14 @@ export interface ProjectionStoreV2Shape {
   readonly listThreadsDelegatedFrom: (
     environmentId: EnvironmentId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, ProjectionStoreV2Error>;
+  /** Undeleted captain threads that currently hold linked-thread claims. */
+  readonly listCaptainsWithLinkedThreads: Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly linkedThreads: NonNullable<OrchestrationV2AppThread["linkedThreads"]>;
+    }>,
+    ProjectionStoreV2Error
+  >;
   /**
    * Which of `childThreadIds` a task of this parent runs in. Null when that cannot be told: the
    * parent is missing or deleted, or one of its task rows cannot be read.
@@ -16071,6 +16079,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return threads;
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listCaptainsWithLinkedThreads: ProjectionStoreV2Shape["listCaptainsWithLinkedThreads"] =
+      Effect.gen(function* () {
+        const rows = yield* sql<ThreadPayloadRow>`
+          SELECT payload_json, updated_at
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND json_type(payload_json, '$.captain') = 'object'
+            AND json_array_length(payload_json, '$.linkedThreads') > 0
+        `;
+        const captains: Array<{
+          readonly threadId: ThreadId;
+          readonly linkedThreads: NonNullable<OrchestrationV2AppThread["linkedThreads"]>;
+        }> = [];
+        for (const row of rows) {
+          const decoded = yield* Effect.option(decodeThreadRow(row));
+          if (Option.isNone(decoded)) continue;
+          const thread = decoded.value;
+          if (
+            thread.handoff?.state !== "departed" &&
+            thread.linkedThreads !== undefined &&
+            thread.linkedThreads.length > 0
+          ) {
+            captains.push({ threadId: thread.id, linkedThreads: thread.linkedThreads });
+          }
+        }
+        return captains;
+      }).pipe(Effect.mapError(shellSnapshotReadError));
+
     const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
       "ProjectionStore.listActiveThreadPage",
     )(function* ({ projectId, archived, cursor, limit, excludeLocalSubagents }) {
@@ -16614,6 +16650,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getWorktreeUse: shellRead(getWorktreeUse),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       listThreadsDelegatedFrom: independent(listThreadsDelegatedFrom),
+      listCaptainsWithLinkedThreads: listCaptainsWithLinkedThreads.pipe(NodeSqliteClient.readOnly),
       findRecordedRemoteChildren: independent(findRecordedRemoteChildren),
       hasRecoveredDelegationClaims: independent(hasRecoveredDelegationClaims),
       markDelegationClaimsRecovered,
