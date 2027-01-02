@@ -148,6 +148,7 @@ describe("Spec: Captains", () => {
         Story.when(Thread.send(captain, "ship the release")),
         Story.turnStarts(captain),
         Story.when(Thread.askUser(captain, "Which store first?", ["iOS", "Android"])),
+        Story.when(Thread.askUser(captain, "Announce it now?", ["Yes", "No"])),
         // The captain goes on, and the question outlives its turn.
         asks(true),
         Story.emit(sent("asked", "Both builds are ready.")),
@@ -155,11 +156,18 @@ describe("Spec: Captains", () => {
         Story.runs(captain, ["completed"]),
         asks(true),
         Story.when(Thread.answer(captain, "Android")),
-        asks(false),
+        asks(true),
         Story.turnStarts(
           captain,
           /^Which store first\?\nAndroid\n\n\[T3 Code: you are the captain/,
         ),
+
+        // Repeating the unanswered question in a new turn must leave just one card.
+        Story.when(Thread.askUser(captain, "Announce it now?", ["Yes", "No"])),
+        Story.emit(Provider.turnCompleted(captain)),
+        Story.when(Thread.answer(captain, "No")),
+        asks(false),
+        Story.turnStarts(captain, /^Announce it now\?\nNo\n/),
 
         Story.when(Thread.askUser(captain, "Announce it now?", [])),
         asks(true),
@@ -187,6 +195,42 @@ describe("Spec: Captains", () => {
       );
     },
   );
+
+  it.effect("keeps the same question from two scheduled sessions apart", () => {
+    const nightly = [
+      Story.when(
+        Thread.queue(captain, "check the build", {
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:nightly"),
+          freshContext: true,
+          createdBy: "agent",
+        }),
+      ),
+      Story.turnStarts(captain, /check the build/),
+      Story.when(Thread.askUser(captain, "Publish this build?", ["Publish", "Hold"])),
+      Story.emit(sent("asked", "The build passed.")),
+      Story.emit(Provider.turnCompleted(captain)),
+    ];
+    return story(
+      Story.when(Thread.create(captain, { captain: true })),
+      Story.when(Thread.send(captain, "ship the release")),
+      Story.turnStarts(captain),
+      Story.emit(sent("told", "On it.")),
+      Story.emit(Provider.turnCompleted(captain)),
+      ...nightly,
+      ...nightly,
+      Story.when(Thread.answer(captain, "Hold")),
+      Story.turnStarts(captain, /^Publish this build\?\nHold\n/),
+      Story.emit(sent("held", "Held.")),
+      Story.emit(Provider.turnCompleted(captain)),
+      Story.when(Thread.answer(captain, "Publish")),
+      Story.turnStarts(captain, /^Publish this build\?\nPublish\n/),
+      Story.projection(captain, ({ runs }) => {
+        const [, first, second, held, published] = runs.map((run) => run.providerThreadId);
+        assert.notStrictEqual(first, second);
+        assert.sameMembers([held, published], [first, second]);
+      }),
+    );
+  });
 
   it.effect("records no question for a turn the user stopped", () =>
     story(
@@ -738,6 +782,68 @@ describe("Spec: Captains", () => {
         Story.emit(Provider.assistantMessage(worker, "The review asks for a rewrite.")),
         Story.emit(Provider.turnCompleted(worker)),
         Story.turnStarts(captain, /asks for a rewrite/),
+      );
+    });
+
+    describe("a pull request update queued during a worker's first task", () => {
+      const worker = Thread.ref("captain-worker");
+      const update = (text: string) =>
+        Story.when(
+          Thread.prNews(worker, 7, text, {
+            outcome: "updated",
+            checksPending: false,
+            headSha: "abc1234",
+          }),
+        );
+      const working = [
+        ...startCaptain,
+        Story.when(Thread.send(captain, "fix the login crash")),
+        Story.turnStarts(captain),
+        Story.when(Thread.delegate(captain, "fix it and open a PR", { as: worker })),
+        Story.turnStarts(worker),
+        Story.emit(sent("started", "On it.")),
+        Story.emit(Provider.turnCompleted(captain)),
+        Story.when(Thread.watchPr(worker, 7)),
+        Story.emit(Provider.assistantMessage(worker, "Opened #7.")),
+      ];
+
+      it.effect("holds the result until the worker handled it", () =>
+        story(
+          ...working,
+          update("New review on #7"),
+          Story.emit(Provider.turnCompleted(worker)),
+          Story.turnStarts(worker, /New review/),
+          Story.advance("10 seconds"),
+          Story.runs(captain, ["completed", "completed"]),
+          Story.emit(Provider.assistantMessage(worker, "The review asks for a rewrite.")),
+          Story.emit(Provider.turnCompleted(worker)),
+          Story.turnStarts(captain, /asks for a rewrite/),
+        ),
+      );
+
+      it.effect("keeps the earlier reply when the worker says nothing to it", () =>
+        story(
+          ...working,
+          update("New review on #7"),
+          Story.emit(Provider.turnCompleted(worker)),
+          Story.turnStarts(worker, /New review/),
+          update("New comment on #7"),
+          Story.emit(Provider.assistantMessage(worker, "The review found a blocker.")),
+          Story.emit(Provider.turnCompleted(worker)),
+          Story.turnStarts(worker, /New comment/),
+          Story.emit(Provider.turnCompleted(worker)),
+          Story.turnStarts(captain, /found a blocker/),
+        ),
+      );
+
+      it.effect("does not hold back a failure", () =>
+        story(
+          ...working,
+          update("Checks await approval on #7"),
+          Story.when(Thread.pushPr(worker)),
+          Story.emit(Provider.turnFailed(worker, { message: "The provider broke" })),
+          Story.turnStarts(captain, /The provider broke/),
+        ),
       );
     });
 

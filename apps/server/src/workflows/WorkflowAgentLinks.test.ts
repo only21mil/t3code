@@ -481,25 +481,29 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
     // The error comes with the status read: ending the step costs no extra call.
     assert.equal(there.calls.filter((call) => call.tool === "t3_thread_read").length, 1);
 
-    // regression: #69022 a refusal lost on the way back has the step send the prompt again
-    const refusals = [];
-    for (const latestRunId of ["turn-1", "turn-2"]) {
-      const refusing = peer({
-        t3_thread_wait: [{ ...waited, timedOut: false }],
-        t3_thread_read: [
-          { ...page, thread: { ...threadDetail, latestRunId, lastErrorCode: "refusal" } },
-        ],
-      });
-      const refused = yield* Effect.provide(
-        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-        ),
-        refusing.layer,
-      );
-      refusals.push(refused.refused);
+    // regression: #69022 a cause lost on the way back has the step send the prompt again
+    for (const [cause, expected] of [
+      [{ lastErrorCode: "refusal" }, { refused: true }],
+      [{ lastErrorClass: "usage_limit" }, { usageLimited: true }],
+    ] as const) {
+      const results = [];
+      for (const latestRunId of ["turn-1", "turn-2"]) {
+        const ending = peer({
+          t3_thread_wait: [{ ...waited, timedOut: false }],
+          t3_thread_read: [{ ...page, thread: { ...threadDetail, latestRunId, ...cause } }],
+        });
+        results.push(
+          yield* Effect.provide(
+            Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+              links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+            ),
+            ending.layer,
+          ),
+        );
+      }
+      // A later turn's cause says nothing about this one.
+      assert.deepStrictEqual(results, [{ ...result, ...expected }, result]);
     }
-    // A later turn's refusal says nothing about this one.
-    assert.deepStrictEqual(refusals, [true, undefined]);
   }),
 );
 
