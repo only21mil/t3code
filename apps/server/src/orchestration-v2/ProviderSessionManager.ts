@@ -2032,18 +2032,31 @@ export const layerWithOptions = (
         },
       );
 
+      const writeReleasedWorkEvents = (
+        thread: ReleasedProviderThread,
+        releasedAt: DateTime.Utc,
+        noted: Set<ReleasedProviderThread>,
+        permit: Semaphore.Semaphore,
+      ) =>
+        permit.withPermits(1)(
+          eventSink
+            .withProviderBatch(
+              Effect.gen(function* () {
+                yield* writeReleasedToolCallEvents(thread, releasedAt);
+                yield* writeReleasedSubagentEvents(thread, releasedAt);
+                if (!noted.has(thread)) yield* writeReleasedWorkNote(thread);
+              }),
+            )
+            .pipe(Effect.tap(() => Effect.sync(() => noted.add(thread)))),
+        );
+
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
-        releasedAt: DateTime.Utc,
+        writeWork: (thread: ReleasedProviderThread) => ReturnType<typeof writeReleasedWorkEvents>,
       ) =>
         Effect.forEach(
           released,
-          (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
-            ),
+          (thread) => writeReleasedRosterEvents(thread).pipe(Effect.andThen(writeWork(thread))),
           { discard: true },
         );
 
@@ -2054,6 +2067,9 @@ export const layerWithOptions = (
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
+        readonly writeWorkEvents: (
+          thread: ReleasedProviderThread,
+        ) => ReturnType<typeof writeReleasedWorkEvents>;
       }) =>
         Effect.all(
           [
@@ -2064,7 +2080,10 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.writeWorkEvents,
+              ),
             ),
           ],
           { concurrency: 1 },
@@ -2247,14 +2266,13 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
-                  const afterDrain = Effect.forEach(
-                    releasedProviderThreads,
-                    (thread) =>
-                      writeReleasedToolCallEvents(thread, releasedAt).pipe(
-                        Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
-                      ),
-                    { discard: true },
-                  ).pipe(logReleaseFailure(input.providerSessionId));
+                  const workPermit = yield* Semaphore.make(1);
+                  const workNoteWritten = new Set<ReleasedProviderThread>();
+                  const writeWorkEvents = (thread: ReleasedProviderThread) =>
+                    writeReleasedWorkEvents(thread, releasedAt, workNoteWritten, workPermit);
+                  const afterDrain = Effect.forEach(releasedProviderThreads, writeWorkEvents, {
+                    discard: true,
+                  }).pipe(logReleaseFailure(input.providerSessionId));
                   let interrupted: ReadonlyArray<SessionSubscriber> = [];
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
@@ -2285,6 +2303,7 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedProviderThreads,
                     releasedAt,
+                    writeWorkEvents,
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
