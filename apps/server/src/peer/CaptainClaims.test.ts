@@ -501,6 +501,61 @@ live(
 );
 
 live(
+  "stopping an idle captain stops an active worker under an idle claim-only remote lead",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* here.remote.start();
+    yield* move(here, "take");
+    assert.lengthOf(yield* tasks(here), 0);
+    const workerId = ThreadId.make("thread:remote-worker");
+    const lead = yield* there.read(loginId);
+    const now = yield* DateTime.now;
+    yield* Context.get(there.context, EventSink.EventSinkV2).write({
+      commandId: CommandId.make(`command:create:${workerId}`),
+      events: [
+        {
+          id: EventId.make(`event:create:${workerId}`),
+          type: "thread.created",
+          threadId: workerId,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: {
+            ...lead,
+            id: workerId,
+            title: "remote-worker",
+            delegatedFrom: undefined,
+            lineage: {
+              rootThreadId: loginId,
+              parentThreadId: loginId,
+              relationshipToParent: "subagent",
+            },
+          },
+        },
+      ],
+    });
+    yield* there.startActiveRun(workerId);
+    yield* here.threads.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("command:stop-idle-captain-remote-worker"),
+      threadId: captainId,
+    });
+    yield* until(
+      there,
+      workerId,
+      there.threads.getThreadRecords(workerId, ["turnItems"]),
+      ({ turnItems }) => turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+    const captain = yield* until(
+      here,
+      captainId,
+      here.read(captainId),
+      (thread) => thread.linkedThreads?.[0]?.stoppedThere === true,
+    );
+    assert.strictEqual(captain.linkedThreads?.[0]?.stopCount, 1);
+  }),
+);
+
+live(
   "stopping a captain does not stop a claim-only remote thread taken back there unseen",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
