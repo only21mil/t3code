@@ -8,7 +8,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
   hasAnyThreadSubagents,
   resolveSubagentStopTarget,
@@ -833,7 +833,8 @@ describe("deriveThreadSubagentsOverview", () => {
       captainOrdered.indexOf("thread:lead-c"),
     );
     expect(
-      collectDisplayedSubagentThreadIds({
+      collectDisplayedSubagentThreadIdsByEnvironment({
+        environmentId: env,
         currentThreadId: captainId,
         projection: {
           runs: [],
@@ -851,10 +852,123 @@ describe("deriveThreadSubagentsOverview", () => {
                 ],
               },
             }),
+            subagent({
+              id: "remote-worker",
+              threadId: captainId,
+              childThreadId: null,
+              status: "running",
+              remoteChild: {
+                environmentId: EnvironmentId.make("env-remote"),
+                threadId: ThreadId.make("remote-thread-1"),
+                label: "Remote worker",
+              },
+            }),
           ],
         },
         shells: [workerShell],
       }),
-    ).toEqual([captainId, memberId, workerId].sort());
+    ).toEqual([
+      [env, [captainId, memberId, workerId].sort()],
+      [EnvironmentId.make("env-remote"), ["remote-thread-1"]],
+    ]);
+  });
+
+  it("assigns a workflow whose subject became a URL to the deepest visible referencing thread across branches", () => {
+    const env = EnvironmentId.make("env-a");
+    const captainId = ThreadId.make("captain");
+    const leadA = ThreadId.make("lead-a");
+    const leadB = ThreadId.make("lead-b");
+    const workerW = ThreadId.make("worker-w");
+    const urlRun = {
+      environmentId: env,
+      node: {
+        run: {
+          runId: "shared-url-run",
+          workflow: "deploy",
+          version: 1,
+          title: "Deploy app",
+          status: "waiting" as const,
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: "2026-06-20T00:00:00.000Z",
+          updatedAt: "2026-06-20T00:01:00.000Z",
+          endedAt: null,
+          subject: {
+            kind: "url" as const,
+            key: "https://github.com/pingdotgg/t3code/pull/10",
+            address: { url: "https://github.com/pingdotgg/t3code/pull/10" },
+            title: "PR 10",
+            url: "https://github.com/pingdotgg/t3code/pull/10",
+          },
+          threadIds: [leadA, workerW],
+        },
+        questions: [],
+        children: [],
+      },
+    };
+    const workerShell = {
+      id: workerW,
+      title: "Worker W",
+      status: "idle",
+      activityRunStatus: "completed",
+      lineage: {
+        rootThreadId: captainId,
+        parentThreadId: leadB,
+        relationshipToParent: "subagent",
+      },
+      createdAt: at("2026-06-20T00:00:00.000Z"),
+      updatedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T00:00:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T00:05:00.000Z"),
+      activityRunStartedAt: null,
+      runningSubagentCount: 0,
+      forkedFrom: null,
+    } as unknown as OrchestrationV2ThreadShell;
+
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: env,
+        snapshot: {
+          workflows: [],
+          questions: [],
+          runs: [urlRun.node.run],
+        },
+      },
+    ]);
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: captainId,
+      environmentId: env,
+      projection: {
+        runs: [run("run-1", "completed")],
+        subagents: [
+          subagent({
+            id: "lead-a-node",
+            threadId: captainId,
+            childThreadId: leadA,
+            status: "completed",
+            title: "Lead A",
+          }),
+          subagent({
+            id: "lead-b-node",
+            threadId: captainId,
+            childThreadId: leadB,
+            status: "completed",
+            title: "Lead B",
+          }),
+        ],
+      },
+      shells: [workerShell],
+      activeWorkflowsByThread: activeByThread,
+    });
+    const byParent = groupBackgroundWorkflowsByParent(overview.rows);
+    expect(byParent.get(`thread:${leadA}`) ?? []).toEqual([]);
+    expect(byParent.get(`thread:${workerW}`)?.map((entry) => entry.node.run.runId)).toEqual([
+      "shared-url-run",
+    ]);
   });
 });

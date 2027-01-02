@@ -180,3 +180,61 @@ it.effect("start attributes the calling thread and preserves an explicit --subje
     assert.deepStrictEqual(blankSubject.calls, []);
   }),
 );
+
+it.effect("start retries once without threadId against older servers that refuse it", () =>
+  Effect.gen(function* () {
+    const olderServer: McpToolSession["call"] = (_tool, input) =>
+      "threadId" in input
+        ? Effect.succeed({
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Invalid parameters for tool 't3_workflow': Unknown argument "threadId". Accepted arguments: action, workflow, input, idempotencyKey, subject.`,
+              },
+            ],
+          })
+        : Effect.succeed({ structuredContent: { run: makeRun("running"), steps: [] } });
+    const retried = yield* runCli(
+      [
+        "start",
+        "review",
+        "--key",
+        "k-old",
+        "--subject",
+        "https://github.com/pingdotgg/t3code/pull/9",
+      ],
+      olderServer,
+      { T3CODE_THREAD_ID: "thread-lead" },
+    );
+    assert.isUndefined(retried.error);
+    assert.deepStrictEqual(retried.calls, [
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k-old",
+        subject: "https://github.com/pingdotgg/t3code/pull/9",
+        threadId: "thread-lead",
+      },
+      {
+        action: "start",
+        workflow: "review",
+        input: {},
+        idempotencyKey: "k-old",
+        subject: "https://github.com/pingdotgg/t3code/pull/9",
+      },
+    ]);
+
+    const otherFailure: McpToolSession["call"] = () =>
+      Effect.succeed({
+        isError: true,
+        content: [{ type: "text", text: `Invalid "threadId" format.` }],
+      });
+    const failed = yield* runCli(["start", "review", "--key", "k-fail"], otherFailure, {
+      T3CODE_THREAD_ID: "thread-lead",
+    });
+    assert.isDefined(failed.error);
+    assert.lengthOf(failed.calls, 1);
+  }),
+);

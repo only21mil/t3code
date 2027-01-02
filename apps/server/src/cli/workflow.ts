@@ -70,6 +70,12 @@ const runArgument = Argument.String("run").pipe(Argument.withDescription("Run id
 const readRun = (tools: ThreadTools, runId: string) =>
   tools.call("t3_workflow", { action: "read", runId }, RunResult);
 
+// Older servers refuse arguments they do not know, naming them in quotes.
+const refusesThreadId = (error: { readonly _tag: string; readonly message: string }) =>
+  error._tag === "ThreadToolFailedError" &&
+  error.message.includes("Unknown argument") &&
+  error.message.includes('"threadId"');
+
 const startCommand = Command.make("start", {
   ...projectLocationFlags,
   workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow name.")),
@@ -102,18 +108,22 @@ const startCommand = Command.make("start", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.workflow.start")(function* (tools) {
-          const started = yield* tools.call(
-            "t3_workflow",
-            {
-              action: "start",
-              workflow: flags.workflow,
-              input,
-              idempotencyKey: flags.key,
-              ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
-              ...(callingThread ? { threadId: callingThread } : {}),
-            },
-            RunResult,
-          );
+          const callStart = (withThreadId: boolean) =>
+            tools.call(
+              "t3_workflow",
+              {
+                action: "start",
+                workflow: flags.workflow,
+                input,
+                idempotencyKey: flags.key,
+                ...(Option.isSome(flags.subject) ? { subject: flags.subject.value } : {}),
+                ...(withThreadId && callingThread ? { threadId: callingThread } : {}),
+              },
+              RunResult,
+            );
+          const started = yield* callingThread
+            ? callStart(true).pipe(Effect.catchIf(refusesThreadId, () => callStart(false)))
+            : callStart(false);
           yield* printRun(started, flags.json);
         }),
       );

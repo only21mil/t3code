@@ -13,6 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
+import { startSubjectReference } from "./runReferences.ts";
 import WorkflowRunIndexesMigration from "../persistence/Migrations/114_WorkflowRunIndexes.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
@@ -1204,6 +1205,79 @@ it.effect("keeps new runs in start order when the list and watch share a timesta
           ["run-b", "run-c", "run-a"],
         );
       }
+    }),
+  ),
+);
+
+it.effect("persists winning start subject and owner atomically and trims thread subjects", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const inserted = yield* store.runStarted({
+        runId: "atomic-run",
+        workflow: "deploy",
+        version: 1,
+        engineTag: "deploy@1",
+        idempotencyKey: "k-atomic",
+        input: {},
+        subject: startSubjectReference("https://github.com/pingdotgg/t3code/pull/42"),
+        ownerThreadId: " lead-owner ",
+      });
+      assert.isTrue(inserted);
+      const duplicate = yield* store.runStarted({
+        runId: "atomic-run",
+        workflow: "deploy",
+        version: 1,
+        engineTag: "deploy@1",
+        idempotencyKey: "k-atomic",
+        input: {},
+        subject: startSubjectReference("other-thread"),
+        ownerThreadId: "other-owner",
+      });
+      assert.isFalse(duplicate);
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-owner"])).map((run) => run.run_id),
+        ["atomic-run"],
+      );
+      assert.deepStrictEqual(yield* store.activeForThreads(["other-owner"]), []);
+      assert.deepStrictEqual((yield* store.threadReferences(["atomic-run"])).get("atomic-run"), [
+        "lead-owner",
+      ]);
+
+      const padded = startSubjectReference(" lead-10 ");
+      assert.strictEqual(padded.key, "lead-10");
+      assert.deepStrictEqual(padded.address, { threadId: "lead-10" });
+      yield* store.runStarted({
+        runId: "trimmed-subject-run",
+        workflow: "review",
+        version: 1,
+        engineTag: "review@1",
+        idempotencyKey: "k-trimmed",
+        input: {},
+        subject: padded,
+      });
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-10"])).map((run) => run.run_id),
+        ["trimmed-subject-run"],
+      );
+      yield* store.runStarted({
+        runId: "raw-untrimmed-subject-run",
+        workflow: "review",
+        version: 1,
+        engineTag: "review@1",
+        idempotencyKey: "k-raw-untrimmed",
+        input: {},
+        subject: {
+          kind: "thread",
+          key: " lead-11 ",
+          address: { threadId: " lead-11 " },
+          title: "",
+        },
+      });
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-11"])).map((run) => run.run_id),
+        ["raw-untrimmed-subject-run"],
+      );
     }),
   ),
 );

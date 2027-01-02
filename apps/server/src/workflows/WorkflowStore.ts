@@ -21,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { normalizeReference, threadReference } from "./runReferences.ts";
 import type { Woke } from "./workflow.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
@@ -297,6 +298,8 @@ export class WorkflowStore extends Context.Service<
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
+      readonly subject?: ReferenceInput | undefined;
+      readonly ownerThreadId?: string | undefined;
     }) => Effect.Effect<boolean>;
     readonly runStatus: (
       runId: string,
@@ -986,21 +989,69 @@ export const make = Effect.gen(function* () {
     changes,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
+      const subject = run.subject === undefined ? undefined : normalizeReference(run.subject);
+      const ownerThreadId = run.ownerThreadId?.trim();
+      const keptSubject =
+        subject === undefined
+          ? undefined
+          : ({
+              kind: subject.kind,
+              key: subject.key,
+              address: subject.address,
+              title: subjectTitle(subject.title),
+              url: subject.url ?? null,
+            } satisfies WorkflowRunSubject);
+      const initialReferences = [
+        ...(subject === undefined ? [] : [subject]),
+        ...(ownerThreadId &&
+        (subject?.kind !== WorkflowReferenceKind.thread || subject.key !== ownerThreadId)
+          ? [threadReference(ownerThreadId)]
+          : []),
+      ];
+      const insertRun = sql`
+        INSERT INTO workflow_runs (
+          run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
+          parent_run_id, parent_wait, subject_kind, subject_key, subject_url, subject_json,
+          started_at, updated_at
+        ) VALUES (
+          ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
+          ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
+          ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
+          ${keptSubject?.kind ?? null}, ${keptSubject?.key ?? null},
+          ${keptSubject?.url ?? null},
+          ${keptSubject === undefined ? null : jsonText(keptSubject)},
+          ${at}, ${at}
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING run_id
+      `;
       // A start under a key that already has its run changes nothing, and tells nobody.
-      const inserted = yield* sql`
-          INSERT INTO workflow_runs (
-            run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
-          ) VALUES (
-            ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
-            ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
-            ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
-          )
-          ON CONFLICT DO NOTHING
-          RETURNING run_id
-        `.pipe(Effect.orDie);
-      if (inserted.length === 0) return false;
+      const wasInserted = yield* (
+        initialReferences.length === 0
+          ? insertRun.pipe(Effect.map((inserted) => inserted.length > 0))
+          : sql.withTransaction(
+              Effect.gen(function* () {
+                const inserted = yield* insertRun;
+                if (inserted.length === 0) return false;
+                for (const reference of initialReferences) {
+                  const title = graphemePrefix(reference.title, REFERENCE_TITLE_KEPT);
+                  yield* sql`
+                    INSERT INTO workflow_run_references (
+                      run_id, kind, key, address_json, title, url, state, steps_json, origin, noted_at
+                    ) VALUES (
+                      ${run.runId}, ${reference.kind}, ${reference.key},
+                      ${jsonText(reference.address)}, ${title},
+                      ${reference.url ?? null}, ${reference.state ?? null},
+                      '[]', 'trigger', ${at}
+                    )
+                    ON CONFLICT (run_id, kind, key) DO NOTHING
+                  `;
+                }
+                return true;
+              }),
+            )
+      ).pipe(Effect.orDie);
+      if (!wasInserted) return false;
       yield* PubSub.publish(changes, run.runId);
       yield* tell(run.runId, run.runId, at, { type: "workflow.run_started" });
       return true;
@@ -1190,7 +1241,8 @@ export const make = Effect.gen(function* () {
         sql`UPDATE workflow_runs SET tags_json = ${jsonText([...tags])} WHERE run_id = ${runId}`,
       );
     }),
-    runSubject: Effect.fn("WorkflowStore.runSubject")(function* (runId, subject) {
+    runSubject: Effect.fn("WorkflowStore.runSubject")(function* (runId, rawSubject) {
+      const subject = normalizeReference(rawSubject);
       // What a step already learned of it stands in for what the workflow did not say.
       const known = (yield* sql<{ readonly title: string; readonly url: string | null }>`
         SELECT title, url FROM workflow_run_references
@@ -2154,21 +2206,23 @@ export const make = Effect.gen(function* () {
         WHERE s.run_id = ${runId} ORDER BY s.started_at, s.rowid
       `.pipe(Effect.orDie);
     }),
-    referenceNoted: Effect.fn("WorkflowStore.referenceNoted")(function* (runId, step, reference) {
-      const at = yield* now;
-      const addressJson = jsonText(reference.address);
-      const title = graphemePrefix(reference.title, REFERENCE_TITLE_KEPT);
-      const changed = yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const rows = yield* sql<ReferenceRow>`
+    referenceNoted: Effect.fn("WorkflowStore.referenceNoted")(
+      function* (runId, step, rawReference) {
+        const reference = normalizeReference(rawReference);
+        const at = yield* now;
+        const addressJson = jsonText(reference.address);
+        const title = graphemePrefix(reference.title, REFERENCE_TITLE_KEPT);
+        const changed = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const rows = yield* sql<ReferenceRow>`
               SELECT kind, key, address_json, title, url, state, steps_json, origin
               FROM workflow_run_references
               WHERE run_id = ${runId} AND kind = ${reference.kind} AND key = ${reference.key}
             `;
-            const row = rows[0];
-            if (row === undefined) {
-              yield* sql`
+              const row = rows[0];
+              if (row === undefined) {
+                yield* sql`
                 INSERT INTO workflow_run_references (
                   run_id, kind, key, address_json, title, url, state, steps_json, origin, noted_at
                 ) VALUES (
@@ -2178,41 +2232,44 @@ export const make = Effect.gen(function* () {
                   ${at}
                 )
               `;
-              yield* subjectLearned(runId, reference, title, reference.url ?? null);
-              return true;
-            }
-            const steps = jsonValue(row.steps_json) as ReadonlyArray<string>;
-            const next = {
-              address_json: addressJson,
-              title: title === "" ? row.title : title,
-              url: reference.url ?? row.url,
-              state: reference.state ?? row.state,
-              steps_json:
-                step === null || steps.includes(step) ? row.steps_json : jsonText([...steps, step]),
-            };
-            // A touch that says nothing new is no change, so a look every minute costs no list.
-            if (
-              next.address_json === row.address_json &&
-              next.title === row.title &&
-              next.url === row.url &&
-              next.state === row.state &&
-              next.steps_json === row.steps_json
-            ) {
-              return false;
-            }
-            yield* sql`
+                yield* subjectLearned(runId, reference, title, reference.url ?? null);
+                return true;
+              }
+              const steps = jsonValue(row.steps_json) as ReadonlyArray<string>;
+              const next = {
+                address_json: addressJson,
+                title: title === "" ? row.title : title,
+                url: reference.url ?? row.url,
+                state: reference.state ?? row.state,
+                steps_json:
+                  step === null || steps.includes(step)
+                    ? row.steps_json
+                    : jsonText([...steps, step]),
+              };
+              // A touch that says nothing new is no change, so a look every minute costs no list.
+              if (
+                next.address_json === row.address_json &&
+                next.title === row.title &&
+                next.url === row.url &&
+                next.state === row.state &&
+                next.steps_json === row.steps_json
+              ) {
+                return false;
+              }
+              yield* sql`
               UPDATE workflow_run_references
               SET address_json = ${next.address_json}, title = ${next.title}, url = ${next.url},
                   state = ${next.state}, steps_json = ${next.steps_json}
               WHERE run_id = ${runId} AND kind = ${reference.kind} AND key = ${reference.key}
             `;
-            yield* subjectLearned(runId, reference, next.title, next.url);
-            return true;
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (changed) yield* PubSub.publish(changes, runId);
-    }),
+              yield* subjectLearned(runId, reference, next.title, next.url);
+              return true;
+            }),
+          )
+          .pipe(Effect.orDie);
+        if (changed) yield* PubSub.publish(changes, runId);
+      },
+    ),
     references: Effect.fn("WorkflowStore.references")(function* (runId) {
       const rows = yield* sql<ReferenceRow>`
         SELECT kind, key, address_json, title, url, state, steps_json, origin

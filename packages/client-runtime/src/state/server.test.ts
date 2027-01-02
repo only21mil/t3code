@@ -858,10 +858,11 @@ it.effect(
         initialConfigValueAtom: () => Atom.make(null),
       });
       const registry = AtomRegistry.make();
-      const envKey = JSON.stringify([ENVIRONMENT_ID]);
+      const scopedKey = (threadIds: ReadonlyArray<string>) =>
+        JSON.stringify([[ENVIRONMENT_ID, threadIds]]);
 
       const readActive = (threadIds: ReadonlyArray<string>) =>
-        registry.get(atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)));
+        registry.get(atoms.activeBackgroundWorkflowsForThreads(scopedKey(threadIds)));
       const mountActive = (threadIds: ReadonlyArray<string>) =>
         Effect.gen(function* () {
           const seen =
@@ -872,7 +873,7 @@ it.effect(
               >
             >();
           const unsubscribe = registry.subscribe(
-            atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)),
+            atoms.activeBackgroundWorkflowsForThreads(scopedKey(threadIds)),
             (value) => Queue.offerUnsafe(seen, value),
             { immediate: true },
           );
@@ -944,6 +945,89 @@ it.effect(
         "run-fallback",
       ]);
       olderSub.unsubscribe();
+      registry.dispose();
+    }),
+);
+
+it.effect(
+  "activeBackgroundWorkflowsForThreads sends each environment only its own thread ids",
+  () =>
+    Effect.gen(function* () {
+      const envA = EnvironmentId.make("env-a");
+      const envB = EnvironmentId.make("env-b");
+      const requested = yield* Queue.unbounded<readonly [EnvironmentId, ReadonlyArray<string>]>();
+      const makeSupervisor = (environmentId: EnvironmentId) =>
+        Effect.gen(function* () {
+          const session = {
+            client: {
+              [WS_METHODS.workflowsActiveForThreads]: ({
+                threadIds,
+              }: {
+                threadIds: ReadonlyArray<string>;
+              }) =>
+                Stream.fromEffect(
+                  Queue.offer(requested, [environmentId, threadIds]).pipe(
+                    Effect.as({ runs: [], questions: [] } satisfies WorkflowRunsAbout),
+                  ),
+                ),
+            },
+          };
+          return {
+            target: { environmentId },
+            session: yield* SubscriptionRef.make(Option.some(session)),
+            openingSession: yield* SubscriptionRef.make(Option.none()),
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+        });
+      const supervisors = new Map<
+        EnvironmentId,
+        EnvironmentSupervisor.EnvironmentSupervisor["Service"]
+      >([
+        [envA, yield* makeSupervisor(envA)],
+        [envB, yield* makeSupervisor(envB)],
+      ]);
+      const runtime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.succeed(EnvironmentServers.EnvironmentServers, {
+            projection: () => Stream.empty,
+            workspaceSnapshots: () => Stream.empty,
+          } as unknown as EnvironmentServers.EnvironmentServers["Service"]),
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+            entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, unknown>>(new Map()),
+            followStream: (
+              environmentId: EnvironmentId,
+              stream: Stream.Stream<unknown, unknown, EnvironmentSupervisor.EnvironmentSupervisor>,
+            ) =>
+              stream.pipe(
+                Stream.provideService(
+                  EnvironmentSupervisor.EnvironmentSupervisor,
+                  supervisors.get(environmentId)!,
+                ),
+              ),
+          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+          cacheOf({}),
+        ),
+      );
+      const atoms = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => Atom.make(null),
+      });
+      const registry = AtomRegistry.make();
+      const unsubscribe = registry.subscribe(
+        atoms.activeBackgroundWorkflowsForThreads(
+          JSON.stringify([
+            [envA, ["lead-a"]],
+            [envB, ["remote-b"]],
+          ]),
+        ),
+        () => {},
+        { immediate: true },
+      );
+      const seen = new Map<EnvironmentId, ReadonlyArray<string>>([
+        yield* Queue.take(requested),
+        yield* Queue.take(requested),
+      ]);
+      expect(seen.get(envA)).toEqual(["lead-a"]);
+      expect(seen.get(envB)).toEqual(["remote-b"]);
+      unsubscribe();
       registry.dispose();
     }),
 );

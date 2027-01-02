@@ -362,22 +362,50 @@ function collectSubagentThreadIds(subagent: Subagent, target: Set<ThreadId>): vo
   }
 }
 
-/** Sorted unique thread ids displayed for a thread and its subagent/member tree. */
-export function collectDisplayedSubagentThreadIds(input: {
+/** Sorted unique thread ids grouped by their owning environment for a thread and its subagent/member tree. */
+export function collectDisplayedSubagentThreadIdsByEnvironment(input: {
+  readonly environmentId: EnvironmentId;
   readonly currentThreadId: ThreadId;
   readonly projection: SubagentsProjection | null | undefined;
   readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
-}): ReadonlyArray<string> {
-  const ids = new Set<ThreadId>([input.currentThreadId]);
+}): ReadonlyArray<readonly [EnvironmentId, ReadonlyArray<string>]> {
+  const byEnvironment = new Map<EnvironmentId, Set<ThreadId>>();
+  const add = (environmentId: EnvironmentId, threadId: ThreadId) => {
+    let ids = byEnvironment.get(environmentId);
+    if (ids === undefined) {
+      ids = new Set<ThreadId>();
+      byEnvironment.set(environmentId, ids);
+    }
+    ids.add(threadId);
+  };
+  add(input.environmentId, input.currentThreadId);
   const partition = partitionProjectionSubagents(input.projection);
   for (const subagent of withLinkedThreads(partition.eligible, input.projection?.thread)) {
-    collectSubagentThreadIds(subagent, ids);
-    if (subagent.remoteChild !== undefined) ids.add(subagent.remoteChild.threadId);
+    const localIds = new Set<ThreadId>();
+    collectSubagentThreadIds(subagent, localIds);
+    for (const id of localIds) add(input.environmentId, id);
+    if (subagent.remoteChild !== undefined) {
+      add(subagent.remoteChild.environmentId, subagent.remoteChild.threadId);
+    }
   }
   for (const shell of input.shells) {
-    ids.add(shell.id);
+    add(input.environmentId, shell.id);
   }
-  return [...ids].sort();
+  return [...byEnvironment.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([environmentId, ids]) => [environmentId, [...ids].sort()] as const);
+}
+
+/** Canonical JSON key keeping only workflow-enabled environments and their own thread ids. */
+export function serializeWorkflowThreadIdsByEnvironment(
+  entries: ReadonlyArray<readonly [EnvironmentId, ReadonlyArray<string>]>,
+  enabledEnvironmentIds: ReadonlySet<EnvironmentId>,
+): string {
+  const scoped = entries.filter(
+    ([environmentId, threadIds]) =>
+      enabledEnvironmentIds.has(environmentId) && threadIds.length > 0,
+  );
+  return scoped.length === 0 ? "[]" : JSON.stringify(scoped);
 }
 
 export function partitionProjectionSubagents(
@@ -1151,12 +1179,19 @@ export function deriveThreadSubagentsOverview(input: {
   for (const candidate of deferredRoots) appendRoot(candidate);
 
   const materializedWorkflowMemberIds = new Set<ThreadId>();
+  const materializedWorkflowMemberDepths = new Map<ThreadId, number>();
   const collectMaterializedWorkflowMembers = (nodes: ReadonlyArray<OverviewTreeNode>) => {
     for (const node of nodes) {
       if (node.row.workflowGroup !== null) {
         for (const member of workflowMembers(node.row.workflowGroup)) {
           if (member.childThreadId !== null) {
-            materializedWorkflowMemberIds.add(member.childThreadId as ThreadId);
+            const memberId = member.childThreadId as ThreadId;
+            materializedWorkflowMemberIds.add(memberId);
+            const memberDepth = node.row.depth + 1;
+            const existingDepth = materializedWorkflowMemberDepths.get(memberId);
+            if (existingDepth === undefined || memberDepth > existingDepth) {
+              materializedWorkflowMemberDepths.set(memberId, memberDepth);
+            }
           }
         }
       }
@@ -1211,7 +1246,55 @@ export function deriveThreadSubagentsOverview(input: {
   }
 
   // Place each workflow run once per overview, preferring its thread subject when that thread is
-  // in this tree and otherwise the deepest thread that references it.
+  // in this tree and otherwise the deepest thread across all branches that references it.
+  const hasDifferentPresentSubject = (workflow: ThreadBackgroundWorkflow, targetKey: string) => {
+    const subject = workflow.node.run.subject;
+    if (subject?.kind !== WorkflowReferenceKind.thread) return false;
+    const subjectId = subject.key.trim();
+    if (subjectId.length === 0) return false;
+    const subjectKey = threadKey({
+      environmentId: workflow.environmentId,
+      threadId: ThreadId.make(subjectId),
+    });
+    return presentThreadKeys.has(subjectKey) && subjectKey !== targetKey;
+  };
+  const preferredOwnerByRunKey = new Map<
+    string,
+    { readonly ownerKey: string; readonly depth: number }
+  >();
+  const considerWorkflowOwner = (
+    targetEnvironmentId: EnvironmentId | undefined,
+    targetThreadId: ThreadId,
+    depth: number,
+  ) => {
+    if (targetEnvironmentId === undefined) return;
+    const targetKey = threadKey({ environmentId: targetEnvironmentId, threadId: targetThreadId });
+    for (const workflow of backgroundWorkflowsFor(targetEnvironmentId, targetThreadId)) {
+      if (hasDifferentPresentSubject(workflow, targetKey)) continue;
+      const runKey = `${workflow.environmentId}:${workflow.node.run.runId}`;
+      const existing = preferredOwnerByRunKey.get(runKey);
+      if (existing === undefined || depth > existing.depth) {
+        preferredOwnerByRunKey.set(runKey, { ownerKey: targetKey, depth });
+      }
+    }
+  };
+  const considerNodeOwners = (nodes: ReadonlyArray<OverviewTreeNode>, depthOffset = 0) => {
+    for (const node of nodes) {
+      const ref = nodeThreadRef(node.row);
+      if (ref !== null)
+        considerWorkflowOwner(ref.environmentId, ref.threadId, depthOffset + node.row.depth);
+      if (node.children.length > 0) considerNodeOwners(node.children, depthOffset);
+    }
+  };
+  considerNodeOwners(rootNodes);
+  for (const memberThreadId of materializedWorkflowMemberIds) {
+    const memberDepth = materializedWorkflowMemberDepths.get(memberThreadId) ?? 1;
+    const memberChildNodes = workflowMemberDescendantNodes.get(memberThreadId);
+    if (memberChildNodes !== undefined) considerNodeOwners(memberChildNodes, memberDepth);
+    considerWorkflowOwner(input.environmentId, memberThreadId, memberDepth);
+  }
+  considerWorkflowOwner(input.environmentId, input.currentThreadId, -1);
+
   const placedWorkflowKeys = new Set<string>();
   const claimBackgroundWorkflowsFor = (
     targetEnvironmentId: EnvironmentId | undefined,
@@ -1223,17 +1306,9 @@ export function deriveThreadSubagentsOverview(input: {
     for (const workflow of backgroundWorkflowsFor(targetEnvironmentId, targetThreadId)) {
       const runKey = `${workflow.environmentId}:${workflow.node.run.runId}`;
       if (placedWorkflowKeys.has(runKey)) continue;
-      const subject = workflow.node.run.subject;
-      if (subject?.kind === WorkflowReferenceKind.thread) {
-        const subjectId = subject.key.trim();
-        if (subjectId.length > 0) {
-          const subjectKey = threadKey({
-            environmentId: workflow.environmentId,
-            threadId: ThreadId.make(subjectId),
-          });
-          if (presentThreadKeys.has(subjectKey) && subjectKey !== targetKey) continue;
-        }
-      }
+      if (hasDifferentPresentSubject(workflow, targetKey)) continue;
+      const preferred = preferredOwnerByRunKey.get(runKey);
+      if (preferred !== undefined && preferred.ownerKey !== targetKey) continue;
       placedWorkflowKeys.add(runKey);
       claimed.push(workflow);
     }

@@ -76,26 +76,44 @@ export const issueReference = (
   state: seen?.state.category,
 });
 
+/** Normalizes thread reference keys and addresses by trimming surrounding whitespace. */
+export const normalizeReference = (reference: ReferenceInput): ReferenceInput => {
+  if (reference.kind !== WorkflowReferenceKind.thread) return reference;
+  const trimmed = reference.key.trim();
+  if (trimmed === reference.key) return reference;
+  const address =
+    typeof reference.address === "object" &&
+    reference.address !== null &&
+    !Array.isArray(reference.address)
+      ? { ...reference.address, threadId: trimmed }
+      : { threadId: trimmed };
+  return { ...reference, key: trimmed, address };
+};
+
 /** A thread that started or is attached to a workflow run. */
-export const threadReference = (threadId: string): ReferenceInput => ({
-  kind: WorkflowReferenceKind.thread,
-  key: threadId,
-  address: { threadId },
-  title: "",
-});
+export const threadReference = (threadId: string): ReferenceInput => {
+  const trimmed = threadId.trim();
+  return {
+    kind: WorkflowReferenceKind.thread,
+    key: trimmed,
+    address: { threadId: trimmed },
+    title: "",
+  };
+};
 
 /** A CLI `--subject` value: a web address when valid http(s), otherwise a thread id. */
 export const startSubjectReference = (subject: string): ReferenceInput => {
-  if (URL.canParse(subject) && /^https?:$/.test(new URL(subject).protocol)) {
+  const trimmed = subject.trim();
+  if (URL.canParse(trimmed) && /^https?:$/.test(new URL(trimmed).protocol)) {
     return {
       kind: WorkflowReferenceKind.url,
-      key: subject,
-      address: { url: subject },
+      key: trimmed,
+      address: { url: trimmed },
       title: "",
-      url: subject,
+      url: trimmed,
     };
   }
-  return threadReference(subject);
+  return threadReference(trimmed);
 };
 
 /** A pull request by its normalized host and repository, so every way of naming it is one. */

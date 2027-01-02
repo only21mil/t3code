@@ -4814,7 +4814,15 @@ it.effect("a start that loses the key executes the input that won it", () =>
           // Another start saved its input after the lookup and stopped before dispatch.
           runStarted: (run) =>
             run.input === "second"
-              ? Effect.andThen(real.runStarted({ ...run, input: "first" }), real.runStarted(run))
+              ? Effect.andThen(
+                  real.runStarted({
+                    ...run,
+                    input: "first",
+                    subject: undefined,
+                    ownerThreadId: undefined,
+                  }),
+                  real.runStarted(run),
+                )
               : real.runStarted(run),
         }),
       ),

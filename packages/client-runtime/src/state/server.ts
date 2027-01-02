@@ -1569,13 +1569,16 @@ export function createServerEnvironmentAtoms<R, E>(
     ReadonlyArray<ThreadBackgroundWorkflow>
   >();
   const activeBackgroundWorkflowsForThreadsFamily = Atom.family((key: string) => {
-    const [environmentIds, threadIds] = JSON.parse(key) as [EnvironmentId[], string[]];
-    if (environmentIds.length === 0 || threadIds.length === 0) {
+    const entries = JSON.parse(key) as ReadonlyArray<
+      readonly [EnvironmentId, ReadonlyArray<string>]
+    >;
+    const scoped = entries.filter(([, threadIds]) => threadIds.length > 0);
+    if (scoped.length === 0) {
       return Atom.make(emptyActiveBackgroundWorkflows);
     }
     return Atom.make((get) => {
       const merged = new Map<string, ReadonlyArray<ThreadBackgroundWorkflow>>();
-      for (const environmentId of environmentIds) {
+      for (const [environmentId, threadIds] of scoped) {
         const activeResult = get(
           workflowsActiveForThreads({ environmentId, input: { threadIds } }),
         );
@@ -1629,10 +1632,8 @@ export function createServerEnvironmentAtoms<R, E>(
       return merged.size === 0 ? emptyActiveBackgroundWorkflows : merged;
     }).pipe(Atom.withLabel(`environment-data:server:workflows:active-for-threads:${key}`));
   });
-  const activeBackgroundWorkflowsForThreads = (environmentIdsKey: string, threadIdsKey: string) =>
-    activeBackgroundWorkflowsForThreadsFamily(
-      JSON.stringify([JSON.parse(environmentIdsKey), JSON.parse(threadIdsKey)]),
-    );
+  const activeBackgroundWorkflowsForThreads = (threadIdsByEnvironmentKey: string) =>
+    activeBackgroundWorkflowsForThreadsFamily(threadIdsByEnvironmentKey);
   const scheduledTasksLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:scheduled-tasks:live",
     tag: WS_METHODS.scheduledTasksSubscribe,
