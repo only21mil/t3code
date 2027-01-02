@@ -855,13 +855,14 @@ describe("Regressions: Provider turn startup", () => {
     },
   );
 
-  it.effect.each(["/review", "/init", "/compact"] as const)(
-    "a slash command (%s) after switching providers preserves unanswered attachments for the next prompt",
+  it.effect.each(["/review", "/init", "/goal finish the migration", "/compact"] as const)(
+    "a slash command (%s) after switching providers still injects history and preserves unanswered attachments for the next prompt",
     (command) => {
-      const thread = Thread.ref(`slash-after-switch-${command.slice(1)}`);
+      const name = command.split(" ")[0]!.slice(1);
+      const thread = Thread.ref(`slash-after-switch-${name}`);
       const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
       const story = Story.make({
-        name: `slash-after-switch-${command.slice(1)}`,
+        name: `slash-after-switch-${name}`,
         defaultModel: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
         providers: {
           claude: { driver: "claudeAgent" },
@@ -870,6 +871,7 @@ describe("Regressions: Provider turn startup", () => {
       });
       const { claude, codex } = story.providers;
       const isCompact = command === "/compact";
+      let commandRunId: string | undefined;
       return story(
         Story.runningTurn(thread, "Remember SECRET-SLASH-42"),
         Story.emit(Provider.turnCompleted(thread)),
@@ -884,24 +886,19 @@ describe("Regressions: Provider turn startup", () => {
         Story.succeed(claude.unloadThread),
         ...(isCompact
           ? [
-              Story.projection(thread, ({ runs, turnItems }) => {
-                assert.equal(runs.at(-1)?.status, "failed");
-                assert.equal(
-                  turnItems.find(
-                    (item) => item.runId === runs.at(-1)?.id && item.type === "compaction",
-                  )?.title,
-                  "Nothing to compact yet",
-                );
-              }),
+              Story.call(codex.compactThread, { threadId: thread, text: "/compact" }),
+              Story.succeed(codex.compactThread),
             ]
           : [
               Story.call(codex.startTurn, { threadId: thread, text: command, attachments: [] }),
               Story.succeed(codex.startTurn),
-              Story.emit(Provider.turnRunning(thread)),
-              Story.emit(Provider.turnCompleted(thread)),
             ]),
-        Story.projection(thread, ({ contextHandoffs }) => {
-          assert.isUndefined(contextHandoffs.at(-1)?.delivery);
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ runs, contextHandoffs }) => {
+          commandRunId = runs.at(-1)?.id;
+          assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+          assert.equal(contextHandoffs.at(-1)?.delivery?.runId, commandRunId);
         }),
         Story.when(Thread.send(thread, "What was the secret?")),
         Story.call(codex.startTurn, {
@@ -914,6 +911,236 @@ describe("Regressions: Provider turn startup", () => {
         Story.emit(Provider.turnCompleted(thread)),
         Story.projection(thread, ({ contextHandoffs }) => {
           assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+          assert.equal(contextHandoffs.at(-1)?.delivery?.runId, commandRunId);
+        }),
+        Story.when(Thread.send(thread, "Thanks")),
+        Story.call(codex.startTurn, { threadId: thread, text: "Thanks", attachments: [] }),
+        Story.succeed(codex.startTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "same-provider retry with an undelivered attachment still injects history for /review and /compact",
+    () => {
+      const reviewThread = Thread.ref("retry-review-with-attachment");
+      const compactThread = Thread.ref("retry-compact-with-attachment");
+      const story = Story.make({
+        name: "retry-slash-with-attachment",
+        providers: {
+          codex: { driver: "codex", injectsHistory: true, scriptResumeThread: true },
+        },
+      });
+      const { codex } = story.providers;
+      return story(
+        Story.runningTurn(reviewThread, "Remember SECRET-REVIEW-42"),
+        Story.emit(Provider.turnCompleted(reviewThread)),
+        Story.when(Thread.send(reviewThread, "Transcribe this", { attachments: [recording] })),
+        Story.call(codex.startTurn, { threadId: reviewThread, attachments: ["recording.wav"] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(reviewThread)),
+        Story.emit(Provider.turnInterrupted(reviewThread, { promptDropped: true })),
+        Story.when(Thread.send(reviewThread, "/review")),
+        Story.call(codex.startTurn, { threadId: reviewThread, text: "/review", attachments: [] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(reviewThread)),
+        Story.emit(Provider.turnCompleted(reviewThread)),
+        Story.projection(reviewThread, ({ runs, contextHandoffs }) => {
+          const handoff = contextHandoffs.at(-1);
+          assert.equal(handoff?.strategy, "delta_since_target_last_seen");
+          assert.equal(handoff?.delivery?.status, "injected");
+          assert.equal(handoff?.delivery?.runId, runs.at(-1)?.id);
+        }),
+        Story.when(Thread.send(reviewThread, "Continue")),
+        Story.call(codex.startTurn, {
+          threadId: reviewThread,
+          text: "Continue",
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(reviewThread)),
+        Story.emit(Provider.turnCompleted(reviewThread)),
+
+        Story.runningTurn(compactThread, "Remember SECRET-COMPACT-RETRY-42"),
+        Story.emit(Provider.turnCompleted(compactThread)),
+        Story.when(Thread.send(compactThread, "Transcribe this", { attachments: [recording] })),
+        Story.call(codex.startTurn, { threadId: compactThread, attachments: ["recording.wav"] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(compactThread)),
+        Story.emit(Provider.turnInterrupted(compactThread, { promptDropped: true })),
+        Story.emit(Provider.streamEnded(compactThread)),
+        Story.when(Thread.send(compactThread, "/compact")),
+        Story.call(codex.resumeThread, { threadId: compactThread }),
+        Story.fail(
+          codex.resumeThread,
+          ({ driver, providerThreadId }) =>
+            new ProviderAdapter.ProviderAdapterResumeThreadError({
+              driver,
+              providerThreadId,
+              providerSessionId: ProviderSessionId.make("retry-compact"),
+              cause: new Error("native session gone"),
+            }),
+        ),
+        Story.call(codex.compactThread, { threadId: compactThread, text: "/compact" }),
+        Story.succeed(codex.compactThread),
+        Story.emit(Provider.turnRunning(compactThread)),
+        Story.emit(Provider.turnCompleted(compactThread)),
+        Story.projection(compactThread, ({ runs, contextHandoffs }) => {
+          const handoff = contextHandoffs.findLast(
+            (item) => item.strategy === "full_thread_summary",
+          );
+          assert.equal(handoff?.delivery?.status, "injected");
+          assert.equal(handoff?.delivery?.runId, runs.at(-1)?.id);
+        }),
+        Story.when(Thread.send(compactThread, "Continue")),
+        Story.call(codex.startTurn, {
+          threadId: compactThread,
+          text: "Continue",
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+      );
+    },
+  );
+
+  it.effect("does not resend a switched attachment after a third provider answers it", () => {
+    const thread = Thread.ref("third-provider-answers-attachment");
+    const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const geminiModel = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-2.5-pro",
+    };
+    const story = Story.make({
+      name: "third-provider-answers-attachment",
+      defaultModel: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+      providers: {
+        claude: { driver: "claudeAgent" },
+        codex: { driver: "codex", injectsHistory: true },
+        gemini: { driver: "codex" },
+      },
+    });
+    const { claude, codex, gemini } = story.providers;
+    return story(
+      Story.runningTurn(thread, "Remember SECRET-THIRD-42"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "Transcribe this", { attachments: [recording] })),
+      Story.call(claude.startTurn, { threadId: thread, attachments: ["recording.wav"] }),
+      Story.succeed(claude.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnFailed(thread, { message: "429 Too Many Requests" })),
+      Story.when(Thread.switchProvider(thread, codexModel)),
+      Story.when(Thread.send(thread, "/review")),
+      Story.call(claude.unloadThread, { threadId: thread }),
+      Story.succeed(claude.unloadThread),
+      Story.call(codex.startTurn, { threadId: thread, text: "/review", attachments: [] }),
+      Story.succeed(codex.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, geminiModel)),
+      Story.when(Thread.send(thread, "Transcribe this for me")),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.call(gemini.startTurn, {
+        threadId: thread,
+        text: /Transcribe this for me$/,
+        attachments: ["recording.wav"],
+      }),
+      Story.succeed(gemini.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, codexModel)),
+      Story.when(Thread.send(thread, "Unrelated question")),
+      Story.call(gemini.unloadThread, { threadId: thread }),
+      Story.succeed(gemini.unloadThread),
+      Story.call(codex.startTurn, {
+        threadId: thread,
+        text: "Unrelated question",
+        attachments: [],
+      }),
+      Story.succeed(codex.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.projection(thread, ({ runs, contextHandoffs }) => {
+        const lastHandoff = contextHandoffs.at(-1);
+        assert.equal(lastHandoff?.delivery?.status, "injected");
+        assert.equal(lastHandoff?.delivery?.runId, runs.at(-1)?.id);
+      }),
+    );
+  });
+
+  it.effect(
+    "preserves switched attachments when a later normal prompt fails before acceptance without re-injecting history",
+    () => {
+      const thread = Thread.ref("switched-attachment-after-unreadable-png");
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const png = {
+        type: "file" as const,
+        id: "screenshot",
+        name: "screenshot.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+      };
+      const story = Story.make({
+        name: "switched-attachment-after-unreadable-png",
+        defaultModel: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+      });
+      const { claude, codex } = story.providers;
+      let reviewRunId: string | undefined;
+      return story(
+        Story.runningTurn(thread, "Remember SECRET-PNG-42"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "Transcribe this", { attachments: [recording] })),
+        Story.call(claude.startTurn, { threadId: thread, attachments: ["recording.wav"] }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnFailed(thread, { message: "429 Too Many Requests" })),
+        Story.when(Thread.switchProvider(thread, codexModel)),
+        Story.when(Thread.send(thread, "/review")),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(codex.startTurn, { threadId: thread, text: "/review", attachments: [] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ runs, contextHandoffs }) => {
+          reviewRunId = runs.at(-1)?.id;
+          assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+          assert.equal(contextHandoffs.at(-1)?.delivery?.runId, reviewRunId);
+        }),
+        Story.when(Thread.send(thread, "Check this", { attachments: [png] })),
+        Story.call(codex.startTurn, {
+          threadId: thread,
+          text: "Check this",
+          attachments: ["recording.wav", "screenshot.png"],
+        }),
+        Story.fail(codex.startTurn, (call) =>
+          Provider.startError(
+            new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: call.driver,
+              detail: "Failed to read attachment 'screenshot'.",
+              reason: "attachment_unreadable",
+            }),
+          )(call),
+        ),
+        Story.when(Thread.send(thread, "retry")),
+        Story.call(codex.startTurn, {
+          threadId: thread,
+          text: "retry",
+          attachments: ["screenshot.png", "recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ contextHandoffs }) => {
+          const switchHandoff = contextHandoffs.find(
+            (item) => item.delivery?.runId === reviewRunId,
+          );
+          assert.equal(switchHandoff?.delivery?.status, "injected");
+          assert.equal(switchHandoff?.delivery?.runId, reviewRunId);
         }),
         Story.when(Thread.send(thread, "Thanks")),
         Story.call(codex.startTurn, { threadId: thread, text: "Thanks", attachments: [] }),

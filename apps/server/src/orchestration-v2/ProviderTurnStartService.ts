@@ -2173,67 +2173,55 @@ export const layer: Layer.Layer<
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const canRewindNatively =
         session.providerSession.capabilities.checkpointing.providerCanRollbackConversation;
-      const isBareCompact =
-        providerMessage.attachments.length === 0 &&
-        providerMessage.text.trim().toLowerCase() === "/compact";
-      const hasPendingFullSummary = (
-        target: OrchestrationV2ProviderThread,
-        candidates: ReadonlyArray<OrchestrationV2ContextHandoff>,
-      ) =>
-        candidates.some(
-          (handoff) =>
-            handoff.strategy === "full_thread_summary" &&
-            (target.nativeThreadRef === null ||
-              handoff.delivery?.nativeThreadId !== target.nativeThreadRef.nativeId ||
-              handoff.delivery.status === "pending"),
-        );
-      const writeEmptyCompaction = Effect.fn("ProviderTurnStartService.writeEmptyCompaction")(
-        function* (target: OrchestrationV2ProviderThread) {
-          const now = yield* DateTime.now;
-          yield* writeBeforeStart({
-            run,
-            rootNode,
-            attempt,
-            turnItems: projection.turnItems,
-            signal: "empty-compaction",
-            status: "failed",
-            now,
-            startedAt: now,
-            providerInstanceId: run.providerInstanceId,
-            itemProviderThreadId: target.id,
-            item: {
-              type: "compaction",
-              title: "Nothing to compact yet",
-              driver: session.driver,
-              summary:
-                "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
-            },
-            providerThreadUpdate: {
-              ...target,
-              status:
-                target.status === "error"
-                  ? "error"
-                  : target.nativeThreadRef === null
-                    ? "not_loaded"
-                    : "idle",
-              updatedAt: now,
-            },
-          });
-        },
-      );
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
         session.injectHistory === undefined &&
-        isBareCompact &&
-        (hasPendingFullSummary(providerThread, handoffs) ||
+        providerMessage.attachments.length === 0 &&
+        providerMessage.text.trim().toLowerCase() === "/compact" &&
+        (handoffs.some(
+          (handoff) =>
+            handoff.strategy === "full_thread_summary" &&
+            (providerThread.nativeThreadRef === null ||
+              handoff.delivery?.nativeThreadId !== providerThread.nativeThreadRef.nativeId ||
+              handoff.delivery.status === "pending"),
+        ) ||
           (providerThread.nativeThreadRef === null &&
             nativeSessionMissesKeptTurns(projection, providerThread, run, {
               canRewindNatively,
               allowPendingFreshSession: true,
             })))
       ) {
-        yield* writeEmptyCompaction(providerThread);
+        const now = yield* DateTime.now;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "empty-compaction",
+          status: "failed",
+          now,
+          startedAt: now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "compaction",
+            title: "Nothing to compact yet",
+            driver: session.driver,
+            summary:
+              "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
+          },
+          providerThreadUpdate: {
+            ...providerThread,
+            status:
+              providerThread.status === "error"
+                ? "error"
+                : providerThread.nativeThreadRef === null
+                  ? "not_loaded"
+                  : "idle",
+            updatedAt: now,
+          },
+        });
         return;
       }
       const cutTurn = unsettledStoppedProviderTurn(
@@ -3925,16 +3913,70 @@ export const layer: Layer.Layer<
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       // A provider switch hands history over as text only, so files from a request another
       // provider thread never answered (e.g. a voice note that hit a usage limit) ride on this
-      // prompt.
-      const deliveryRuns = effectiveHandoffs.length === 0 ? [] : yield* handoffRuns;
-      const switched = effectiveHandoffs.flatMap((handoff) => {
+      // prompt. Include injected switch handoffs because injection carries text only; a slash
+      // command or a prompt that failed before acceptance still leaves those files owed.
+      const effectiveHandoffIds = new Set(effectiveHandoffs.map((handoff) => handoff.id));
+      const injectedSwitchHandoffs = projection.contextHandoffs.filter(
+        (handoff) =>
+          !effectiveHandoffIds.has(handoff.id) &&
+          handoff.status === "ready" &&
+          handoff.threadId === projection.thread.id &&
+          handoff.toProviderThreadId === providerThread.id &&
+          handoff.delivery?.status === "injected" &&
+          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)),
+      );
+      const recentCompletedAfter = (handoff: OrchestrationV2ContextHandoff) =>
+        projection.runs.findLast(
+          (source) =>
+            source.status === "completed" &&
+            source.ordinal > handoff.coveredRunOrdinals.to &&
+            source.ordinal < run.ordinal &&
+            !deferringMessageIds.has(source.userMessageId),
+        );
+      // On a long thread that skipped loading full history, a later completed prompt in the
+      // recent window already took any files from an older injected switch handoff.
+      let injectedCandidates = injectedSwitchHandoffs;
+      if (
+        projection.omittedCompletedRuns &&
+        effectiveHandoffs.length === 0 &&
+        injectedSwitchHandoffs.length > 0
+      ) {
+        const latest = injectedSwitchHandoffs.map((handoff) => ({
+          handoff,
+          answer: recentCompletedAfter(handoff),
+        }));
+        const answerIds = [
+          ...new Set(
+            latest.flatMap(({ answer }) => (answer === undefined ? [] : [answer.userMessageId])),
+          ),
+        ];
+        const wakeUps = yield* projectionStore.getProviderWakeUpIds(input.threadId, answerIds);
+        injectedCandidates = latest
+          .filter(({ answer }) => answer === undefined || wakeUps.has(answer.userMessageId))
+          .map(({ handoff }) => handoff);
+      }
+      const attachmentHandoffs = [...effectiveHandoffs, ...injectedCandidates];
+      const deliveryRuns = attachmentHandoffs.length === 0 ? [] : yield* handoffRuns;
+      const acceptedOnTargetAttemptIds = new Set(
+        projection.attempts
+          .filter(
+            (candidate) =>
+              candidate.providerThreadId === providerThread.id &&
+              deliveredAttemptIds.has(candidate.id) &&
+              !deferredAttemptIds.has(candidate.id) &&
+              (loadedProviderThread.nativeThreadRef?.nativeId == null ||
+                candidate.nativeThreadId === loadedProviderThread.nativeThreadRef.nativeId),
+          )
+          .map((candidate) => candidate.id),
+      );
+      const switched = attachmentHandoffs.flatMap((handoff) => {
         if (
           handoff.threadId !== projection.thread.id ||
           handoff.toProviderThreadId !== providerThread.id
         )
           return [];
         // Merge-back ranges number another thread's runs, so only this thread's provider
-        // threads count. The destination's own answers still end what is owed.
+        // threads count. A later answer anywhere in the thread ends what is owed.
         const covered = deliveryRuns.filter(
           (source) =>
             source.ordinal >= handoff.coveredRunOrdinals.from &&
@@ -3951,11 +3993,16 @@ export const layer: Layer.Layer<
         );
         const [firstMissed] = missed;
         if (firstMissed === undefined) return [];
-        const answers = covered.filter(
+        const answers = deliveryRuns.filter(
           (source) =>
-            source.status === "completed" &&
             source.ordinal > firstMissed.ordinal &&
-            !deferringMessageIds.has(source.userMessageId),
+            source.ordinal < run.ordinal &&
+            !deferringMessageIds.has(source.userMessageId) &&
+            (source.status === "completed" ||
+              (source.status !== "rolled_back" &&
+                source.providerThreadId === providerThread.id &&
+                source.activeAttemptId !== null &&
+                acceptedOnTargetAttemptIds.has(source.activeAttemptId))),
         );
         return [{ missed, answers }];
       });
@@ -4023,33 +4070,6 @@ export const layer: Layer.Layer<
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
         noteContinuation;
-      // Injection is skipped while attachments wait for a normal prompt, so an unseeded session holds nothing to compact.
-      if (
-        isBareCompact &&
-        pendingAttachments(retryHandoff).length > 0 &&
-        (hasPendingFullSummary(loadedProviderThread, effectiveHandoffs) ||
-          (providerThread.nativeThreadRef === null &&
-            nativeSessionMissesKeptTurns(projection, providerThread, run, {
-              canRewindNatively,
-              allowPendingFreshSession: true,
-            })))
-      ) {
-        const { rollbackKeptBackgroundWork: _superseded, ...currentThread } = loadedProviderThread;
-        yield* writeEmptyCompaction({
-          ...currentThread,
-          id: providerThread.id,
-          driver: session.driver,
-          providerInstanceId: run.providerInstanceId,
-          providerSessionId,
-          appThreadId: projection.thread.id,
-          ownerNodeId: providerThread.ownerNodeId,
-          firstRunOrdinal: providerThread.firstRunOrdinal,
-          lastRunOrdinal: providerThread.lastRunOrdinal,
-          handoffIds: providerThread.handoffIds,
-          createdAt: providerThread.createdAt,
-        });
-        return;
-      }
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
@@ -4381,10 +4401,9 @@ export const layer: Layer.Layer<
             runId: run.id,
             budget: deliveryTarget.budget,
             alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
-            // Injected history would settle the handoff without the files that wait for a prompt.
-            ...(session.injectHistory === undefined ||
-            ((compact || deferInline) &&
-              (!slashCommand || pendingAttachments(retryHandoff).length > 0))
+            // Injection carries text only, so slash commands still seed the native session while
+            // switched files wait separately for the next non-deferring prompt.
+            ...(session.injectHistory === undefined || (deferInline && !slashCommand)
               ? {}
               : {
                   inject: (history: ProviderAdapter.ProviderAdapterHistoricalContext) =>
