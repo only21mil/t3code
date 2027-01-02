@@ -161,7 +161,7 @@ export const renderCliShim = (input: {
 };
 
 export const launcherPath = (environment: DesktopEnvironment.DesktopEnvironment["Service"]) =>
-  environment.path.join(
+  environment.path.resolve(
     environment.baseDir,
     "bin",
     environment.platform === "win32" ? "t3.cmd" : "t3",
@@ -185,7 +185,11 @@ export const install = Effect.gen(function* () {
         }),
         onNone: () => ({ kind: "direct" as const, executable: process.execPath, entry }),
       });
-  const content = renderCliShim({ target, shimPath, t3Home: environment.baseDir });
+  const content = renderCliShim({
+    target,
+    shimPath,
+    t3Home: path.resolve(environment.baseDir),
+  });
 
   return yield* Effect.gen(function* () {
     const existing = yield* fs.readFileString(shimPath).pipe(Effect.option);

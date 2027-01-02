@@ -243,6 +243,67 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
     }),
   );
 
+  it.effect("resolves a relative T3CODE_HOME for fresh and replacement links", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const otherDir = yield* fs.makeTempDirectoryScoped();
+      const previousCwd = process.cwd();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => process.chdir(home)),
+        () => Effect.sync(() => process.chdir(previousCwd)),
+      );
+      const localBin = path.join(home, ".local", "bin");
+      const link = path.join(localBin, "t3");
+      const env = { PATH: localBin };
+      const absoluteBaseDir = path.join(home, "work-profile");
+      const expectedLauncher = path.join(absoluteBaseDir, "bin", "t3");
+      const command = yield* commandIn({ home, baseDir: "./work-profile", env });
+
+      // Fresh install writes an absolute link and launcher home, and Remove recognizes the link.
+      const installed = yield* command.install;
+      expect(installed).toMatchObject({
+        installedPath: link,
+        onPath: true,
+        launcherPath: expectedLauncher,
+      });
+      expect(yield* fs.readLink(link)).toBe(expectedLauncher);
+      expect(yield* fs.realPath(link)).toBe(expectedLauncher);
+      expect(yield* command.state).toEqual(installed);
+      const launcherContent = yield* fs.readFileString(expectedLauncher);
+      expect(launcherContent).toContain(`export T3CODE_CLI_PATH='${expectedLauncher}'`);
+      expect(launcherContent).toContain(`home='${absoluteBaseDir}'`);
+      if (hasPosixShell) {
+        const probe = NodeChildProcess.spawnSync(
+          "sh",
+          [
+            "-c",
+            `${launcherContent.split("\n").slice(0, 5).join("\n")}\nprintf '%s|%s' "$T3CODE_CLI_PATH" "$T3CODE_HOME"`,
+          ],
+          { cwd: otherDir, encoding: "utf8", env: {} },
+        );
+        expect(probe.stdout).toBe(`${expectedLauncher}|${absoluteBaseDir}`);
+      }
+      expect((yield* command.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
+
+      // Replacing another profile's link in place also resolves to the absolute launcher.
+      const otherHome = path.join(home, "other-profile");
+      yield* (yield* commandIn({ home, baseDir: otherHome, env })).install;
+      const replaced = yield* command.install;
+      expect(replaced).toMatchObject({
+        installedPath: link,
+        onPath: true,
+        launcherPath: expectedLauncher,
+      });
+      expect(yield* fs.readLink(link)).toBe(expectedLauncher);
+      expect(yield* fs.realPath(link)).toBe(expectedLauncher);
+      expect((yield* command.uninstall).installedPath).toBeNull();
+      expect(yield* fs.exists(link)).toBe(false);
+    }),
+  );
+
   it.effect("never replaces or removes a t3 it did not create", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
