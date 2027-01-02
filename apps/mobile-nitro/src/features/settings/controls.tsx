@@ -215,7 +215,7 @@ export function ToggleRow(props: {
   );
 }
 
-/** One switch for every environment in scope. Off while they differ, with a line that says where. */
+/** One switch for every environment in scope. Mixed rows remember the last pick so a partial failure can be undone. */
 export function ScopedToggleRow(props: {
   readonly icon?: string;
   readonly title: string;
@@ -240,6 +240,12 @@ export function ScopedToggleRow(props: {
   const { details } = state;
   const description = state.note ?? props.description;
   const slow = useSlow(saving);
+  const [picked, setPicked] = useState(false);
+  const pick = (on: boolean) => {
+    if (state.disabled || saving) return;
+    setPicked(on);
+    props.onChange(on);
+  };
   const body = (
     <RowBody
       {...(props.icon === undefined ? {} : { icon: props.icon })}
@@ -266,21 +272,46 @@ export function ScopedToggleRow(props: {
               <Icon name="info.circle" size={20} color={theme.iconMuted} />
             </Pressable>
           )}
-          <Switch
-            inRow
-            value={state.value}
-            disabled={state.disabled}
-            saving={saving}
-            accessibilityTitle={title}
-            onChange={props.onChange}
-          />
+          {state.mixed ? (
+            <Pressable
+              disabled={state.disabled || saving}
+              onPress={() => pick(!picked)}
+              accessibilityTitle={
+                picked
+                  ? m(msg`Set ${{ label: title }} off for selected environments`)
+                  : m(msg`Set ${{ label: title }} on for selected environments`)
+              }
+              layout={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8 }}
+              style={{
+                background: theme.subtle,
+                cornerRadius: 18,
+                opacity: state.disabled ? 0.5 : 1,
+              }}
+            >
+              <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+                {picked ? m(msg("Mixed · Set off")) : m(msg("Mixed · Set on"))}
+              </Text>
+            </Pressable>
+          ) : (
+            <Switch
+              inRow
+              value={state.value}
+              disabled={state.disabled}
+              saving={saving}
+              accessibilityTitle={title}
+              onChange={pick}
+            />
+          )}
         </View>
       }
     />
   );
   // Always a Pressable: swapping it out would redraw the row.
   return (
-    <Pressable disabled={state.disabled || saving} onPress={() => props.onChange(!state.value)}>
+    <Pressable
+      disabled={state.disabled || saving}
+      onPress={() => pick(state.mixed ? !picked : !state.value)}
+    >
       {body}
     </Pressable>
   );

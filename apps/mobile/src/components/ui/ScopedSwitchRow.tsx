@@ -1,15 +1,17 @@
 import type { ScopedSwitch } from "@t3tools/client-runtime/scoped-switch";
-import { useGT } from "gt-react-native";
+import { T, useGT } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { type AppSymbolName, SymbolView } from "./AppSymbol";
 import { AppActivityIndicator } from "./AppActivityIndicator";
+import { AppText } from "./AppText";
 import * as Dialog from "./Dialog";
 import { ListRowLayout } from "./ListRowLayout";
 import { ThemedSwitch } from "./ThemedSwitch";
 
-/** One switch for every environment in scope. Off while they differ, with a line that says where. */
+/** One switch for every environment in scope. Mixed rows remember the last pick so a partial failure can be undone. */
 export function ScopedSwitchRow(props: {
   readonly icon?: AppSymbolName;
   readonly label: string;
@@ -33,6 +35,12 @@ export function ScopedSwitchRow(props: {
   const { details } = state;
   const description = state.note ?? props.description;
   const slow = useDelayedStatus(label, saving ? true : null, 500) !== null;
+  const [picked, setPicked] = useState(false);
+  const pick = (on: boolean) => {
+    if (saving) return;
+    setPicked(on);
+    props.onChange(on);
+  };
   return (
     <ListRowLayout
       {...(slow && props.icon !== undefined
@@ -60,16 +68,34 @@ export function ScopedSwitchRow(props: {
             </Pressable>
           )}
           <View pointerEvents={saving ? "none" : "auto"}>
-            <ThemedSwitch
-              accessibilityLabel={label}
-              accessibilityHint={description}
-              disabled={state.disabled}
-              style={{ alignSelf: "center" }}
-              value={state.value}
-              onValueChange={(on) => {
-                if (!saving) props.onChange(on);
-              }}
-            />
+            {state.mixed ? (
+              <Pressable
+                accessibilityLabel={
+                  picked
+                    ? gt`Set ${{ label }} off for selected environments`
+                    : gt`Set ${{ label }} on for selected environments`
+                }
+                accessibilityRole="button"
+                accessibilityHint={description}
+                accessibilityState={{ disabled: state.disabled || saving }}
+                disabled={state.disabled || saving}
+                className="rounded-full bg-subtle px-3 py-2 active:opacity-70"
+                onPress={() => pick(!picked)}
+              >
+                <AppText className="text-sm font-t3-medium text-foreground" numberOfLines={1}>
+                  {picked ? <T>Mixed · Set off</T> : <T>Mixed · Set on</T>}
+                </AppText>
+              </Pressable>
+            ) : (
+              <ThemedSwitch
+                accessibilityLabel={label}
+                accessibilityHint={description}
+                disabled={state.disabled}
+                style={{ alignSelf: "center" }}
+                value={state.value}
+                onValueChange={pick}
+              />
+            )}
           </View>
         </View>
       }

@@ -479,5 +479,30 @@ describe("SettingsServerControlsRouteScreen", () => {
         },
       },
     });
+
+    const updatedLocal = {
+      ...local,
+      serverConfig: {
+        ...local.serverConfig,
+        settings: {
+          ...local.serverConfig.settings,
+          projectSettingsOverrides: {
+            [ProjectId.make("project")]: { continueThreadsAfterServerUpdate: true },
+            [ProjectId.make("second-checkout")]: { continueThreadsAfterServerUpdate: true },
+          },
+        },
+      },
+    };
+    mocks.targets = [updatedLocal, remote];
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen key="settled" />));
+
+    const settled = byLabel("Continue after restart");
+    expect(settled.disabled).toBe(false);
+    expect(settled.getAttribute("aria-checked")).toBe("true");
+    expect(settled.dataset.mixed).toBe("false");
+    expect(settled.dataset.note).toBe("Can't change Remote");
+    expect(settled.dataset.details).toBe(
+      "project · Remote: You don't have permission\nsecond-checkout · Remote: You don't have permission",
+    );
   });
 });

@@ -1,6 +1,11 @@
 import { type M, msg, type Msg } from "gt-i18n";
 
-type SwitchEnvironment = { readonly label: string };
+type SwitchEnvironment = {
+  readonly label: string;
+  /** Groups targets of one environment in the "Can't change" note. */
+  readonly environmentId?: string | undefined;
+  readonly environmentLabel?: string | undefined;
+};
 
 /** A switch's value on one environment, and why this client can't change it there. */
 export interface SwitchTarget<Environment extends SwitchEnvironment> {
@@ -43,14 +48,20 @@ export function scopedSwitch<Environment extends SwitchEnvironment>(
     resolve,
   );
   const reasons = new Set(stuck.map((target) => resolve(reason(target)!)));
+  const blocked = new Map(
+    stuck.map(({ environment }) => [
+      environment.environmentId ?? environment.label,
+      environment.environmentLabel ?? environment.label,
+    ]),
+  );
   const stuckNote =
     stuck.length === 0
       ? null
       : movable.length === 0 && reasons.size === 1
         ? [...reasons][0]!
-        : stuck.length === 1
-          ? resolve(msg`Can't change ${{ environment: stuck[0]!.environment.label }}`)
-          : resolve(msg`Can't change ${{ count: stuck.length }} environments`);
+        : blocked.size === 1
+          ? resolve(msg`Can't change ${{ environment: [...blocked.values()][0]! }}`)
+          : resolve(msg`Can't change ${{ count: blocked.size }} environments`);
   const note = mixed ?? stuckNote;
   const noteIsReason = reasons.size === 1 && note === [...reasons][0];
   const differ = targets.some(({ on }) => on !== targets[0]!.on);

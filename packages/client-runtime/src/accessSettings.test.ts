@@ -4,7 +4,8 @@ import {
   AuthRelayReadScope,
   AuthRelayWriteScope,
 } from "@t3tools/contracts/auth";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -29,6 +30,7 @@ import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import { setManagedRelaySession } from "./relay/index.ts";
 import { scopedSwitch, type SwitchTarget } from "./scopedSwitch.ts";
+import { settingSwitchTargets } from "./settingSwitch.ts";
 import { createRuntimeCommand } from "./state/runtime.ts";
 
 const PHONE: ReadonlyArray<AuthEnvironmentScope> = [AuthRelayReadScope, AuthRelayWriteScope];
@@ -94,6 +96,83 @@ describe("scopedSwitch", () => {
       disabled: true,
       note: "Locked",
       details: "mac: On\nmini: Off",
+    });
+  });
+
+  it("counts blocked environments once when several checkouts share one", () => {
+    const env = (id: string, label: string) => ({
+      environmentId: EnvironmentId.make(id),
+      label,
+      serverConfig: { settings: DEFAULT_SERVER_SETTINGS },
+    });
+    const local = env("local", "Local");
+    const remote = env("remote", "Remote");
+    const staging = env("staging", "Staging");
+    const checkout = (
+      owner: ReturnType<typeof env>,
+      id: string,
+      continueThreadsAfterServerUpdate: boolean,
+    ) => ({
+      environment: owner,
+      projectId: ProjectId.make(id),
+      settings: { ...DEFAULT_SERVER_SETTINGS, continueThreadsAfterServerUpdate },
+    });
+    const checkouts = [local, remote, staging].flatMap((owner) =>
+      ["project", "second-checkout"].map((id) => ({
+        environmentId: owner.environmentId,
+        id: ProjectId.make(id),
+        workspaceRoot: `/work/${id}`,
+      })),
+    );
+    const oneBlocked = scopedSwitch(
+      settingSwitchTargets(
+        [
+          checkout(local, "project", true),
+          checkout(local, "second-checkout", true),
+          checkout(remote, "project", false),
+          checkout(remote, "second-checkout", false),
+        ],
+        ["continueThreadsAfterServerUpdate"],
+        (settings) => settings.continueThreadsAfterServerUpdate,
+        {
+          checkouts: checkouts.filter((entry) => entry.environmentId !== staging.environmentId),
+          canWrite: (id) => id === local.environmentId,
+        },
+        mSource,
+      ),
+      mSource,
+    );
+    expect(oneBlocked).toMatchObject({
+      value: true,
+      mixed: false,
+      disabled: false,
+      note: "Can't change Remote",
+      details:
+        "project · Remote: You don't have permission\nsecond-checkout · Remote: You don't have permission",
+    });
+
+    const twoBlocked = scopedSwitch(
+      settingSwitchTargets(
+        [
+          checkout(local, "project", true),
+          checkout(local, "second-checkout", true),
+          checkout(remote, "project", false),
+          checkout(remote, "second-checkout", false),
+          checkout(staging, "project", false),
+          checkout(staging, "second-checkout", false),
+        ],
+        ["continueThreadsAfterServerUpdate"],
+        (settings) => settings.continueThreadsAfterServerUpdate,
+        { checkouts, canWrite: (id) => id === local.environmentId },
+        mSource,
+      ),
+      mSource,
+    );
+    expect(twoBlocked).toMatchObject({
+      value: true,
+      mixed: false,
+      disabled: false,
+      note: "Can't change 2 environments",
     });
   });
 });

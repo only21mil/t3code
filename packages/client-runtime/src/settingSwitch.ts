@@ -156,11 +156,21 @@ export const settingSwitchTargets = (
   isOn: (settings: ServerSettings) => boolean,
   access: SettingAccess,
   resolve: M,
-): ReadonlyArray<SwitchTarget<{ readonly label: string }>> =>
+): ReadonlyArray<
+  SwitchTarget<{
+    readonly label: string;
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+  }>
+> =>
   targets.map((target) => {
     const blocked = blockedReason(target, change, access, resolve);
     return {
-      environment: { label: targetLabel(target, targets, access.checkouts) },
+      environment: {
+        label: targetLabel(target, targets, access.checkouts),
+        environmentId: target.environment.environmentId,
+        environmentLabel: target.environment.label,
+      },
       on: isOn(target.settings),
       blocked: { on: blocked, off: blocked },
     };
