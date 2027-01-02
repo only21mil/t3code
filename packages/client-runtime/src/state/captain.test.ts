@@ -1,18 +1,31 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { captainRowLeadKind, groupCaptainThreads, orderCaptainRows } from "./captain.ts";
+import {
+  captainRemoteThreadRefs,
+  captainRowLeadKind,
+  createCaptainRemotePinnedKeysAtom,
+  groupCaptainThreads,
+  orderCaptainRows,
+} from "./captain.ts";
+import { threadKey } from "./entities.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
 
 const environmentId = EnvironmentId.make("here");
+const remoteEnvId = EnvironmentId.make("remote");
 const PINNED_AT = DateTime.makeUnsafe("2026-06-01T12:00:00.000Z");
 
 const row = (
   id: string,
   depth: number,
   status: ThreadSubagentOverviewRow["status"],
-  extra?: Partial<Pick<ThreadSubagentOverviewRow, "childShell" | "subagent" | "rawSubagent">>,
+  extra?: Partial<
+    Pick<ThreadSubagentOverviewRow, "childShell" | "childThreadId" | "subagent" | "rawSubagent">
+  >,
 ): ThreadSubagentOverviewRow => {
   const active = status === "running" || status === "pending" || status === "waiting";
   return {
@@ -40,21 +53,52 @@ const row = (
 const shellMeta = (
   overrides: Partial<{
     pinnedAt: DateTime.Utc | null;
+    takenOverByCaptain: true;
     createdBy: "user" | "agent" | "system";
     creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+    workflowStep: true;
+    relationshipToParent: "subagent" | "fork" | null;
+    forkedFrom: NonNullable<ThreadSubagentOverviewRow["childShell"]>["forkedFrom"];
   }>,
 ) =>
   ({
     pinnedAt: null,
     createdBy: "agent",
     creationSource: "mcp",
-    ...overrides,
+    lineage: {
+      parentThreadId: ThreadId.make("parent"),
+      rootThreadId: ThreadId.make("parent"),
+      relationshipToParent: overrides.relationshipToParent ?? "subagent",
+      ...(overrides.workflowStep ? { workflowStep: true as const } : {}),
+    },
+    forkedFrom: overrides.forkedFrom ?? null,
+    ...(overrides.takenOverByCaptain ? { takenOverByCaptain: true as const } : {}),
+    ...(overrides.pinnedAt !== undefined ? { pinnedAt: overrides.pinnedAt } : {}),
+    ...(overrides.createdBy !== undefined ? { createdBy: overrides.createdBy } : {}),
+    ...(overrides.creationSource !== undefined ? { creationSource: overrides.creationSource } : {}),
   }) as NonNullable<ThreadSubagentOverviewRow["childShell"]>;
+
+const remoteSubagent = (id: string, claimId?: string) =>
+  ({
+    remoteChild: {
+      environmentId: remoteEnvId,
+      threadId: ThreadId.make(id),
+      label: "Remote",
+      title: id,
+      ...(claimId === undefined ? {} : { claimId }),
+    },
+  }) as NonNullable<ThreadSubagentOverviewRow["subagent"]>;
 
 describe("captainRowLeadKind", () => {
   it("classifies pinned, claimed/taken-over, and ephemeral delegated rows", () => {
     expect(
-      captainRowLeadKind(row("ephemeral", 0, "running", { childShell: shellMeta({}) })),
+      captainRowLeadKind(
+        row("ephemeral", 0, "running", {
+          childShell: shellMeta({
+            forkedFrom: { type: "node", nodeId: NodeId.make("task:1") },
+          }),
+        }),
+      ),
     ).toBeNull();
     expect(
       captainRowLeadKind(
@@ -65,56 +109,140 @@ describe("captainRowLeadKind", () => {
     ).toBeNull();
     expect(
       captainRowLeadKind(
+        row("workflow-step", 0, "running", {
+          childShell: shellMeta({ workflowStep: true }),
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      captainRowLeadKind(
         row("pinned-helper", 0, "running", {
-          childShell: shellMeta({ pinnedAt: PINNED_AT }),
+          childShell: shellMeta({
+            pinnedAt: PINNED_AT,
+            forkedFrom: { type: "node", nodeId: NodeId.make("task:2") },
+          }),
         }),
       ),
     ).toBe("pinned");
     expect(
       captainRowLeadKind(
+        row("moved-agent-launched", 0, "running", {
+          childShell: shellMeta({
+            createdBy: "agent",
+            creationSource: "mcp",
+            forkedFrom: null,
+            takenOverByCaptain: true,
+          }),
+        }),
+      ),
+    ).toBe("takenOver");
+    expect(
+      captainRowLeadKind(
+        row("moved-agent-older-server", 0, "running", {
+          childShell: shellMeta({
+            createdBy: "agent",
+            creationSource: "mcp",
+            forkedFrom: null,
+          }),
+        }),
+      ),
+    ).toBe("takenOver");
+    expect(
+      captainRowLeadKind(
+        row("moved-imported", 0, "running", {
+          childShell: shellMeta({
+            createdBy: "system",
+            creationSource: "server",
+            forkedFrom: null,
+          }),
+        }),
+      ),
+    ).toBe("takenOver");
+    expect(
+      captainRowLeadKind(
         row("moved-local", 0, "running", {
-          childShell: shellMeta({ createdBy: "user", creationSource: "web" }),
+          childShell: shellMeta({
+            createdBy: "user",
+            creationSource: "web",
+            takenOverByCaptain: true,
+          }),
         }),
       ),
     ).toBe("takenOver");
     expect(
       captainRowLeadKind(
         row("moved-pinned", 0, "running", {
-          childShell: shellMeta({ pinnedAt: PINNED_AT, createdBy: "user", creationSource: "web" }),
+          childShell: shellMeta({
+            pinnedAt: PINNED_AT,
+            createdBy: "user",
+            creationSource: "web",
+            takenOverByCaptain: true,
+          }),
         }),
       ),
     ).toBe("pinned");
+    const remotePinnedKeys = new Set([
+      threadKey({ environmentId: remoteEnvId, threadId: ThreadId.make("r-pinned") }),
+    ]);
     expect(
       captainRowLeadKind(
         row("remote-claimed", 0, "completed", {
           childShell: null,
-          subagent: {
-            remoteChild: {
-              environmentId: EnvironmentId.make("remote"),
-              threadId: ThreadId.make("r1"),
-              label: "Remote",
-              title: "Claimed",
-              claimId: "claim-1",
-            },
-          } as NonNullable<ThreadSubagentOverviewRow["subagent"]>,
+          subagent: remoteSubagent("r1", "claim-1"),
         }),
+        remotePinnedKeys,
       ),
     ).toBe("takenOver");
     expect(
       captainRowLeadKind(
+        row("remote-pinned", 0, "completed", {
+          childShell: null,
+          subagent: remoteSubagent("r-pinned", "claim-2"),
+        }),
+        remotePinnedKeys,
+      ),
+    ).toBe("pinned");
+    expect(
+      captainRowLeadKind(
         row("remote-helper", 0, "completed", {
           childShell: null,
-          subagent: {
-            remoteChild: {
-              environmentId: EnvironmentId.make("remote"),
-              threadId: ThreadId.make("r2"),
-              label: "Remote",
-              title: "One-off",
-            },
-          } as NonNullable<ThreadSubagentOverviewRow["subagent"]>,
+          subagent: remoteSubagent("r2"),
         }),
+        remotePinnedKeys,
       ),
     ).toBeNull();
+  });
+
+  it("resolves live remote pinned keys from thread shells", () => {
+    const pinnedRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-live") };
+    const otherRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-other") };
+    const pinnedShell = Atom.make<EnvironmentThreadShell | null>({
+      pinnedAt: "2026-06-01T12:00:00.000Z",
+    } as EnvironmentThreadShell);
+    const otherShell = Atom.make<EnvironmentThreadShell | null>(null);
+    const remotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom((ref) =>
+      ref.threadId === pinnedRef.threadId ? pinnedShell : otherShell,
+    );
+    const refs = captainRemoteThreadRefs([
+      row("local", 0, "running", { childShell: shellMeta({}) }),
+      row("r-live", 0, "completed", {
+        childShell: null,
+        subagent: remoteSubagent("r-live", "claim-1"),
+      }),
+      row("r-other", 0, "completed", {
+        childShell: null,
+        subagent: remoteSubagent("r-other", "claim-2"),
+      }),
+    ]);
+    expect(refs).toEqual([pinnedRef, otherRef]);
+    const registry = AtomRegistry.make();
+    const atom = remotePinnedKeysAtom(refs);
+    const first = registry.get(atom);
+    expect([...first]).toEqual([threadKey(pinnedRef)]);
+    expect(registry.get(atom)).toBe(first);
+    registry.set(pinnedShell, { pinnedAt: null } as EnvironmentThreadShell);
+    expect(registry.get(atom).size).toBe(0);
+    registry.dispose();
   });
 });
 
@@ -145,11 +273,14 @@ describe("a captain's threads by group", () => {
     });
   });
 
-  it("puts pinned leads ahead of unpinned threads within non-needsYou groups without disturbing needsYou order", () => {
+  it("puts pinned local and remote leads ahead of unpinned threads within non-needsYou groups without disturbing needsYou order", () => {
     const pinned = {
       childShell: shellMeta({ pinnedAt: PINNED_AT, createdBy: "user", creationSource: "web" }),
     };
     const unpinned = { childShell: shellMeta({}) };
+    const remotePinnedKeys = new Set([
+      threadKey({ environmentId: remoteEnvId, threadId: ThreadId.make("r-done-pinned") }),
+    ]);
     const groups = groupCaptainThreads(
       [
         row("ask-pinned", 0, "running", pinned),
@@ -160,12 +291,18 @@ describe("a captain's threads by group", () => {
         row("work-pinned-2", 0, "running", pinned),
         row("done-a", 0, "completed", unpinned),
         row("done-pinned", 0, "completed", pinned),
+        row("done-remote-pinned", 0, "completed", {
+          childShell: null,
+          childThreadId: null,
+          subagent: remoteSubagent("r-done-pinned", "claim-1"),
+        }),
       ],
       [
         { environmentId, id: ThreadId.make("ask-first") },
         { environmentId, id: ThreadId.make("ask-pinned") },
       ],
       environmentId,
+      remotePinnedKeys,
     );
     expect(groups.get("needsYou")!.map(({ key }) => key)).toEqual(["ask-first", "ask-pinned"]);
     expect(groups.get("working")!.map(({ key }) => key)).toEqual([
@@ -174,44 +311,57 @@ describe("a captain's threads by group", () => {
       "work-a",
       "work-b",
     ]);
-    expect(groups.get("done")!.map(({ key }) => key)).toEqual(["done-pinned", "done-a"]);
+    expect(groups.get("done")!.map(({ key }) => key)).toEqual([
+      "done-pinned",
+      "done-remote-pinned",
+      "done-a",
+    ]);
   });
 });
 
 describe("orderCaptainRows", () => {
-  it("drops finished and stopped nested grandchildren and puts pinned leads first in non-needsYou groups", () => {
+  it("puts pinned local and remote leads first in non-needsYou groups while preserving nested rows and parentage", () => {
     const pinned = {
       childShell: shellMeta({ pinnedAt: PINNED_AT, createdBy: "user", creationSource: "web" }),
     };
     const unpinned = { childShell: shellMeta({}) };
+    const remotePinnedKeys = new Set([
+      threadKey({ environmentId: remoteEnvId, threadId: ThreadId.make("r-done-pinned") }),
+    ]);
     const ordered = orderCaptainRows(
       [
-        row("orphan-done", 1, "completed", unpinned),
         row("ask-unpinned", 0, "running", unpinned),
         row("ask-pinned", 0, "running", pinned),
         row("work-unpinned", 0, "running", unpinned),
-        row("old-done", 1, "completed", unpinned),
-        row("old-idle", 1, "idle", unpinned),
+        row("child-running", 1, "running", unpinned),
+        row("child-idle", 1, "idle", unpinned),
+        row("grandchild-running", 2, "running", unpinned),
         row("work-pinned", 0, "running", pinned),
-        row("done-unpinned", 0, "completed", unpinned),
-        row("nested-running", 2, "running", unpinned),
         row("done-only-unpinned", 0, "completed", unpinned),
         row("done-only-pinned", 0, "completed", pinned),
+        row("done-remote-pinned", 0, "completed", {
+          childShell: null,
+          childThreadId: null,
+          subagent: remoteSubagent("r-done-pinned", "claim-1"),
+        }),
       ],
       [
         { environmentId, id: ThreadId.make("ask-unpinned") },
         { environmentId, id: ThreadId.make("ask-pinned") },
       ],
       environmentId,
+      remotePinnedKeys,
     );
     expect(ordered.map(({ key }) => key)).toEqual([
       "ask-unpinned",
       "ask-pinned",
       "work-pinned",
       "work-unpinned",
-      "done-unpinned",
-      "nested-running",
+      "child-running",
+      "child-idle",
+      "grandchild-running",
       "done-only-pinned",
+      "done-remote-pinned",
       "done-only-unpinned",
     ]);
   });
