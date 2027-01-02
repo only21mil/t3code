@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseInlineMarkdown } from "@t3tools/client-runtime/composer-editor/rich-text";
+import {
+  inlineMarkdownUnitMarks,
+  parseInlineMarkdown,
+} from "@t3tools/client-runtime/composer-editor/rich-text";
 
 describe("composer rich text markdown", () => {
   it("preserves unmatched markers, escaped markers, and identifiers", () => {
@@ -153,6 +156,43 @@ describe("composer rich text markdown", () => {
     expect(parseInlineMarkdown("``a ` **b** `` **c**")).toEqual([
       { text: "``a ` **b** `` ", marks: [] },
       { text: "c", marks: ["bold"] },
+    ]);
+  });
+
+  it("keeps markdown delimiters inside URI autolinks literal", () => {
+    const autolinked = "See <https://example.org/a*b*c> today";
+    expect(parseInlineMarkdown(autolinked, false)).toEqual([{ text: autolinked, marks: [] }]);
+    expect(parseInlineMarkdown("See <https://example.org/a`b`c> ~~d~~", false)).toEqual([
+      { text: "See <https://example.org/a`b`c> ", marks: [] },
+      { text: "d", marks: ["strike"] },
+    ]);
+
+    const prefix = "See <https://example.org/a*b*c>";
+    expect(parseInlineMarkdown(`${prefix}*em*`, false)).toEqual([
+      { text: prefix, marks: [] },
+      { text: "em", marks: ["italic"] },
+    ]);
+    expect(inlineMarkdownUnitMarks(`${prefix}*em*`, false)).toEqual([
+      ...Array.from({ length: prefix.length }, () => []),
+      null,
+      ["italic"],
+      ["italic"],
+      null,
+    ]);
+    expect(parseInlineMarkdown("*<https://example.org/a*b*c>*", false)).toEqual([
+      { text: "<https://example.org/a*b*c>", marks: ["italic"] },
+    ]);
+
+    // Single-letter schemes and ASCII control characters are not URI autolinks in CommonMark.
+    expect(parseInlineMarkdown("See <a:b*c*d> today", false)).toEqual([
+      { text: "See <a:b", marks: [] },
+      { text: "c", marks: ["italic"] },
+      { text: "d> today", marks: [] },
+    ]);
+    expect(parseInlineMarkdown("See <https://example.org/a\x7fb*c*> today", false)).toEqual([
+      { text: "See <https://example.org/a\x7fb", marks: [] },
+      { text: "c", marks: ["italic"] },
+      { text: "> today", marks: [] },
     ]);
   });
 });

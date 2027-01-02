@@ -81,9 +81,10 @@ function literalUnderscoreRuns(text: string): Set<number> {
   return literal;
 }
 
-// Markdown delimiters inside HTML attributes are literal, as in CommonMark.
+// Markdown delimiters inside HTML attributes and URI autolinks are literal, as in CommonMark.
 const HTML_OPEN_TAG =
   /<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/y;
+const URI_AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>/y;
 
 // Pieces keep source offsets, so callers can map parsed text back onto the
 // characters it came from; parsing only drops delimiters.
@@ -109,7 +110,8 @@ function parseInlineMarkdownPieces(text: string, underscores = true): SourcePiec
     }
     if (char === "<") {
       HTML_OPEN_TAG.lastIndex = index;
-      const tag = HTML_OPEN_TAG.exec(text)?.[0];
+      URI_AUTOLINK.lastIndex = index;
+      const tag = (HTML_OPEN_TAG.exec(text) ?? URI_AUTOLINK.exec(text))?.[0];
       if (tag) {
         push(index, index + tag.length);
         index += tag.length;
