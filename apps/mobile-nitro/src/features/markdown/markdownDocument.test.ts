@@ -622,6 +622,46 @@ describe("markdownLinksJson", () => {
     ]);
   });
 
+  it("ignores escaped backticks when scanning multiline file links", () => {
+    const escapedOpen = "Run \\`/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedOpen)).toBe(escapedOpen);
+
+    const escapedBeforeReal = "Use \\` literal\n\nOpen `/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedBeforeReal)).toBe(
+      "Use \\` literal\n\nOpen [/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
+    const escapedBackslashBeforeOpen = "Run \\\\`/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedBackslashBeforeOpen)).toBe(
+      "Run \\\\[/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
+    const tripleBackslashBeforeOpen = "Run \\\\\\`/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(tripleBackslashBeforeOpen)).toBe(
+      tripleBackslashBeforeOpen,
+    );
+
+    const escapedFirstOfPair = "Run \\``/Users/me/Mobile\nDocuments/spec.md`";
+    expect(markdownWithMultilineFileLinks(escapedFirstOfPair)).toBe(
+      "Run \\`[/Users/me/Mobile Documents/spec.md](</Users/me/Mobile Documents/spec.md>)",
+    );
+
+    const streaming =
+      "Use \\` literal\n\nOpen `/Users/me/Mobile\nDocuments/spec.md`\n\nNext `src/app.ts`";
+    expect(preparedMarkdown(streaming, false)).toBe(
+      markdownWithProseFileLinks(
+        markdownWithMultilineFileLinks(markdownWithoutFileLinks(streaming, false)),
+      ),
+    );
+    expect([...markdownLinkUrls(streaming)]).toEqual([
+      "/Users/me/Mobile Documents/spec.md",
+      "src/app.ts",
+    ]);
+    const finished = "Use \\` literal\n\nOpen `src/index.ts`\n\n";
+    const urls = markdownLinkUrls(`${finished}Next`);
+    expect(markdownLinkUrls(`${finished}Next more`)).toBe(urls);
+  });
+
   it("links bare file paths and file URLs in prose, as apps/mobile does", () => {
     const markdown = [
       "Saved to file:///home/user/a%20b.md and /home/user/c%20d.md, not /api/users.json.",

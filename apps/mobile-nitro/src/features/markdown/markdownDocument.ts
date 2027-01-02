@@ -224,6 +224,10 @@ function multilineFileLinks(
       pos = range ? range[1] : tickStart + 1;
       continue;
     }
+    if (isEscapedAt(markdown, tickStart)) {
+      pos = tickStart + 1;
+      continue;
+    }
     let ticks = 1;
     while (tickStart + ticks < markdown.length && markdown[tickStart + ticks] === "`") ticks += 1;
     const close = closingBacktickRun(markdown, tickStart + ticks, ticks);
