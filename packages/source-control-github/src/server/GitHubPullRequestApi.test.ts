@@ -2893,6 +2893,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       let checkRunsVersion = 0;
       let reads = 0;
       let lastKnownRuns: ReadonlyArray<unknown> | undefined;
+      let checksIncomplete = false;
       mockedExecute.mockImplementation((call) => {
         if (call.kind !== "rest") return Effect.die("Expected REST");
         const isRuns = call.path.includes("actions/runs?");
@@ -2915,24 +2916,39 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(known?.runs.length ?? 0).toBe(expectedRuns);
         return {
           state: "open" as const,
-          checks: [],
+          checks: checksIncomplete
+            ? [
+                {
+                  name: "Workflow run status",
+                  status: "pending" as const,
+                  description: "GitHub could not determine whether workflow runs are unfinished.",
+                  url: null,
+                  placeholder: true,
+                },
+              ]
+            : [],
           headSha: sha,
           workflowApprovalsRequired: known?.runs.length ?? 0,
         };
       });
-      yield* revalidate(pullRequestInput, read);
+      checksIncomplete = true;
       yield* revalidate(pullRequestInput, read);
       expect(reads).toBe(1);
+      checksIncomplete = false;
+      yield* revalidate(pullRequestInput, read);
+      expect(reads).toBe(2);
+      yield* revalidate(pullRequestInput, read);
+      expect(reads).toBe(2);
       runsChanged = true;
       expectedRuns = 1;
       yield* revalidate(pullRequestInput, read);
-      expect(reads).toBe(2);
+      expect(reads).toBe(3);
       const cachedRun = lastKnownRuns?.[0];
       expect(cachedRun).toBeDefined();
       runsChanged = false;
       checkRunsVersion = 1;
       yield* revalidate(pullRequestInput, read);
-      expect(reads).toBe(3);
+      expect(reads).toBe(4);
       expect(lastKnownRuns?.[0]).toBe(cachedRun);
     }).pipe(
       Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {

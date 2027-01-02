@@ -205,6 +205,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           entry.value =
             fresh.checksMergeSha === undefined &&
             fresh.workflowApprovalsRequired !== undefined &&
+            !fresh.checks.some((check) => check.placeholder === true) &&
             fresh.headSha === head.head.sha
               ? value
               : null;

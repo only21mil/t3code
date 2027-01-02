@@ -549,6 +549,105 @@ it.effect("shows deployment reviewer holds without adding fork workflow approval
   ),
 );
 
+it.effect("marks unfinished workflow runs incomplete when their lookup fails", () =>
+  Effect.gen(function* () {
+    let unfinishedError: GitHubPullRequestApi.GitHubPullRequestApiError | null =
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "listUnfinishedWorkflowRuns",
+        status: 503,
+      });
+    const provider = yield* make.pipe(
+      Effect.provide(
+        mockApi({
+          revalidateChecks: (_input, read) => read,
+          getPullRequestDetail: () =>
+            Effect.succeed({
+              ...openDetail,
+              isCrossRepository: false,
+              checks: [
+                {
+                  name: "build",
+                  status: "success",
+                  description: null,
+                  url: null,
+                  required: true,
+                },
+                { name: "lint", status: "failure", description: null, url: null },
+              ],
+            }),
+          getPullRequestChecks: () =>
+            Effect.succeed({
+              ...openDetail,
+              isCrossRepository: false,
+              checks: [
+                {
+                  name: "build",
+                  status: "success",
+                  description: null,
+                  url: null,
+                  required: true,
+                },
+                { name: "lint", status: "failure", description: null, url: null },
+              ],
+            }),
+          listUnfinishedWorkflowRuns: () =>
+            unfinishedError !== null
+              ? Effect.fail(unfinishedError)
+              : Effect.succeed([
+                  {
+                    pullRequestNumbers: [],
+                    id: 202,
+                    name: "smoke",
+                    url: "https://github.com/acme/web/actions/runs/202/job/4",
+                    status: "pending",
+                  },
+                ]),
+          listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+        }),
+      ),
+    );
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const placeholder = {
+      name: "Workflow run status",
+      status: "pending",
+      description: "GitHub could not determine whether workflow runs are unfinished.",
+      url: null,
+      placeholder: true,
+    };
+
+    const detail = yield* provider.getChangeRequest(input);
+    expect(detail.workflowApprovalsRequired).toBe(0);
+    expect(detail.checks).toContainEqual(placeholder);
+
+    const refreshed = yield* provider.getChangeRequestChecks!(input);
+    expect(refreshed.workflowApprovalsRequired).toBe(0);
+    expect(refreshed.checks).toContainEqual(placeholder);
+
+    // Rate-limit failures must still surface instead of turning into a placeholder.
+    unfinishedError = new GitHubRequestPolicy.GitHubApiRateLimitError({
+      host: "github.com",
+      operation: "listUnfinishedWorkflowRuns",
+      resource: "rest",
+      retryAt: 1_900_000_000_000,
+    });
+    expect(yield* provider.getChangeRequestChecks!(input).pipe(Effect.flip)).toMatchObject({
+      reason: "rate-limited",
+      rateLimitResource: "rest",
+    });
+
+    unfinishedError = null;
+    const recovered = yield* provider.getChangeRequestChecks!(input);
+    expect(recovered.checks).not.toContainEqual(placeholder);
+    expect(recovered.checks).toContainEqual({
+      name: "smoke",
+      status: "pending",
+      description: "This workflow run has not finished.",
+      url: "https://github.com/acme/web/actions/runs/202/job/4",
+    });
+  }),
+);
+
 describe("getViewerPermissions", () => {
   const layerWithDetail = (
     detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApi.GitHubPullRequestApiError>,

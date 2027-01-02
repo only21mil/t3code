@@ -209,6 +209,7 @@ function withWorkflowApprovals(
 function withUnfinishedWorkflowRuns(
   checks: ReadonlyArray<PullRequestCheck>,
   runs: ReadonlyArray<GitHubUnfinishedWorkflowRun>,
+  unavailable: boolean,
 ): ReadonlyArray<PullRequestCheck> {
   const runningRunIds = new Set<number>();
   for (const check of checks) {
@@ -229,6 +230,17 @@ function withUnfinishedWorkflowRuns(
             : "This workflow run has not finished.",
         url: run.url,
       })),
+    ...(unavailable
+      ? [
+          {
+            name: "Workflow run status",
+            status: "pending" as const,
+            description: "GitHub could not determine whether workflow runs are unfinished.",
+            url: null,
+            placeholder: true,
+          },
+        ]
+      : []),
   ];
 }
 
@@ -416,7 +428,7 @@ export const make = Effect.gen(function* () {
     pullRequest: Pick<GitHubPullRequestCore, "state" | "headSha" | "workflowRuns">,
   ) =>
     pullRequest.state !== "open" || pullRequest.headSha == null
-      ? Effect.succeed([])
+      ? Effect.succeed({ runs: [], unavailable: pullRequest.state === "open" })
       : cli
           .listUnfinishedWorkflowRuns({
             ...input,
@@ -424,9 +436,10 @@ export const make = Effect.gen(function* () {
             runs: pullRequest.workflowRuns?.unfinished,
           })
           .pipe(
+            Effect.map((runs) => ({ runs, unavailable: false })),
             Effect.catchIf(
               (error) => !isRateLimited(error),
-              () => Effect.succeed([]),
+              () => Effect.succeed({ runs: [], unavailable: true }),
             ),
           );
 
@@ -441,7 +454,11 @@ export const make = Effect.gen(function* () {
     return {
       ...pullRequest,
       checks: withWorkflowApprovals(
-        withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+        withUnfinishedWorkflowRuns(
+          pullRequest.checks,
+          unfinishedRuns.runs,
+          unfinishedRuns.unavailable,
+        ),
         approvals.runs,
         approvals.unavailable,
       ),
