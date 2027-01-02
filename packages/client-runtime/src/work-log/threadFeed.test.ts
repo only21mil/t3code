@@ -1447,6 +1447,22 @@ describe("buildThreadFeed", () => {
     });
     expect(searchDynamic.summary).toBe("Searched foo in dir ");
     expect(searchDynamic.workEntry.toolTitle).toBe("Searched foo in dir ");
+
+    const searchLsEmpty = dynamicActivity("item-search-ls-empty", "ls", "ls", {});
+    expect(searchLsEmpty.summary).toBe("Ls");
+    expect(workEntryRowLabel(searchLsEmpty.workEntry)).toBe("Ls");
+
+    const searchFindEmpty = dynamicActivity("item-search-find-empty", "find", "find", {});
+    expect(searchFindEmpty.summary).toBe("Find");
+    expect(workEntryRowLabel(searchFindEmpty.workEntry)).toBe("Find");
+
+    const searchSpacedLower = dynamicActivity("item-search-spaced-lower", "ls", "  ls ", {});
+    expect(searchSpacedLower.summary).toBe("  Ls ");
+    expect(workEntryRowLabel(searchSpacedLower.workEntry)).toBe("  Ls ");
+
+    const searchFileLower = searchActivity("item-search-file-lower", "find");
+    expect(searchFileLower.summary).toBe("Find");
+    expect(workEntryRowLabel(searchFileLower.workEntry)).toBe("Find");
   });
 
   it("labels a retry row by its attempt and outcome instead of its stale message", () => {

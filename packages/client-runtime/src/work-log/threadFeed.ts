@@ -580,8 +580,7 @@ function isUserInputActivityGroup(entry: ThreadFeedActivityGroup): boolean {
 }
 
 function capitalizePhrase(value: string): string {
-  const trimmed = value.trim();
-  return trimmed.length === 0 ? value : `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
+  return value.replace(/\S/u, (first) => first.toUpperCase());
 }
 
 function memoizeValue<T>(build: () => T): () => T {
@@ -775,7 +774,7 @@ function itemSummary(
   if (item.type === "error") return providerErrorPresentation(item, resolve, locale).label;
   if (item.type === "file_search") {
     return (
-      (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
+      (item.title && item.title.trim().length > 0 ? capitalizePhrase(item.title) : undefined) ??
       formatSearchToolLabel(item, resolve) ??
       resolve(msg("Searched files"))
     );
@@ -796,7 +795,7 @@ function itemSummary(
     }
     if (classified === "search") {
       return (
-        (item.title && item.title.trim().length > 0 ? item.title : undefined) ??
+        (item.title && item.title.trim().length > 0 ? capitalizePhrase(item.title) : undefined) ??
         formatSearchToolLabel({ input: item.input }, resolve) ??
         item.toolName ??
         resolve(msg("Tool call"))
