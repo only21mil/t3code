@@ -6,10 +6,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   classifyToolActivity,
   commandNotificationLabel,
+  deriveToolActivityPresentation,
   fileChangeOperation,
+  formatReadToolLabel,
   mergeToolActivityData,
   truncatedCommandNotificationPrefix,
 } from "./toolActivity.ts";
+import { formatReadToolLabel as formatLocalizedReadToolLabel } from "./toolActivityCopy.ts";
 
 describe("toolActivity", () => {
   it("classifies from kind and toolName without sniffing titles", () => {
@@ -126,5 +129,23 @@ describe("toolActivity", () => {
         }),
       ),
     ).toBeUndefined();
+  });
+
+  it("preserves leading and trailing whitespace in Read tool labels", () => {
+    expect(formatReadToolLabel(" trailing.ts ")).toBe("Read  trailing.ts ");
+    expect(formatReadToolLabel(" trailing.ts ", 2)).toBe("Read  trailing.ts  +2 more");
+    expect(formatReadToolLabel("   ")).toBe("Read file");
+    expect(formatReadToolLabel("   ", 2)).toBe("Read file +2 more");
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "dynamic_tool_call",
+        data: { toolName: "Read", input: { path: " trailing.ts " } },
+      }),
+    ).toEqual({ summary: "Read  trailing.ts " });
+
+    expect(formatLocalizedReadToolLabel(" trailing.ts ")).toBe("Read  trailing.ts ");
+    expect(formatLocalizedReadToolLabel(" trailing.ts ", 2)).toBe("Read  trailing.ts  +2 more");
+    expect(formatLocalizedReadToolLabel("   ")).toBe("Read file");
+    expect(formatLocalizedReadToolLabel("   ", 2)).toBe("Read file +2 more");
   });
 });

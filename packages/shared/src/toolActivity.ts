@@ -485,12 +485,11 @@ export function formatSearchToolLabel(
 }
 
 export function formatReadToolLabel(path: string, extraCount = 0): string {
-  const trimmed = path.trim();
   const suffix = extraCount > 0 ? ` +${extraCount} more` : "";
-  if (!trimmed) {
+  if (!path.trim()) {
     return `Read file${suffix}`;
   }
-  return `Read ${trimmed}${suffix}`;
+  return `Read ${path}${suffix}`;
 }
 
 export interface ToolActivityPresentationInput {
