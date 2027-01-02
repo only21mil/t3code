@@ -1,7 +1,9 @@
 import { type RtfCharacterStyle, rtfStyleFlag } from "./rtf.ts";
 
 // Control words match as the RTF readers match them, so offsets from here line up with theirs.
-const RTF_FIELD_TOKEN = /[{}]|\\(?:([a-z]+)(-?\d+)? ?|[^])|[^{}\\\r\n ]+/gi;
+// Ignored CR/LF stays inside a text token so wrapped names like FORM\r\nDROPDOWN match whole.
+const RTF_FIELD_TOKEN =
+  /[{}]|\\(?:([a-z]+)(-?\d+)? ?|[^])|[^{}\\\r\n ]+(?:[\r\n]+[^{}\\\r\n ]+)*/gi;
 // Word stores this \ffres until someone picks an entry; the field then shows \ffdefres.
 const RTF_UNSET_CHOICE = 25;
 // Both readers print a starred character style's run, {\*\cs7 text}, a shape's text box under
@@ -123,8 +125,8 @@ export function rtfFormFieldChoices(
       } else if (
         formFieldDepth === undefined &&
         match[1] === undefined &&
-        RTF_FORM_FIELD_KIND.test(match[0]) &&
-        isUnseen(format)
+        isUnseen(format) &&
+        RTF_FORM_FIELD_KIND.test(match[0].replaceAll(/[\r\n]/g, ""))
       )
         instructionHidden = true;
       else format = applyFormat(format, match);

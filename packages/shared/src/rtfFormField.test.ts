@@ -82,11 +82,23 @@ describe("RTF drop-down form fields", () => {
       String.raw`{\field{\*\fldinst {\v FORMCHECKBOX }{\v {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\v x}}}`,
       String.raw`{\field{\*\fldinst {\deleted FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\deleted Red}}}`,
       String.raw`{\field{\*\fldinst {\v FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\v Red}}}`,
+      `{\\field{\\*\\fldinst {\\deleted FORM\r\nDROPDOWN }{\\*\\formfield{\\fftype2\\ffres1{\\*\\ffl Red}{\\*\\ffl Green}}}}{\\fldrslt {\\deleted Red}}}`,
+      `{\\field{\\*\\fldinst {\\v FORM\r\nCHECKBOX }{\\*\\formfield{\\fftype1\\ffres1}}}{\\fldrslt {\\v x}}}`,
       String.raw`{\field{\*\fldinst FORMCHECKBOX {\deleted {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\deleted x}}}`,
     ])
       expect(
         rtfFormFieldChoices(hiddenField, STYLES)(hiddenField.indexOf("\\fldinst ") + 9),
       ).toBeUndefined();
+    const wrappedVisible = `{\\field{\\*\\fldinst FORM\r\nDROPDOWN {\\*\\formfield{\\fftype2\\ffres1{\\*\\ffl Red}{\\*\\ffl Green}}}}{\\fldrslt }}`;
+    const wrappedEntry = rtfFormFieldChoices(
+      wrappedVisible,
+      STYLES,
+    )(wrappedVisible.indexOf("\\fldinst ") + 9);
+    expect(typeof wrappedEntry).toBe("number");
+    if (typeof wrappedEntry === "number")
+      expect(wrappedVisible.slice(wrappedEntry, wrappedVisible.indexOf("}", wrappedEntry))).toBe(
+        "Green",
+      );
   });
 
   it("stops at binary data whose length does not fit the document", () => {

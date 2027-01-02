@@ -439,13 +439,15 @@ describe("document preview contents", () => {
           String.raw`deleted-box {\field{\*\fldinst {\deleted FORMCHECKBOX }{\deleted {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\deleted x}}}`,
           String.raw`hidden-box {\field{\*\fldinst {\v FORMCHECKBOX }{\v {\*\formfield{\fftype1\ffres1}}}}{\fldrslt {\v x}}}`,
           String.raw`deleted-drop {\field{\*\fldinst {\deleted FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\deleted Red}}}`,
+          `deleted-wrapped-drop {\\field{\\*\\fldinst {\\deleted FORM\r\nDROPDOWN }{\\*\\formfield{\\fftype2\\ffres1{\\*\\ffl Red}{\\*\\ffl Green}}}}{\\fldrslt {\\deleted Red}}}`,
+          `hidden-wrapped-box {\\field{\\*\\fldinst {\\v FORM\r\nCHECKBOX }{\\*\\formfield{\\fftype1\\ffres1}}}{\\fldrslt {\\v x}}}`,
           String.raw`hidden-drop {\field{\*\fldinst {\v FORMDROPDOWN }{\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt {\v Red}}}`,
           `unicode ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\deleted Red}{\upr{}{\*\ud \u9733?}}`)}`,
           `unicode-hidden ${field(String.raw`\ffres1{\*\ffl Red}{\*\ffl Green}`, String.raw`{\upr{ANSI}{\*\ud \v Hidden}}`)}`,
         ].join(", "),
       ),
     ).toBe(
-      "<p data-rtf-whitespace>deleted-box , hidden-box , deleted-drop , hidden-drop , unicode ★, unicode-hidden Green<br></p>",
+      "<p data-rtf-whitespace>deleted-box , hidden-box , deleted-drop , deleted-wrapped-drop , hidden-wrapped-box , hidden-drop , unicode ★, unicode-hidden Green<br></p>",
     );
     // A damaged length in the cached result is reported, as it is outside a drop-down field.
     expect(() => html(field(String.raw`\ffres0{\*\ffl Red}`, String.raw`\bin-6 `))).toThrow(
