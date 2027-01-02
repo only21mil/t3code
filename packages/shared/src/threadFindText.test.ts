@@ -266,6 +266,7 @@ it("searches skill chip labels inside table cells as the chat renders them", () 
 it.each([
   "- Cache the result\n★ Insight ─────\nFirst line\nSecond line\n─────",
   "1. Cache the result\n   ★ Insight ─────\n   First line\n   Second line\n   ─────",
+  "1. Cache the result\n  ★ Insight ─────\n  First line\n  Second line\n  ─────",
   "- Cache the result\n  `★ Insight ─────`\n  First line\n  Second line\n  `─────`",
 ])("hides insight fences after a list item and preserves line breaks: %j", (text) => {
   expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
@@ -288,8 +289,24 @@ it.each([
     text: "<div>\n  ★ Insight ───\n  Example\n  ───\n</div>\n\nWrapped\nprose.",
     expected: ["   ★ Insight ───   Example   ─── ", "Wrapped prose."],
   },
+  {
+    text: "> Quoted example\n  ★ Insight ───\n  Example\n  ───\n\nWrapped\nprose.",
+    expected: ["Quoted example ★ Insight ─── Example ───", "Wrapped prose."],
+  },
+  {
+    text: "- > Quoted example\n  ★ Insight ───\n  Example\n  ───\n\nWrapped\nprose.",
+    expected: ["Quoted example ★ Insight ─── Example ───", "Wrapped prose."],
+  },
+  {
+    text: "Example: `before\n  ★ Insight ───\n  Example\n  ───\nafter`\n\nWrapped\nprose.",
+    expected: ["Example: before   ★ Insight ───   Example   ─── after", "Wrapped prose."],
+  },
+  {
+    text: "Example: ``before\n  ★ Insight ───\n  Example\n  ───\nafter``\n\nWrapped\nprose.",
+    expected: ["Example: before   ★ Insight ───   Example   ─── after", "Wrapped prose."],
+  },
 ])(
-  "joins soft line breaks when an insight appears only in literal code or HTML: %j",
+  "joins soft line breaks when an insight appears only in literal code, HTML, or a quote: %j",
   ({ text, expected }) => {
     expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
       expected,
@@ -300,7 +317,11 @@ it.each([
 it.each([
   "<pre>ok</pre>\n  ★ Insight ───\n  First line\n  Second line\n  ───",
   "<details><summary>Show</summary>\n\n  ★ Insight ───\n  First line\n  Second line\n  ───\n\n</details>",
-])("preserves line breaks for an indented insight after a closed HTML block: %j", (text) => {
+  "> Quoted example\n\n  ★ Insight ───\n  First line\n  Second line\n  ───",
+  "Example: `unclosed\n  ★ Insight ───\n  First line\n  Second line\n  ───",
+  "Example: `before\n\n  ★ Insight ───\n  First line\n  Second line\n  ───\nafter`",
+  "Example:\n`★ Insight ───`\nFirst line\nSecond line\n`───`",
+])("preserves line breaks for an insight after non-enclosing markup: %j", (text) => {
   expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
     expect.arrayContaining(["First line", " Second line"]),
   );

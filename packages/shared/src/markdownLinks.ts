@@ -674,7 +674,7 @@ function parseFilePathLink(path: string, hash: string, isFileUrl = false): FileP
 const BACKTICK_RUN_PATTERN = /`+/g;
 
 /** `open` and `close` are where the span's two backtick runs start. */
-function visitLineCodeSpans(
+export function visitLineCodeSpans(
   line: string,
   visit: (open: number, close: number, ticks: number) => void,
 ) {
@@ -902,6 +902,7 @@ export function visitMarkdownLines(
     code: boolean,
     boundary?: "start" | "around",
     containerLine?: number,
+    inBlockquote?: boolean,
   ) => void,
   blankHtml: boolean | "blocks" = false,
 ): boolean {
@@ -1024,7 +1025,7 @@ export function visitMarkdownLines(
           (!PARAGRAPH_INTERRUPTION_PATTERN.test(content) &&
             !FOOTNOTE_DEFINITION_PATTERN.test(content)))
       ) {
-        visit(line, start, false, undefined, index);
+        visit(line, start, false, undefined, index, containers.includes(BLOCKQUOTE));
         continue;
       }
       containers.length = matched;
@@ -1140,6 +1141,7 @@ export function visitMarkdownLines(
         false,
         heading ? "around" : paragraph ? undefined : "start",
         containers.length > 0 ? index : undefined,
+        containers.includes(BLOCKQUOTE),
       );
       if (heading) {
         paragraph = false;
