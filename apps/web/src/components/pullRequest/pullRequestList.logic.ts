@@ -370,8 +370,7 @@ export function groupPullRequestsByInvolvement<Entry extends ScopedEntry>(
     .map((key) => ({ key, label: GROUP_LABELS[key], entries: buckets[key] }));
 }
 
-export function pullRequestEntryKey(entry: ScopedEntry): string {
-  const scope = entry.environmentId === undefined ? "" : `${entry.environmentId}:`;
+function pullRequestIdentityKey(entry: PullRequestListEntry): string {
   if (entry.provider === "azure-devops") {
     const parsed = sourceControlClients.parseChangeRequestUrl(entry.url);
     if (parsed?.definition.kind === "azure-devops") {
@@ -381,13 +380,18 @@ export function pullRequestEntryKey(entry: ScopedEntry): string {
       );
       const separator = canonical.indexOf("/");
       if (separator > 0) {
-        return `${scope}${canonical.slice(0, separator)}:${canonical.slice(separator + 1)}#${link.number}`;
+        return `${canonical.slice(0, separator)}:${canonical.slice(separator + 1)}#${link.number}`;
       }
     }
     const url = entry.url.trim();
-    if (url.length > 0) return `${scope}${url.toLowerCase()}`;
+    if (url.length > 0) return url.toLowerCase();
   }
-  return `${scope}${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
+  return `${entry.host.toLowerCase()}:${entry.repository.toLowerCase()}#${entry.number}`;
+}
+
+export function pullRequestEntryKey(entry: ScopedEntry): string {
+  const scope = entry.environmentId === undefined ? "" : `${entry.environmentId}:`;
+  return `${scope}${pullRequestIdentityKey(entry)}`;
 }
 
 export interface PullRequestStatsTarget {
@@ -543,16 +547,17 @@ export function partitionPullRequestsWithPriority<Entry extends PullRequestListE
   authored: ReadonlyArray<Entry>,
   reviewRequested: ReadonlyArray<Entry>,
 ): ReadonlyArray<PullRequestGroup<Entry>> {
-  // Matched by URL: each list may hold the pull request under a different environment.
-  const authoredByKey = new Map(authored.map((entry) => [entry.url, entry]));
+  // Matched without environment: each list may hold the pull request under a different environment.
+  const authoredByKey = new Map(authored.map((entry) => [pullRequestIdentityKey(entry), entry]));
   const reviewByKey = new Map(
-    reviewRequested.flatMap((entry) =>
-      authoredByKey.has(entry.url) ? [] : [[entry.url, entry] as const],
-    ),
+    reviewRequested.flatMap((entry) => {
+      const key = pullRequestIdentityKey(entry);
+      return authoredByKey.has(key) ? [] : [[key, entry] as const];
+    }),
   );
   const others: Entry[] = [];
   for (const entry of entries) {
-    const key = entry.url;
+    const key = pullRequestIdentityKey(entry);
     if (authoredByKey.has(key)) {
       authoredByKey.set(key, entry);
     } else if (reviewByKey.has(key)) {
