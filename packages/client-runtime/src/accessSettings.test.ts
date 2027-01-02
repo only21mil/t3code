@@ -395,9 +395,9 @@ describe("createPhoneAlertPublishingAtom", () => {
       permissions: scopes,
     } as unknown as AuthSessionState);
 
-  const link = (publishAgentActivity: boolean) =>
+  const link = (publishAgentActivity: boolean, linked = true) =>
     AsyncResult.success({
-      linked: true,
+      linked,
       publishAgentActivity,
     } as unknown as EnvironmentCloudLinkStateResult);
 
@@ -436,6 +436,11 @@ describe("createPhoneAlertPublishingAtom", () => {
       agentActivityPublishing: true,
       holdPhoneAlertsAtComputer: false,
     });
+    const unlinked = presentation({
+      id: "unlinked",
+      agentActivityPublishing: false,
+      holdPhoneAlertsAtComputer: false,
+    });
     const noScope = presentation({ id: "no-scope", agentActivityPublishing: true });
     const loading = presentation({ id: "loading", agentActivityPublishing: true });
     const failed = presentation({ id: "failed", agentActivityPublishing: true });
@@ -453,10 +458,9 @@ describe("createPhoneAlertPublishingAtom", () => {
     const readLinks: EnvironmentId[] = [];
     const presentationsAtom = Atom.make(
       new Map(
-        [primary, secondary, noScope, loading, failed, offline, unsupported].map((env) => [
-          env.environmentId,
-          env,
-        ]),
+        [primary, secondary, unlinked, noScope, loading, failed, offline, unsupported].map(
+          (env) => [env.environmentId, env],
+        ),
       ),
     );
     const sessions = new Map<
@@ -465,6 +469,7 @@ describe("createPhoneAlertPublishingAtom", () => {
     >([
       [primary.environmentId, Atom.make(session(PHONE))],
       [secondary.environmentId, Atom.make(session(PHONE))],
+      [unlinked.environmentId, Atom.make(session(PHONE))],
       [noScope.environmentId, Atom.make(session([AuthRelayWriteScope]))],
       [loading.environmentId, Atom.make(session(PHONE))],
       [failed.environmentId, Atom.make(session(PHONE))],
@@ -480,6 +485,7 @@ describe("createPhoneAlertPublishingAtom", () => {
     >([
       [primary.environmentId, Atom.make(link(true))],
       [secondary.environmentId, secondaryLinkAtom],
+      [unlinked.environmentId, Atom.make(link(true, false))],
       [noScope.environmentId, Atom.make(link(false))],
       [loading.environmentId, Atom.make(AsyncResult.initial())],
       [failed.environmentId, Atom.make(AsyncResult.fail(new Error("boom")))],
@@ -502,21 +508,24 @@ describe("createPhoneAlertPublishingAtom", () => {
     expect(readLinks).toEqual([
       primary.environmentId,
       secondary.environmentId,
+      unlinked.environmentId,
       loading.environmentId,
       failed.environmentId,
     ]);
     expect(initial.get(primary.environmentId)).toBe(true);
     expect(initial.get(secondary.environmentId)).toBe(true);
+    expect(initial.get(unlinked.environmentId)).toBe(false);
     expect(initial.has(noScope.environmentId)).toBe(false);
     expect(initial.has(loading.environmentId)).toBe(false);
     expect(initial.has(failed.environmentId)).toBe(false);
 
-    // Turning off publishing on the secondary drops it from Mixed state and writes.
+    // Turning off publishing on the secondary drops it (along with the unlinked machine) from Mixed state and writes.
     registry.set(secondaryLinkAtom, link(false));
     const updated = registry.get(publishingAtom);
     expect(updated.get(secondary.environmentId)).toBe(false);
+    expect(updated.get(unlinked.environmentId)).toBe(false);
     const targets = phoneAlertHoldTargets(
-      [primary, secondary],
+      [primary, secondary, unlinked],
       () => true,
       mSource,
       (id) => updated.get(id),

@@ -91,7 +91,7 @@ export function createPhoneAlertPublishingAtom(input: {
         const linkResult = get(input.linkStateAtom(environmentId));
         const link =
           linkResult._tag === "Failure" ? null : AsyncResult.getOrElse(linkResult, () => null);
-        if (link !== null) publishing.set(environmentId, link.publishAgentActivity);
+        if (link !== null) publishing.set(environmentId, link.linked && link.publishAgentActivity);
       }
     }
     const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, boolean>>());
