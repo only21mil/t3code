@@ -103,6 +103,58 @@ describe("gitHubApiHostForRemote", () => {
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
   });
+
+  it("maps ssh.github.com SSH remotes to github.com without matching lookalikes or HTTPS", () => {
+    for (const [url, host] of [
+      ["ssh://git@ssh.github.com:443/pingdotgg/t3code.git", "github.com"],
+      ["ssh://git@ssh.github.com/pingdotgg/t3code.git", "github.com"],
+      ["SSH://git@SSH.GITHUB.COM:443/pingdotgg/t3code.git", "github.com"],
+      ["git@ssh.github.com:pingdotgg/t3code.git", "github.com"],
+      ["ssh.github.com:pingdotgg/t3code.git", "github.com"],
+      ["https://ssh.github.com/pingdotgg/t3code.git", "ssh.github.com"],
+      [
+        "ssh://git@ssh.github.com.evil.example:443/pingdotgg/t3code.git",
+        "ssh.github.com.evil.example",
+      ],
+      ["git@ssh.github.com-evil.example:pingdotgg/t3code.git", "ssh.github.com-evil.example"],
+      ["git@not-ssh.github.com:pingdotgg/t3code.git", "not-ssh.github.com"],
+    ] as const) {
+      assert.strictEqual(gitHubApiHostForRemote(url), host, url);
+    }
+
+    const remotes = [
+      "origin\tssh://git@ssh.github.com:443/me/web.git (fetch)",
+      "origin\tssh://git@ssh.github.com:443/me/web.git (push)",
+      "upstream\thttps://github.com/Acme/Web.git (fetch)",
+      "upstream\thttps://github.com/Acme/Web.git (push)",
+    ].join("\n");
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({ remotes, resolved: "", host: "github.com" }),
+      { owner: "acme", name: "web" },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      { host: "github.com", locator: { host: "github.com", owner: "acme", name: "web" } },
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes,
+        resolved: "",
+        hostHint: "ssh.github.com",
+        defaultHost: "github.com",
+      }),
+      { host: "github.com", locator: { host: "github.com", owner: "acme", name: "web" } },
+    );
+    assert.deepStrictEqual(
+      parseGitHubRepositorySelector("git@ssh.github.com:acme/web.git", "github.com"),
+      { host: "github.com", owner: "acme", name: "web" },
+    );
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {
