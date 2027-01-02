@@ -414,7 +414,11 @@ function AgentRowBody(props: {
             {presentation.statusLabel}
           </MetaText>
           <MetaElapsed
-            environmentId={environmentId}
+            environmentId={
+              row.childThreadId === null && row.childShell !== null
+                ? (row.subagent?.remoteChild?.environmentId ?? environmentId)
+                : environmentId
+            }
             timing={{
               status: row.status,
               startedAt: row.startedAt === null ? null : DateTime.formatIso(row.startedAt),

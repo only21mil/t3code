@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey as scopeTagFilterThreadKey } from "@t3tools/client-runtime/state/entities";
 import {
   CAPTAIN_THREAD_GROUPS,
   captainRequestsByThread,
@@ -122,7 +123,11 @@ function rowState(
       return (
         <AgentElapsed
           compact
-          environmentId={environmentId}
+          environmentId={
+            row.childThreadId === null && row.childShell !== null
+              ? (row.subagent?.remoteChild?.environmentId ?? environmentId)
+              : environmentId
+          }
           agent={toSubagentElapsedInput({
             status: row.status,
             startedAt: row.startedAt,
@@ -283,7 +288,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (id) => hiddenKeys.has(scopedThreadKey(scopeThreadRef(environmentId, id))),
     isRemoteThreadHidden: (targetEnvironmentId, id) =>
-      hiddenKeys.has(scopedThreadKey(scopeThreadRef(targetEnvironmentId, id))),
+      hiddenKeys.has(scopeTagFilterThreadKey({ environmentId: targetEnvironmentId, threadId: id })),
     excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });

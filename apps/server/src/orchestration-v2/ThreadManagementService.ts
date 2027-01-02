@@ -32,6 +32,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2LinkedThreadClaim,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
@@ -727,6 +728,14 @@ export interface ThreadManagementServiceShape {
     void,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
+  readonly setRemoteClaimStopper?: (
+    stopper: (input: {
+      readonly parentThreadId: ThreadId;
+      readonly claim: OrchestrationV2LinkedThreadClaim;
+      readonly commandId: CommandId;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>,
+  ) => Effect.Effect<void>;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
@@ -841,6 +850,9 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const remoteClaimStopperRef = yield* Ref.make<
+    Parameters<NonNullable<ThreadManagementServiceShape["setRemoteClaimStopper"]>>[0] | null
+  >(null);
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -3099,6 +3111,7 @@ const make = Effect.gen(function* () {
         ),
       );
     }
+    const stoppedClaimIds = new Set<string>();
     for (const task of subagents) {
       if (task.origin !== "app_owned" || task.childThreadId !== null) continue;
       // A task in a linked environment ends here; its follower then stops it there.
@@ -3106,6 +3119,7 @@ const make = Effect.gen(function* () {
       if (task.remoteChild === undefined) continue;
       const { claimId } = task.remoteChild;
       if (claimId !== undefined && !holdsClaim(thread, claimId)) continue;
+      if (claimId !== undefined) stoppedClaimIds.add(claimId);
       if (task.result !== null) {
         walk.finishedRemoteTasks.push({ ...input, taskId: task.id });
         continue;
@@ -3129,6 +3143,27 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
         ),
       );
+    }
+    const remoteClaimStopper = yield* Ref.get(remoteClaimStopperRef);
+    if (remoteClaimStopper !== null) {
+      // A thread that was idle when a captain claimed it has no task row, yet may now run work.
+      for (const claim of thread.linkedThreads ?? []) {
+        if (stoppedClaimIds.has(claim.claimId)) continue;
+        yield* remoteClaimStopper({
+          parentThreadId: input.threadId,
+          claim,
+          commandId: input.commandId,
+          reason: input.reason,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Unable to stop a claimed remote thread", {
+              parentThreadId: input.threadId,
+              claimId: claim.claimId,
+              error,
+            }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
+          ),
+        );
+      }
     }
   });
 
@@ -3291,6 +3326,9 @@ const make = Effect.gen(function* () {
     closeThread,
     interruptThread,
     stopDelegatedTasks,
+    setRemoteClaimStopper: Effect.fn("ThreadManagementService.setRemoteClaimStopper")((stopper) =>
+      Ref.set(remoteClaimStopperRef, stopper),
+    ),
     stopWorkflow,
     forceStopThread,
     awaitBackgroundTasks,

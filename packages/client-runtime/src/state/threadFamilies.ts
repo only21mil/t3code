@@ -66,21 +66,36 @@ export function createThreadActiveAgentCountAtom(input: {
   readonly descendantSubagentsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<ReadonlyArray<OrchestrationV2ThreadShell>>;
+  readonly remoteDescendantSubagentsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<RemoteDescendantShellsMap>;
+  readonly hiddenThreadKeysAtom: Atom.Atom<ReadonlySet<string>>;
   readonly excludedSubagentIdsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<ReadonlySet<ThreadId> | null>;
 }) {
   const family = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
-    return Atom.make(
-      (get) =>
-        deriveThreadSubagentsOverview({
-          currentThreadId: ref.threadId,
-          projection: get(input.subagentsSourceAtom(ref)),
-          shells: get(input.descendantSubagentsAtom(ref)),
-          excludedChildIds: get(input.excludedSubagentIdsAtom(ref)),
-        }).liveCount,
-    ).pipe(Atom.withLabel(`environment-thread-active-agents:${key}`));
+    return Atom.make((get) => {
+      const remoteDescendantShells = get(input.remoteDescendantSubagentsAtom(ref));
+      const hiddenKeys =
+        remoteDescendantShells.size > 0 ? get(input.hiddenThreadKeysAtom) : undefined;
+      return deriveThreadSubagentsOverview({
+        currentThreadId: ref.threadId,
+        projection: get(input.subagentsSourceAtom(ref)),
+        shells: get(input.descendantSubagentsAtom(ref)),
+        remoteDescendantShells,
+        ...(hiddenKeys === undefined
+          ? {}
+          : {
+              isRemoteThreadHidden: (targetEnvironmentId, targetId) =>
+                hiddenKeys.has(
+                  threadKey({ environmentId: targetEnvironmentId, threadId: targetId }),
+                ),
+            }),
+        excludedChildIds: get(input.excludedSubagentIdsAtom(ref)),
+      }).liveCount;
+    }).pipe(Atom.withLabel(`environment-thread-active-agents:${key}`));
   });
   const none = Atom.make(0);
   return (ref: ScopedThreadRef | null) => (ref === null ? none : family(threadKey(ref)));
@@ -103,7 +118,8 @@ function sameRemoteDescendantShells(
 /**
  * Descendant subagent shells synced on connected linked environments for a thread's remote
  * claimed leads / remote subagents, keyed by `environmentId:threadId`. Skips all remote
- * subscriptions for threads without remote children or disconnected environments.
+ * subscriptions for threads without remote children or disconnected environments, and
+ * verifies a claimed lead's `delegatedFrom` owner and `claimId` before attaching descendants.
  */
 export function createRemoteDescendantSubagentsAtom(input: {
   readonly subagentsSourceAtom: (
@@ -112,6 +128,9 @@ export function createRemoteDescendantSubagentsAtom(input: {
   readonly connectionPhaseAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
+  readonly threadShellAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<{ readonly source: Pick<OrchestrationV2ThreadShell, "delegatedFrom"> } | null>;
   readonly descendantSubagentsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<ReadonlyArray<OrchestrationV2ThreadShell>>;
@@ -124,7 +143,22 @@ export function createRemoteDescendantSubagentsAtom(input: {
       let next: Map<string, ReadonlyArray<OrchestrationV2ThreadShell>> | undefined;
       for (const remoteRef of refs) {
         if (get(input.connectionPhaseAtom(remoteRef.environmentId)) !== "connected") continue;
-        const shells = get(input.descendantSubagentsAtom(remoteRef));
+        const targetRef: ScopedThreadRef = {
+          environmentId: remoteRef.environmentId,
+          threadId: remoteRef.threadId,
+        };
+        if (remoteRef.claimId !== undefined) {
+          const delegatedFrom = get(input.threadShellAtom(targetRef))?.source.delegatedFrom;
+          if (
+            delegatedFrom == null ||
+            delegatedFrom.environmentId !== ref.environmentId ||
+            delegatedFrom.threadId !== ref.threadId ||
+            delegatedFrom.claimId !== remoteRef.claimId
+          ) {
+            continue;
+          }
+        }
+        const shells = get(input.descendantSubagentsAtom(targetRef));
         if (shells.length === 0) continue;
         next ??= new Map();
         next.set(remoteSubagentKey(remoteRef), shells);

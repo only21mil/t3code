@@ -753,7 +753,11 @@ function AgentRowBody(props: {
             {presentation.statusLabel}
           </Text>
           <AgentElapsed
-            environmentId={tree.environmentId}
+            environmentId={
+              row.childThreadId === null && row.childShell !== null
+                ? (row.subagent?.remoteChild?.environmentId ?? tree.environmentId)
+                : tree.environmentId
+            }
             row={row}
             tickSeconds={tree.tickSeconds}
           />

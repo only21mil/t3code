@@ -299,15 +299,18 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
-export const threadActiveAgentCountAtom = createThreadActiveAgentCountAtom({
-  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
-  descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
-  excludedSubagentIdsAtom: environmentThreadShells.excludedSubagentIdsAtom,
-});
 export const remoteDescendantSubagentsAtom = createRemoteDescendantSubagentsAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+  threadShellAtom: environmentThreadShells.quietThreadShellAtom,
   descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
+});
+export const threadActiveAgentCountAtom = createThreadActiveAgentCountAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
+  remoteDescendantSubagentsAtom,
+  hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
+  excludedSubagentIdsAtom: environmentThreadShells.excludedSubagentIdsAtom,
 });
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);

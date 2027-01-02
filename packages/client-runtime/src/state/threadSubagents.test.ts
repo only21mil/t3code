@@ -10,10 +10,15 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { captainRowRemoval, captainRowThreadKey, groupCaptainThreads } from "./captain.ts";
-import { createRemoteDescendantSubagentsAtom } from "./threadFamilies.ts";
+import { threadKey } from "./entities.ts";
+import {
+  createRemoteDescendantSubagentsAtom,
+  createThreadActiveAgentCountAtom,
+} from "./threadFamilies.ts";
 import {
   collectRemoteChildRefs,
   deriveThreadSubagentsOverview,
+  hasActiveRemoteDescendantSubagents,
   hasAnyThreadSubagents,
   remoteSubagentKey,
   resolveOverviewSubagentStopTarget,
@@ -710,7 +715,7 @@ describe("deriveThreadSubagentsOverview", () => {
       },
     });
     expect(refs).toEqual([
-      { environmentId: remoteEnv, threadId: ThreadId.make("remote-lead") },
+      { environmentId: remoteEnv, threadId: ThreadId.make("remote-lead"), claimId: "claim-1" },
       { environmentId: remoteEnv, threadId: ThreadId.make("other-lead") },
     ]);
   });
@@ -754,13 +759,25 @@ describe("deriveThreadSubagentsOverview", () => {
     });
   });
 
-  it("createRemoteDescendantSubagentsAtom skips idle threads and disconnected environments", () => {
+  it("createRemoteDescendantSubagentsAtom skips idle threads, disconnected environments, and stale claims", () => {
     const registry = AtomRegistry.make();
     const localEnv = EnvironmentId.make("local");
     const remoteEnv = EnvironmentId.make("hx370db1");
     const remoteLeadId = ThreadId.make("remote-lead");
     const child = remoteShell("remote-sub", "remote-lead");
     const phaseAtom = Atom.make<"connected" | "offline" | undefined>("offline");
+    const leadShellAtom = Atom.make<{
+      readonly source: Pick<OrchestrationV2ThreadShell, "delegatedFrom">;
+    } | null>({
+      source: {
+        delegatedFrom: {
+          environmentId: localEnv,
+          threadId: parentId,
+          title: "Parent",
+          claimId: "claim-1",
+        },
+      },
+    });
     let descendantReads = 0;
     const sourceAtom = Atom.make<{
       runs: ReturnType<typeof run>[];
@@ -782,6 +799,7 @@ describe("deriveThreadSubagentsOverview", () => {
     const remoteAtom = createRemoteDescendantSubagentsAtom({
       subagentsSourceAtom: () => sourceAtom,
       connectionPhaseAtom: () => phaseAtom,
+      threadShellAtom: () => leadShellAtom,
       descendantSubagentsAtom: () =>
         Atom.make(() => {
           descendantReads += 1;
@@ -806,18 +824,180 @@ describe("deriveThreadSubagentsOverview", () => {
       expect(registry.get(targetAtom).size).toBe(0);
       expect(descendantReads).toBe(0);
 
+      // Lead taken back on remote env clears delegatedFrom; must not attach descendants.
+      registry.set(leadShellAtom, { source: {} });
       registry.set(phaseAtom, "connected");
+      expect(registry.get(targetAtom).size).toBe(0);
+      expect(descendantReads).toBe(0);
+
+      // Mismatched claimId must also be rejected.
+      registry.set(leadShellAtom, {
+        source: {
+          delegatedFrom: {
+            environmentId: localEnv,
+            threadId: parentId,
+            title: "Parent",
+            claimId: "claim-2",
+          },
+        },
+      });
+      expect(registry.get(targetAtom).size).toBe(0);
+      expect(descendantReads).toBe(0);
+
+      // Matching owner and claimId attaches descendants.
+      registry.set(leadShellAtom, {
+        source: {
+          delegatedFrom: {
+            environmentId: localEnv,
+            threadId: parentId,
+            title: "Parent",
+            claimId: "claim-1",
+          },
+        },
+      });
       const connectedMap = registry.get(targetAtom);
       expect(descendantReads).toBe(1);
       expect(
         connectedMap.get(remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId })),
       ).toEqual([child]);
 
+      // Clearing ownership invalidates attached descendants immediately.
+      registry.set(leadShellAtom, { source: {} });
+      expect(registry.get(targetAtom).size).toBe(0);
+
+      registry.set(leadShellAtom, {
+        source: {
+          delegatedFrom: {
+            environmentId: localEnv,
+            threadId: parentId,
+            title: "Parent",
+            claimId: "claim-1",
+          },
+        },
+      });
       registry.set(phaseAtom, "offline");
       expect(registry.get(targetAtom).size).toBe(0);
     } finally {
       unmount();
       registry.dispose();
     }
+  });
+
+  it("createThreadActiveAgentCountAtom matches overview liveCount with remote descendants and hidden filter", () => {
+    const registry = AtomRegistry.make();
+    const localEnv = EnvironmentId.make("local");
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const activeChild = remoteShell("remote-sub", "remote-lead");
+    const hiddenChildKey = threadKey({
+      environmentId: remoteEnv,
+      threadId: ThreadId.make("remote-sub"),
+    });
+    const remoteTask = subagent({
+      id: "remote-task",
+      childThreadId: null,
+      status: "completed",
+      remoteChild: {
+        environmentId: remoteEnv,
+        threadId: remoteLeadId,
+        label: "HX370DB1",
+      },
+    });
+    const projectionAtom = Atom.make<{
+      runs: ReturnType<typeof run>[];
+      subagents: OrchestrationV2Subagent[];
+    }>({
+      runs: [run("run-1", "completed")],
+      subagents: [remoteTask],
+    });
+    const remoteShellsAtom = Atom.make(
+      new Map([
+        [remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId }), [activeChild]],
+      ]),
+    );
+    const hiddenKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
+    const countAtom = createThreadActiveAgentCountAtom({
+      subagentsSourceAtom: () => projectionAtom,
+      descendantSubagentsAtom: () => Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>([]),
+      remoteDescendantSubagentsAtom: () => remoteShellsAtom,
+      hiddenThreadKeysAtom: hiddenKeysAtom,
+      excludedSubagentIdsAtom: () => Atom.make<ReadonlySet<ThreadId> | null>(null),
+    });
+    const targetAtom = countAtom({ environmentId: localEnv, threadId: parentId });
+    const unmount = registry.mount(targetAtom);
+    try {
+      const projection = registry.get(projectionAtom);
+      const remoteDescendantShells = registry.get(remoteShellsAtom);
+      expect(registry.get(targetAtom)).toBe(
+        deriveThreadSubagentsOverview({
+          currentThreadId: parentId,
+          projection,
+          shells: [],
+          remoteDescendantShells,
+        }).liveCount,
+      );
+      expect(registry.get(targetAtom)).toBe(1);
+
+      // Running remote task + active remote descendant => 2
+      registry.set(projectionAtom, {
+        runs: [run("run-1", "running")],
+        subagents: [{ ...remoteTask, status: "running" }],
+      });
+      expect(registry.get(targetAtom)).toBe(2);
+
+      // Hiding the remote descendant drops it from both count and tab active helper
+      registry.set(hiddenKeysAtom, new Set([hiddenChildKey]));
+      expect(registry.get(targetAtom)).toBe(1);
+      expect(
+        hasActiveRemoteDescendantSubagents({
+          projection,
+          remoteDescendantShells,
+          isRemoteThreadHidden: (envId, tid) =>
+            registry.get(hiddenKeysAtom).has(threadKey({ environmentId: envId, threadId: tid })),
+        }),
+      ).toBe(false);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  });
+
+  it("hasActiveRemoteDescendantSubagents ignores archived and hidden remote descendants", () => {
+    const remoteEnv = EnvironmentId.make("hx370db1");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const key = remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId });
+    const projection = {
+      runs: [run("run-1", "completed")],
+      subagents: [],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [remoteClaim("hx370db1", "remote-lead")],
+      },
+    };
+    const activeChild = remoteShell("remote-sub", "remote-lead");
+    const archivedChild: OrchestrationV2ThreadShell = {
+      ...activeChild,
+      archivedAt: at("2026-06-20T00:01:00.000Z"),
+    };
+    expect(
+      hasActiveRemoteDescendantSubagents({
+        projection,
+        remoteDescendantShells: new Map([[key, [activeChild]]]),
+      }),
+    ).toBe(true);
+    expect(
+      hasActiveRemoteDescendantSubagents({
+        projection,
+        remoteDescendantShells: new Map([[key, [archivedChild]]]),
+      }),
+    ).toBe(false);
+    expect(
+      hasActiveRemoteDescendantSubagents({
+        projection,
+        remoteDescendantShells: new Map([[key, [activeChild]]]),
+        isRemoteThreadHidden: (envId, id) => envId === remoteEnv && id === activeChild.id,
+      }),
+    ).toBe(false);
   });
 });

@@ -66,8 +66,10 @@ import {
   ThreadRightPanelSurfaceContent,
   ThreadWorkspaceMutationIdProvider,
 } from "./chat/ThreadWorkspaceReaders";
+import { threadKey as tagFilterThreadKey } from "@t3tools/client-runtime/state/entities";
 import {
   filterNonRolledBackSubagentShells,
+  hasActiveRemoteDescendantSubagents,
   hasAnyThreadSubagents,
   partitionProjectionSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -375,6 +377,8 @@ import {
   useThreadStatus,
   useThreadHistory,
   useDescendantSubagentShells,
+  useHiddenThreadKeys,
+  useRemoteDescendantSubagents,
   useWorkflowAgentCounts,
   useExcludedSubagentIds,
   useQuietThreadShell,
@@ -2476,17 +2480,30 @@ export default function ChatView(props: ChatViewProps) {
   );
   const subagentsOwnerRef = isServerThread && !embedded ? activeThreadRef : null;
   const rawChildSubagentShells = useDescendantSubagentShells(subagentsOwnerRef);
+  const remoteDescendantShells = useRemoteDescendantSubagents(subagentsOwnerRef);
+  const hiddenKeys = useHiddenThreadKeys(remoteDescendantShells.size > 0);
   const excludedChildIds = useExcludedSubagentIds(subagentsOwnerRef);
   const childSubagentShells = filterNonRolledBackSubagentShells(
     rawChildSubagentShells,
     rolledBackOnlyChildThreadIds,
   );
   const reopenedRemoteTasks = useReopenedRemoteTasks(subagentsOwnerRef);
+  const hasActiveRemoteDescendants =
+    remoteDescendantShells.size > 0 &&
+    hasActiveRemoteDescendantSubagents({
+      projection: serverProjection,
+      remoteDescendantShells,
+      isRemoteThreadHidden: (targetEnvironmentId, targetId) =>
+        hiddenKeys.has(
+          tagFilterThreadKey({ environmentId: targetEnvironmentId, threadId: targetId }),
+        ),
+    });
   const hasActiveSubagents = hasActiveFamilySubagents({
     projectedSubagents,
     pendingSubagentTasks,
     runningSubagentCount: activeThreadShell?.runningSubagentCount ?? 0,
     childSubagentShells,
+    hasActiveRemoteDescendants,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
   const subagentsSurfaceAvailable =
