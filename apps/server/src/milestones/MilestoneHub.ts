@@ -126,7 +126,8 @@ const make = Effect.gen(function* () {
     if (options.cursor === null) return { entries: [], truncated: false };
     const from = seqOf(options.cursor);
     const oldest = kept[0]?.seq ?? seq + 1;
-    let entries = from === undefined ? kept : kept.filter((entry) => entry.seq > from);
+    let entries =
+      from === undefined ? kept : from === seq ? [] : kept.filter((entry) => entry.seq > from);
     entries = entries.filter((entry) => milestoneMatches(entry.event, options.filter));
     let truncated = from === undefined || from < oldest - 1;
     if (options.maxAgeMs !== undefined) {
@@ -193,9 +194,15 @@ const make = Effect.gen(function* () {
     recent,
     read,
     follow: Effect.fn("MilestoneHub.follow")(function* (options) {
+      // Captured before subscribing so a null-cursor follower does not skip publishes in between.
+      const start = options.cursor === null ? cursorAt(seq) : null;
       // Subscribed before reading the buffer, so nothing published in between is lost.
       const live = Stream.fromSubscription(yield* PubSub.subscribe(pubsub));
-      const caught = yield* read({ ...options, limit: KEPT });
+      const caught = yield* read(
+        start === null
+          ? { ...options, limit: KEPT }
+          : { ...options, cursor: start, maxAgeMs: undefined, limit: KEPT },
+      );
       const first = caught.events[0];
       let last = seqOf(caught.cursor)!;
       const items = live.pipe(

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -68,5 +69,42 @@ it.effect("ignores expired milestones excluded by filter when computing truncate
     assert.deepStrictEqual(afterExpired.events, []);
     assert.strictEqual(afterExpired.truncated, true);
     assert.strictEqual(followedExpired.truncated, true);
+  }).pipe(Effect.scoped, Effect.provide(MilestoneHub.layer)),
+);
+
+it.effect("delivers a milestone published between subscribe and read for a null cursor", () =>
+  Effect.gen(function* () {
+    const hub = yield* MilestoneHub.MilestoneHub;
+    const baseClock = yield* Clock.Clock;
+    yield* hub.publish(settled("before"));
+    const baseline = yield* hub.read({ cursor: null, limit: 1 });
+    yield* TestClock.setTime(Date.parse("2026-11-20T00:10:30.000Z"));
+
+    // Publishes after PubSub.subscribe returns, right before read completes Clock.currentTimeMillis.
+    let raced = false;
+    const racingClock: Clock.Clock = {
+      ...baseClock,
+      currentTimeMillis: Effect.gen(function* () {
+        if (!raced) {
+          raced = true;
+          yield* hub.publish(settled("raced", { at: "2026-11-20T00:00:00.000Z" }));
+        }
+        return yield* baseClock.currentTimeMillis;
+      }),
+    };
+
+    const followed = yield* hub
+      .follow({ cursor: null, maxAgeMs: 60_000 })
+      .pipe(Effect.provideService(Clock.Clock, racingClock));
+    yield* hub.publish(settled("after"));
+
+    assert.strictEqual(raced, true);
+    assert.strictEqual(followed.cursor, baseline.cursor);
+    assert.strictEqual(followed.truncated, false);
+    const items = yield* Stream.runCollect(Stream.take(followed.items, 2));
+    assert.deepStrictEqual(
+      items.map((item) => (item._tag === "Milestone" ? item.event.id : item._tag)),
+      ["raced", "after"],
+    );
   }).pipe(Effect.scoped, Effect.provide(MilestoneHub.layer)),
 );
