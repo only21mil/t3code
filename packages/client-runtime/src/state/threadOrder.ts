@@ -148,11 +148,28 @@ function resolveActiveTierMove(
 } | null {
   const grouped = isGroupedRow(movedRow);
   const tierRows = ordered.filter((row) => isGroupedRow(row) === grouped);
-  const step = resolveStep(tierRows, movedId, direction);
-  if (step === null) return null;
-  const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
+  // Section-level destinations land at the start/end of the moved row's own tier.
+  const targetDirection: ThreadMoveDestination =
+    typeof direction === "object" &&
+    direction.targetId === null &&
+    direction.section === "active" &&
+    ordered.length > 0
+      ? tierRows.length > 0
+        ? {
+            ...direction,
+            targetId: rowId(direction.placement === "before" ? tierRows[0]! : tierRows.at(-1)!),
+          }
+        : {
+            ...direction,
+            targetId: rowId(grouped ? ordered[0]! : ordered.at(-1)!),
+            placement: grouped ? "before" : "after",
+          }
+      : direction;
+  const resolvedStep = resolveStep(tierRows, movedId, targetDirection);
+  if (resolvedStep === null) return null;
+  const nextIds = threadOrderAfterMove(orderedIds, resolvedStep.movedId, resolvedStep.destination);
   if (nextIds === null) return null;
-  const to = nextIds.indexOf(step.movedId);
+  const to = nextIds.indexOf(resolvedStep.movedId);
   const rowById = new Map(ordered.map((row) => [rowId(row), row]));
   const before = to > 0 ? rowById.get(nextIds[to - 1]!) : undefined;
   const after = to + 1 < nextIds.length ? rowById.get(nextIds[to + 1]!) : undefined;
@@ -164,8 +181,21 @@ function resolveActiveTierMove(
     return null;
   }
   const tierNextIds = nextIds.filter(
-    (id) => id === step.movedId || isGroupedRow(rowById.get(id)!) === grouped,
+    (id) => id === resolvedStep.movedId || isGroupedRow(rowById.get(id)!) === grouped,
   );
+  // Keyless members inherit the group origin's key; move the next member ahead instead.
+  const tierIndex =
+    grouped && resolvedStep.movedId === movedId && typeof resolvedStep.destination === "object"
+      ? tierRows.findIndex((row) => rowId(row) === movedId)
+      : -1;
+  const nextMember = tierIndex >= 0 ? tierRows[tierIndex + 1] : undefined;
+  const step =
+    nextMember !== undefined &&
+    nextMember.group?.id === movedRow.group?.id &&
+    tierRows[tierIndex - 1]?.group?.id !== movedRow.group?.id &&
+    tierNextIds.indexOf(movedId) === tierIndex + 1
+      ? { movedId: rowId(nextMember), destination: "up" as const }
+      : resolvedStep;
   return { step, tierNextIds };
 }
 

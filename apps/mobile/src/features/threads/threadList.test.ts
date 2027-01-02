@@ -1104,12 +1104,33 @@ describe("pending mobile thread moves", () => {
       }),
     ).toBeNull();
     expect(
-      planner(`${environmentId}:U2`, {
+      planner(`${environmentId}:U1`, {
         section: "active",
         targetId: null,
         placement: "before",
       }),
     ).toBeNull();
+    const u2ToTop = planner(`${environmentId}:U2`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    })!;
+    expect(u2ToTop.map((a) => a.id)).toEqual([`${environmentId}:U2`]);
+    expect(
+      createPendingThreadOrder({
+        section: "active",
+        ordered,
+        movedId: `${environmentId}:U2`,
+        direction: { section: "active", targetId: null, placement: "before" },
+        assignments: u2ToTop,
+      }).orderedIds,
+    ).toEqual([
+      `${offlineEnv}:G1a`,
+      `${environmentId}:G1b`,
+      `${environmentId}:G2`,
+      `${environmentId}:U2`,
+      `${environmentId}:U1`,
+    ]);
     expect(
       planner(`${environmentId}:G2`, {
         section: "active",
@@ -1156,7 +1177,7 @@ describe("pending mobile thread moves", () => {
     });
     expect(layout(savedDrop, null)).toEqual(["G1a", "G1b", "G2", "U2", "U1"]);
 
-    // Cross-section drops respect the same boundary.
+    // Cross-section row drops respect the boundary; section-level actions enter the row's own tier.
     const parkedUngrouped = makeThread({
       id: ThreadId.make("P1"),
       title: "P1",
@@ -1176,12 +1197,98 @@ describe("pending mobile thread moves", () => {
         placement: "before",
       }),
     ).toBeNull();
+    const parkedSectionMove = crossPlanner(`${environmentId}:P1`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    })!;
+    expect(parkedSectionMove.map((a) => a.id)).toEqual([`${environmentId}:P1`]);
+    const savedParked = [...rows, { ...parkedUngrouped, pinnedAt: null }].map((row) => {
+      const moved = parkedSectionMove.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(savedParked, null)).toEqual(["G1a", "G1b", "G2", "P1", "U1", "U2"]);
+
+    const groupedOnly = ordered.filter((row) => row.group != null);
+    const groupedOnlyCrossPlanner = createThreadMovePlanner({
+      ordered: groupedOnly,
+      allThreads: [...groupedOnly, parkedUngrouped],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    const parkedIntoGroupedOnly = groupedOnlyCrossPlanner(`${environmentId}:P1`, {
+      section: "active",
+      targetId: null,
+      placement: "before",
+    })!;
+    expect(parkedIntoGroupedOnly.map((a) => a.id)).toEqual([`${environmentId}:P1`]);
+    const savedGroupedOnly = [...groupedOnly, { ...parkedUngrouped, pinnedAt: null }].map((row) => {
+      const moved = parkedIntoGroupedOnly.find((a) => a.id === `${row.environmentId}:${row.id}`);
+      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+    });
+    expect(layout(savedGroupedOnly, null)).toEqual(["G1a", "G1b", "G2", "P1"]);
+
     const parkedAfterGroup = crossPlanner(`${environmentId}:P1`, {
       section: "active",
       targetId: `${environmentId}:G2`,
       placement: "after",
     })!;
     expect(parkedAfterGroup.map((a) => a.id)).toEqual([`${environmentId}:P1`]);
+  });
+
+  it("preserves a group's second member when dragging the origin past it", () => {
+    const group = { id: "g", name: "Group" };
+    const modelSelection = makeRawThreadShell({}).modelSelection;
+    const rows = [
+      makeThread({
+        id: ThreadId.make("A"),
+        title: "A",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T09:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("B"),
+        title: "B",
+        group,
+        modelSelection,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("U"),
+        title: "U",
+        modelSelection,
+        createdAt: "2026-06-01T11:00:00.000Z",
+      }),
+    ];
+    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
+    expect(ordered.map((row) => row.id)).toEqual(["A", "B", "U"]);
+    const planner = createThreadMovePlanner({
+      ordered,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    });
+    for (const direction of [
+      { section: "active", targetId: `${environmentId}:B`, placement: "after" },
+      { section: "active", targetId: `${environmentId}:U`, placement: "before" },
+    ] as const) {
+      const assignments = planner(`${environmentId}:A`, direction)!;
+      expect(assignments.map((a) => a.id)).toEqual([`${environmentId}:B`]);
+      const pending = createPendingThreadOrder({
+        section: "active",
+        ordered,
+        movedId: `${environmentId}:A`,
+        direction,
+        assignments,
+      });
+      expect(layout(rows, pending)).toEqual(["B", "A", "U"]);
+      const saved = rows.map((row) => {
+        const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
+        return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
+      });
+      expect(layout(saved, null)).toEqual(["B", "A", "U"]);
+    }
   });
 });
 
