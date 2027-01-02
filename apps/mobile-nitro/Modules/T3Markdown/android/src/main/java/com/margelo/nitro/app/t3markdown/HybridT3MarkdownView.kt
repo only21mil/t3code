@@ -1048,6 +1048,17 @@ private constructor(
         HEADING_RE.matches(trimmed) ||
         HR_RE.matches(trimmed)
 
+    /** Whether `lines[index]` ends a table body instead of adding another row. */
+    private fun endsTable(lines: List<String>, index: Int): Boolean {
+      val line = lines[index]
+      val trimmed = line.trim()
+      if (trimmed.isEmpty() || !line.contains("|")) return true
+      return startsBlock(trimmed) ||
+        UL_RE.matches(line) ||
+        OL_RE.matches(line) ||
+        (trimmed[0] == '<' && htmlBlockEnd(lines, index) > index)
+    }
+
     /** Where the HTML block that starts at `start` ends, or `start` when that line starts none. */
     private fun htmlBlockEnd(lines: List<String>, start: Int): Int {
       val line = lines[start]
@@ -1296,7 +1307,7 @@ private constructor(
             },
           )
           i += 2
-          while (i < lines.size && lines[i].isNotBlank() && lines[i].contains("|")) {
+          while (i < lines.size && !endsTable(lines, i)) {
             rows.add(
               splitTableRow(lines[i].trim()).map { cell ->
                 val text = SpannableStringBuilder()
