@@ -12,6 +12,10 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import packageJson from "../../package.json" with { type: "json" };
+
+export const CURSOR_SDK_VERSION = packageJson.dependencies["@cursor/sdk"];
+
 export interface CursorSdkCatalogSnapshot {
   readonly user: SDKUser | undefined;
   readonly models: ReadonlyArray<SDKModel>;
@@ -122,7 +126,11 @@ const makeLiveProbes = Effect.gen(function* () {
   const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
     const response = yield* client
       .execute(
-        HttpClientRequest.get(`${baseUrl}${path}`).pipe(HttpClientRequest.bearerToken(apiKey)),
+        HttpClientRequest.get(`${baseUrl}${path}`).pipe(
+          HttpClientRequest.bearerToken(apiKey),
+          // Cursor omits some models unless the request names an SDK version, as the SDK's own do.
+          HttpClientRequest.setHeader("x-cursor-client-version", `sdk-${CURSOR_SDK_VERSION}`),
+        ),
       )
       .pipe(
         Effect.mapError(
