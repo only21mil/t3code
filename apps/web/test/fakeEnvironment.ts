@@ -260,6 +260,8 @@ export interface FakeThread {
   readonly deleted?: true;
   /** Makes this a thread pinned in the user's thread list. */
   readonly pinned?: true;
+  readonly takenOverByCaptain?: true;
+  readonly forkedFrom?: OrchestrationV2ThreadShell["forkedFrom"];
   readonly createdBy?: OrchestrationV2ThreadShell["createdBy"];
   readonly creationSource?: OrchestrationV2ThreadShell["creationSource"];
   readonly id: ThreadId;
@@ -337,7 +339,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     ...(thread.captain ? { captain: { promotedAt: DateTime.formatIso(AT) } } : {}),
-    forkedFrom: null,
+    ...(thread.takenOverByCaptain ? { takenOverByCaptain: true as const } : {}),
+    forkedFrom: thread.forkedFrom ?? null,
     createdBy: thread.createdBy ?? (thread.providerSubagentOf ? "agent" : "user"),
     creationSource: thread.creationSource ?? (thread.providerSubagentOf ? "provider" : "web"),
     latestRunId: latest?.id ?? null,
