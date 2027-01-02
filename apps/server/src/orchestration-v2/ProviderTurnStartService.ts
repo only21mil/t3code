@@ -3916,6 +3916,22 @@ export const layer: Layer.Layer<
       // prompt. Include injected switch handoffs because injection carries text only; a slash
       // command or a prompt that failed before acceptance still leaves those files owed.
       const effectiveHandoffIds = new Set(effectiveHandoffs.map((handoff) => handoff.id));
+      const missedIn = (
+        handoff: OrchestrationV2ContextHandoff,
+        runs: ReadonlyArray<OrchestrationV2Run>,
+      ) =>
+        runs.filter(
+          (source) =>
+            source.ordinal >= handoff.coveredRunOrdinals.from &&
+            source.ordinal <= handoff.coveredRunOrdinals.to &&
+            source.ordinal < run.ordinal &&
+            source.providerThreadId !== null &&
+            source.providerThreadId !== providerThread.id &&
+            handoff.fromProviderThreadIds.includes(source.providerThreadId) &&
+            (source.status === "failed" || source.status === "interrupted"),
+        );
+      // Every failed or interrupted run is in projection.runs even on bounded reads, so skip
+      // injected handoffs without one before calling getProviderWakeUpIds or handoffRuns.
       const injectedSwitchHandoffs = projection.contextHandoffs.filter(
         (handoff) =>
           !effectiveHandoffIds.has(handoff.id) &&
@@ -3923,15 +3939,34 @@ export const layer: Layer.Layer<
           handoff.threadId === projection.thread.id &&
           handoff.toProviderThreadId === providerThread.id &&
           handoff.delivery?.status === "injected" &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)),
+          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
+          missedIn(handoff, projection.runs).length > 0,
       );
+      // A fresh-session schedule run (and any follow-up continuing it) is a side conversation
+      // that never saw the thread's handoff or files, so it does not answer owed attachments.
+      const scheduledFreshProviderThreadIds =
+        effectiveHandoffs.length === 0 && injectedSwitchHandoffs.length === 0
+          ? new Set<OrchestrationV2ProviderThread["id"]>()
+          : new Set(
+              projection.runs.flatMap((source) =>
+                source.providerThreadId !== null &&
+                isScheduledFreshRun(source, projection.turnItems)
+                  ? [source.providerThreadId]
+                  : [],
+              ),
+            );
+      const isScheduledFreshSideRun = (source: OrchestrationV2Run) =>
+        isScheduledFreshRun(source, projection.turnItems) ||
+        (source.providerThreadId !== null &&
+          scheduledFreshProviderThreadIds.has(source.providerThreadId));
       const recentCompletedAfter = (handoff: OrchestrationV2ContextHandoff) =>
         projection.runs.findLast(
           (source) =>
             source.status === "completed" &&
             source.ordinal > handoff.coveredRunOrdinals.to &&
             source.ordinal < run.ordinal &&
-            !deferringMessageIds.has(source.userMessageId),
+            !deferringMessageIds.has(source.userMessageId) &&
+            !isScheduledFreshSideRun(source),
         );
       // On a long thread that skipped loading full history, a later completed prompt in the
       // recent window already took any files from an older injected switch handoff.
@@ -3976,21 +4011,8 @@ export const layer: Layer.Layer<
         )
           return [];
         // Merge-back ranges number another thread's runs, so only this thread's provider
-        // threads count. A later answer anywhere in the thread ends what is owed.
-        const covered = deliveryRuns.filter(
-          (source) =>
-            source.ordinal >= handoff.coveredRunOrdinals.from &&
-            source.ordinal <= handoff.coveredRunOrdinals.to &&
-            source.ordinal < run.ordinal &&
-            source.providerThreadId !== null &&
-            (source.providerThreadId === providerThread.id ||
-              handoff.fromProviderThreadIds.includes(source.providerThreadId)),
-        );
-        const missed = covered.filter(
-          (source) =>
-            source.providerThreadId !== providerThread.id &&
-            (source.status === "failed" || source.status === "interrupted"),
-        );
+        // threads count. A later non-scheduled answer in the thread ends what is owed.
+        const missed = missedIn(handoff, deliveryRuns);
         const [firstMissed] = missed;
         if (firstMissed === undefined) return [];
         const answers = deliveryRuns.filter(
@@ -3998,6 +4020,7 @@ export const layer: Layer.Layer<
             source.ordinal > firstMissed.ordinal &&
             source.ordinal < run.ordinal &&
             !deferringMessageIds.has(source.userMessageId) &&
+            !isScheduledFreshSideRun(source) &&
             (source.status === "completed" ||
               (source.status !== "rolled_back" &&
                 source.providerThreadId === providerThread.id &&

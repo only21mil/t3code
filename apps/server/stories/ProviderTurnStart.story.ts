@@ -3,7 +3,7 @@ import * as NodeVM from "node:vm";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderSessionId, ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1176,6 +1176,200 @@ describe("Regressions: Provider turn startup", () => {
         Story.emit(Provider.turnCompleted(thread)),
         Story.projection(thread, ({ contextHandoffs }) => {
           assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "a scheduled fresh-session run and its follow-up answer do not clear an owed attachment after a switch slash command",
+    () => {
+      const injectedThread = Thread.ref("scheduled-fresh-after-injected-slash");
+      const undeliveredThread = Thread.ref("scheduled-fresh-after-undelivered-slash");
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const claudeModel = {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      };
+      const daily = { freshContext: true, scheduledTaskId: ScheduledTaskId.make("task:daily") };
+      const askDaily = (t: ThreadId) => {
+        const request = Provider.userInputRequest(t, { id: "daily-ask", responseMode: "message" });
+        const questions = [{ id: "q", header: "Check", question: "Continue check?", options: [] }];
+        return {
+          ...request,
+          build: (
+            turn: Parameters<typeof request.build>[0],
+            ctx: Parameters<typeof request.build>[1],
+          ) =>
+            Effect.map(request.build(turn, ctx), (built) => ({
+              ...built,
+              events: built.events.map((event) =>
+                event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
+                  ? { ...event, turnItem: { ...event.turnItem, questions } }
+                  : event,
+              ),
+            })),
+        };
+      };
+      const story = Story.make({
+        name: "scheduled-fresh-after-switch-slash",
+        defaultModel: claudeModel,
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+      });
+      const { claude, codex } = story.providers;
+      return story(
+        Story.runningTurn(injectedThread, "Remember SECRET-SCHED-1"),
+        Story.emit(Provider.turnCompleted(injectedThread)),
+        Story.when(Thread.send(injectedThread, "Transcribe this", { attachments: [recording] })),
+        Story.call(claude.startTurn, { threadId: injectedThread, attachments: ["recording.wav"] }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(injectedThread)),
+        Story.emit(Provider.turnFailed(injectedThread, { message: "429 Too Many Requests" })),
+        Story.when(Thread.switchProvider(injectedThread, codexModel)),
+        Story.when(Thread.send(injectedThread, "/review")),
+        Story.call(claude.unloadThread, { threadId: injectedThread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(codex.startTurn, { threadId: injectedThread, text: "/review", attachments: [] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(injectedThread)),
+        Story.emit(Provider.turnCompleted(injectedThread)),
+        Story.when(Thread.send(injectedThread, "daily check", daily)),
+        Story.turnStarts(injectedThread, /daily check/),
+        Story.emit(askDaily(injectedThread)),
+        Story.emit(Provider.turnCompleted(injectedThread)),
+        Story.when(Thread.respond(injectedThread, "daily-ask", { answers: { q: "Yes" } })),
+        Story.turnStarts(injectedThread, /Continue check\?\nYes$/),
+        Story.emit(Provider.turnCompleted(injectedThread)),
+        Story.when(Thread.send(injectedThread, "What was in the recording?")),
+        Story.call(codex.startTurn, {
+          threadId: injectedThread,
+          text: "What was in the recording?",
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(injectedThread)),
+        Story.emit(Provider.turnCompleted(injectedThread)),
+
+        Story.when(Thread.create(undeliveredThread, { modelSelection: codexModel })),
+        Story.when(Thread.send(undeliveredThread, "Transcribe this", { attachments: [recording] })),
+        Story.call(codex.startTurn, {
+          threadId: undeliveredThread,
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(undeliveredThread)),
+        Story.emit(Provider.turnFailed(undeliveredThread, { message: "429 Too Many Requests" })),
+        Story.when(Thread.switchProvider(undeliveredThread, claudeModel)),
+        Story.when(Thread.send(undeliveredThread, "/init")),
+        Story.call(codex.unloadThread, { threadId: undeliveredThread }),
+        Story.succeed(codex.unloadThread),
+        Story.call(claude.startTurn, {
+          threadId: undeliveredThread,
+          text: "/init",
+          attachments: [],
+        }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(undeliveredThread)),
+        Story.emit(Provider.turnCompleted(undeliveredThread)),
+        Story.when(Thread.send(undeliveredThread, "daily check", daily)),
+        Story.turnStarts(undeliveredThread, /daily check/),
+        Story.emit(Provider.turnCompleted(undeliveredThread)),
+        Story.when(Thread.send(undeliveredThread, "What was in the recording?")),
+        Story.call(claude.startTurn, {
+          threadId: undeliveredThread,
+          text: /What was in the recording\?$/,
+          attachments: ["recording.wav"],
+        }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(undeliveredThread)),
+        Story.emit(Provider.turnCompleted(undeliveredThread)),
+      );
+    },
+  );
+
+  it.effect(
+    "ordinary turns after a text-only injected switch do not query wake-ups or full run history",
+    () => {
+      const thread = Thread.ref("ordinary-switch-no-extra-reads");
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const claudeModel = {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      };
+      let measuring = false;
+      let wakeUpReads = 0;
+      let turnStartFullRunReads = 0;
+      let inTurnStart = false;
+      let sawBoundedTurnStart = false;
+      const story = Story.make({
+        name: "ordinary-switch-no-extra-reads",
+        defaultModel: claudeModel,
+        providers: {
+          claude: { driver: "claudeAgent" },
+          codex: { driver: "codex", injectsHistory: true },
+        },
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getTurnStartContext: (threadId, runId) =>
+            store.getTurnStartContext(threadId, runId).pipe(
+              Effect.map((context) => {
+                if (measuring) {
+                  inTurnStart = true;
+                  sawBoundedTurnStart = true;
+                  return { ...context, omittedCompletedRuns: true };
+                }
+                return context;
+              }),
+            ),
+          getProviderWakeUpIds: (threadId, messageIds) =>
+            Effect.suspend(() => {
+              if (measuring && messageIds.length > 0) wakeUpReads += 1;
+              return store.getProviderWakeUpIds(threadId, messageIds);
+            }),
+          getThreadRecords: (threadId, collections, options) =>
+            Effect.suspend(() => {
+              if (
+                inTurnStart &&
+                collections.some((collection) => collection === "runs") &&
+                options === undefined
+              ) {
+                turnStartFullRunReads += 1;
+              }
+              return store.getThreadRecords(threadId, collections, options);
+            }),
+        }),
+      });
+      const { claude, codex } = story.providers;
+      return story(
+        Story.runningTurn(thread, "Plain text message"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.switchProvider(thread, codexModel)),
+        Story.when(Thread.send(thread, "Continue here")),
+        Story.call(claude.unloadThread, { threadId: thread }),
+        Story.succeed(claude.unloadThread),
+        Story.call(codex.startTurn, { threadId: thread, text: "Continue here", attachments: [] }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ contextHandoffs }) => {
+          assert.equal(contextHandoffs.at(-1)?.delivery?.status, "injected");
+          measuring = true;
+        }),
+        Story.when(Thread.send(thread, "Follow up")),
+        Story.call(codex.startTurn, { threadId: thread, text: "Follow up", attachments: [] }),
+        Story.projection(thread, () => {
+          inTurnStart = false;
+        }),
+        Story.succeed(codex.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, () => {
+          assert.isTrue(sawBoundedTurnStart);
+          assert.equal(wakeUpReads, 0);
+          assert.equal(turnStartFullRunReads, 0);
         }),
       );
     },
