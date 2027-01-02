@@ -1297,8 +1297,9 @@ const make = Effect.gen(function* () {
           .endpoint({ threadId: snapshot.threadId, tabId: snapshot.tabId })
           .pipe(Scope.provide(scope)),
       );
-      const connected = await contexts.connectDesktopPage(endpoint);
+      const connected = await contexts.connectDesktopPage(endpoint.url);
       return {
+        profileId: endpoint.profileId,
         page: connected.page,
         close: async () => {
           await connected.browser.close().catch(Function.constVoid);
@@ -1386,6 +1387,7 @@ const make = Effect.gen(function* () {
       (run, agent, leavesPage) => whilePainting(tab, run, agent, leavesPage),
     );
     let pendingFileChooserOffer = Promise.resolve();
+    const profileId = desktop?.profileId ?? snapshot.profileId;
     const tab: ServerTab = {
       threadId: ThreadId.make(snapshot.threadId),
       tabId: snapshot.tabId,
@@ -1413,11 +1415,11 @@ const make = Effect.gen(function* () {
       isolatedContext,
       desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
-      profileId: snapshot.profileId,
+      profileId,
       // A popup shares its opener's context even though it doesn't own its cleanup.
       contextProfileId: adopted
         ? adopted.contextProfileId
-        : (snapshot.profileId ?? (isolatedContext ? undefined : DEFAULT_BROWSER_PROFILE_ID)),
+        : (profileId ?? (desktop || isolatedContext ? undefined : DEFAULT_BROWSER_PROFILE_ID)),
       openerTabId: adopted?.openerTabId,
       downloads: [],
       fileChooser: null,
@@ -3221,7 +3223,8 @@ const make = Effect.gen(function* () {
           if (request.tabIdExplicit)
             throw new ServerBrowserPage.ServerBrowserOperationError({
               tag: "PreviewAutomationExecutionError",
-              message: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+              message:
+                "A tab keeps its browser profile. Set reuseExistingTab=false to open a new tab.",
             });
           existing = undefined;
         }

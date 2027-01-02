@@ -46,6 +46,7 @@ import * as NodeURL from "node:url";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
+import * as DesktopBrowserHost from "../../preview/DesktopBrowserHost.ts";
 import * as LoopbackTunnel from "../../preview/LoopbackTunnel.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import { normalizeCaptureFailure } from "../../preview/captureErrors.ts";
@@ -377,6 +378,8 @@ const getPreviewConfig = DesktopIpc.makeIpcMethod({
     const { scope, persistent, namespace } = resolvePartitionScope(environmentId, profileId);
     // Session creation installs UA and permission handlers before a guest can attach.
     const session = yield* manager.getBrowserSession(scope, persistent, namespace);
+    const host = yield* DesktopBrowserHost.DesktopBrowserHost;
+    host.setSessionProfile(session, profileId ?? DEFAULT_BROWSER_PROFILE_ID);
     // Routed before the renderer learns the partition, so no guest loads loopback directly.
     yield* tunnel.route({ environmentId, session, tunnelled: tunnelLoopback === true });
     return {

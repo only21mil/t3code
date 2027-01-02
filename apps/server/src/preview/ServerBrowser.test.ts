@@ -387,6 +387,7 @@ let contextFailure: Error | null = null;
 let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let desktopRendersNext = false;
+let desktopProfileId: string | undefined;
 let desktopPageUrl = "about:blank";
 /** Runs before a connected desktop page answers its setup commands. */
 let desktopSetup: (() => Promise<void>) | null = null;
@@ -482,12 +483,14 @@ const dependencies = Layer.mergeAll(
           }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(false) })),
     loadFailure: () => undefined,
     endpoint: (key) =>
-      Effect.acquireRelease(Effect.succeed(`ws://desktop/${key.tabId}`), () =>
-        Effect.sync(() => {
-          releasedDesktopTabs.push(key.tabId);
-          desktopDetaches.emit("release", key.tabId);
-          desktopReleased.resolve();
-        }),
+      Effect.acquireRelease(
+        Effect.succeed({ url: `ws://desktop/${key.tabId}`, profileId: desktopProfileId }),
+        () =>
+          Effect.sync(() => {
+            releasedDesktopTabs.push(key.tabId);
+            desktopDetaches.emit("release", key.tabId);
+            desktopReleased.resolve();
+          }),
       ),
     pointer: () => Effect.void,
     viewerSize: () => Effect.void,
@@ -561,6 +564,7 @@ beforeEach(() => {
   pageCopy = "";
   keyCopy = "";
   desktopTabs.clear();
+  desktopProfileId = undefined;
   shownDesktopTabs.clear();
   desktopRendersNext = false;
   desktopPageUrl = "about:blank";
@@ -4470,6 +4474,37 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect("preview_open checks the profile attached by the desktop for an unprofiled tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const broker = yield* Broker.PreviewAutomationBroker;
+      desktopProfileId = "profile-work";
+      const { tabId, viewer } = yield* openDesktopViewer;
+      yield* viewer.input({ type: "releaseControl" });
+      const report = yield* browser.profileReporter;
+      yield* report({
+        profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
+        defaultProfileId: "default",
+      });
+      const open = (profileId: string) =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "open",
+          input: { show: false, profileId },
+        });
+      const reused = yield* open("Work");
+      expect(reused.tabId).toBe(tabId);
+      expect(reused.tabs).toContainEqual(
+        expect.objectContaining({ tabId, profileId: "profile-work" }),
+      );
+      const mismatch = yield* open("default").pipe(Effect.flip);
+      expect(mismatch._tag).toBe("PreviewAutomationExecutionError");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["default", "incognito"])(
   "preview_open does not reuse an unprofiled isolated tab for %s",
   (profileId) =>
@@ -4497,8 +4532,18 @@ it.effect.each(["default", "incognito"])(
         const error = yield* open(tabId).pipe(Effect.flip);
         expect(error).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
-          reason: "A tab keeps its browser profile. Omit tabId to open a new tab instead.",
+          reason: "A tab keeps its browser profile. Set reuseExistingTab=false to open a new tab.",
         });
+        const fresh = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "open",
+          input: { show: false, profileId, reuseExistingTab: false },
+        });
+        expect(fresh.tabs).toHaveLength(3);
+        expect(fresh.tabs).toContainEqual(
+          expect.objectContaining({ tabId: fresh.tabId, profileId }),
+        );
       }),
     ).pipe(Effect.provide(layer)),
 );

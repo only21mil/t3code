@@ -155,6 +155,7 @@ type DownloadCopy = (source: string, fileName: string) => Effect.Effect<void>;
 interface AttachedTab {
   readonly key: DesktopBrowserTabKey;
   readonly debuggee: DesktopBrowserTabDebugger;
+  readonly profileId: string | undefined;
   relay: CdpRelayConnection | null;
   navigation: number;
   screenshotTurn: { readonly clipped: boolean } | null;
@@ -246,6 +247,7 @@ export class DesktopBrowserHost extends Context.Service<
   {
     readonly events: Stream.Stream<Uint8Array>;
     readonly handleCommandLine: (line: string) => Effect.Effect<void>;
+    readonly setSessionProfile: (session: Electron.Session, profileId: string) => void;
     readonly attach: (key: DesktopBrowserTabKey, debuggee: DesktopBrowserTabDebugger) => void;
     readonly detach: (key: DesktopBrowserTabKey) => void;
     readonly loadFailed: (key: DesktopBrowserTabKey, failure: PreviewAutomationLoadError) => void;
@@ -302,6 +304,8 @@ export const make = Effect.gen(function* () {
   }>();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const tabs = new Map<string, AttachedTab>();
+  // The guest keeps its partition even when the user changes their default profile.
+  const sessionProfiles = new WeakMap<Electron.Session, string>();
   /** Threads whose agent turn runs, by the server's account. */
   const agentTurns = new Set<string>();
   // Kept apart from attachment: the renderer can show a webview before its debugger attaches,
@@ -312,10 +316,13 @@ export const make = Effect.gen(function* () {
   const drawnTabs = new Set<string>();
   const drawWaiters = new Map<string, Set<() => void>>();
   const emit = (event: DesktopBrowserEventType) => runFork(PubSub.publish(outbox, event));
-  const announcement = (key: DesktopBrowserTabKey): ReadonlyArray<DesktopBrowserEventType> => {
+  const announcement = ({
+    key,
+    profileId,
+  }: AttachedTab): ReadonlyArray<DesktopBrowserEventType> => {
     const shown = shownTabs.get(keyOf(key));
     return [
-      { type: "attached", ...key },
+      { type: "attached", ...key, profileId },
       ...(shown === undefined ? [] : [{ type: "shown" as const, ...key, shown }]),
       ...(recordingTabs.has(keyOf(key))
         ? [{ type: "recording" as const, ...key, recording: true }]
@@ -955,6 +962,7 @@ export const make = Effect.gen(function* () {
     const tab: AttachedTab = {
       key,
       debuggee,
+      profileId: sessionProfiles.get(debuggee.webContents.session),
       relay: null,
       navigation: 0,
       screenshotTurn: null,
@@ -1071,7 +1079,7 @@ export const make = Effect.gen(function* () {
     debuggee.webContents.on("will-prevent-unload", tab.onPreventUnload);
     debuggee.webContents.on("did-start-navigation", tab.onNavigationStarted);
     const announce = () => {
-      for (const event of announcement(key)) emit(event);
+      for (const event of announcement(tab)) emit(event);
     };
     if (!debuggee.webContents.isLoadingMainFrame()) {
       announce();
@@ -1208,7 +1216,7 @@ export const make = Effect.gen(function* () {
         dropRelay(tab);
         // Announced once its first page is up.
         if (tab.stopWaiting !== null) return Effect.void;
-        return PubSub.publishAll(outbox, announcement(tab.key));
+        return PubSub.publishAll(outbox, announcement(tab));
       },
       { discard: true },
     );
@@ -1237,6 +1245,9 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Stream.map((event) => lineEncoder.encode(`${encodeEvent(event)}\n`))),
     handleCommandLine,
+    setSessionProfile: (session, profileId) => {
+      sessionProfiles.set(session, profileId);
+    },
     attach,
     detach,
     loadFailed,

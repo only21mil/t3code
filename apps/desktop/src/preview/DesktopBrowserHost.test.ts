@@ -122,6 +122,7 @@ const makeDebuggee = (
   let nativeCaptures = 0;
   let reloads = 0;
   const webContents = Object.assign(new NodeEvents.EventEmitter(), {
+    session: {},
     reload: () => {
       reloads += 1;
     },
@@ -272,10 +273,13 @@ describe("DesktopBrowserHost", () => {
   it.effect("announces tabs already attached to a backend that starts later", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
-      host.attach(key, makeDebuggee().tab);
+      const { tab } = makeDebuggee();
+      host.setSessionProfile(tab.webContents.session, "profile-work");
+      host.attach(key, tab);
 
-      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...key }]);
-      expect(yield* takeEvents(host, 1)).toEqual([{ type: "attached", ...key }]);
+      const attached = { type: "attached", ...key, profileId: "profile-work" };
+      expect(yield* takeEvents(host, 1)).toEqual([attached]);
+      expect(yield* takeEvents(host, 1)).toEqual([attached]);
     }),
   );
 
