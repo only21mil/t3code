@@ -1537,7 +1537,7 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
-    // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
+    // Passed: exit 0. Skipped: other exit. Stale: folder changed. String: could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
       script: string,
@@ -1581,16 +1581,38 @@ export const layer = Layer.effect(
           maxOutputBytes: 4096,
           outputMode: "truncate",
         });
+      let usedFallback = false;
       const result = yield* runIn(cwd).pipe(
         // Storage cleanup removes a thread's worktree but keeps its path; only the run recreates it.
         Effect.catchTags({
-          ProcessSpawnError: (error) =>
-            thread !== null && root !== undefined && root !== cwd
-              ? runIn(root)
-              : Effect.fail(error),
+          ProcessSpawnError: (error) => {
+            if (thread === null || root === undefined || root === cwd) return Effect.fail(error);
+            usedFallback = true;
+            return runIn(root);
+          },
         }),
         Effect.result,
       );
+      if (task.threadId !== null) {
+        const current = yield* threadManagement
+          .getThreadShell(ThreadId.make(task.threadId))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          current?.projectId !== thread?.projectId ||
+          current?.worktreePath !== thread?.worktreePath
+        )
+          return "stale";
+      }
+      if (usedFallback || cwd === root) {
+        const [current] = yield* sql<{ readonly workspace_root: string }>`
+          SELECT workspace_root FROM projection_projects
+          WHERE project_id = ${thread?.projectId ?? task.projectId} AND deleted_at IS NULL
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.orElseSucceed(() => []),
+        );
+        if (current?.workspace_root !== root) return "stale";
+      }
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
       return result.success.code === 0 ? "passed" : "skipped";
@@ -1796,6 +1818,7 @@ export const layer = Layer.effect(
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
+          if (gate === "stale") return { task: active, threadId: null, dispatchFailed: false };
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
               active,

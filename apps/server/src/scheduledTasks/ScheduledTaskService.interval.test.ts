@@ -1,11 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
@@ -17,7 +19,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import {
   makeScheduledTaskServiceLayer,
@@ -507,4 +512,132 @@ it.effect("a gate that fails after the clock steps back does not reopen its slot
       );
     }).pipe(Effect.provide(gatedLayer));
   }),
+);
+
+it.effect(
+  "re-checks a bound thread's gate script in the new directory after a same-project move",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+      const d1Started = yield* Deferred.make<void>();
+      const d1Release = yield* Deferred.make<void>();
+      const d2Checked = yield* Deferred.make<void>();
+      const dispatched = yield* Deferred.make<void>();
+      const gateCwds = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+      const d1PathRef = yield* Ref.make("");
+      const d2PathRef = yield* Ref.make("");
+
+      const gatedLayer = ThreadWorkspaceService.layer.pipe(
+        Layer.provideMerge(
+          Layer.merge(
+            NodeServices.layer,
+            makeScheduledTaskServiceLayer({
+              decorateLaunch: (real) => ({
+                ...real,
+                isNonGitProject: () => Effect.succeed(false),
+              }),
+              decorateThreadManagement: (real) => ({
+                ...real,
+                sendToThread: () =>
+                  Deferred.succeed(dispatched, undefined).pipe(
+                    Effect.andThen(Effect.die("synthetic send failure")),
+                  ),
+              }),
+              processRunner: {
+                run: ({ cwd }) =>
+                  Effect.gen(function* () {
+                    yield* Ref.update(gateCwds, (all) => [...all, cwd]);
+                    const d1 = yield* Ref.get(d1PathRef);
+                    const d2 = yield* Ref.get(d2PathRef);
+                    if (cwd === d1) {
+                      yield* Deferred.succeed(d1Started, undefined);
+                      yield* Deferred.await(d1Release);
+                      return processRunOutput(0);
+                    }
+                    if (cwd === d2) {
+                      yield* Deferred.succeed(d2Checked, undefined);
+                      return processRunOutput(1);
+                    }
+                    return processRunOutput(1);
+                  }),
+              },
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+        const d1 = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-gate-move-d1-" }),
+        );
+        const d2 = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-gate-move-d2-" }),
+        );
+        yield* Ref.set(d1PathRef, d1);
+        yield* Ref.set(d2PathRef, d2);
+
+        const projectId = ProjectId.make(input.projectId);
+        yield* projects.create({
+          commandId: CommandId.make("gate-move-project"),
+          projectId,
+          title: "Project",
+          workspaceRoot: d1,
+        });
+        const threadId = ThreadId.make("thread-gate-move");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("gate-move-thread"),
+          threadId,
+          projectId,
+          title: "Gated thread",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: d1,
+        });
+
+        const { task } = yield* service.upsert(
+          yield* decodeInput({
+            ...input,
+            threadId,
+            gateScript: "test -f ready",
+            schedule: { type: "interval", everyMs: 60_000 },
+          }),
+        );
+
+        yield* TestClock.adjust("66 seconds");
+        yield* Deferred.await(d1Started);
+
+        yield* workspace.moveWorkspace({
+          threadId,
+          target: { type: "directory", path: d2 },
+        });
+        yield* Deferred.succeed(d1Release, undefined);
+
+        const outcome = yield* Effect.forkChild(
+          Effect.raceFirst(
+            Deferred.await(dispatched).pipe(Effect.as("dispatched" as const)),
+            Deferred.await(d2Checked).pipe(Effect.as("rechecked-d2" as const)),
+          ),
+        );
+        yield* TestClock.adjust("15 seconds");
+        expect(yield* Fiber.join(outcome)).toBe("rechecked-d2");
+
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
+          Stream.runHead,
+        );
+        expect(yield* Deferred.isDone(dispatched)).toBe(false);
+        expect(yield* Ref.get(gateCwds)).toEqual([d1, d2]);
+      }).pipe(Effect.scoped, Effect.provide(gatedLayer));
+    }),
 );
