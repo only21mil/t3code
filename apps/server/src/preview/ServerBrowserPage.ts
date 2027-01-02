@@ -1589,49 +1589,81 @@ export const hover = async (
   }
 };
 
+const normalizeOptionLabel = (text: string) =>
+  text
+    .replace(/[\u200b\u00ad]/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+
+const resolveSelectChoices = (
+  options: ReadonlyArray<{ readonly value: string; readonly label: string }>,
+  values: ReadonlyArray<string>,
+) =>
+  values.map((entry) => {
+    if (options.some((option) => option.value === entry)) return { value: entry };
+    const normalizedEntry = normalizeOptionLabel(entry);
+    const option =
+      options.find((option) => option.label === entry) ??
+      options.find((option) => option.label.trim() === entry.trim()) ??
+      options.find((option) => normalizeOptionLabel(option.label) === normalizedEntry);
+    return option && { value: option.value, label: option.label };
+  });
+
 export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
 ): Promise<PreviewAutomationSelectResult> => {
-  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input)!;
-  const options = await locator.evaluate(
-    (element) =>
-      element.tagName === "SELECT"
-        ? Array.from(
-            (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
-              .options,
-            ({ value, label }) => ({ value, label }),
-          )
-        : null,
-    undefined,
-    { timeout: remaining() },
-  );
-  if (options === null)
+  let choices: ReturnType<typeof resolveSelectChoices> | undefined;
+  const throwMissing = (unresolved: ReturnType<typeof resolveSelectChoices>): never => {
+    const missing = input.values.filter((_, index) => unresolved[index] === undefined);
     throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTargetNotEditableError",
-      message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+      tag: "PreviewAutomationTimeoutError",
+      message: `Timed out after ${timeoutMs}ms waiting for select option(s): ${missing.map((value) => JSON.stringify(value)).join(", ")}.`,
+      detail: { timeoutMs },
     });
-  // A label match passes value and label: options can share a value, and Playwright matches labels
-  // whitespace-normalized, so either alone can pick an earlier option.
-  const choices = input.values.map((entry) => {
-    if (options.some((option) => option.value === entry)) return { value: entry };
-    const option =
-      options.find((option) => option.label === entry) ??
-      options.find((option) => option.label.trim() === entry.trim());
-    return option && { value: option.value, label: option.label };
-  });
-  const resolved = choices.filter((choice) => choice !== undefined);
-  // Playwright takes all strings or all objects, so an option not loaded yet sends resolved ones as values.
-  return {
-    selected: await locator.selectOption(
-      resolved.length === choices.length
-        ? resolved
-        : choices.map((choice, index) => choice?.value ?? input.values[index]!),
-      { timeout: remaining() },
-    ),
   };
+  for (let attempt = 0; ; attempt += 1) {
+    if (choices !== undefined && Date.now() >= deadline) throwMissing(choices);
+    let options: Array<{ value: string; label: string }> | null;
+    try {
+      options = await locator.evaluate(
+        (element) =>
+          element.tagName === "SELECT"
+            ? Array.from(
+                (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
+                  .options,
+                ({ value, label }) => ({ value, label }),
+              )
+            : null,
+        undefined,
+        { timeout: remaining() },
+      );
+    } catch (cause) {
+      if (choices !== undefined && isTimeout(cause)) throwMissing(choices);
+      throw cause;
+    }
+    if (options === null)
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: "This element is not a <select>. Click a custom dropdown, then click its option.",
+      });
+    // A label match passes value and label: options can share a value, and Playwright matches labels
+    // whitespace-normalized, so either alone can pick an earlier option. Wait for missing options
+    // instead of falling back to bare values, which would drop resolved labels.
+    choices = resolveSelectChoices(options, input.values);
+    const resolved = choices.filter((choice) => choice !== undefined);
+    if (resolved.length === choices.length) {
+      return {
+        selected: await locator.selectOption(resolved, { timeout: remaining() }),
+      };
+    }
+    const waitMs = Math.min(attempt === 0 ? 20 : WAIT_POLL_MS, deadline - Date.now());
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
 };
 
 export const drag = async (

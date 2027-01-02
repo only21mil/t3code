@@ -575,6 +575,54 @@ describe("server browser element refs", () => {
     ).resolves.toEqual({ selected: ["b", "late"] });
   });
 
+  it("keeps a duplicate-value option's label while waiting for another that loads later", async () => {
+    await page.setContent(`
+      <select multiple><option value="eu">Paris</option><option value="eu">Berlin</option></select>
+      <script>
+        const select = document.querySelector("select");
+        const options = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "options").get;
+        Object.defineProperty(select, "options", {
+          get() {
+            setTimeout(() => options.call(select).length === 2 && select.append(new Option("Later", "late")));
+            return options.call(this);
+          },
+        });
+      </script>`);
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Berlin", "late"] }),
+    ).resolves.toEqual({ selected: ["eu", "late"] });
+    expect(
+      await page.evaluate(
+        "Array.from(document.querySelector('select').selectedOptions, (option) => option.label)",
+      ),
+    ).toEqual(["Berlin", "Later"]);
+  });
+
+  it("times out without selecting a look-alike when a requested option never loads", async () => {
+    await page.setContent(
+      `<select multiple><option value="eu">Paris</option><option value="eu">Berlin</option></select>`,
+    );
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["Berlin", "never"],
+        timeoutMs: 150,
+      }),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+    expect(await page.evaluate("document.querySelector('select').selectedOptions.length")).toBe(0);
+  });
+
+  it("matches whitespace-normalized option labels without waiting for timeout", async () => {
+    await page.setContent(`<select><option value="x">foo bar</option></select>`);
+    await expect(
+      ServerBrowserPage.select(page, {
+        selector: "select",
+        values: ["foo  bar"],
+        timeoutMs: 1_000,
+      }),
+    ).resolves.toEqual({ selected: ["x"] });
+  });
+
   it("waits for text shown inside an iframe", async () => {
     await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
     await page.frameLocator("iframe").getByText("Hello").waitFor();
