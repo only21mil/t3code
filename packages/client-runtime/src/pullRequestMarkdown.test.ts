@@ -540,6 +540,26 @@ describe("reference links around lifted media", () => {
   });
 
   it.each([
+    ["inline label text", "Read [shot]:\nhttps://example.org/before.png"],
+    ["paragraph continuation", "foo\n[shot]:\nhttps://example.org/before.png"],
+  ])("keeps the code-span parse budget after a non-definition (%s)", (_case, prefix) => {
+    const body = `${prefix}\n\n${"x".repeat(16320)} Example \`\nhttps://example.org/new.mp4\n\``;
+    const segments = split(body);
+    expect(segments.filter((segment) => segment.kind === "attachment")).toEqual([
+      {
+        id: "attachment:1",
+        kind: "attachment",
+        url: "https://example.org/before.png",
+        media: "image",
+      },
+    ]);
+    expect(segments[2]).toMatchObject({
+      kind: "markdown",
+      text: expect.stringContaining("https://example.org/new.mp4"),
+    });
+  });
+
+  it.each([
     ["inside a paragraph", "Read [shot]:\nhttps://example.org/before.png"],
     ["after a blank line", "[shot]:\n\nhttps://example.org/before.png"],
     ["after a footnote label", "[^note]:\n  https://example.org/before.png"],

@@ -417,7 +417,6 @@ export function markdownCitationRange(
 const FENCE = /^ {0,3}((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:(`{3,})(?=[^`]*$)|(~{3,}))/;
 const CLOSING_FENCE = /^( *)(`{3,}|~{3,})[ \t]*$/;
 const BLOCK_PREFIX = /^(?: {4,}|\t|[ \t]{0,3}(?:>|[-*+] |\d+[.)] |#{1,6}(?: |$)|\|))/;
-const LINK_REF_DEF = /^ {0,3}\[([^\]]+)\]:[ \t]*(?:<([^>\n]+)>|(\S+))/;
 const HTML_IMG_OPEN = /<img\b/iy;
 const HTML_TAG_OPEN = /<\/?[a-z][a-z0-9-]*(?=[\s/>])/iy;
 const HTML_SCRIPT_OPEN =
@@ -571,11 +570,25 @@ function refLinkTitleEnd(text: string, start: number): number | null {
   return eol === null ? null : start + title[0].length + eol[0].length;
 }
 
+interface RefLinkDefinition {
+  readonly label: string;
+  readonly destStart: number;
+  readonly destEnd: number;
+  readonly angled: boolean;
+  readonly titleStart?: number;
+  readonly titleEnd?: number;
+  readonly end: number;
+}
+
+function collapseRefLineBreaks(value: string): string {
+  return value.replace(/[ \t]*[\r\n][ \t\r\n>]*/g, " ");
+}
+
 function refLinkDefinitionAt(
   text: string,
   lineStart: number,
   line: string,
-): { readonly label: string; readonly end: number } | null {
+): RefLinkDefinition | null {
   const open = lineStart + CONTAINER_PREFIX.exec(line)![0].length;
   if (text[open] !== "[" || text[open + 1] === "^") return null;
   const label = refLinkLabelAt(text, open);
@@ -585,39 +598,61 @@ function refLinkDefinitionAt(
   const destEnd =
     angle !== null ? pos + angle[0].length : bareMarkdownLinkDestinationEnd(text, pos);
   if (destEnd === null || destEnd === pos) return null;
+  const base = {
+    label: collapseRefLineBreaks(label.label),
+    destStart: pos,
+    destEnd,
+    angled: angle !== null,
+  };
   const eol = matchSticky(HORIZ_EOL, text, destEnd);
   if (eol === null) {
     const space = matchSticky(HORIZ_SPACE_ONE, text, destEnd);
-    const titleEnd = space === null ? null : refLinkTitleEnd(text, destEnd + space[0].length);
-    return titleEnd === null ? null : { label: label.label, end: titleEnd };
+    const titleStart = space === null ? undefined : destEnd + space[0].length;
+    const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
+    return titleEnd === null ? null : { ...base, titleStart, titleEnd, end: titleEnd };
   }
   const next = matchSticky(REF_NEXT_LINE, text, destEnd);
-  const titleEnd = next === null ? null : refLinkTitleEnd(text, destEnd + next[0].length);
-  return { label: label.label, end: titleEnd ?? destEnd + eol[0].length };
+  const titleStart = next === null ? undefined : destEnd + next[0].length;
+  const titleEnd = titleStart === undefined ? null : refLinkTitleEnd(text, titleStart);
+  return titleEnd !== null
+    ? { ...base, titleStart, titleEnd, end: titleEnd }
+    : { ...base, end: destEnd + eol[0].length };
+}
+
+function visitRefLinkDefinitions(
+  scan: string,
+  onDefinition: (def: RefLinkDefinition) => void,
+): void {
+  let skipUntil = 0;
+  let afterRefDef = false;
+  visitMarkdownLines(
+    scan,
+    (line, start, code, boundary) => {
+      if (code) {
+        afterRefDef = false;
+        return;
+      }
+      if (skipUntil >= start + line.length) return;
+      if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
+        const def = refLinkDefinitionAt(scan, start, line);
+        if (def !== null) {
+          onDefinition(def);
+          skipUntil = def.end;
+          afterRefDef = true;
+          return;
+        }
+      }
+      afterRefDef = false;
+    },
+    true,
+  );
 }
 
 function collectDefinedRefLabels(scan: string): ReadonlySet<string> {
   const labels = new Set<string>();
-  let skipUntil = 0;
-  let afterRefDef = false;
-  const visit = (line: string, start: number, code: boolean, boundary?: "start" | "around") => {
-    if (code) {
-      afterRefDef = false;
-      return;
-    }
-    if (skipUntil >= start + line.length) return;
-    if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
-      const def = refLinkDefinitionAt(scan, start, line);
-      if (def !== null) {
-        labels.add(normalizeRefLabel(def.label));
-        skipUntil = def.end;
-        afterRefDef = true;
-        return;
-      }
-    }
-    afterRefDef = false;
-  };
-  visitMarkdownLines(scan, visit, true);
+  visitRefLinkDefinitions(scan, (def) => {
+    labels.add(normalizeRefLabel(def.label));
+  });
   return labels;
 }
 
@@ -810,31 +845,18 @@ function parseMarkdownImageAt(
   return null;
 }
 
-/** Collects link reference definitions outside fenced code blocks. */
-function collectReferenceDefinitions(lines: ReadonlyArray<string>): Map<string, string> {
+/** Collects link reference definitions outside fenced code blocks and HTML comments. */
+function collectReferenceDefinitions(scan: string): Map<string, string> {
   const definitions = new Map<string, string>();
-  let fence: OpenFence | null = null;
-  for (const line of lines) {
-    fence = fenceSurvives(line, fence);
-    const marker = fenceMarker(line, fence);
-    if (fence !== null) {
-      if (marker !== undefined) {
-        fence = null;
-      }
-      continue;
+  if (!scan.includes("]:")) return definitions;
+  visitRefLinkDefinitions(scan, (def) => {
+    const label = normalizeRefLabel(def.label);
+    if (!definitions.has(label)) {
+      const start = def.angled ? def.destStart + 1 : def.destStart;
+      const end = def.angled ? def.destEnd - 1 : def.destEnd;
+      definitions.set(label, imageDestination(scan.slice(start, end).trim()));
     }
-    if (marker !== undefined) {
-      fence = marker;
-      continue;
-    }
-    const match = LINK_REF_DEF.exec(line);
-    if (match !== null) {
-      const label = normalizeRefLabel(match[1]!);
-      if (!definitions.has(label)) {
-        definitions.set(label, imageDestination((match[2] ?? match[3]!).trim()));
-      }
-    }
-  }
+  });
   return definitions;
 }
 
@@ -977,7 +999,7 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
   const scan = mediaScanSource(markdown);
   const scanLines = scan === markdown ? rawLines : scan.split(/\r?\n/);
   const definitions = markdown.includes("]:")
-    ? collectReferenceDefinitions(scanLines)
+    ? collectReferenceDefinitions(scan)
     : new Map<string, string>();
   // A list continuation can have just two spaces and no marker of its own.
   if (scan !== markdown) {
@@ -1034,27 +1056,14 @@ export const markdownParts = cached((markdown: string): ReadonlyArray<MarkdownPa
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];
   const definitions: string[] = [];
-  let fence: string | null = null;
-  for (const line of markdown.split(/\r?\n/u)) {
-    const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/u.exec(line);
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!;
-      if (fence === null) fence = marker;
-      else if (
-        marker[0] === fence[0] &&
-        marker.length >= fence.length &&
-        line.slice(fenceMatch[0].length).trim() === ""
-      ) {
-        fence = null;
-      }
-      continue;
-    }
-    if (fence !== null) continue;
-    const stripped = line.replace(/^(?:[ \t]*>)+/u, "");
-    if (/^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S+/u.test(stripped)) {
-      definitions.push(stripped.trim());
-    }
-  }
+  visitRefLinkDefinitions(markdown, (def) => {
+    const destination = markdown.slice(def.destStart, def.destEnd);
+    const title =
+      def.titleStart !== undefined && def.titleEnd !== undefined
+        ? ` ${collapseRefLineBreaks(markdown.slice(def.titleStart, def.titleEnd).trimEnd())}`
+        : "";
+    definitions.push(`[${def.label}]: ${destination}${title}`);
+  });
   return definitions;
 }
 
@@ -1138,7 +1147,7 @@ export function extractInlineMarkdownImageUrls(
   if (!markdown.includes("![") && !/<img\b/i.test(markdown)) return [];
   const scan = mediaScanSource(markdown);
   const definitions = markdown.includes("]:")
-    ? collectReferenceDefinitions(scan.split(/\r?\n/))
+    ? collectReferenceDefinitions(scan)
     : new Map<string, string>();
   const urls: string[] = [];
   const seen = new Set<string>();
@@ -1184,7 +1193,7 @@ export function rewriteInlineMarkdownImageUrls(
   }
   const scan = mediaScanSource(markdown);
   const definitions = markdown.includes("]:")
-    ? collectReferenceDefinitions(scan.split(/\r?\n/))
+    ? collectReferenceDefinitions(scan)
     : new Map<string, string>();
   const rewriteLine = (line: string, source: string, inContainer: boolean) => {
     if (videos?.size) {
@@ -1286,7 +1295,7 @@ export function inlineVideoLinks<T extends { readonly name: string }>(
   const links = new Map<string, { name: string; destination: string }>();
   // A reference definition can supply both the video and a browser link with one URL.
   const references = markdown.includes("]:")
-    ? new Set(collectReferenceDefinitions(markdown.split(/\r?\n/)).values())
+    ? new Set(collectReferenceDefinitions(markdown).values())
     : null;
   const aliases: string[] = [];
   const rendered = decodeMarkdownString(markdown);

@@ -1,3 +1,4 @@
+import { splitPullRequestBody } from "@t3tools/client-runtime/pull-request-markdown";
 import {
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
@@ -17,6 +18,7 @@ import {
   markdownParts,
   markdownPartsWithTemplates,
   markdownCitationRange,
+  markdownReferenceDefinitions,
   markdownWithMultilineFileLinks,
   markdownWithNativeAutolinks,
   markdownWithoutFileLinks,
@@ -411,6 +413,85 @@ describe("markdownParts", () => {
     expect(markdownParts(markdown)).toEqual([
       { kind: "image", line: 0, image: { alt: "My Shot", url: "/Users/julius/My Shots/a.png" } },
       { kind: "markdown", line: 1, text: "Next line" },
+    ]);
+  });
+
+  it("carries wrapped reference definitions across split bodies and extracts their image URLs", () => {
+    const inlineBody =
+      "Compare ![before][shot] with the live page.\n\nhttps://example.org/a.mp4\n\n[shot]:\n  https://example.org/before.png";
+    expect(markdownReferenceDefinitions(inlineBody)).toEqual([
+      "[shot]: https://example.org/before.png",
+    ]);
+    const inlineSegments = splitPullRequestBody(inlineBody, markdownReferenceDefinitions);
+    expect(inlineSegments.map((segment) => segment.kind)).toEqual([
+      "markdown",
+      "attachment",
+      "markdown",
+    ]);
+    expect(inlineSegments[0]).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: https://example.org/before.png\n\nCompare ![before][shot] with the live page.",
+    });
+    if (inlineSegments[0]?.kind !== "markdown") throw new Error("expected a markdown segment");
+    expect(extractInlineMarkdownImageUrls(inlineSegments[0].text, { includeLinked: true })).toEqual(
+      ["https://example.org/before.png"],
+    );
+
+    const standaloneBody =
+      "![before][shot]\n\nhttps://example.org/demo.mp4\n\n[shot]:\n  https://example.org/shot.png";
+    const standaloneSegments = splitPullRequestBody(standaloneBody, markdownReferenceDefinitions);
+    if (standaloneSegments[0]?.kind !== "markdown") throw new Error("expected a markdown segment");
+    expect(markdownParts(standaloneSegments[0].text)).toEqual([
+      {
+        kind: "markdown",
+        line: 0,
+        text: "[shot]: https://example.org/shot.png\n",
+      },
+      {
+        kind: "image",
+        line: 2,
+        image: { alt: "before", url: "https://example.org/shot.png" },
+      },
+    ]);
+
+    const privateAssetUrl =
+      "https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000001";
+    const privateStandalone = `![before][shot]\n\n[shot]:\n  ${privateAssetUrl}`;
+    expect(markdownParts(privateStandalone)).toEqual([
+      {
+        kind: "image",
+        line: 0,
+        image: { alt: "before", url: privateAssetUrl },
+      },
+      {
+        kind: "markdown",
+        line: 1,
+        text: `\n[shot]:\n  ${privateAssetUrl}`,
+      },
+    ]);
+    expect(extractInlineMarkdownImageUrls(privateStandalone, { includeLinked: true })).toEqual([
+      privateAssetUrl,
+    ]);
+    expect(
+      extractInlineMarkdownImageUrls(`See ![before][shot] here.\n\n[shot]:\n  ${privateAssetUrl}`, {
+        includeLinked: true,
+      }),
+    ).toEqual([privateAssetUrl]);
+
+    const wrappedForms = [
+      '[angled]:   \r\n  <https://example.org/my shot.png>\r\n  "Shot title"   ',
+      "> [my\n> quoted]:\n>   https://example.org/quoted.png",
+      "- [listed]:\n  https://example.org/listed.png",
+      "Read [inline]:\nhttps://example.org/not-a-def.png",
+      "foo\n[cont]:\nhttps://example.org/not-a-def2.png",
+      "[blank]:\n\nhttps://example.org/not-a-def3.png",
+      "[^note]:\n  https://example.org/footnote.png",
+      "```\n[fenced]:\n  https://example.org/fenced.png\n```",
+    ].join("\n\n");
+    expect(markdownReferenceDefinitions(wrappedForms)).toEqual([
+      '[angled]: <https://example.org/my shot.png> "Shot title"',
+      "[my quoted]: https://example.org/quoted.png",
+      "[listed]: https://example.org/listed.png",
     ]);
   });
 });

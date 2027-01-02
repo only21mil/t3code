@@ -549,6 +549,8 @@ function splitBodyAt(
   let flowLine: ReturnType<typeof markdownFlowLineLookup> | undefined;
   // A lookup of its own, so settling a comment never spends the parse budget of the checks above.
   let commentLine: ReturnType<typeof markdownFlowLineLookup> | undefined;
+  // A lookup of its own, so checking a wrapped definition never spends the budget of the checks above.
+  let definitionLine: ReturnType<typeof markdownFlowLineLookup> | undefined;
   let tableScannedThrough = -1;
   let lineStart = baseOffset;
   for (let index = 0; index < lines.length; lineStart += lines[index]!.length + 1, index += 1) {
@@ -697,7 +699,7 @@ function splitBodyAt(
       bareAttachment !== null &&
       index > 0 &&
       endsWithDefinitionLabel(lines[index - 1]!) &&
-      (flowLine ??= markdownFlowLineLookup(body))(index + 1) === "definition"
+      (definitionLine ??= markdownFlowLineLookup(body))(index + 1) === "definition"
     ) {
       markdown.push(line);
       continue;
