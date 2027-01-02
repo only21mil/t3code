@@ -13,7 +13,12 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
-import { DEFAULT_CURSOR_API_ENDPOINT, exchangeCursorApiKey } from "./apiKey.ts";
+import {
+  DEFAULT_CURSOR_API_ENDPOINT,
+  DEFAULT_CURSOR_BACKEND_URL,
+  exchangeCursorApiKey,
+  normalizeCursorBackendUrl,
+} from "./apiKey.ts";
 
 const CursorUsageResponse = Schema.Struct({
   billingCycleStart: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
@@ -73,10 +78,11 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
       environment.CURSOR_API_ENDPOINT?.trim() ||
       DEFAULT_CURSOR_API_ENDPOINT
     ).replace(/\/$/, "");
+    const backendUrl = normalizeCursorBackendUrl(environment.CURSOR_BACKEND_URL);
     let token = environment.CURSOR_AUTH_TOKEN?.trim();
     const apiKey = environment.CURSOR_API_KEY?.trim();
     if (!token && apiKey) {
-      if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT) {
+      if (endpoint !== DEFAULT_CURSOR_API_ENDPOINT || backendUrl !== DEFAULT_CURSOR_BACKEND_URL) {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",

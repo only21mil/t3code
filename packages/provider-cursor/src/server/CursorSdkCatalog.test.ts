@@ -512,6 +512,111 @@ describe("CursorSdkCatalog", () => {
     }),
   );
 
+  it.effect(
+    "keeps distinct models that share a generic alias separate with their own parameters",
+    () =>
+      Effect.gen(function* () {
+        const publicModels: Array<SDKModel> = [
+          {
+            id: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-5-5" }] }],
+          },
+          {
+            id: "claude-opus-5",
+            displayName: "Opus 5",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-5" }] }],
+          },
+          {
+            id: "claude-opus-4-8",
+            displayName: "Opus 4.8",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-4-8" }] }],
+          },
+        ];
+        const availableEntry = (id: string, displayName: string) => ({
+          name: id,
+          clientDisplayName: displayName,
+          idAliases: ["opus"],
+          parameterDefinitions: [
+            {
+              id: "model_tag",
+              parameterType: { enumParameter: { values: [{ value: id }] } },
+            },
+          ],
+        });
+        const client = HttpClient.make((request) => {
+          if (request.url === "https://api.cursor.com/v1/me") {
+            return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+          }
+          if (request.url === "https://api.cursor.com/v1/models") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json({ items: publicModels })),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/auth/exchange_user_api_key") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json({ accessToken: "access-token" })),
+            );
+          }
+          if (request.url === "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  useModelParameters: true,
+                  models: [
+                    availableEntry("claude-opus-4-8", "Opus 4.8"),
+                    availableEntry("claude-opus-5-5", "Opus 5.5"),
+                    availableEntry("claude-opus-5", "Opus 5"),
+                    availableEntry("opus-early-access", "Opus Early Access"),
+                  ],
+                }),
+              ),
+            );
+          }
+          return Effect.die(`Unexpected request: ${request.url}`);
+        });
+        const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+          Effect.provide(
+            CursorSdkCatalog.layer.pipe(
+              Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            ),
+          ),
+        );
+
+        const snapshot = yield* catalog.read("test-key");
+        expect(snapshot.models).toEqual([
+          {
+            id: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-5-5" }] }],
+          },
+          {
+            id: "claude-opus-5",
+            displayName: "Opus 5",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-5" }] }],
+          },
+          {
+            id: "claude-opus-4-8",
+            displayName: "Opus 4.8",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "claude-opus-4-8" }] }],
+          },
+          {
+            id: "opus-early-access",
+            displayName: "Opus Early Access",
+            aliases: ["opus"],
+            parameters: [{ id: "model_tag", values: [{ value: "opus-early-access" }] }],
+          },
+        ]);
+      }),
+  );
+
   it.effect("merges duplicate and alias-equivalent models without dropping metadata", () =>
     Effect.gen(function* () {
       const publicModels: Array<SDKModel> = [

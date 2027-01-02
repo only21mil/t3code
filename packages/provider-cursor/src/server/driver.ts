@@ -3,6 +3,7 @@ import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { CursorSettings } from "../settings.ts";
 import type { SDKModel } from "@cursor/sdk";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -194,22 +195,33 @@ export const CursorDriver: ProviderDriver<
         },
       });
 
+    const hasBackendUrl =
+      processEnv.CURSOR_BACKEND_URL !== undefined ||
+      (environment?.some((variable) => variable.name.toUpperCase() === "CURSOR_BACKEND_URL") ??
+        false);
+    const usageLimitsEnv = (apiKey: string | undefined) =>
+      hasBackendUrl
+        ? Effect.succeed({ ...processEnv, CURSOR_API_KEY: apiKey })
+        : Config.String("CURSOR_BACKEND_URL").pipe(
+            Config.withDefault(""),
+            Effect.orDie,
+            Effect.map((backendUrl) => ({
+              ...processEnv,
+              CURSOR_API_KEY: apiKey,
+              ...(backendUrl ? { CURSOR_BACKEND_URL: backendUrl } : {}),
+            })),
+          );
     const checkUsageLimits = auth.readApiKey.pipe(
       Effect.orElseSucceed(() => undefined),
       Effect.flatMap((apiKey) =>
-        readCursorUsageLimits(effectiveConfig, {
-          ...processEnv,
-          CURSOR_API_KEY: apiKey,
-        }),
+        usageLimitsEnv(apiKey).pipe(
+          Effect.flatMap((env) => readCursorUsageLimits(effectiveConfig, env)),
+        ),
       ),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
 
     const availableModelsCache = CursorSdkCatalog.makeAvailableModelsCache();
-    const hasBackendUrl =
-      processEnv.CURSOR_BACKEND_URL !== undefined ||
-      (environment?.some((variable) => variable.name.toUpperCase() === "CURSOR_BACKEND_URL") ??
-        false);
     let catalogModels: ReadonlyArray<ServerProviderModel> = [];
     let catalogSdkModels: ReadonlyArray<SDKModel> = [];
     // The status check needs api.cursor.com, so a failure Cursor did not answer with a 4xx
@@ -299,10 +311,10 @@ export const CursorDriver: ProviderDriver<
                 snapshot.auth.status === "authenticated"
               ),
             (snapshot) =>
-              readCursorUsageLimits(effectiveConfig, {
-                ...processEnv,
-                CURSOR_API_KEY: apiKey,
-              }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
+              usageLimitsEnv(apiKey).pipe(
+                Effect.flatMap((env) => readCursorUsageLimits(effectiveConfig, env)),
+                Effect.map((usageLimits) => ({ ...snapshot, usageLimits })),
+              ),
           ),
         ),
       ),

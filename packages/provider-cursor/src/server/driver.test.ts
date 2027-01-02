@@ -524,9 +524,7 @@ it.layer(layerTest)("CursorDriver", (it) => {
             ),
           );
         }
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 })),
-        );
+        return Effect.die(`Unexpected request: ${request.url}`);
       });
       const instance = yield* CursorDriver.create({
         instanceId: ProviderInstanceId.make("cursor-instance-proxy"),
@@ -545,12 +543,13 @@ it.layer(layerTest)("CursorDriver", (it) => {
         status: "authenticated",
         endpoint: "https://cursor-proxy.example",
       });
+      expect(refreshed.usageLimits?.unavailable?.reason).toBe("unsupported");
       expect(refreshed.models.map((entry) => entry.slug)).toEqual(["proxy-model"]);
-      expect(requestedUrls).toContain("https://cursor-proxy.example/v1/me");
-      expect(requestedUrls).toContain("https://cursor-proxy.example/v1/models");
-      expect(requestedUrls).not.toContain(
-        "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels",
-      );
+      expect(requestedUrls).toEqual([
+        "https://cursor-proxy.example/v1/me",
+        "https://cursor-proxy.example/v1/models",
+      ]);
+      expect(requestedUrls.some((url) => url.includes("api2.cursor.sh"))).toBe(false);
     }),
   );
 

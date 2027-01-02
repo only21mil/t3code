@@ -13,7 +13,12 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { DEFAULT_CURSOR_API_ENDPOINT, exchangeCursorApiKey } from "./apiKey.ts";
+import {
+  DEFAULT_CURSOR_API_ENDPOINT,
+  DEFAULT_CURSOR_BACKEND_URL,
+  exchangeCursorApiKey,
+  normalizeCursorBackendUrl,
+} from "./apiKey.ts";
 
 export interface CursorSdkCatalogSnapshot {
   readonly user: SDKUser | undefined;
@@ -152,7 +157,6 @@ const decodeApiError = Schema.decodeUnknownOption(ApiError);
 const decodeApiErrorEnvelope = Schema.decodeUnknownOption(ApiErrorEnvelope);
 const isCatalogError = Schema.is(CursorSdkCatalogError);
 
-const CURSOR_BACKEND_URL = "https://api.cursor.com";
 const AVAILABLE_MODELS_PATH = "/aiserver.v1.AiService/AvailableModels";
 const NO_REDIRECT: RequestInit = { redirect: "error" };
 const MAX_CACHED_KEYS = 32;
@@ -201,12 +205,6 @@ function rememberAvailableModels(
     if (oldest === undefined) break;
     cache.entries.delete(oldest);
   }
-}
-
-function normalizeBackendUrl(raw: string | undefined): string {
-  const trimmed = raw?.trim();
-  if (!trimmed) return CURSOR_BACKEND_URL;
-  return URL.parse(trimmed)?.href.replace(/\/+$/, "") ?? trimmed.replace(/\/+$/, "");
 }
 
 function trimNonEmpty(value: string | undefined): string | undefined {
@@ -261,43 +259,52 @@ function mergeCatalogModels(
   available: ParsedAvailableModels,
 ): ReadonlyArray<SDKModel> {
   if (available.models.length === 0 && !available.hasAutoSmart) return publicModels;
-  const merged: Array<SDKModel> = [];
-  const indexByKey = new Map<string, number>();
-  const registerKeys = (index: number, model: SDKModel) => {
+  const merged: Array<SDKModel> = [...publicModels];
+  const indexById = new Map<string, number>();
+  const indexByAlias = new Map<string, number>();
+  const registerModel = (index: number, model: SDKModel) => {
     const id = trimNonEmpty(model.id);
-    if (id !== undefined && !indexByKey.has(id)) indexByKey.set(id, index);
+    if (id !== undefined && !indexById.has(id)) indexById.set(id, index);
     for (const alias of uniqueAliases(model.aliases)) {
-      if (!indexByKey.has(alias)) indexByKey.set(alias, index);
+      if (!indexByAlias.has(alias)) indexByAlias.set(alias, index);
     }
   };
+  for (let index = 0; index < merged.length; index += 1) {
+    registerModel(index, merged[index]!);
+  }
   const findExistingIndex = (model: SDKModel): number | undefined => {
     const id = trimNonEmpty(model.id);
-    if (id !== undefined) {
-      const byId = indexByKey.get(id);
-      if (byId !== undefined) return byId;
-    }
+    if (id === undefined) return undefined;
+    const byId = indexById.get(id);
+    if (byId !== undefined) return byId;
+    const byAlias = indexByAlias.get(id);
+    if (byAlias !== undefined) return byAlias;
     for (const alias of uniqueAliases(model.aliases)) {
-      const byAlias = indexByKey.get(alias);
-      if (byAlias !== undefined) return byAlias;
+      const byExistingId = indexById.get(alias);
+      if (byExistingId !== undefined) return byExistingId;
     }
     return undefined;
   };
-  const add = (model: SDKModel) => {
-    if (trimNonEmpty(model.id) === undefined) return;
+  for (const model of available.models) {
+    if (trimNonEmpty(model.id) === undefined) continue;
     const existingIndex = findExistingIndex(model);
     if (existingIndex === undefined) {
       const index = merged.length;
       merged.push(model);
-      registerKeys(index, model);
-      return;
+      registerModel(index, model);
+      continue;
     }
     const next = mergeCatalogModel(merged[existingIndex]!, model);
     merged[existingIndex] = next;
-    registerKeys(existingIndex, next);
-  };
-  for (const model of publicModels) add(model);
-  for (const model of available.models) add(model);
-  if (available.hasAutoSmart && !indexByKey.has("default") && !indexByKey.has("auto")) {
+    registerModel(existingIndex, next);
+  }
+  if (
+    available.hasAutoSmart &&
+    !indexById.has("default") &&
+    !indexById.has("auto") &&
+    !indexByAlias.has("default") &&
+    !indexByAlias.has("auto")
+  ) {
     merged.push({ id: "default", displayName: "Auto", aliases: ["auto"] });
   }
   return merged;
@@ -382,16 +389,16 @@ function parseAvailableModels(
 const makeLiveProbes = Effect.fnUntraced(function* (options?: CursorSdkCatalogLiveOptions) {
   const client = yield* HttpClient.HttpClient;
   const availableModelsCache = options?.availableModelsCache ?? makeAvailableModelsCache();
-  const baseUrl = normalizeBackendUrl(
+  const baseUrl = normalizeCursorBackendUrl(
     options !== undefined && "backendUrl" in options
       ? options.backendUrl
       : yield* Config.String("CURSOR_BACKEND_URL").pipe(
-          Config.withDefault(CURSOR_BACKEND_URL),
+          Config.withDefault(DEFAULT_CURSOR_BACKEND_URL),
           Effect.orDie,
         ),
   );
   const endpoint =
-    baseUrl === CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
+    baseUrl === DEFAULT_CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
   const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
     const response = yield* client
       .execute(
