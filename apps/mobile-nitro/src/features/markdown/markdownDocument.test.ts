@@ -121,6 +121,56 @@ describe("markdownReferenceDefinitions", () => {
       markdownReferenceDefinitions("[a]:\r  https://example.org/a\r[b]: https://example.org/b"),
     ).toEqual(["[a]: https://example.org/a", "[b]: https://example.org/b"]);
   });
+
+  it("rejects continuations that start a new block and tracks list indentation before quotes", () => {
+    expect(
+      markdownReferenceDefinitions(
+        "[alice]:\n> Fixed!\n\nSee [docs](https://d.dev)\n\nhttps://example.org/demo.mp4\n\nMore [info](https://d.dev)",
+      ),
+    ).toEqual([]);
+    expect(markdownReferenceDefinitions("[alice]:\n>Fixed!")).toEqual([]);
+    expect(markdownReferenceDefinitions("[Output]:\n```bash\nfoo\n```")).toEqual([]);
+    expect(markdownReferenceDefinitions("[Logs]:\n<details>\n<summary>Logs</summary>")).toEqual([]);
+    expect(
+      markdownReferenceDefinitions("> [Logs]:\n> <details>\n> <summary>Logs</summary>"),
+    ).toEqual([]);
+    expect(markdownReferenceDefinitions("[Logs]:\n<https://example.org/logs>")).toEqual([
+      "[Logs]: <https://example.org/logs>",
+    ]);
+    expect(markdownReferenceDefinitions("[a]:\n---")).toEqual([]);
+    expect(markdownReferenceDefinitions("[a]:\n===")).toEqual([]);
+    expect(markdownReferenceDefinitions("> [a]:\n> > https://example.org/nested")).toEqual([]);
+    expect(
+      markdownReferenceDefinitions("10. > [shot]:\n       > https://example.org/real.png"),
+    ).toEqual(["[shot]: https://example.org/real.png"]);
+    expect(
+      markdownReferenceDefinitions("10. > [shot]:\n        > https://example.org/real.png"),
+    ).toEqual([]);
+    expect(
+      markdownReferenceDefinitions('> [a]: https://example.org\n> "line1\n    > literal"'),
+    ).toEqual(['[a]: https://example.org "line1 > literal"']);
+    expect(
+      markdownReferenceDefinitions("10.\t> [shot]:\n\t> https://example.org/real.png"),
+    ).toEqual(["[shot]: https://example.org/real.png"]);
+
+    const fencedBeforeReal =
+      "![preview][shot]\n\nhttps://example.org/demo.mp4\n\n[shot]:\n~~~js\nexample\n~~~\n\n[shot]: /real.png";
+    expect(markdownReferenceDefinitions(fencedBeforeReal)).toEqual(["[shot]: /real.png"]);
+    expect(splitPullRequestBody(fencedBeforeReal, markdownReferenceDefinitions)[0]).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: /real.png\n\n![preview][shot]",
+    });
+
+    const indentedListQuote =
+      "![preview][shot]\n\nhttps://example.org/demo.mp4\n\n10. > [shot]:\n    > https://example.org/real.png";
+    expect(markdownReferenceDefinitions(indentedListQuote)).toEqual([
+      "[shot]: https://example.org/real.png",
+    ]);
+    expect(splitPullRequestBody(indentedListQuote, markdownReferenceDefinitions)[0]).toMatchObject({
+      kind: "markdown",
+      text: "[shot]: https://example.org/real.png\n\n![preview][shot]",
+    });
+  });
 });
 
 describe("markdownWithHtmlScriptNumbers", () => {

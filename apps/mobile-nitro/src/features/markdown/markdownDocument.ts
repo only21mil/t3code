@@ -541,18 +541,180 @@ function htmlTagAt(
 const BLANK_LINE = /\n[ \t\r]*\n/;
 const BLANK_LINE_AFTER_NL = /[ \t\r]*\n/y;
 const BLOCKQUOTE_PREFIX = /(?: {0,3}>[ \t]?)+/y;
-const CONTAINER_PREFIX = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/;
+const REF_CONTAINER_BLOCKQUOTE = 0;
+const REF_LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t])/;
+const REF_EOL_NEWLINE = /[ \t]*(?:\r?\n|\r)/y;
+const REF_HORIZ_SPACE = /[ \t]*/y;
+// CommonMark §4.6 HTML block types 1–6 can interrupt a paragraph (type 7 cannot).
+const HTML_BLOCK_START_CS = /^<(?:!--|\?|![A-Z]|!\[CDATA\[)/;
+const HTML_BLOCK_TYPE_1 = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
+const HTML_BLOCK_TYPE_6 =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$)/i;
 const LINK_LABEL = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/y;
 const ANGLE_DEST = /<(?:\\[^\r\n]|[^<>\\\r\n])*>/y;
 const LINK_TITLE = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)/y;
-const REF_GAP = /[ \t]*(?:(?:\r?\n|\r)(?: {0,3}>[ \t]?)*[ \t]*)?/y;
-const REF_NEXT_LINE = /[ \t]*(?:\r?\n|\r)(?: {0,3}>[ \t]?)*[ \t]*/y;
 const HORIZ_SPACE_ONE = /[ \t]+/y;
 const HORIZ_EOL = /[ \t]*(?=\r|\n|$)/y;
 
 function matchSticky(pattern: RegExp, text: string, index: number): RegExpExecArray | null {
   pattern.lastIndex = index;
   return pattern.exec(text);
+}
+
+/** Tracks byte offset and tab-expanded CommonMark columns for container prefix scanning. */
+function createColumnCursor(text: string, start: number) {
+  let pos = start;
+  let col = 0;
+  let spare = 0;
+  return {
+    get pos() {
+      return pos;
+    },
+    get col() {
+      return col;
+    },
+    get spare() {
+      return spare;
+    },
+    save: () => [pos, col, spare] as const,
+    restore: (saved: readonly [number, number, number]) => {
+      [pos, col, spare] = saved;
+    },
+    advance: (count: number) => {
+      pos += count;
+      col += count;
+    },
+    skipSpaces: (max: number) => {
+      let taken = 0;
+      while (taken < max) {
+        if (spare > 0) {
+          const take = Math.min(spare, max - taken);
+          spare -= take;
+          col += take;
+          taken += take;
+        } else if (text[pos] === " ") {
+          pos += 1;
+          col += 1;
+          taken += 1;
+        } else if (text[pos] === "\t") {
+          const width = 4 - (col % 4);
+          pos += 1;
+          const take = Math.min(width, max - taken);
+          spare = width - take;
+          col += take;
+          taken += take;
+        } else {
+          break;
+        }
+      }
+      return taken;
+    },
+  };
+}
+
+/** Parses blockquote and list containers at the start of `line` using CommonMark column widths. */
+function refContainerPrefix(line: string): {
+  readonly openOffset: number;
+  readonly containers: readonly number[];
+} {
+  const containers: number[] = [];
+  const cursor = createColumnCursor(line, 0);
+  while (cursor.pos < line.length || cursor.spare > 0) {
+    const startPos = cursor.pos;
+    const startCol = cursor.col;
+    cursor.skipSpaces(4);
+    if (cursor.col - startCol > 3) return { openOffset: startPos, containers };
+    if (line[cursor.pos] === ">") {
+      containers.push(REF_CONTAINER_BLOCKQUOTE);
+      cursor.advance(1);
+      cursor.skipSpaces(1);
+      continue;
+    }
+    const marker = REF_LIST_MARKER.exec(line.slice(cursor.pos));
+    if (marker !== null) {
+      cursor.advance(marker[0].length);
+      const afterMarker = cursor.save();
+      const afterMarkerCol = cursor.col;
+      cursor.skipSpaces(5);
+      const padding = cursor.col - afterMarkerCol;
+      containers.push(afterMarkerCol - startCol + (padding > 4 ? 1 : padding));
+      if (padding > 4) {
+        cursor.restore(afterMarker);
+        cursor.skipSpaces(1);
+      }
+      continue;
+    }
+    break;
+  }
+  return { openOffset: cursor.pos, containers };
+}
+
+/** Matches at most the enclosing `containers` on a continuation line, plus trailing horizontal space. */
+function matchRefContinuation(
+  text: string,
+  start: number,
+  containers: readonly number[],
+): { readonly pos: number; readonly indent: number } {
+  const cursor = createColumnCursor(text, start);
+  for (const container of containers) {
+    const saved = cursor.save();
+    if (container === REF_CONTAINER_BLOCKQUOTE) {
+      cursor.skipSpaces(3);
+      if (text[cursor.pos] === ">") {
+        cursor.advance(1);
+        cursor.skipSpaces(1);
+        continue;
+      }
+    } else if (cursor.skipSpaces(container) === container) {
+      continue;
+    }
+    cursor.restore(saved);
+    break;
+  }
+  const contentCol = cursor.col;
+  cursor.skipSpaces(Infinity);
+  return { pos: cursor.pos, indent: cursor.col - contentCol };
+}
+
+function matchRefGap(
+  text: string,
+  start: number,
+  containers: readonly number[],
+  requireNewline: boolean,
+): number | null {
+  const nl = matchSticky(REF_EOL_NEWLINE, text, start);
+  if (nl !== null) return matchRefContinuation(text, start + nl[0].length, containers).pos;
+  if (requireNewline) return null;
+  return start + matchSticky(REF_HORIZ_SPACE, text, start)![0].length;
+}
+
+function isHtmlBlockInterruption(line: string, containers: readonly number[]): boolean {
+  const { pos, indent } = matchRefContinuation(line, 0, containers);
+  if (indent > 3 || line[pos] !== "<") return false;
+  const rest = line.slice(pos);
+  return (
+    HTML_BLOCK_START_CS.test(rest) || HTML_BLOCK_TYPE_1.test(rest) || HTML_BLOCK_TYPE_6.test(rest)
+  );
+}
+
+function flattenRefDefinition(
+  source: string,
+  open: number,
+  end: number,
+  containers: readonly number[],
+): string {
+  let out = "";
+  let cursor = open;
+  while (cursor < end) {
+    const nl = source.indexOf("\n", cursor);
+    if (nl < 0 || nl >= end) {
+      out += source.slice(cursor, end);
+      break;
+    }
+    out += source.slice(cursor, nl) + " ";
+    cursor = matchRefContinuation(source, nl + 1, containers).pos;
+  }
+  return out.trimEnd();
 }
 
 function refLinkLabelAt(
@@ -575,12 +737,18 @@ function refLinkDefinitionAt(
   text: string,
   lineStart: number,
   line: string,
-): { readonly label: string; readonly open: number; readonly end: number } | null {
-  const open = lineStart + CONTAINER_PREFIX.exec(line)![0].length;
+): {
+  readonly label: string;
+  readonly open: number;
+  readonly end: number;
+  readonly containers: readonly number[];
+} | null {
+  const { openOffset, containers } = refContainerPrefix(line);
+  const open = lineStart + openOffset;
   if (text[open] !== "[" || text[open + 1] === "^") return null;
   const label = refLinkLabelAt(text, open);
   if (label === null || text[label.end] !== ":") return null;
-  const pos = label.end + 1 + matchSticky(REF_GAP, text, label.end + 1)![0].length;
+  const pos = matchRefGap(text, label.end + 1, containers, false)!;
   const angle = text[pos] === "<" ? matchSticky(ANGLE_DEST, text, pos) : null;
   const destEnd =
     angle !== null ? pos + angle[0].length : bareMarkdownLinkDestinationEnd(text, pos);
@@ -589,11 +757,11 @@ function refLinkDefinitionAt(
   if (eol === null) {
     const space = matchSticky(HORIZ_SPACE_ONE, text, destEnd);
     const titleEnd = space === null ? null : refLinkTitleEnd(text, destEnd + space[0].length);
-    return titleEnd === null ? null : { label: label.label, open, end: titleEnd };
+    return titleEnd === null ? null : { label: label.label, open, end: titleEnd, containers };
   }
-  const next = matchSticky(REF_NEXT_LINE, text, destEnd);
-  const titleEnd = next === null ? null : refLinkTitleEnd(text, destEnd + next[0].length);
-  return { label: label.label, open, end: titleEnd ?? destEnd + eol[0].length };
+  const nextPos = matchRefGap(text, destEnd, containers, true);
+  const titleEnd = nextPos === null ? null : refLinkTitleEnd(text, nextPos);
+  return { label: label.label, open, end: titleEnd ?? destEnd + eol[0].length, containers };
 }
 
 function collectDefinedRefLabels(scan: string): ReadonlySet<string> {
@@ -1037,22 +1205,47 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
   const definitions: string[] = [];
   let skipUntil = 0;
   let afterRefDef = false;
+  let pending: {
+    readonly end: number;
+    readonly text: string;
+    readonly containers: readonly number[];
+  } | null = null;
   visitMarkdownLines(
     source,
     (line, start, code, boundary) => {
+      const lineEnd = start + line.length;
+      if (pending !== null) {
+        if (code || boundary !== undefined || isHtmlBlockInterruption(line, pending.containers)) {
+          pending = null;
+          skipUntil = 0;
+          afterRefDef = false;
+        } else {
+          if (pending.end <= lineEnd) {
+            definitions.push(pending.text);
+            pending = null;
+            skipUntil = lineEnd;
+            afterRefDef = true;
+          }
+          return;
+        }
+      }
       if (code) {
         afterRefDef = false;
         return;
       }
-      if (skipUntil >= start + line.length) return;
+      if (skipUntil >= lineEnd) return;
       if (skipUntil <= start && (boundary === "start" || afterRefDef)) {
         const def = refLinkDefinitionAt(source, start, line);
         if (def !== null) {
-          const quotes = (line.slice(0, def.open - start).match(/>/g) ?? []).length;
-          const wrap = new RegExp(`\\n(?:[ \\t]*>){0,${quotes}}[ \\t]*`, "g");
-          definitions.push(source.slice(def.open, def.end).replace(wrap, " ").trimEnd());
-          skipUntil = def.end;
-          afterRefDef = true;
+          const text = flattenRefDefinition(source, def.open, def.end, def.containers);
+          if (def.end <= lineEnd) {
+            definitions.push(text);
+            skipUntil = def.end;
+            afterRefDef = true;
+          } else {
+            pending = { end: def.end, text, containers: def.containers };
+            skipUntil = def.end;
+          }
           return;
         }
       }
