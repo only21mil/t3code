@@ -406,6 +406,49 @@ function positionBox(node: HTMLElement, rect: PreviewAnnotationRect): void {
   node.style.height = `${rect.height}px`;
 }
 
+const FIXED_CONTAIN_TOKENS = new Set(["layout", "paint", "strict", "content"]);
+const FIXED_WILL_CHANGE_TOKENS = new Set([
+  "transform",
+  "translate",
+  "rotate",
+  "scale",
+  "perspective",
+  "filter",
+  "backdrop-filter",
+  "contain",
+]);
+
+const hasCssValue = (value: string | undefined): boolean =>
+  value !== undefined && value !== "" && value !== "none";
+
+const establishesFixedContainingBlock = (style: CSSStyleDeclaration): boolean => {
+  if (
+    hasCssValue(style.transform) ||
+    hasCssValue(style.translate) ||
+    hasCssValue(style.rotate) ||
+    hasCssValue(style.scale) ||
+    hasCssValue(style.perspective) ||
+    hasCssValue(style.filter) ||
+    hasCssValue(style.backdropFilter) ||
+    style.contentVisibility === "auto" ||
+    style.contentVisibility === "hidden" ||
+    style.transformStyle === "preserve-3d"
+  ) {
+    return true;
+  }
+  if (style.contain && style.contain !== "none") {
+    for (const token of style.contain.split(/\s+/)) {
+      if (FIXED_CONTAIN_TOKENS.has(token)) return true;
+    }
+  }
+  if (style.willChange && style.willChange !== "auto") {
+    for (const token of style.willChange.split(",")) {
+      if (FIXED_WILL_CHANGE_TOKENS.has(token.trim())) return true;
+    }
+  }
+  return false;
+};
+
 // Top-layer boxes are laid out against the viewport, so their ancestors never clip them. A merely
 // fixed ancestor is not enough: a transformed container above it still clips it.
 const isTopLayer = (element: Element): boolean =>
@@ -417,25 +460,56 @@ function visibleElementRect(element: Element): PreviewAnnotationRect {
   let top = Math.max(0, rect.top);
   let right = Math.min(document.documentElement.clientWidth, rect.right);
   let bottom = Math.min(document.documentElement.clientHeight, rect.bottom);
-  if (getComputedStyle(element).position !== "fixed" && !isTopLayer(element)) {
+  if (!isTopLayer(element)) {
+    let position = getComputedStyle(element).position;
     for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (ancestor === document.body || ancestor === document.documentElement) break;
       const style = getComputedStyle(ancestor);
-      // A display:contents ancestor has no box, so it clips nothing, though its overflow still reads.
-      if (style.display !== "contents") {
+      // A display:contents ancestor has no box, so it neither clips overflow nor contains descendants.
+      if (style.display === "contents") {
+        if (isTopLayer(ancestor)) break;
+        continue;
+      }
+      const createsFixedBlock = establishesFixedContainingBlock(style);
+      const isContainingBlock =
+        position === "fixed"
+          ? createsFixedBlock
+          : position === "absolute"
+            ? createsFixedBlock || (style.position !== "" && style.position !== "static")
+            : true;
+      if (!isContainingBlock) {
+        if (isTopLayer(ancestor)) break;
+        continue;
+      }
+      // Overflow does not apply to inline non-replaced boxes, whose client dimensions are 0.
+      if (style.display !== "inline") {
         const bounds = ancestor.getBoundingClientRect();
-        const clipLeft = bounds.left + ancestor.clientLeft;
-        const clipTop = bounds.top + ancestor.clientTop;
-        if (style.overflowX !== "visible") {
-          left = Math.max(left, clipLeft);
-          right = Math.min(right, clipLeft + ancestor.clientWidth);
-        }
-        if (style.overflowY !== "visible") {
-          top = Math.max(top, clipTop);
-          bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+        if (ancestor instanceof HTMLElement) {
+          const scaleX = ancestor.offsetWidth > 0 ? bounds.width / ancestor.offsetWidth : 1;
+          const scaleY = ancestor.offsetHeight > 0 ? bounds.height / ancestor.offsetHeight : 1;
+          const clipLeft = bounds.left + ancestor.clientLeft * scaleX;
+          const clipTop = bounds.top + ancestor.clientTop * scaleY;
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, clipLeft);
+            right = Math.min(right, clipLeft + ancestor.clientWidth * scaleX);
+          }
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, clipTop);
+            bottom = Math.min(bottom, clipTop + ancestor.clientHeight * scaleY);
+          }
+        } else {
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, bounds.left);
+            right = Math.min(right, bounds.right);
+          }
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, bounds.top);
+            bottom = Math.min(bottom, bounds.bottom);
+          }
         }
       }
       if (isTopLayer(ancestor)) break;
+      position = style.position;
     }
   }
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };

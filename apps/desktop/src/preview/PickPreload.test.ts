@@ -513,3 +513,110 @@ it("ignores an overflow-clipped element during marquee selection and creates a r
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("selects visible elements inside non-clipping overflow ancestors during marquee selection", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const shadowRoot = startAnnotation();
+  const drag = (x1: number, y1: number, x2: number, y2: number) => {
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, clientX: x1, clientY: y1, bubbles: true }),
+    );
+    window.dispatchEvent(
+      new PointerEvent("pointerup", { button: 0, clientX: x2, clientY: y2, bubbles: true }),
+    );
+  };
+  const selectionOutlines = () =>
+    Array.from(shadowRoot.querySelectorAll<HTMLElement>("div"))
+      .filter(
+        (box) =>
+          !box.hasAttribute("data-region-id") &&
+          box.style.display === "block" &&
+          box.style.width !== "" &&
+          box.style.transform.startsWith("translate("),
+      )
+      .map((box) => [box.style.transform, box.style.width, box.style.height]);
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+
+  // Inline ancestor with overflow:hidden reports 0x0 client dimensions and does not clip.
+  const paragraph = document.body.appendChild(document.createElement("p"));
+  const inlineWrapper = paragraph.appendChild(document.createElement("span"));
+  inlineWrapper.style.display = "inline";
+  inlineWrapper.style.overflowX = "hidden";
+  inlineWrapper.style.overflowY = "hidden";
+  using _inlineWidth = vi.spyOn(inlineWrapper, "clientWidth", "get").mockReturnValue(0);
+  using _inlineHeight = vi.spyOn(inlineWrapper, "clientHeight", "get").mockReturnValue(0);
+  const bold = inlineWrapper.appendChild(document.createElement("b"));
+  bold.getBoundingClientRect = () => new DOMRect(10, 10, 80, 20);
+  drag(0, 0, 100, 40);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([["translate(10px, 10px)", "80px", "20px"]]);
+
+  // Absolute button escapes a static overflow:hidden wrapper inside an absolute containing block.
+  const section = document.body.appendChild(document.createElement("section"));
+  section.style.position = "absolute";
+  const clipBox = section.appendChild(document.createElement("div"));
+  clipBox.style.overflowX = "hidden";
+  clipBox.style.overflowY = "hidden";
+  clipBox.getBoundingClientRect = () => new DOMRect(200, 0, 50, 10);
+  using _clipWidth = vi.spyOn(clipBox, "clientWidth", "get").mockReturnValue(50);
+  using _clipHeight = vi.spyOn(clipBox, "clientHeight", "get").mockReturnValue(10);
+  const escapedButton = clipBox.appendChild(document.createElement("button"));
+  escapedButton.style.position = "absolute";
+  escapedButton.getBoundingClientRect = () => new DOMRect(200, 20, 100, 30);
+  drag(195, 15, 310, 55);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+  ]);
+
+  // Normal-flow button inside a position:fixed wrapper escapes an untransformed overflow:auto box.
+  const scroller = document.body.appendChild(document.createElement("div"));
+  scroller.style.overflowX = "auto";
+  scroller.style.overflowY = "auto";
+  scroller.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100);
+  using _scrollerWidth = vi.spyOn(scroller, "clientWidth", "get").mockReturnValue(200);
+  using _scrollerHeight = vi.spyOn(scroller, "clientHeight", "get").mockReturnValue(100);
+  const fixedMenu = scroller.appendChild(document.createElement("div"));
+  fixedMenu.style.position = "fixed";
+  fixedMenu.getBoundingClientRect = () => new DOMRect(20, 150, 80, 30);
+  const menuButton = fixedMenu.appendChild(document.createElement("button"));
+  menuButton.getBoundingClientRect = () => new DOMRect(20, 150, 80, 30);
+  drag(15, 145, 105, 185);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+    ["translate(20px, 150px)", "80px", "30px"],
+  ]);
+
+  // Scaled overflow:hidden container clips in viewport coordinates rather than unscaled client size.
+  const scaled = document.body.appendChild(document.createElement("div"));
+  scaled.style.overflowX = "hidden";
+  scaled.style.overflowY = "hidden";
+  scaled.style.transformOrigin = "top left";
+  scaled.style.transform = "scale(2)";
+  scaled.getBoundingClientRect = () => new DOMRect(0, 200, 400, 200);
+  using _scaledOffsetWidth = vi.spyOn(scaled, "offsetWidth", "get").mockReturnValue(200);
+  using _scaledOffsetHeight = vi.spyOn(scaled, "offsetHeight", "get").mockReturnValue(100);
+  using _scaledClientWidth = vi.spyOn(scaled, "clientWidth", "get").mockReturnValue(200);
+  using _scaledClientHeight = vi.spyOn(scaled, "clientHeight", "get").mockReturnValue(100);
+  const scaledButton = scaled.appendChild(document.createElement("button"));
+  scaledButton.getBoundingClientRect = () => new DOMRect(20, 320, 80, 40);
+  drag(15, 315, 105, 365);
+  expect(shadowRoot.querySelector("[data-region-id]")).toBeNull();
+  expect(selectionOutlines()).toEqual([
+    ["translate(10px, 10px)", "80px", "20px"],
+    ["translate(200px, 20px)", "100px", "30px"],
+    ["translate(20px, 150px)", "80px", "30px"],
+    ["translate(20px, 320px)", "80px", "40px"],
+  ]);
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  paragraph.remove();
+  section.remove();
+  scroller.remove();
+  scaled.remove();
+});
