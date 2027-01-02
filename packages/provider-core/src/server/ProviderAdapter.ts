@@ -1129,6 +1129,8 @@ export interface ProviderAdapterSessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  /** Whether `applyModelSelection` should also run while the thread is idle on a live session. */
+  readonly appliesModelSelectionWhenIdle?: boolean;
   /** Renames the provider's native session while its process is running; otherwise the next turn does. */
   readonly applyThreadTitle?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;

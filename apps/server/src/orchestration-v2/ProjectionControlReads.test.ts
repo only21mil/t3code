@@ -500,3 +500,130 @@ it.effect("controls and replies read only their exact durable targets", () =>
     );
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
+
+it.effect("revalidates idle model selections against the active provider thread and session", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({ events: fixtureEvents(now) });
+    const context = yield* store.getProviderControlContext(threadId, {
+      providerThreadId,
+      providerTurnId,
+      attemptId,
+    });
+    // Mark the turn completed so the test covers both idle selection and the settle race.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("control:model-turn-completed"),
+          type: "provider-turn.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...context.providerTurn!, status: "completed", completedAt: now },
+        },
+        {
+          id: EventId.make("control:model-attempt-completed"),
+          type: "run-attempt.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...context.attempt!, status: "completed", completedAt: now },
+        },
+      ],
+    });
+    assert.isUndefined((yield* store.getRunningTurnContext(threadId)).providerTurn);
+
+    const applied: Array<string> = [];
+    const baseSession = makeControlSession(now, []);
+    let currentSession: ProviderAdapter.ProviderAdapterSessionRuntime = {
+      ...baseSession,
+      appliesModelSelectionWhenIdle: true,
+      applyModelSelection: ({ modelSelection: next }) =>
+        Effect.sync(() => {
+          applied.push(next.model);
+        }),
+    };
+    const layerSessions = Layer.succeed(
+      ProviderSessionManager.ProviderSessionManagerV2,
+      ProviderSessionManager.ProviderSessionManagerV2.of({
+        shutdown: Effect.void,
+        checkCompatible: () => Effect.void,
+        open: () => Effect.die("Unexpected open in ProjectionControlReads"),
+        get: (id) =>
+          id === providerSessionId ? Effect.succeedSome(currentSession) : Effect.succeedNone,
+        getOrReopen: () => Effect.succeed(currentSession),
+        isLive: () => Effect.succeed(true),
+        close: () => Effect.void,
+        closeInstance: () => Effect.void,
+        release: () => Effect.void,
+        detach: () => Effect.void,
+        otherWorkingThreads: () => Effect.succeed([]),
+        releaseUnlessBusy: () => Effect.succeed(true),
+        forgetLoadedProviderThread: () => Effect.void,
+        holdForTurnStart: (_input, effect) => effect,
+        subscribePromptSuggestion: () => Stream.empty,
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId: ProviderThreadId.make("provider-thread:stale"),
+        providerSessionId,
+        modelSelection: { ...modelSelection, model: "wrong-thread" },
+      });
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId: ProviderSessionId.make("session:stale"),
+        modelSelection: { ...modelSelection, model: "wrong-session" },
+      });
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("other-instance"),
+          model: "wrong-instance",
+        },
+      });
+      assert.deepEqual(applied, []);
+
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId,
+        modelSelection: { ...modelSelection, model: "applied-when-idle" },
+      });
+      assert.deepEqual(applied, ["applied-when-idle"]);
+
+      currentSession = {
+        ...currentSession,
+        appliesModelSelectionWhenIdle: false,
+      };
+      yield* control.applyModelSelection({
+        threadId,
+        providerThreadId,
+        providerSessionId,
+        modelSelection: { ...modelSelection, model: "skipped-without-capability" },
+      });
+      assert.deepEqual(applied, ["applied-when-idle"]);
+    }).pipe(
+      Effect.provide(
+        ProviderTurnControlService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(ProjectionStore.ProjectionStoreV2, store),
+              layerSessions,
+              Layer.succeed(EventSink.EventSinkV2, eventSink),
+              McpAppModelContext.layerEmpty,
+            ),
+          ),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-control-reads-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);

@@ -264,6 +264,34 @@ export const layer: Layer.Layer<
     return ProviderTurnControlServiceV2.of({
       applyModelSelection: Effect.fn("ProviderTurnControlService.applyModelSelection")(
         function* (input) {
+          const session = yield* sessions.get(input.providerSessionId);
+          if (Option.isNone(session) || session.value.applyModelSelection === undefined) return;
+          if (session.value.appliesModelSelectionWhenIdle === true) {
+            const { thread, providerThreads } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["providerThreads"],
+            );
+            if (
+              thread.activeProviderThreadId !== input.providerThreadId ||
+              thread.providerInstanceId !== input.modelSelection.instanceId
+            ) {
+              return;
+            }
+            const active = providerThreads.find(
+              (candidate) => candidate.id === input.providerThreadId,
+            );
+            if (
+              active?.providerSessionId !== input.providerSessionId ||
+              active.providerInstanceId !== input.modelSelection.instanceId
+            ) {
+              return;
+            }
+            yield* session.value.applyModelSelection({
+              providerThread: active,
+              modelSelection: input.modelSelection,
+            });
+            return;
+          }
           const { providerThread, providerTurn } = yield* projections.getRunningTurnContext(
             input.threadId,
           );
@@ -274,8 +302,6 @@ export const layer: Layer.Layer<
           ) {
             return;
           }
-          const session = yield* sessions.get(input.providerSessionId);
-          if (Option.isNone(session) || session.value.applyModelSelection === undefined) return;
           yield* session.value.applyModelSelection({
             providerThread,
             modelSelection: input.modelSelection,

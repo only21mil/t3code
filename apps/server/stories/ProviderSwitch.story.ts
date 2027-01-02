@@ -781,6 +781,35 @@ describe("Spec: Provider Switch & Context Handoff", () => {
   );
 
   it.effect(
+    "routes a same-provider model change while idle when the session applies it when idle",
+    () => {
+      const opus = {
+        instanceId: ProviderInstanceId.make("claudeIdle"),
+        model: "claude-opus-5-5",
+      };
+      const sonnet = { ...opus, model: "claude-sonnet-4-6" };
+      const idleStory = Story.make({
+        name: "idle-model-selection",
+        defaultModel: opus,
+        providers: {
+          claudeIdle: { driver: "claudeAgent", appliesModelSelectionWhenIdle: true },
+        },
+      });
+      const idleClaude = idleStory.providers.claudeIdle;
+      const t1 = Thread.ref("idle-same-provider-model-change");
+      return idleStory(
+        Story.runningTurn(t1, "kick off"),
+        Story.emit(Provider.turnCompleted(t1)),
+
+        Story.when(Thread.setModel(t1, sonnet)),
+        Story.call(idleClaude.applyModelSelection, { threadId: t1, model: sonnet.model }),
+        Story.succeed(idleClaude.applyModelSelection),
+        Story.runs(t1, ["completed"]),
+      );
+    },
+  );
+
+  it.effect(
     "[#62929] the first message after a fresh scheduled run on a new provider gets the conversation",
     () => {
       const t = Thread.ref("scheduled-reply");

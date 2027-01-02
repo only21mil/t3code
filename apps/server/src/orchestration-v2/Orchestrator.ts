@@ -7949,11 +7949,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !providerSwitchPlan.instanceChanged &&
       providerSwitchPlan.releaseProviderSessionIds.length === 0
     ) {
-      const { providerThread, providerTurn } = yield* projectionStore
+      const { providerThread: runningProviderThread, providerTurn } = yield* projectionStore
         .getRunningTurnContext(command.threadId)
         .pipe(mapDispatchError(command));
-      const providerSessionId = providerThread?.providerSessionId;
-      if (providerThread !== undefined && providerTurn !== undefined && providerSessionId) {
+      const activeProviderThread =
+        updatedThread.activeProviderThreadId === null
+          ? undefined
+          : providerContext?.providerThreads.find(
+              (candidate) =>
+                candidate.id === updatedThread.activeProviderThreadId &&
+                candidate.providerInstanceId === command.modelSelection.instanceId,
+            );
+      const targetProviderThread =
+        providerTurn !== undefined ? runningProviderThread : activeProviderThread;
+      const providerSessionId = targetProviderThread?.providerSessionId;
+      if (targetProviderThread !== undefined && providerSessionId) {
         const session = yield* providerSessions.get(providerSessionId).pipe(
           Effect.mapError(
             (cause) =>
@@ -7964,7 +7974,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
           ),
         );
-        if (Option.isSome(session) && session.value.applyModelSelection !== undefined) {
+        if (
+          Option.isSome(session) &&
+          session.value.applyModelSelection !== undefined &&
+          (providerTurn !== undefined || session.value.appliesModelSelectionWhenIdle === true)
+        ) {
           yield* Ref.update(effects, (existing) => [
             ...existing,
             {
@@ -7974,7 +7988,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               request: {
                 type: "provider-session.apply-model-selection",
                 providerSessionId,
-                providerThreadId: providerThread.id,
+                providerThreadId: targetProviderThread.id,
                 modelSelection: command.modelSelection,
               },
             } satisfies PendingOrchestrationEffectV2,
