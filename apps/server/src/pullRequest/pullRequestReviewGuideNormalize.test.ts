@@ -209,6 +209,45 @@ describe("normalizeReviewGuide", () => {
       { ...excerpt("src/a.ts", 26, 30), caption: "Sub" },
     ]);
     expect(afterOversized.stops[0]?.notes).toEqual([note]);
+
+    const coveredCaption = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              excerpt("src/a.ts", 1, 15),
+              excerpt("src/a.ts", 16, 30),
+              { ...excerpt("src/a.ts", 10, 15), caption: "Validate input" },
+            ],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(coveredCaption.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 1, 15), caption: "Validate input" },
+      excerpt("src/a.ts", 16, 30),
+    ]);
+
+    const coveredKeepsExistingCaption = normalizeReviewGuide(
+      guide({
+        stops: [
+          stop({
+            excerpts: [
+              { ...excerpt("src/a.ts", 1, 15), caption: "Existing" },
+              excerpt("src/a.ts", 16, 30),
+              { ...excerpt("src/a.ts", 10, 15), caption: "Ignored" },
+              { ...excerpt("src/a.ts", 16, 30), caption: "Tail" },
+            ],
+          }),
+        ],
+      }),
+      wideChange,
+    );
+    expect(coveredKeepsExistingCaption.stops[0]?.excerpts).toEqual([
+      { ...excerpt("src/a.ts", 1, 15), caption: "Existing" },
+      { ...excerpt("src/a.ts", 16, 30), caption: "Tail" },
+    ]);
   });
 
   it("keeps one row per file, taking the first note a repeat offers", () => {

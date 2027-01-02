@@ -124,6 +124,19 @@ function mergeExcerpts(
             : []),
         ]);
       }
+      if (remaining.length === 0) {
+        if (excerpt.caption) {
+          const covering = group.find(
+            (other) => other.start <= excerpt.end && excerpt.start <= other.end,
+          );
+          if (covering !== undefined && !covering.caption) {
+            merged = merged.map((other) =>
+              other === covering ? { ...other, caption: excerpt.caption } : other,
+            );
+          }
+        }
+        continue;
+      }
       merged.push(
         ...remaining.map((part, index) => (index === 0 ? part : { ...part, caption: "" })),
       );
