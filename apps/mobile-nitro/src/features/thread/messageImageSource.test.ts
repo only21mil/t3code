@@ -3,6 +3,11 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decodeDataImageUri, decodeInlineSvgDataUrl } from "../../ui/dataImageUri.ts";
+import {
+  extractInlineMarkdownImageUrls,
+  inlineImageHrefByReplacement,
+  rewriteInlineMarkdownImageUrls,
+} from "../markdown/markdownDocument.ts";
 import { buildMessageImageGallery, resolveMessageMedia } from "./messageImageSource.ts";
 
 const baseContext = {
@@ -217,6 +222,48 @@ describe("buildMessageImageGallery", () => {
     ]);
     expect(gallery.indexByUrl.get("/Users/julius/before.png")).toBe(0);
     expect(gallery.indexByUrl.get("https://example.com/after.png")).toBe(1);
+  });
+
+  it("maps rewritten signed URLs for inline list and table images back to gallery keys", () => {
+    const markdown = [
+      "- ![One](./one.png)",
+      "- ![Two](./two.png)",
+      "| ![A](./a.png) ![B](file:///Users/julius/b.png#dark) | ![Remote](https://example.com/r.png) |",
+    ].join("\n");
+    const urls = extractInlineMarkdownImageUrls(markdown);
+    const gallery = buildMessageImageGallery(
+      urls.map((url) => ({ url, alt: "" })),
+      baseContext,
+    );
+    const signedByHref = new Map([
+      ["./one.png", "http://127.0.0.1:4100/api/assets/one?sig=1"],
+      ["./two.png", "http://127.0.0.1:4100/api/assets/two?sig=2"],
+      ["./a.png", "http://127.0.0.1:4100/api/assets/a?sig=3"],
+      ["file:///Users/julius/b.png#dark", "http://127.0.0.1:4100/api/assets/b?sig=4#dark"],
+    ]);
+    expect(rewriteInlineMarkdownImageUrls(markdown, signedByHref)).toContain(
+      "http://127.0.0.1:4100/api/assets/one?sig=1",
+    );
+    const hrefBySignedUrl = inlineImageHrefByReplacement(signedByHref);
+    for (const [originalHref, signedUrl] of signedByHref) {
+      expect(gallery.indexByUrl.get(signedUrl)).toBeUndefined();
+      const restored = hrefBySignedUrl.get(signedUrl) ?? signedUrl;
+      expect(restored).toBe(originalHref);
+      expect(gallery.indexByUrl.get(restored)).toBe(gallery.indexByUrl.get(originalHref));
+      expect(resolveMessageMedia(restored, "", baseContext).kind).toBe("environment-image");
+    }
+    const remoteUrl = "https://example.com/r.png";
+    expect(hrefBySignedUrl.get(remoteUrl) ?? remoteUrl).toBe(remoteUrl);
+    expect(gallery.indexByUrl.get(remoteUrl)).toBe(4);
+    // Keep the first authored href when two spellings share one signed URL.
+    expect(
+      inlineImageHrefByReplacement(
+        new Map([
+          ["./one.png", "http://127.0.0.1:4100/api/assets/shared"],
+          ["one.png", "http://127.0.0.1:4100/api/assets/shared"],
+        ]),
+      ).get("http://127.0.0.1:4100/api/assets/shared"),
+    ).toBe("./one.png");
   });
 });
 

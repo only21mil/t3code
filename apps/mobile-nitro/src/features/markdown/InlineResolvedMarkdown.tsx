@@ -3,7 +3,10 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useImageAssetUrlState } from "../../state/assets.ts";
 import { Markdown, type MarkdownProps } from "./Markdown.tsx";
-import { rewriteInlineMarkdownImageUrls } from "./markdownDocument.ts";
+import {
+  inlineImageHrefByReplacement,
+  rewriteInlineMarkdownImageUrls,
+} from "./markdownDocument.ts";
 
 /** Resolves one inline/nested host image URL inside a list, blockquote, or table for T3MarkdownView. */
 function InlineImageAssetResolver(props: {
@@ -31,6 +34,7 @@ export interface InlineAssetEntry {
 export function InlineResolvedMarkdown({
   environmentId,
   inlineAssets,
+  onImagePress,
   ...props
 }: MarkdownProps & {
   readonly environmentId: EnvironmentId;
@@ -57,6 +61,12 @@ export function InlineResolvedMarkdown({
     [props.text, signedByHref],
   );
 
+  const handleImagePress = useMemo(() => {
+    if (onImagePress === undefined || signedByHref.size === 0) return onImagePress;
+    const hrefBySignedUrl = inlineImageHrefByReplacement(signedByHref);
+    return (url: string) => onImagePress(hrefBySignedUrl.get(url) ?? url);
+  }, [onImagePress, signedByHref]);
+
   return (
     <>
       {inlineAssets.map((entry) => (
@@ -69,7 +79,11 @@ export function InlineResolvedMarkdown({
           onResolved={onResolved}
         />
       ))}
-      <Markdown {...props} text={rewrittenText} />
+      <Markdown
+        {...props}
+        text={rewrittenText}
+        {...(handleImagePress === undefined ? {} : { onImagePress: handleImagePress })}
+      />
     </>
   );
 }

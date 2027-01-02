@@ -1275,6 +1275,15 @@ export function rewriteInlineMarkdownImageUrls(
     : result;
 }
 
+/** Maps rewritten image URLs back to their first authored markdown href. */
+export function inlineImageHrefByReplacement(replacements: ReadonlyMap<string, string>) {
+  const hrefByUrl = new Map<string, string>();
+  for (const [href, replacement] of replacements) {
+    if (!hrefByUrl.has(replacement)) hrefByUrl.set(replacement, href);
+  }
+  return hrefByUrl;
+}
+
 const NO_REPLACEMENTS: ReadonlyMap<string, string> = new Map();
 
 /** Native callbacks identify a link only by its rendered destination. */
