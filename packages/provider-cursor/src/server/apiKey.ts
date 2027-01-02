@@ -7,9 +7,9 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 export const DEFAULT_CURSOR_API_ENDPOINT = "https://api2.cursor.sh";
 export const DEFAULT_CURSOR_BACKEND_URL = "https://api.cursor.com";
 
-export function normalizeCursorBackendUrl(raw: string | undefined): string {
+export function normalizeCursorUrl(raw: string | undefined, fallback: string): string {
   const trimmed = raw?.trim();
-  if (!trimmed) return DEFAULT_CURSOR_BACKEND_URL;
+  if (!trimmed) return fallback;
   return URL.parse(trimmed)?.href.replace(/\/+$/, "") ?? trimmed.replace(/\/+$/, "");
 }
 

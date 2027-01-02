@@ -500,6 +500,68 @@ it.layer(layerTest)("CursorDriver", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "CURSOR_API_ENDPOINT",
+      environment: [
+        { name: "CURSOR_API_KEY", value: "proxy-test-key", sensitive: true },
+        { name: "CURSOR_API_ENDPOINT", value: "https://cursor-proxy.example", sensitive: false },
+      ],
+      config: CursorDriver.defaultConfig(),
+    },
+    {
+      name: "config.apiEndpoint",
+      environment: [{ name: "CURSOR_API_KEY", value: "proxy-test-key", sensitive: true }],
+      config: { ...CursorDriver.defaultConfig(), apiEndpoint: "https://cursor-proxy.example" },
+    },
+  ])("gates AvailableModels on a custom $name override", ({ name, environment, config }) =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requestedUrls.push(request.url);
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                apiKeyName: "proxy-key",
+                createdAt: "2026-01-01T00:00:00.000Z",
+              }),
+            ),
+          );
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ items: [{ id: "public-model", displayName: "Public Model" }] }),
+            ),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const instance = yield* CursorDriver.create({
+        instanceId: ProviderInstanceId.make(`cursor-custom-endpoint-${name.replaceAll(".", "-")}`),
+        displayName: "Proxy Cursor",
+        enabled: true,
+        environment,
+        config,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+      const refreshed = yield* instance.snapshot.refresh;
+      expect(refreshed.status).toBe("ready");
+      expect(refreshed.auth).toMatchObject({ status: "authenticated" });
+      expect(refreshed.auth.endpoint).toBeUndefined();
+      expect(refreshed.usageLimits?.unavailable?.reason).toBe("unsupported");
+      expect(refreshed.models.map((entry) => entry.slug)).toEqual(["public-model"]);
+      expect(requestedUrls).toEqual([
+        "https://api.cursor.com/v1/me",
+        "https://api.cursor.com/v1/models",
+      ]);
+      expect(requestedUrls.some((url) => url.includes("api2.cursor.sh"))).toBe(false);
+    }),
+  );
+
   it.effect("gates AvailableModels on the instance CURSOR_BACKEND_URL override", () =>
     Effect.gen(function* () {
       const requestedUrls: Array<string> = [];

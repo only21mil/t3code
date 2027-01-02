@@ -974,4 +974,44 @@ describe("CursorSdkCatalog", () => {
       );
     }),
   );
+
+  it.effect("does not query api2.cursor.sh when CURSOR_API_ENDPOINT is customized", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requestedUrls.push(request.url);
+        if (request.url === "https://api.cursor.com/v1/me") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(user)));
+        }
+        if (request.url === "https://api.cursor.com/v1/models") {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ items: [model] })),
+          );
+        }
+        return Effect.die(`Unexpected request: ${request.url}`);
+      });
+      const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
+        Effect.provide(
+          CursorSdkCatalog.layer.pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: { CURSOR_API_ENDPOINT: "https://cursor-proxy.example" },
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const snapshot = yield* catalog.read("test-key");
+      expect(snapshot).toEqual({ user, models: [model] });
+      expect(requestedUrls).toEqual([
+        "https://api.cursor.com/v1/me",
+        "https://api.cursor.com/v1/models",
+      ]);
+      expect(requestedUrls.some((url) => url.includes("api2.cursor.sh"))).toBe(false);
+    }),
+  );
 });

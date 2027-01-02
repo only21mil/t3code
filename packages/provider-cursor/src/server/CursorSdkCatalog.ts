@@ -17,7 +17,7 @@ import {
   DEFAULT_CURSOR_API_ENDPOINT,
   DEFAULT_CURSOR_BACKEND_URL,
   exchangeCursorApiKey,
-  normalizeCursorBackendUrl,
+  normalizeCursorUrl,
 } from "./apiKey.ts";
 
 export interface CursorSdkCatalogSnapshot {
@@ -183,6 +183,8 @@ export interface AvailableModelsCache {
 export interface CursorSdkCatalogLiveOptions {
   /** Effective backend URL for a provider instance. Overrides host `CURSOR_BACKEND_URL`. */
   readonly backendUrl?: string | undefined;
+  /** Effective API endpoint for a provider instance. Overrides host `CURSOR_API_ENDPOINT`. */
+  readonly apiEndpoint?: string | undefined;
   /** Retains each API key's last successful `AvailableModels` response across refreshes. */
   readonly availableModelsCache?: AvailableModelsCache | undefined;
 }
@@ -389,16 +391,28 @@ function parseAvailableModels(
 const makeLiveProbes = Effect.fnUntraced(function* (options?: CursorSdkCatalogLiveOptions) {
   const client = yield* HttpClient.HttpClient;
   const availableModelsCache = options?.availableModelsCache ?? makeAvailableModelsCache();
-  const baseUrl = normalizeCursorBackendUrl(
+  const baseUrl = normalizeCursorUrl(
     options !== undefined && "backendUrl" in options
       ? options.backendUrl
       : yield* Config.String("CURSOR_BACKEND_URL").pipe(
           Config.withDefault(DEFAULT_CURSOR_BACKEND_URL),
           Effect.orDie,
         ),
+    DEFAULT_CURSOR_BACKEND_URL,
+  );
+  const apiEndpoint = normalizeCursorUrl(
+    options !== undefined && "apiEndpoint" in options
+      ? options.apiEndpoint
+      : yield* Config.String("CURSOR_API_ENDPOINT").pipe(
+          Config.withDefault(DEFAULT_CURSOR_API_ENDPOINT),
+          Effect.orDie,
+        ),
+    DEFAULT_CURSOR_API_ENDPOINT,
   );
   const endpoint =
     baseUrl === DEFAULT_CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
+  const usesDefaultEndpoints =
+    baseUrl === DEFAULT_CURSOR_BACKEND_URL && apiEndpoint === DEFAULT_CURSOR_API_ENDPOINT;
   const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
     const response = yield* client
       .execute(
@@ -483,7 +497,7 @@ const makeLiveProbes = Effect.fnUntraced(function* (options?: CursorSdkCatalogLi
             : new CursorSdkCatalogError({ authenticationFailure: false, cause }),
         ),
       );
-      if (endpoint !== undefined) {
+      if (!usesDefaultEndpoints) {
         return readPublicModels.pipe(Effect.map((models) => ({ models, complete: true })));
       }
       // Early-access models can appear in AvailableModels before /v1/models lists them.

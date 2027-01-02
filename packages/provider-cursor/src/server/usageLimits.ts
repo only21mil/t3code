@@ -17,7 +17,7 @@ import {
   DEFAULT_CURSOR_API_ENDPOINT,
   DEFAULT_CURSOR_BACKEND_URL,
   exchangeCursorApiKey,
-  normalizeCursorBackendUrl,
+  normalizeCursorUrl,
 } from "./apiKey.ts";
 
 const CursorUsageResponse = Schema.Struct({
@@ -73,12 +73,14 @@ export const readCursorUsageLimits = Effect.fn("readCursorUsageLimits")(function
 ) {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   return yield* Effect.gen(function* () {
-    const endpoint = (
-      settings.apiEndpoint?.trim() ||
-      environment.CURSOR_API_ENDPOINT?.trim() ||
-      DEFAULT_CURSOR_API_ENDPOINT
-    ).replace(/\/$/, "");
-    const backendUrl = normalizeCursorBackendUrl(environment.CURSOR_BACKEND_URL);
+    const endpoint = normalizeCursorUrl(
+      settings.apiEndpoint?.trim() || environment.CURSOR_API_ENDPOINT,
+      DEFAULT_CURSOR_API_ENDPOINT,
+    );
+    const backendUrl = normalizeCursorUrl(
+      environment.CURSOR_BACKEND_URL,
+      DEFAULT_CURSOR_BACKEND_URL,
+    );
     let token = environment.CURSOR_AUTH_TOKEN?.trim();
     const apiKey = environment.CURSOR_API_KEY?.trim();
     if (!token && apiKey) {

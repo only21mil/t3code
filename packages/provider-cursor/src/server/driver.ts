@@ -39,7 +39,7 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-import { DEFAULT_CURSOR_API_ENDPOINT } from "./apiKey.ts";
+import { DEFAULT_CURSOR_API_ENDPOINT, normalizeCursorUrl } from "./apiKey.ts";
 import { readCursorEnabledPlugins } from "./enabledPlugins.ts";
 import { probeCursorSkills } from "./skills.ts";
 import { makeCursorAuth } from "./auth.ts";
@@ -167,9 +167,14 @@ export const CursorDriver: ProviderDriver<
           ),
         ),
     });
-    const endpoint = config.apiEndpoint?.trim() || processEnv.CURSOR_API_ENDPOINT?.trim();
+    const apiEndpoint = config.apiEndpoint?.trim() || processEnv.CURSOR_API_ENDPOINT?.trim();
+    const hasApiEndpoint =
+      Boolean(config.apiEndpoint?.trim()) ||
+      processEnv.CURSOR_API_ENDPOINT !== undefined ||
+      (environment?.some((variable) => variable.name.toUpperCase() === "CURSOR_API_ENDPOINT") ??
+        false);
     const [enabledPlugins, invalidatePlugins] = yield* Effect.cachedInvalidateWithTTL(
-      endpoint && endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT
+      normalizeCursorUrl(apiEndpoint, DEFAULT_CURSOR_API_ENDPOINT) !== DEFAULT_CURSOR_API_ENDPOINT
         ? Effect.succeed([])
         : auth.requireApiKey.pipe(
             Effect.flatMap(readCursorEnabledPlugins),
@@ -353,6 +358,7 @@ export const CursorDriver: ProviderDriver<
         CursorSdkCatalog.makeLayer({
           availableModelsCache,
           ...(hasBackendUrl ? { backendUrl: processEnv.CURSOR_BACKEND_URL } : {}),
+          ...(hasApiEndpoint ? { apiEndpoint } : {}),
         }),
       ),
       Effect.provideService(HttpClient.HttpClient, httpClient),
