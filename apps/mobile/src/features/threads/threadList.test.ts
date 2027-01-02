@@ -15,7 +15,7 @@ import {
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { activeOrderKeyAt, planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
   computeThreadMoveAvailability,
   createPendingThreadOrder,
@@ -1532,6 +1532,196 @@ describe("pending mobile thread moves", () => {
     expect(twoGroupsPlanner(`${environmentId}:G2b`, "down")?.map((entry) => entry.id)).toEqual([
       `${environmentId}:G1a`,
     ]);
+  });
+
+  it("moves a group lead behind siblings after a preceding group's key inverts or the lead wakes", () => {
+    const g1 = { id: "g1", name: "Group 1" };
+    const g2 = { id: "g2", name: "Group 2" };
+    const writable = new Set([environmentId]);
+    const thread = (id: string, createdAt: string, extra: Partial<EnvironmentThreadShell> = {}) =>
+      makeThread({ id: ThreadId.make(id), title: id, createdAt, ...extra });
+    const activeIds = (rows: readonly EnvironmentThreadShell[], now: string) =>
+      getThreadListOrderedSection({ threads: rows, section: "active", now }).map((row) => row.id);
+    const applyAt = (
+      rows: readonly EnvironmentThreadShell[],
+      assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>,
+      at: string,
+    ) => {
+      const byId = new Map(assignments.map((entry) => [entry.id, entry.orderKey]));
+      return rows.map((row) => {
+        const orderKey = byId.get(`${row.environmentId}:${row.id}`);
+        return orderKey === undefined
+          ? row
+          : { ...row, activeOrderKey: orderKey, activeOrderAt: at };
+      });
+    };
+
+    const at = "2026-06-01T11:00:00.000Z";
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(at));
+
+      // B1a: dragging Y before A displays Y X A B C T while X's derived key still sorts after A's.
+      const initial = [
+        thread("X", "2026-06-01T08:00:00.000Z", { group: g1 }),
+        thread("Y", "2026-06-01T08:01:00.000Z", { group: g1 }),
+        thread("A", "2026-06-01T09:00:00.000Z", { group: g2 }),
+        thread("B", "2026-06-01T09:01:00.000Z", { group: g2 }),
+        thread("C", "2026-06-01T09:02:00.000Z", { group: g2 }),
+        thread("T", "2026-06-01T10:00:00.000Z"),
+      ];
+      const liftOrdered = getThreadListOrderedSection({
+        threads: initial,
+        section: "active",
+        now: at,
+      });
+      const liftPlanner = createThreadMovePlanner({
+        ordered: liftOrdered,
+        allThreads: initial,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      });
+      const liftAssignments = liftPlanner(`${environmentId}:Y`, {
+        section: "active",
+        targetId: `${environmentId}:A`,
+        placement: "before",
+      })!;
+      const lifted = applyAt(initial, liftAssignments, at);
+      expect(activeIds(lifted, at)).toEqual(["Y", "X", "A", "B", "C", "T"]);
+
+      const liftedOrdered = getThreadListOrderedSection({
+        threads: lifted,
+        section: "active",
+        now: at,
+      });
+      const liftedPlanner = createThreadMovePlanner({
+        ordered: liftedOrdered,
+        allThreads: lifted,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      });
+      for (const direction of [
+        { section: "active" as const, targetId: `${environmentId}:C`, placement: "after" as const },
+        {
+          section: "active" as const,
+          targetId: `${environmentId}:T`,
+          placement: "before" as const,
+        },
+      ]) {
+        const dropAssignments = liftedPlanner(`${environmentId}:A`, direction)!;
+        expect(dropAssignments.map((entry) => entry.id)).toEqual([
+          `${environmentId}:B`,
+          `${environmentId}:C`,
+        ]);
+        const pending = createPendingThreadOrder({
+          section: "active",
+          ordered: liftedOrdered,
+          movedId: `${environmentId}:A`,
+          direction,
+          assignments: dropAssignments,
+        });
+        const reloaded = applyAt(lifted, dropAssignments, at);
+        expect(activeIds(reloaded, at)).toEqual(["Y", "X", "B", "C", "A", "T"]);
+        expect(
+          reconcilePendingThreadOrder({ ...pending, commandsComplete: true }, reloaded),
+        ).toBeNull();
+      }
+
+      // When the preceding group's leading key ties A's key, fall back to a grouped-only rewrite.
+      const tiedKey = activeOrderKeyAt(Date.parse("2026-06-01T09:00:00.000Z"));
+      const tied = [
+        thread("0X", "2026-06-01T08:00:00.000Z", { group: g1 }),
+        thread("0Y", "2026-06-01T08:01:00.000Z", {
+          group: g1,
+          activeOrderKey: tiedKey,
+          activeOrderAt: at,
+        }),
+        thread("A", "2026-06-01T09:00:00.000Z", { group: g2 }),
+        thread("B", "2026-06-01T09:01:00.000Z", { group: g2 }),
+        thread("C", "2026-06-01T09:02:00.000Z", { group: g2 }),
+        thread("T", "2026-06-01T10:00:00.000Z"),
+      ];
+      expect(activeIds(tied, at)).toEqual(["0Y", "0X", "A", "B", "C", "T"]);
+      const tiedOrdered = getThreadListOrderedSection({
+        threads: tied,
+        section: "active",
+        now: at,
+      });
+      const tiedPlanner = createThreadMovePlanner({
+        ordered: tiedOrdered,
+        allThreads: tied,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      });
+      const tiedAssignments = tiedPlanner(`${environmentId}:A`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "after",
+      })!;
+      expect(tiedAssignments.map((entry) => entry.id)).toEqual([
+        `${environmentId}:0Y`,
+        `${environmentId}:0X`,
+        `${environmentId}:B`,
+        `${environmentId}:C`,
+        `${environmentId}:A`,
+      ]);
+      expect(activeIds(applyAt(tied, tiedAssignments, at), at)).toEqual([
+        "0Y",
+        "0X",
+        "B",
+        "C",
+        "A",
+        "T",
+      ]);
+
+      // B1b: dragging a snoozed group lead A after C or before T keeps B C A order on wake.
+      const snoozed = [
+        thread("A", "2026-06-01T09:00:00.000Z", {
+          group: g2,
+          snoozedAt: "2026-06-01T10:30:00.000Z",
+          snoozedUntil: "2026-06-01T12:00:00.000Z",
+        }),
+        thread("B", "2026-06-01T09:01:00.000Z", { group: g2 }),
+        thread("C", "2026-06-01T09:02:00.000Z", { group: g2 }),
+        thread("T", "2026-06-01T10:00:00.000Z"),
+      ];
+      const snoozedOrdered = getThreadListOrderedSection({
+        threads: snoozed,
+        section: "active",
+        now: at,
+      });
+      expect(snoozedOrdered.map((row) => row.id)).toEqual(["B", "C", "T"]);
+      const wakePlanner = createThreadMovePlanner({
+        ordered: snoozedOrdered,
+        allThreads: snoozed,
+        section: "active",
+        reorderableEnvironmentIds: writable,
+      });
+      for (const direction of [
+        { section: "active" as const, targetId: `${environmentId}:C`, placement: "after" as const },
+        {
+          section: "active" as const,
+          targetId: `${environmentId}:T`,
+          placement: "before" as const,
+        },
+      ]) {
+        const dropAssignments = wakePlanner(`${environmentId}:A`, direction)!;
+        expect(dropAssignments.map((entry) => entry.id)).toEqual([
+          `${environmentId}:B`,
+          `${environmentId}:C`,
+        ]);
+        const woken = applyAt(
+          snoozed.map((row) =>
+            row.id === "A" ? { ...row, snoozedAt: null, snoozedUntil: null } : row,
+          ),
+          dropAssignments,
+          at,
+        );
+        expect(activeIds(woken, at)).toEqual(["B", "C", "A", "T"]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
