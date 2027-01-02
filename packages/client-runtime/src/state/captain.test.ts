@@ -298,6 +298,52 @@ describe("captainRowLeadKind", () => {
       orderCaptainRows([...newerDone, claimedPinnedRow], [], environmentId, absentKeys)[0]?.key,
     ).toBe("r-claim-pin");
 
+    // Updating the claim fallback without a direct shell flips both display and preview ordering.
+    const toggledRef = { environmentId: remoteEnvId, threadId: ThreadId.make("r-claim-toggle") };
+    const toggledRow = row("r-claim-toggle", 0, "completed", {
+      childShell: null,
+      childThreadId: null,
+      subagent: remoteSubagent("r-claim-toggle", "claim-toggle"),
+    });
+    const toggledRefs = captainRemoteThreadRefs([toggledRow]);
+    const unpinnedKeys = registry.get(
+      remotePinnedKeysAtom(
+        toggledRefs,
+        captainLinkedPinnedKeys([{ ...toggledRef, pinned: false }]),
+      ),
+    );
+    expect(captainRowLeadKind(toggledRow, unpinnedKeys)).toBe("takenOver");
+    expect(
+      groupCaptainThreads([...newerDone, toggledRow], [], environmentId, unpinnedKeys)
+        .get("done")!
+        .slice(0, 8)
+        .some((item) => item.key === "r-claim-toggle"),
+    ).toBe(false);
+
+    const pinnedKeys = registry.get(
+      remotePinnedKeysAtom(toggledRefs, captainLinkedPinnedKeys([{ ...toggledRef, pinned: true }])),
+    );
+    expect(captainRowLeadKind(toggledRow, pinnedKeys)).toBe("pinned");
+    expect(
+      groupCaptainThreads([...newerDone, toggledRow], [], environmentId, pinnedKeys)
+        .get("done")!
+        .slice(0, 8)[0]?.key,
+    ).toBe("r-claim-toggle");
+
+    const unpinnedAgainKeys = registry.get(
+      remotePinnedKeysAtom(
+        toggledRefs,
+        captainLinkedPinnedKeys([{ ...toggledRef, pinned: false }]),
+      ),
+    );
+    expect(captainRowLeadKind(toggledRow, unpinnedAgainKeys)).toBe("takenOver");
+    expect(
+      groupCaptainThreads([...newerDone, toggledRow], [], environmentId, unpinnedAgainKeys)
+        .get("done")!
+        .slice(0, 8)
+        .some((item) => item.key === "r-claim-toggle"),
+    ).toBe(false);
+
     // A live direct shell always overrides the claim snapshot.
     registry.set(claimedPinnedShell, { pinnedAt: null } as EnvironmentThreadShell);
     registry.set(claimedUnpinnedShell, {
