@@ -383,19 +383,6 @@ class ThreadSettlementServiceV2 extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadSettlementService/ThreadSettlementServiceV2") {}
 
-function autoSettlementConfigured(
-  settings: import("@t3tools/contracts/settings").ServerSettings,
-): boolean {
-  if (settings.sidebarAutoSettleOnMerge || settings.sidebarAutoSettleAfterDays !== null) {
-    return true;
-  }
-  return Object.values(settings.projectSettingsOverrides).some(
-    (entry) =>
-      entry.sidebarAutoSettleOnMerge === true ||
-      (entry.sidebarAutoSettleAfterDays !== undefined && entry.sidebarAutoSettleAfterDays !== null),
-  );
-}
-
 function autoSettlementSettingsKey(
   settings: import("@t3tools/contracts/settings").ServerSettings,
 ): string {
@@ -479,7 +466,6 @@ export const make = Effect.gen(function* () {
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
-    const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
     let projectShells = threadId === undefined ? yield* projectStore.listShells() : [];
@@ -489,23 +475,10 @@ export const make = Effect.gen(function* () {
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     // Closed pull requests still settle when merge and inactivity settings are both off.
-    const settlesFromClosedPullRequest = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
-      (thread.pullRequests?.length ?? 0) > 0 &&
-      resolveAutoSettlementAt({
-        thread,
-        pullRequest: null,
-        nowMs,
-        autoSettleAfterDays: null,
-        autoSettleOnMerge: false,
-      }) !== null;
     const candidates = threads.filter(
       (thread) =>
         // A captain is where the user finds its threads, however long it has nothing to say.
-        thread.captain == null &&
-        isAutoSettlementCandidate(thread, nowMs) &&
-        (automaticSettlementEnabled ||
-          settlesWithoutTimer(thread) ||
-          settlesFromClosedPullRequest(thread)),
+        thread.captain == null && isAutoSettlementCandidate(thread, nowMs),
     );
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.

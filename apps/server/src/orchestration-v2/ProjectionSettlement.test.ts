@@ -17,6 +17,7 @@ import type {
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -594,15 +595,15 @@ it.effect("a shared branch lookup settles only threads that linked the PR before
   }),
 );
 
-it.effect("settles a synced closed pull request even when merge and inactivity are off", () =>
+it.effect("settles closed pull requests even when merge and inactivity are off", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.toEpochMillis(now));
     const closedAt = DateTime.formatIso(DateTime.subtract(now, { hours: 2 }));
     const mergedAt = closedAt;
-    const syncedSnapshot = (state: "open" | "closed" | "merged") => ({
+    const syncedSnapshot = (state: "open" | "closed" | "merged", headBranch: string) => ({
       state,
       title: `PR ${state}`,
-      headBranch: "feature",
+      headBranch,
       baseBranch: "main",
       isDraft: false,
       updatedAt: closedAt,
@@ -610,21 +611,69 @@ it.effect("settles a synced closed pull request even when merge and inactivity a
       ...(state === "closed" ? { closedAt } : {}),
       ...(state === "merged" ? { mergedAt } : {}),
     });
-    let branchLookups = 0;
-    let summaryLookups = 0;
+    const branchResult = (number: number, headRef: string, state: "closed" | "merged") => ({
+      number,
+      url: `https://github.com/owner/repository/pull/${number}`,
+      repositoryKey: "github.com/owner/repository",
+      title: `PR ${number}`,
+      headRef,
+      baseRef: "main",
+      updatedAt: closedAt,
+      ...(state === "closed"
+        ? { state: "closed" as const, closedAt }
+        : { state: "merged" as const, mergedAt }),
+    });
+    const summaryStates = new Map<number, { state: "closed" | "merged"; headBranch: string }>([
+      [20, { state: "closed", headBranch: "branch-closed" }],
+      [21, { state: "merged", headBranch: "branch-merged" }],
+      [99, { state: "closed", headBranch: "legacy-linked" }],
+    ]);
+    const branchResults = new Map<string, ReturnType<typeof branchResult>>([
+      ["branch-closed", branchResult(20, "branch-closed", "closed")],
+      ["branch-merged", branchResult(21, "branch-merged", "merged")],
+      ["branch-only-closed", branchResult(22, "branch-only-closed", "closed")],
+      ["branch-only-merged", branchResult(23, "branch-only-merged", "merged")],
+      ["legacy-linked", branchResult(99, "legacy-linked", "closed")],
+    ]);
+    const summaryCalls: Array<number> = [];
+    const branchCalls: Array<string> = [];
+    const unexpectedCalls: Array<string> = [];
+    const projectId = ProjectId.make("project:settlement");
     const otherProjectId = ProjectId.make("project:settlement:other");
+    const refFor = (number: number) => ({
+      projectId,
+      repository: "owner/repository",
+      number,
+      url: `https://github.com/owner/repository/pull/${number}`,
+    });
     const dependencies = Layer.mergeAll(
       PendingSettleScripts.layer,
       pullRequestServiceTestLayer({
-        summary: () => {
-          summaryLookups += 1;
-          return Effect.die(new Error("Unexpected call to PullRequestService.summary"));
+        summary: ({ number }) => {
+          summaryCalls.push(number);
+          const entry = summaryStates.get(number);
+          if (entry === undefined) {
+            unexpectedCalls.push(`summary:${number}`);
+            return Effect.die(new Error(`Unexpected PullRequestService.summary(${number})`));
+          }
+          return Effect.succeed({
+            ...refFor(number),
+            provider: SourceControlProviderKind.make("github"),
+            title: `PR ${number}`,
+            url: `https://github.com/owner/repository/pull/${number}`,
+            state: entry.state,
+            isDraft: false,
+            headBranch: entry.headBranch,
+            baseBranch: "main",
+            updatedAt: closedAt,
+            ...(entry.state === "closed" ? { closedAt } : { mergedAt }),
+          });
         },
       }),
       gitManagerTestLayer({
-        branchPullRequest: () => {
-          branchLookups += 1;
-          return Effect.succeed(null);
+        branchPullRequest: ({ branch }) => {
+          branchCalls.push(branch);
+          return Effect.succeed(branchResults.get(branch) ?? null);
         },
       }),
     ).pipe(
@@ -641,12 +690,11 @@ it.effect("settles a synced closed pull request even when merge and inactivity a
       const projects = yield* ProjectService.ProjectService;
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const fs = yield* FileSystem.FileSystem;
-      const workspaceRoot = yield* fs.makeTempDirectoryScoped();
       yield* projects.create({
-        projectId: ProjectId.make("project:settlement"),
+        projectId,
         commandId: CommandId.make("settlement:closed-off:project"),
         title: "Main",
-        workspaceRoot,
+        workspaceRoot: yield* fs.makeTempDirectoryScoped(),
       });
       yield* projects.create({
         projectId: otherProjectId,
@@ -655,36 +703,64 @@ it.effect("settles a synced closed pull request even when merge and inactivity a
         workspaceRoot: yield* fs.makeTempDirectoryScoped(),
       });
       const closed = yield* createThread("closed-off", {
-        pullRequests: [{ ...pullRequestLink(10), snapshot: syncedSnapshot("closed") }],
-      });
-      const merged = yield* createThread("merged-off", {
-        pullRequests: [{ ...pullRequestLink(11), snapshot: syncedSnapshot("merged") }],
-      });
-      const open = yield* createThread("open-off", {
-        pullRequests: [{ ...pullRequestLink(12), snapshot: syncedSnapshot("open") }],
-      });
-      const never = yield* createThread("never-closed-off", {
-        autoSettleDisabledAt: old,
-        pullRequests: [{ ...pullRequestLink(13), snapshot: syncedSnapshot("closed") }],
-      });
-      const unownedClosed = yield* createThread("unowned-closed-off", {
+        branch: "closed-off",
         pullRequests: [
-          { ...pullRequestLink(14), source: "agent", snapshot: syncedSnapshot("closed") },
+          { ...pullRequestLink(10), snapshot: syncedSnapshot("closed", "closed-off") },
         ],
       });
-      const unlinked = yield* createThread("unlinked-off");
+      const merged = yield* createThread("merged-off", {
+        branch: "merged-off",
+        pullRequests: [
+          { ...pullRequestLink(11), snapshot: syncedSnapshot("merged", "merged-off") },
+        ],
+      });
+      const open = yield* createThread("open-off", {
+        branch: "open-off",
+        pullRequests: [{ ...pullRequestLink(12), snapshot: syncedSnapshot("open", "open-off") }],
+      });
+      const never = yield* createThread("never-closed-off", {
+        branch: "never-closed-off",
+        autoSettleDisabledAt: old,
+        pullRequests: [
+          { ...pullRequestLink(13), snapshot: syncedSnapshot("closed", "never-closed-off") },
+        ],
+      });
+      const unownedClosed = yield* createThread("unowned-closed-off", {
+        branch: "unowned-closed",
+        pullRequests: [
+          {
+            ...pullRequestLink(14),
+            source: "agent",
+            snapshot: syncedSnapshot("closed", "unowned-closed"),
+          },
+        ],
+      });
+      const unlinked = yield* createThread("unlinked-off", {
+        branch: "unlinked",
+      });
+      const branchClosed = yield* createThread("branch-closed-off", {
+        branch: "branch-closed",
+        branchPullRequest: refFor(20),
+      });
+      const branchMerged = yield* createThread("branch-merged-off", {
+        branch: "branch-merged",
+        branchPullRequest: refFor(21),
+      });
+      const branchOnlyClosed = yield* createThread("branch-only-closed-off", {
+        branch: "branch-only-closed",
+      });
+      const branchOnlyMerged = yield* createThread("branch-only-merged-off", {
+        branch: "branch-only-merged",
+      });
       const legacyLinked = yield* createThread("legacy-linked-off", {
-        linkedPullRequest: {
-          projectId: ProjectId.make("project:settlement"),
-          repository: "owner/repository",
-          number: 99,
-          url: "https://github.com/owner/repository/pull/99",
-        },
+        branch: "legacy-linked",
+        linkedPullRequest: refFor(99),
       });
       const closedWithOpen = yield* createThread("closed-with-open-off", {
+        branch: "closed-with-open-off",
         pullRequests: [
-          { ...pullRequestLink(15), snapshot: syncedSnapshot("closed") },
-          { ...pullRequestLink(16), snapshot: syncedSnapshot("open") },
+          { ...pullRequestLink(15), snapshot: syncedSnapshot("closed", "closed-with-open-off") },
+          { ...pullRequestLink(16), snapshot: syncedSnapshot("open", "closed-with-open-off") },
         ],
       });
       const service = yield* ThreadSettlementService.make;
@@ -699,17 +775,31 @@ it.effect("settles a synced closed pull request even when merge and inactivity a
         never,
         unownedClosed,
         unlinked,
+        branchClosed,
+        branchMerged,
+        branchOnlyClosed,
+        branchOnlyMerged,
         legacyLinked,
         closedWithOpen,
       ];
+      const expectedSettled = [closed, branchClosed, branchOnlyClosed, legacyLinked];
       const settled = yield* Effect.filter(ids, (id) =>
         store.getThread(id).pipe(Effect.map((thread) => thread.settledAt !== null)),
       );
-      assert.deepEqual(settled, [closed]);
-      assert.equal(branchLookups, 0);
-      assert.equal(summaryLookups, 0);
+      assert.deepEqual(settled, expectedSettled);
+      assert.deepEqual(unexpectedCalls, []);
+      assert.deepEqual(new Set(summaryCalls), new Set([20, 21, 99]));
+      assert.isFalse(branchCalls.includes("closed-off"));
+      assert.isFalse(branchCalls.includes("merged-off"));
+      assert.isFalse(branchCalls.includes("open-off"));
+      assert.isFalse(branchCalls.includes("never-closed-off"));
+      assert.isFalse(branchCalls.includes("closed-with-open-off"));
+      assert.isFalse(branchCalls.includes("branch-merged"));
 
-      // Enabling inactivity settlement on an unrelated project must not change the closed PR outcome.
+      summaryCalls.length = 0;
+      branchCalls.length = 0;
+
+      // Enabling inactivity settlement on an unrelated project must not change any outcome or lookup set.
       const settings = yield* ServerSettings.ServerSettingsService;
       yield* settings.updateSettings({
         projectSettingsOverrides: {
@@ -721,7 +811,10 @@ it.effect("settles a synced closed pull request even when merge and inactivity a
       const settledAfter = yield* Effect.filter(ids, (id) =>
         store.getThread(id).pipe(Effect.map((thread) => thread.settledAt !== null)),
       );
-      assert.deepEqual(settledAfter, [closed]);
+      assert.deepEqual(settledAfter, expectedSettled);
+      assert.deepEqual(unexpectedCalls, []);
+      assert.deepEqual(new Set(summaryCalls), new Set([21]));
+      assert.deepEqual(new Set(branchCalls), new Set(["branch-only-merged"]));
     }).pipe(Effect.provide(dependencies));
   }),
 );
