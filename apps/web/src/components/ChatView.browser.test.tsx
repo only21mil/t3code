@@ -15,6 +15,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
@@ -2715,12 +2716,14 @@ it("a captain's thread list distinguishes pinned and moved-in leads and puts pin
     providerSubagentOf: captain.id,
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
+    forkedFrom: { type: "node" as const, nodeId: NodeId.make("task:helper") },
   };
   const moved = {
     ...threadWithHistory("moved-lead", 1),
     providerSubagentOf: captain.id,
-    createdBy: "user" as const,
-    creationSource: "web" as const,
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+    takenOverByCaptain: true as const,
   };
   const pinned = {
     ...threadWithHistory("pinned-lead", 1),
@@ -2728,6 +2731,7 @@ it("a captain's thread list distinguishes pinned and moved-in leads and puts pin
     createdBy: "user" as const,
     creationSource: "web" as const,
     pinned: true as const,
+    takenOverByCaptain: true as const,
   };
   using _environment = installFakeEnvironment([captain, helper, moved, pinned]);
   await page.viewport(1600, 900);

@@ -3,6 +3,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
 import {
+  captainRemoteThreadRefs,
   captainRequestsByThread,
   captainRequestText,
   captainRowThreadKey,
@@ -61,6 +62,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig, useProjects, useQuietThreadShell } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
+  captainRemotePinnedKeysAtom,
   captainRequestsAtom,
   captainRequestThreadsAtom,
   environmentThreadDetails,
@@ -347,6 +349,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     excludedChildIds,
     resolve: messages,
   });
+  const remotePinnedKeys = useAtomValue(
+    captainRemotePinnedKeysAtom(captain ? captainRemoteThreadRefs(overview.rows) : []),
+  );
   const reachSubagents = [
     ...overview.rows.flatMap((row) => (row.subagent === null ? [] : [row.subagent])),
     ...[...overview.workflowMemberDescendants.values()].flatMap((descendants) =>
@@ -434,6 +439,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     requestByThread,
     canMoveThreads,
     modelNamedOnce: sharedModel !== null,
+    remotePinnedKeys,
     onOpen: openChildThread,
     onOpenPullRequest: (url, projectId) => {
       const open = () =>
@@ -454,7 +460,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   };
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(
-    captain ? orderCaptainRows(overview.rows, requestThreads, target.environmentId) : overview.rows,
+    captain
+      ? orderCaptainRows(overview.rows, requestThreads, target.environmentId, remotePinnedKeys)
+      : overview.rows,
     false,
   );
 
@@ -577,6 +585,7 @@ type AgentTreeContext = {
   readonly onOpenPullRequest: (url: string, projectId: ProjectId) => void;
   readonly canMoveThreads: boolean;
   readonly modelNamedOnce: boolean;
+  readonly remotePinnedKeys: ReadonlySet<string>;
   readonly onDelete: (child: OrchestrationV2ThreadShell) => void;
 };
 
@@ -769,6 +778,7 @@ function AgentRowBody(props: {
               childShell: row.childShell,
               projectsById: tree.projectsById,
               modelNamedOnce: tree.modelNamedOnce,
+              remotePinnedKeys: tree.remotePinnedKeys,
             }}
           />
         </>

@@ -593,6 +593,8 @@ describe("Spec: Captains", () => {
         Story.turnStarts(thread, /A null token/),
         Story.runs(captain, ["completed"]),
         Story.projection(worker, ({ thread }) => assert.isNull(thread.takenOver ?? null)),
+        Story.shell(thread, (shell) => assert.strictEqual(shell?.takenOverByCaptain, true)),
+        Story.shell(worker, (shell) => assert.isUndefined(shell?.takenOverByCaptain)),
       );
     });
 
