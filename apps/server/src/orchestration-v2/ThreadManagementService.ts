@@ -238,6 +238,8 @@ export interface ThreadManagementSendInput {
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
+  /** Reject without sending if the thread moved since a preflight check (such as a gate script). */
+  readonly expectedWorkspace?: Orchestrator.ExpectedThreadWorkspace;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -525,7 +527,8 @@ export interface ThreadManagementServiceShape {
     command:
       | OrchestrationV2ServerCommand
       | Orchestrator.QueuedRunEditCommand
-      | Orchestrator.ThreadGroupSetCommand,
+      | Orchestrator.ThreadGroupSetCommand
+      | Orchestrator.MessageDispatchCommand,
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1183,6 +1186,17 @@ const make = Effect.gen(function* () {
       };
     }
 
+    if (
+      input.expectedWorkspace !== undefined &&
+      (target.thread.projectId !== input.expectedWorkspace.projectId ||
+        target.thread.worktreePath !== input.expectedWorkspace.worktreePath)
+    ) {
+      return yield* new Orchestrator.OrchestratorWorkspaceChangedError({
+        commandId: input.commandId,
+        threadId: input.threadId,
+      });
+    }
+
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
     // A live steer, a receipt replay without a target turn and a compaction need no workspace.
     if (
@@ -1224,6 +1238,9 @@ const make = Effect.gen(function* () {
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+      ...(input.expectedWorkspace === undefined
+        ? {}
+        : { expectedWorkspace: input.expectedWorkspace }),
       dispatchMode,
       ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),

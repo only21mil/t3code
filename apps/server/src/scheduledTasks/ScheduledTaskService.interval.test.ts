@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
@@ -515,13 +515,15 @@ it.effect("a gate that fails after the clock steps back does not reopen its slot
 );
 
 it.effect(
-  "re-checks a bound thread's gate script in the new directory after a same-project move",
+  "re-checks a bound thread's gate script when a same-project move commits after the post-gate shell snapshot",
   () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
-      const d1Started = yield* Deferred.make<void>();
-      const d1Release = yield* Deferred.make<void>();
+      const d1Passed = yield* Ref.make(false);
+      const snapshotTaken = yield* Deferred.make<void>();
+      const moveDone = yield* Deferred.make<void>();
       const d2Checked = yield* Deferred.make<void>();
+      const d2Release = yield* Deferred.make<void>();
       const dispatched = yield* Deferred.make<void>();
       const gateCwds = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
       const d1PathRef = yield* Ref.make("");
@@ -538,10 +540,24 @@ it.effect(
               }),
               decorateThreadManagement: (real) => ({
                 ...real,
-                sendToThread: () =>
-                  Deferred.succeed(dispatched, undefined).pipe(
-                    Effect.andThen(Effect.die("synthetic send failure")),
-                  ),
+                getThreadShell: (id) =>
+                  Effect.gen(function* () {
+                    const shell = yield* real.getThreadShell(id);
+                    const d1 = yield* Ref.get(d1PathRef);
+                    if (
+                      shell?.worktreePath === d1 &&
+                      (yield* Ref.get(d1Passed)) &&
+                      !(yield* Deferred.isDone(snapshotTaken))
+                    ) {
+                      yield* Deferred.succeed(snapshotTaken, undefined);
+                      yield* Deferred.await(moveDone);
+                    }
+                    return shell;
+                  }),
+                sendToThread: (sendInput) =>
+                  real
+                    .sendToThread(sendInput)
+                    .pipe(Effect.tap(() => Deferred.succeed(dispatched, undefined))),
               }),
               processRunner: {
                 run: ({ cwd }) =>
@@ -550,12 +566,12 @@ it.effect(
                     const d1 = yield* Ref.get(d1PathRef);
                     const d2 = yield* Ref.get(d2PathRef);
                     if (cwd === d1) {
-                      yield* Deferred.succeed(d1Started, undefined);
-                      yield* Deferred.await(d1Release);
+                      yield* Ref.set(d1Passed, true);
                       return processRunOutput(0);
                     }
                     if (cwd === d2) {
                       yield* Deferred.succeed(d2Checked, undefined);
+                      yield* Deferred.await(d2Release);
                       return processRunOutput(1);
                     }
                     return processRunOutput(1);
@@ -570,6 +586,7 @@ it.effect(
         const fileSystem = yield* FileSystem.FileSystem;
         const projects = yield* ProjectService.ProjectService;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sql = yield* SqlClient.SqlClient;
         const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const service = yield* ScheduledTaskService.ScheduledTaskService;
 
@@ -614,14 +631,14 @@ it.effect(
           }),
         );
 
+        // Let the gate pass in d1 and take its post-gate shell snapshot before moving to d2.
         yield* TestClock.adjust("66 seconds");
-        yield* Deferred.await(d1Started);
-
+        yield* Deferred.await(snapshotTaken);
         yield* workspace.moveWorkspace({
           threadId,
           target: { type: "directory", path: d2 },
         });
-        yield* Deferred.succeed(d1Release, undefined);
+        yield* Deferred.succeed(moveDone, undefined);
 
         const outcome = yield* Effect.forkChild(
           Effect.raceFirst(
@@ -632,12 +649,47 @@ it.effect(
         yield* TestClock.adjust("15 seconds");
         expect(yield* Fiber.join(outcome)).toBe("rechecked-d2");
 
+        // The mismatch left the occurrence due without recording a failed or completed run.
+        const beforeD2Finish = (yield* service.list()).tasks[0];
+        expect(beforeD2Finish?.nextRunAt).toBe(task.nextRunAt);
+        expect(beforeD2Finish?.lastRunStatus).toBe(task.lastRunStatus);
+        expect(beforeD2Finish?.runCount).toBe(0);
+
+        yield* Deferred.succeed(d2Release, undefined);
         yield* service.subscribeList().pipe(
           Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
           Stream.runHead,
         );
         expect(yield* Deferred.isDone(dispatched)).toBe(false);
         expect(yield* Ref.get(gateCwds)).toEqual([d1, d2]);
+        const records = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
+        expect(records.messages).toHaveLength(0);
+        expect(records.runs).toHaveLength(0);
+
+        // Orchestrator also rejects a stale expectedWorkspace directly without recording a receipt.
+        const staleCommandId = CommandId.make("stale-workspace-dispatch");
+        const directError = yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: staleCommandId,
+            threadId,
+            messageId: MessageId.make("stale-workspace-message"),
+            text: "Should not send",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            expectedWorkspace: { projectId, worktreePath: d1 },
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        );
+        expect(directError._tag).toBe("OrchestratorWorkspaceChangedError");
+        const receipts = yield* sql`
+          SELECT command_id FROM orchestration_command_receipts WHERE command_id = ${staleCommandId}
+        `;
+        expect(receipts).toHaveLength(0);
+        const afterDirect = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
+        expect(afterDirect.messages).toHaveLength(0);
+        expect(afterDirect.runs).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(gatedLayer));
     }),
 );

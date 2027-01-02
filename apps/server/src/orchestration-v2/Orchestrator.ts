@@ -521,6 +521,16 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
   }
 }
 
+/** A send carrying an expected workspace was refused because the thread moved first. */
+export class OrchestratorWorkspaceChangedError extends Schema.TaggedError<OrchestratorWorkspaceChangedError>()(
+  "OrchestratorWorkspaceChangedError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} changed workspace before the message could be dispatched.`;
+  }
+}
+
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
@@ -626,6 +636,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  OrchestratorWorkspaceChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -646,6 +657,18 @@ export type ThreadGroupSetCommand = Extract<
   /** Rejected when another thread is in `expectedGroup` as the change commits. */
   readonly onlyIfAlone?: true;
 };
+export interface ExpectedThreadWorkspace {
+  readonly projectId: ProjectId;
+  readonly worktreePath: string | null;
+  readonly workspaceRoot?: string;
+}
+export type MessageDispatchCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
+  /** Reject without sending if the thread moved since a preflight check (such as a gate script). */
+  readonly expectedWorkspace?: ExpectedThreadWorkspace;
+};
 type DispatchCommand =
   | Exclude<
       OrchestrationV2ServerCommand,
@@ -654,7 +677,8 @@ type DispatchCommand =
           | "run.interrupt"
           | "queued-run.edit"
           | "thread.metadata.update"
-          | "thread.group.set";
+          | "thread.group.set"
+          | "message.dispatch";
       }
     >
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.metadata.update" }> & {
@@ -662,7 +686,8 @@ type DispatchCommand =
     })
   | RunInterruptCommand
   | QueuedRunEditCommand
-  | ThreadGroupSetCommand;
+  | ThreadGroupSetCommand
+  | MessageDispatchCommand;
 
 /** Chips that are words of the sentence. Rewording it may drop them, unlike something attached. */
 const SENTENCE_CHIP_KINDS = new Set(["mention", "skill", "environment"]);
@@ -22968,6 +22993,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    if (command.type === "message.dispatch" && command.expectedWorkspace !== undefined) {
+      const expected = command.expectedWorkspace;
+      const shell = yield* projectionStore
+        .getThreadShell(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (
+        shell === null ||
+        shell.projectId !== expected.projectId ||
+        shell.worktreePath !== expected.worktreePath
+      ) {
+        return yield* new OrchestratorWorkspaceChangedError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+        });
+      }
+      if (expected.workspaceRoot !== undefined) {
+        const project = yield* projects.get(shell.projectId).pipe(mapDispatchError(command));
+        if (
+          Option.isNone(project) ||
+          project.value.deletedAt !== null ||
+          project.value.workspaceRoot !== expected.workspaceRoot
+        ) {
+          return yield* new OrchestratorWorkspaceChangedError({
+            commandId: command.commandId,
+            threadId: command.threadId,
+          });
+        }
+      }
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

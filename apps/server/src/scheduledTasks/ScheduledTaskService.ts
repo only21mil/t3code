@@ -71,8 +71,10 @@ import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
+  type ExpectedThreadWorkspace,
   OrchestratorDispatchError,
   OrchestratorThreadMovedError,
+  OrchestratorWorkspaceChangedError,
 } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -130,6 +132,7 @@ const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
+const isOrchestratorWorkspaceChangedError = Schema.is(OrchestratorWorkspaceChangedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const GATE_TIMEOUT = "60 seconds";
 const WEBHOOK_DELIVERY_RETENTION = 50;
@@ -474,6 +477,10 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
 function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
   const failure = Cause.squash(cause);
   return isOrchestratorThreadMovedError(failure) && failure.state === "departed";
+}
+
+function workspaceChangedDuringDispatch(cause: Cause.Cause<unknown>): boolean {
+  return isOrchestratorWorkspaceChangedError(Cause.squash(cause));
 }
 
 function webhookPath(taskId: string, token: string): string {
@@ -1537,12 +1544,19 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
-    // Passed: exit 0. Skipped: other exit. Stale: folder changed. String: could not finish.
+    // Passed: exit 0. Skipped: other exit. Stale: folder changed. Error: could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
       script: string,
-    ) {
-      if (Option.isNone(processRunner)) return "Gate scripts cannot run on this server.";
+    ): Effect.fn.Return<
+      | { readonly _tag: "passed"; readonly workspace: ExpectedThreadWorkspace | undefined }
+      | { readonly _tag: "stale" }
+      | { readonly _tag: "skipped" }
+      | { readonly _tag: "error"; readonly message: string }
+    > {
+      if (Option.isNone(processRunner)) {
+        return { _tag: "error", message: "Gate scripts cannot run on this server." };
+      }
       // A bound run works in its thread's folder, whatever strategy the task saved.
       const thread =
         task.threadId === null
@@ -1551,7 +1565,7 @@ export const layer = Layer.effect(
               .getThreadShell(ThreadId.make(task.threadId))
               .pipe(Effect.orElseSucceed(() => null));
       if (task.threadId !== null && thread === null) {
-        return "Could not find the thread for the gate script.";
+        return { _tag: "error", message: "Could not find the thread for the gate script." };
       }
       const [project] = yield* sql<{ readonly workspace_root: string }>`
         SELECT workspace_root FROM projection_projects
@@ -1568,7 +1582,12 @@ export const layer = Layer.effect(
             ? task.workspaceStrategy.worktreePath
             : null;
       const cwd = worktreePath ?? root;
-      if (cwd === undefined) return "Could not find the project folder for the gate script.";
+      if (cwd === undefined) {
+        return {
+          _tag: "error",
+          message: "Could not find the project folder for the gate script.",
+        };
+      }
       const shell = (yield* HostProcess.isWindows) ? "cmd.exe" : "/bin/sh";
       const runIn = (folder: string) =>
         processRunner.value.run({
@@ -1601,7 +1620,7 @@ export const layer = Layer.effect(
           current?.projectId !== thread?.projectId ||
           current?.worktreePath !== thread?.worktreePath
         )
-          return "stale";
+          return { _tag: "stale" };
       }
       if (usedFallback || cwd === root) {
         const [current] = yield* sql<{ readonly workspace_root: string }>`
@@ -1611,11 +1630,28 @@ export const layer = Layer.effect(
           NodeSqliteClient.readOnly,
           Effect.orElseSucceed(() => []),
         );
-        if (current?.workspace_root !== root) return "stale";
+        if (current?.workspace_root !== root) return { _tag: "stale" };
       }
-      if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
-      if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      if (Result.isFailure(result)) {
+        return { _tag: "error", message: `Gate script could not run: ${result.failure.message}` };
+      }
+      if (result.success.timedOut) {
+        return { _tag: "error", message: `Gate script timed out after ${GATE_TIMEOUT}.` };
+      }
+      if (result.success.code !== 0) return { _tag: "skipped" };
+      return {
+        _tag: "passed",
+        workspace:
+          thread === null
+            ? undefined
+            : {
+                projectId: thread.projectId,
+                worktreePath: thread.worktreePath,
+                ...(root !== undefined && (usedFallback || cwd === root)
+                  ? { workspaceRoot: root }
+                  : {}),
+              },
+      };
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1816,19 +1852,21 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        let expectedWorkspace: ExpectedThreadWorkspace | undefined;
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
-          if (gate === "stale") return { task: active, threadId: null, dispatchFailed: false };
-          if (gate !== "passed") {
+          if (gate._tag === "stale") return { task: active, threadId: null, dispatchFailed: false };
+          if (gate._tag !== "passed") {
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
               DateTime.max(startedAt, yield* localNow),
               "gate script did not pass",
-              gate === "skipped" ? undefined : gate,
+              gate._tag === "skipped" ? undefined : gate.message,
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
+          expectedWorkspace = gate.workspace;
         }
         // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
         if (
@@ -1853,8 +1891,47 @@ export const layer = Layer.effect(
         }
 
         dispatchedTask = active;
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        type PriorRunState = {
+          readonly updated_at: string;
+          readonly last_run_at: string | null;
+          readonly last_run_webhook_delivery_id: string | null;
+          readonly last_run_status: string;
+          readonly last_run_error: string | null;
+          readonly last_run_queued: number;
+          readonly pending_outcome_thread_id: string | null;
+          readonly pending_outcome_message_id: string | null;
+        };
+        let previousRunState: PriorRunState | null = null;
+        if (webhook === undefined) {
+          if (expectedWorkspace === undefined) yield* markRunning(active.id, startedAtIso);
+          else
+            previousRunState = yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const [previous] = yield* sql<PriorRunState>`
+                    SELECT updated_at, last_run_at, last_run_webhook_delivery_id, last_run_status,
+                      last_run_error, last_run_queued, pending_outcome_thread_id,
+                      pending_outcome_message_id
+                    FROM scheduled_tasks WHERE task_id = ${active.id}
+                  `;
+                  if (previous === undefined) {
+                    return yield* taskError("Schedule task not found.", { taskId: active.id });
+                  }
+                  yield* markRunning(active.id, startedAtIso);
+                  return previous;
+                }),
+              )
+              .pipe(
+                Effect.mapError((cause) =>
+                  isScheduledTaskError(cause)
+                    ? cause
+                    : taskError("Could not mark schedule task as running.", {
+                        taskId: active.id,
+                        cause,
+                      }),
+                ),
+              );
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1908,6 +1985,7 @@ export const layer = Layer.effect(
               attachments: [],
               mode: boundMode,
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+              ...(expectedWorkspace === undefined ? {} : { expectedWorkspace }),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
             })
@@ -1962,13 +2040,44 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                sendBound(boundThreadId, expectedWorkspace?.projectId ?? active.projectId, 2).pipe(
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
                   })),
                 ),
               );
+
+        if (
+          dispatch._tag === "Failure" &&
+          previousRunState !== null &&
+          workspaceChangedDuringDispatch(dispatch.cause)
+        ) {
+          const restored = yield* sql`
+            UPDATE scheduled_tasks
+            SET updated_at = CASE WHEN updated_at = ${startedAtIso} THEN ${previousRunState.updated_at} ELSE updated_at END,
+                last_run_at = ${previousRunState.last_run_at},
+                last_run_webhook_delivery_id = ${previousRunState.last_run_webhook_delivery_id},
+                last_run_status = ${previousRunState.last_run_status},
+                last_run_error = ${previousRunState.last_run_error},
+                last_run_queued = ${previousRunState.last_run_queued},
+                pending_outcome_thread_id = ${previousRunState.pending_outcome_thread_id},
+                pending_outcome_message_id = ${previousRunState.pending_outcome_message_id}
+            WHERE task_id = ${active.id}
+              AND last_run_status = 'running'
+              AND last_run_at = ${startedAtIso}
+            RETURNING task_id
+          `.pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not restore schedule task after workspace change.", {
+                taskId: active.id,
+                cause,
+              }),
+            ),
+          );
+          if (restored.length > 0) yield* notifyChanged;
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.
