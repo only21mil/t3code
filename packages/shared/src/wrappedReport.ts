@@ -669,8 +669,12 @@ function mergeHistories(histories: ReadonlyArray<WrappedHistory>) {
   const dedupe = histories.length > 1;
   // Only another machine's copy is a duplicate: one machine can have two events at one moment.
   const seen = dedupe ? new Set<string>() : null;
+  const promptsByKey = dedupe ? new Map<string, number[]>() : null;
   for (const history of histories) {
     const own = dedupe ? new Set<string>() : null;
+    const ownPrompts = dedupe ? new Map<string, number[]>() : null;
+    let duplicateReplies: Map<string, Array<Pick<Sent, "fromPhone" | "typed" | "family">>> | null =
+      null;
     const isNew = (...parts: ReadonlyArray<string | number>) => {
       if (!seen || !own) return true;
       const key = parts.join(" ");
@@ -685,15 +689,34 @@ function mergeHistories(histories: ReadonlyArray<WrappedHistory>) {
     }));
     const model = (index: number | undefined) => (index === undefined ? undefined : models[index]);
     for (const { t, at, f, m, phone, serverReply, untyped } of history.prompts) {
-      if (!isNew("prompt", thread(t), at)) continue;
+      const threadId = thread(t);
+      const fromPhone = phone === 1;
+      const isServerReply = serverReply === 1;
+      const typed = untyped !== 1;
+      if (promptsByKey && ownPrompts) {
+        const key = `${threadId}\n${at}`;
+        if (promptsByKey.has(key)) {
+          if (isServerReply) {
+            duplicateReplies ??= new Map();
+            const copy = { fromPhone, typed, family: f };
+            const list = duplicateReplies.get(key);
+            if (list) list.push(copy);
+            else duplicateReplies.set(key, [copy]);
+          }
+          continue;
+        }
+        const indices = ownPrompts.get(key);
+        if (indices) indices.push(prompts.length);
+        else ownPrompts.set(key, [prompts.length]);
+      }
       prompts.push({
-        threadId: thread(t),
+        threadId,
         sentAt: at,
         family: f,
         model: model(m),
-        fromPhone: phone === 1,
-        serverReply: serverReply === 1,
-        typed: untyped !== 1,
+        fromPhone,
+        serverReply: isServerReply,
+        typed,
       });
     }
     for (const [t, at] of history.settled) {
@@ -742,6 +765,39 @@ function mergeHistories(histories: ReadonlyArray<WrappedHistory>) {
     }
     if (seen && own) {
       for (const key of own) seen.add(key);
+    }
+    if (promptsByKey && ownPrompts) {
+      if (duplicateReplies) {
+        for (const [key, replies] of duplicateReplies) {
+          const existing = promptsByKey.get(key);
+          if (!existing) continue;
+          const matched = new Set<number>();
+          for (const copy of replies) {
+            const same = (index: number) => {
+              if (matched.has(index)) return false;
+              const prompt = prompts[index]!;
+              return (
+                prompt.fromPhone === copy.fromPhone &&
+                prompt.typed === copy.typed &&
+                prompt.family === copy.family
+              );
+            };
+            // Match entries already flagged first so duplicate replies do not spill onto
+            // another prompt sent in the same millisecond.
+            const exact = existing.find((index) => same(index) && prompts[index]!.serverReply);
+            if (exact !== undefined) {
+              matched.add(exact);
+              continue;
+            }
+            const unmarked = existing.find((index) => same(index) && !prompts[index]!.serverReply);
+            if (unmarked !== undefined) {
+              prompts[unmarked] = { ...prompts[unmarked]!, serverReply: true };
+              matched.add(unmarked);
+            }
+          }
+        }
+      }
+      for (const [key, indices] of ownPrompts) promptsByKey.set(key, indices);
     }
   }
   return {
