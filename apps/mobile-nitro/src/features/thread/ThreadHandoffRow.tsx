@@ -2,6 +2,7 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isRecoveredContextHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
@@ -208,11 +209,13 @@ export function ThreadHandoffRow(props: {
   );
   const endpoints = useAtomValue(endpointsAtom);
   if (item.type !== "handoff" || endpoints === null) return null;
+  const recovered = isRecoveredContextHandoff(item);
   return (
     <ThreadHandoffDivider
       environmentId={props.environmentId}
       endpoints={endpoints}
-      label={m(msg("Context handoff"))}
+      label={recovered ? m(msg("Recovered context")) : m(msg("Context handoff"))}
+      icon={recovered ? "arrow.clockwise" : "arrow.left.arrow.right"}
       failed={item.status === "failed"}
     />
   );
@@ -233,6 +236,7 @@ export function ThreadHandoffDivider(props: {
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
   readonly label: string;
+  readonly icon?: string;
   readonly failed?: boolean;
 }) {
   const theme = useTheme();
@@ -242,7 +246,7 @@ export function ThreadHandoffDivider(props: {
   return (
     <ThreadContextDivider
       label={props.label}
-      icon="arrow.left.arrow.right"
+      icon={props.icon ?? "arrow.left.arrow.right"}
       failed={props.failed === true}
     >
       <View

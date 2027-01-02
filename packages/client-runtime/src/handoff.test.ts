@@ -1,9 +1,11 @@
-import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isRecoveredContextHandoff,
+  resolveHandoffEndpoints,
   resolveModelSwitchChange,
   resolvePendingHandoff,
   type HandoffTimelineRun,
@@ -147,5 +149,194 @@ describe("model switch change", () => {
         providers,
       ),
     ).toEqual({ modelChanged: false, effort: { from: "Default", to: "high" } });
+  });
+});
+
+describe("recovered context and self-handoff endpoints", () => {
+  const threadA = ProviderThreadId.make("provider-thread-a");
+  const threadB = ProviderThreadId.make("provider-thread-b");
+  const secondFrom = ProviderInstanceId.make("codex_work");
+
+  it("identifies recovered context dividers by title or same provider thread", () => {
+    expect(
+      isRecoveredContextHandoff({
+        title: "Recovered context",
+        fromProviderThreadIds: [threadA],
+        toProviderThreadId: threadB,
+      }),
+    ).toBe(true);
+    expect(
+      isRecoveredContextHandoff({
+        title: null,
+        fromProviderThreadIds: [threadA],
+        toProviderThreadId: threadA,
+      }),
+    ).toBe(true);
+    expect(
+      isRecoveredContextHandoff({
+        title: "Provider handoff",
+        fromProviderThreadIds: [threadA],
+        toProviderThreadId: threadB,
+      }),
+    ).toBe(false);
+    expect(
+      isRecoveredContextHandoff({
+        title: "Imported context",
+        fromProviderThreadIds: [],
+        toProviderThreadId: threadA,
+      }),
+    ).toBe(false);
+  });
+
+  it("collapses identical self-handoff endpoints and unknown recovered source models", () => {
+    const runs = [run("r1", 1, from, "showcase"), run("r2", 2, from, "showcase")];
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Recovered context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadA,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [{ instanceId: from, model: "showcase" }],
+          toModel: "showcase",
+        },
+        runs,
+      ),
+    ).toEqual({ from: [], to: { instanceId: from, model: "showcase" } });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Recovered context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadA,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [],
+          toModel: " showcase ",
+        },
+        runs,
+      ),
+    ).toEqual({ from: [], to: { instanceId: from, model: " showcase " } });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Recovered context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadA,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [],
+          toModel: "showcase",
+        },
+        [],
+      ),
+    ).toEqual({ from: [], to: { instanceId: from, model: "showcase" } });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Fork context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadB,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [{ instanceId: from, model: "showcase" }],
+          toModel: "showcase",
+        },
+        runs,
+      ),
+    ).toEqual({ from: [], to: { instanceId: from, model: "showcase" } });
+  });
+
+  it("keeps distinct source endpoints across models, instances, and multiple sources", () => {
+    const runs = [run("r1", 1, from, "model-a"), run("r2", 2, from, "model-b")];
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Recovered context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadA,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [{ instanceId: from, model: "model-a" }],
+          toModel: "model-b",
+        },
+        runs,
+      ),
+    ).toEqual({
+      from: [{ instanceId: from, model: "model-a" }],
+      to: { instanceId: from, model: "model-b" },
+    });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Provider handoff",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadB,
+          fromProviderInstanceIds: [secondFrom],
+          toProviderInstanceId: from,
+          fromModelSelections: [{ instanceId: secondFrom, model: "showcase" }],
+          toModel: "showcase",
+        },
+        runs,
+      ),
+    ).toEqual({
+      from: [{ instanceId: secondFrom, model: "showcase" }],
+      to: { instanceId: from, model: "showcase" },
+    });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Recovered context",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadA,
+          fromProviderInstanceIds: [from],
+          toProviderInstanceId: from,
+          fromModelSelections: [{ instanceId: from, model: "model-a" }],
+          toModel: undefined,
+        },
+        [],
+      ),
+    ).toEqual({
+      from: [{ instanceId: from, model: "model-a" }],
+      to: { instanceId: from, model: undefined },
+    });
+
+    expect(
+      resolveHandoffEndpoints(
+        {
+          runId: RunId.make("r2"),
+          title: "Provider handoff",
+          fromProviderThreadIds: [threadA],
+          toProviderThreadId: threadB,
+          fromProviderInstanceIds: [from, secondFrom],
+          toProviderInstanceId: from,
+          fromModelSelections: [
+            { instanceId: from, model: "showcase" },
+            { instanceId: secondFrom, model: "showcase" },
+          ],
+          toModel: "showcase",
+        },
+        runs,
+      ),
+    ).toEqual({
+      from: [
+        { instanceId: from, model: "showcase" },
+        { instanceId: secondFrom, model: "showcase" },
+      ],
+      to: { instanceId: from, model: "showcase" },
+    });
   });
 });

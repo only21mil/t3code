@@ -28,6 +28,7 @@ import * as DateTime from "effect/DateTime";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogButton, WorkLogRow } from "./WorkLog";
 import {
+  isRecoveredContextHandoff,
   resolveHandoffEndpoints,
   type HandoffEndpoints,
   type HandoffTimelineRun,
@@ -62,6 +63,7 @@ import {
   EraserIcon,
   GitForkIcon,
   MessageSquareIcon,
+  RefreshCwIcon,
 } from "lucide-react";
 
 import { Spinner } from "../ui/spinner";
@@ -148,6 +150,7 @@ export function V2LifecycleRow(props: {
       <EnvironmentHandoffRow
         environmentId={props.environmentId}
         endpoints={resolveHandoffEndpoints(item, props.runs)}
+        recovered={isRecoveredContextHandoff(item)}
         failed={item.status === "failed"}
       />
     );
@@ -844,6 +847,7 @@ function EnvironmentHandoffRow({
 }: {
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
+  readonly recovered: boolean;
   readonly failed: boolean;
 }) {
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
@@ -891,6 +895,7 @@ function HandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly recovered?: boolean;
   readonly failed?: boolean;
 }) {
   const gt = useGT();
@@ -900,8 +905,8 @@ function HandoffRow(props: {
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
   return (
     <TimelineSystemDivider
-      label={gt`Context handoff`}
-      icon={ArrowRightLeftIcon}
+      label={props.recovered ? gt`Recovered context` : gt`Context handoff`}
+      icon={props.recovered ? RefreshCwIcon : ArrowRightLeftIcon}
       centerDetail
       tone={props.failed ? "danger" : "neutral"}
       detail={

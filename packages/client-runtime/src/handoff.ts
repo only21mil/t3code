@@ -80,10 +80,35 @@ export function canContinueConversation(
   );
 }
 
+export function isRecoveredContextHandoff(
+  item: Pick<
+    Extract<OrchestrationV2TurnItem, { type: "handoff" }>,
+    "title" | "fromProviderThreadIds" | "toProviderThreadId"
+  >,
+): boolean {
+  return (
+    item.title === "Recovered context" ||
+    (item.fromProviderThreadIds.length === 1 &&
+      item.fromProviderThreadIds[0] === item.toProviderThreadId)
+  );
+}
+
+function normalizeHandoffModel(model: string | undefined): string | undefined {
+  const trimmed = model?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function resolveHandoffEndpoints(
   item: Pick<
     Extract<OrchestrationV2TurnItem, { type: "handoff" }>,
-    "runId" | "fromModelSelections" | "fromProviderInstanceIds" | "toModel" | "toProviderInstanceId"
+    | "runId"
+    | "title"
+    | "fromProviderThreadIds"
+    | "toProviderThreadId"
+    | "fromModelSelections"
+    | "fromProviderInstanceIds"
+    | "toModel"
+    | "toProviderInstanceId"
   >,
   runs: ReadonlyArray<HandoffTimelineRun>,
 ) {
@@ -93,7 +118,7 @@ export function resolveHandoffEndpoints(
     (handoffRun !== undefined && handoffRun.providerInstanceId === item.toProviderInstanceId
       ? handoffRun.modelSelection.model
       : undefined);
-  const fromEndpoints: ReadonlyArray<{
+  const rawFrom: ReadonlyArray<{
     readonly instanceId: ProviderInstanceId;
     readonly model?: string | undefined;
   }> =
@@ -103,6 +128,15 @@ export function resolveHandoffEndpoints(
           instanceId,
           model: latestRunModelBefore(runs, instanceId, handoffRun?.ordinal),
         }));
+  const recovered = isRecoveredContextHandoff(item);
+  const normalizedToModel = normalizeHandoffModel(toModel);
+  const fromEndpoints =
+    rawFrom.length === 1 &&
+    rawFrom[0]!.instanceId === item.toProviderInstanceId &&
+    (normalizeHandoffModel(rawFrom[0]!.model) === normalizedToModel ||
+      (recovered && normalizeHandoffModel(rawFrom[0]!.model) === undefined))
+      ? []
+      : rawFrom;
   return { from: fromEndpoints, to: { instanceId: item.toProviderInstanceId, model: toModel } };
 }
 

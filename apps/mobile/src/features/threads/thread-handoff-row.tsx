@@ -2,6 +2,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isRecoveredContextHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
@@ -24,7 +25,7 @@ import { useGT } from "gt-react-native";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { environmentThreadDetails } from "../../state/threads";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -127,6 +128,7 @@ export function ThreadHandoffRow(props: {
   );
   const endpoints = useAtomValue(endpointsAtom);
   if (item.type !== "handoff" || endpoints === null) return null;
+  const recovered = isRecoveredContextHandoff(item);
   const color = item.status === "failed" ? "#e11d48" : props.iconColor;
   return (
     <ThreadHandoffDivider
@@ -134,7 +136,8 @@ export function ThreadHandoffRow(props: {
       endpoints={endpoints}
       iconColor={color}
       surfaceColor={props.surfaceColor}
-      label={gt`Context handoff`}
+      label={recovered ? gt`Recovered context` : gt`Context handoff`}
+      icon={recovered ? "arrow.clockwise" : "arrow.left.arrow.right"}
       failed={item.status === "failed"}
     />
   );
@@ -146,6 +149,7 @@ function ThreadHandoffDivider(props: {
   iconColor: ColorValue;
   surfaceColor: string;
   label: string;
+  icon?: AppSymbolName;
   failed?: boolean;
 }) {
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
@@ -157,7 +161,7 @@ function ThreadHandoffDivider(props: {
   return (
     <ThreadContextDivider
       label={props.label}
-      icon="arrow.left.arrow.right"
+      icon={props.icon ?? "arrow.left.arrow.right"}
       iconColor={props.iconColor}
       failed={props.failed}
     >
