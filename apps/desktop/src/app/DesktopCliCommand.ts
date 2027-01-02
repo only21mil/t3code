@@ -298,6 +298,17 @@ export const make = Effect.gen(function* () {
       }),
       Effect.orElseSucceed(() => Option.none<string>()),
     );
+  const isWindowsAbsolutePath = (value: string) =>
+    path.isAbsolute(value) || /^[A-Za-z]:/.test(value) || /^[\\/]/.test(value);
+  const isLegacyBinEntry = (entry: string) =>
+    !sameWindowsPath(entry, binDirectory) &&
+    !isWindowsAbsolutePath(entry) &&
+    (sameWindowsPath(path.resolve(entry), binDirectory) ||
+      sameWindowsPath(path.resolve(environment.homeDirectory, entry), binDirectory));
+  const matchesBinDirectory = (entry: string) =>
+    sameWindowsPath(entry, binDirectory) || isLegacyBinEntry(entry);
+  const readOwnedPathMarker = (marker: string) =>
+    readPathMarker(marker).pipe(Effect.map(Option.filter(matchesBinDirectory)));
   // Read before this launch writes either one: an app that ran before left its launcher or
   // settings. Its user may have removed t3 or chosen another, so only Settings installs there.
   const freshInstall =
@@ -432,7 +443,7 @@ export const make = Effect.gen(function* () {
 
   const installedAt = Effect.gen(function* () {
     if (windows) {
-      const owned = yield* readPathMarker(ownedPathMarker);
+      const owned = yield* readOwnedPathMarker(ownedPathMarker);
       if (Option.isNone(owned)) return Option.none<string>();
       const entries = pathEntries(yield* readUserPath, ";");
       return entries.some((entry) => sameWindowsPath(entry, owned.value))
@@ -630,15 +641,24 @@ export const make = Effect.gen(function* () {
       }
       const entries = pathEntries(yield* readUserPath, ";");
       const present = entries.some((entry) => sameWindowsPath(entry, binDirectory));
-      const owned = yield* readPathMarker(ownedPathMarker);
-      const pending = yield* readPathMarker(pendingPathMarker);
-      const legacyOwnedEntry =
+      const owned = yield* readOwnedPathMarker(ownedPathMarker);
+      const pending = yield* readOwnedPathMarker(pendingPathMarker);
+      const ownedLegacyEntry =
         Option.isSome(owned) &&
-        !sameWindowsPath(owned.value, binDirectory) &&
+        isLegacyBinEntry(owned.value) &&
         entries.some((entry) => sameWindowsPath(entry, owned.value))
           ? owned.value
           : undefined;
-      const pendingMatches = Option.isSome(pending) && sameWindowsPath(pending.value, binDirectory);
+      const pendingLegacyEntry =
+        Option.isSome(pending) &&
+        isLegacyBinEntry(pending.value) &&
+        entries.some((entry) => sameWindowsPath(entry, pending.value))
+          ? pending.value
+          : undefined;
+      const legacyEntry = ownedLegacyEntry ?? pendingLegacyEntry;
+      const pendingMatchesBin =
+        Option.isSome(pending) && sameWindowsPath(pending.value, binDirectory);
+      const ownedMatchesBin = Option.isSome(owned) && sameWindowsPath(owned.value, binDirectory);
       if (!present) {
         yield* fs
           .writeFileString(pendingPathMarker, `${binDirectory}\n`)
@@ -648,13 +668,11 @@ export const make = Effect.gen(function* () {
             ),
           );
         const nextEntries =
-          legacyOwnedEntry !== undefined
-            ? entries.map((entry) =>
-                sameWindowsPath(entry, legacyOwnedEntry) ? binDirectory : entry,
-              )
+          legacyEntry !== undefined
+            ? entries.map((entry) => (sameWindowsPath(entry, legacyEntry) ? binDirectory : entry))
             : [...entries, binDirectory];
         // PowerShell can fail after setting PATH (e.g. on the change notification), so the pending
-        // record is dropped only when the entry did not land.
+        // record is dropped only when the entry did not land; preserve a recoverable legacy pending entry.
         yield* writeUserPath(nextEntries.join(";")).pipe(
           Effect.tapError(() =>
             readUserPath.pipe(
@@ -663,19 +681,28 @@ export const make = Effect.gen(function* () {
               ),
               Effect.orElseSucceed(() => false),
               Effect.flatMap((landed) =>
-                landed ? Effect.void : fs.remove(pendingPathMarker).pipe(Effect.ignore),
+                landed
+                  ? Effect.void
+                  : ownedLegacyEntry === undefined && pendingLegacyEntry !== undefined
+                    ? fs
+                        .writeFileString(pendingPathMarker, `${pendingLegacyEntry}\n`)
+                        .pipe(Effect.ignore)
+                    : fs.remove(pendingPathMarker).pipe(Effect.ignore),
               ),
             ),
           ),
         );
       }
+      // Recover a pending legacy relative entry in place without claiming a separately added absolute entry.
+      if (present && Option.isNone(owned) && pendingLegacyEntry !== undefined) {
+        yield* fs
+          .writeFileString(ownedPathMarker, `${pendingLegacyEntry}\n`)
+          .pipe(Effect.mapError(() => fail("Added t3 to your PATH but could not record it.")));
+        yield* fs.remove(pendingPathMarker).pipe(Effect.ignore);
+        return yield* state;
+      }
       // An entry already present is ours only if an earlier install began adding it.
-      if (
-        !present ||
-        (pendingMatches &&
-          legacyOwnedEntry === undefined &&
-          (Option.isNone(owned) || !sameWindowsPath(owned.value, binDirectory)))
-      ) {
+      if (!present || (pendingMatchesBin && legacyEntry === undefined && !ownedMatchesBin)) {
         yield* fs
           .writeFileString(ownedPathMarker, `${binDirectory}\n`)
           .pipe(Effect.mapError(() => fail("Added t3 to your PATH but could not record it.")));
@@ -747,7 +774,7 @@ export const make = Effect.gen(function* () {
     const distro = yield* wslDistro;
     if (Option.isSome(distro)) return yield* runInWsl(distro.value, "uninstall");
     if (windows) {
-      const owned = yield* readPathMarker(ownedPathMarker);
+      const owned = yield* readOwnedPathMarker(ownedPathMarker);
       if (Option.isSome(owned)) {
         const entries = pathEntries(yield* readUserPath, ";");
         const kept = entries.filter((entry) => !sameWindowsPath(entry, owned.value));

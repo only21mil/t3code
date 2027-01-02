@@ -414,6 +414,68 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       yield* retryCmd.install;
       expect((yield* fs.readFileString(markerPath)).trim()).toBe(absoluteBin);
       expect(yield* fs.exists(pendingMarkerPath)).toBe(false);
+      yield* fs.remove(markerPath).pipe(Effect.ignore);
+
+      // Retry after a base install wrote PATH with the relative entry and failed before writing
+      // the ownership marker: upgrade in place and record the absolute entry so uninstall removes it.
+      const pendingRelativeOnly = fakePowerShell(`C:\\Tools;${relativeBin}`);
+      const pendingRelativeOnlyCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        pendingRelativeOnly.spawner,
+        undefined,
+        async () => [{ value: pendingRelativeOnly.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(pendingMarkerPath, `${relativeBin}\n`);
+      pendingRelativeOnly.registry.failWrites = true;
+      yield* Effect.flip(pendingRelativeOnlyCmd.install);
+      expect((yield* fs.readFileString(pendingMarkerPath)).trim()).toBe(relativeBin);
+      pendingRelativeOnly.registry.failWrites = false;
+      pendingRelativeOnly.registry.failReads = false;
+      yield* pendingRelativeOnlyCmd.install;
+      expect(pendingRelativeOnly.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(absoluteBin);
+      expect(yield* fs.exists(pendingMarkerPath)).toBe(false);
+      yield* pendingRelativeOnlyCmd.uninstall;
+      expect(pendingRelativeOnly.registry.path).toBe("C:\\Tools");
+
+      // Retry when both the pending relative entry and a separately added absolute entry exist:
+      // recover ownership of the relative entry and preserve the separately added absolute entry.
+      const pendingAndAbsolute = fakePowerShell(`C:\\Tools;${relativeBin};${absoluteBin}`);
+      const pendingAndAbsoluteCmd = yield* commandIn(
+        { home, baseDir: relativeBaseDir, platform: "win32", env: { PATH: "" } },
+        pendingAndAbsolute.spawner,
+        undefined,
+        async () => [{ value: pendingAndAbsolute.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(pendingMarkerPath, `${relativeBin}\n`);
+      yield* pendingAndAbsoluteCmd.install;
+      expect(pendingAndAbsolute.registry.path).toBe(`C:\\Tools;${relativeBin};${absoluteBin}`);
+      expect((yield* fs.readFileString(markerPath)).trim()).toBe(relativeBin);
+      expect(yield* fs.exists(pendingMarkerPath)).toBe(false);
+      yield* pendingAndAbsoluteCmd.uninstall;
+      expect(pendingAndAbsolute.registry.path).toBe(`C:\\Tools;${absoluteBin}`);
+
+      // Copied profile: an absolute ownership marker pointing at another profile's bin directory
+      // is ignored by state, install, and uninstall so the source profile's PATH entry stays intact.
+      const profileB = path.join(launchDir, "profile-b");
+      const profileBBin = path.join(profileB, "bin");
+      const profileBMarker = path.join(profileB, "userdata", "cli-command-path-entry");
+      const copied = fakePowerShell(`C:\\Tools;C:\\A\\bin`);
+      const copiedCmd = yield* commandIn(
+        { home, baseDir: profileB, platform: "win32", env: { PATH: "" } },
+        copied.spawner,
+        undefined,
+        async () => [{ value: copied.registry.path, expand: false }],
+      );
+      yield* fs.writeFileString(profileBMarker, "C:\\A\\bin\n");
+      expect((yield* copiedCmd.state).installedPath).toBeNull();
+      yield* copiedCmd.uninstall;
+      expect(copied.registry.path).toBe("C:\\Tools;C:\\A\\bin");
+      yield* copiedCmd.install;
+      expect(copied.registry.path).toBe(`C:\\Tools;C:\\A\\bin;${profileBBin}`);
+      expect((yield* fs.readFileString(profileBMarker)).trim()).toBe(profileBBin);
+      yield* copiedCmd.uninstall;
+      expect(copied.registry.path).toBe("C:\\Tools;C:\\A\\bin");
     }),
   );
 

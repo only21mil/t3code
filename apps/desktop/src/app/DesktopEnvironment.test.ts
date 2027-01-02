@@ -79,9 +79,16 @@ describe("DesktopEnvironment", () => {
     Effect.gen(function* () {
       const nested = yield* makeEnvironment({}, { T3CODE_HOME: "~/t3-data" });
       const bare = yield* makeEnvironment({}, { T3CODE_HOME: "~" });
+      const packagedRelative = yield* makeEnvironment(
+        { isPackaged: true },
+        { T3CODE_HOME: "./work-profile" },
+      );
 
       assert.equal(nested.stateDir, "/Users/alice/t3-data/userdata");
       assert.equal(bare.stateDir, "/Users/alice/userdata");
+      assert.equal(packagedRelative.baseDir, "/Users/alice/work-profile");
+      assert.equal(packagedRelative.stateDir, "/Users/alice/work-profile/userdata");
+      assert.deepEqual(packagedRelative.configuredT3Home, Option.some("/Users/alice/work-profile"));
       // The AppImage link handler starts the app with this one.
       assert.deepEqual(nested.configuredT3Home, Option.some("/Users/alice/t3-data"));
     }),

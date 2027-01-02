@@ -280,7 +280,7 @@ describe("DesktopBackendConfiguration", () => {
     ),
   );
 
-  it.effect("resolvePrimary aligns a relative T3CODE_HOME across desktop cwd and backend", () =>
+  it.effect("resolvePrimary anchors a packaged relative T3CODE_HOME to homeDirectory", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -300,7 +300,7 @@ describe("DesktopBackendConfiguration", () => {
         () => Effect.sync(() => process.chdir(previousCwd)),
       );
       const hostEnv = { T3CODE_HOME: "./work-profile" };
-      const expectedHome = path.join(launchDir, "work-profile");
+      const expectedHome = path.join(homeDirectory, "work-profile");
 
       const { environment, config } = yield* Effect.gen(function* () {
         const environment = yield* DesktopEnvironment.DesktopEnvironment;

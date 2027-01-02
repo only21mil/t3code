@@ -1,6 +1,7 @@
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
+export type ResolvePath = (first: string, ...segments: string[]) => string;
 
 function normalizeConfiguredBaseDir(t3Home: Option.Option<string>): Option.Option<string> {
   if (Option.isNone(t3Home)) {
@@ -13,6 +14,8 @@ function normalizeConfiguredBaseDir(t3Home: Option.Option<string>): Option.Optio
 export function resolveDesktopBaseDir(input: {
   readonly homeDirectory: string;
   readonly joinPath: JoinPath;
+  readonly resolvePath: ResolvePath;
+  readonly isPackaged: boolean;
   readonly t3Home: Option.Option<string>;
 }): string {
   const configured = normalizeConfiguredBaseDir(input.t3Home);
@@ -23,7 +26,10 @@ export function resolveDesktopBaseDir(input: {
   if (baseDir.startsWith("~/") || baseDir.startsWith("~\\")) {
     return input.joinPath(input.homeDirectory, baseDir.slice(2));
   }
-  return baseDir;
+  // Packaged backends run with cwd = homeDirectory; anchor relative paths there so existing data stays put.
+  return input.isPackaged
+    ? input.resolvePath(input.homeDirectory, baseDir)
+    : input.resolvePath(baseDir);
 }
 
 export function resolveDesktopStateDir(input: {
