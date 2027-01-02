@@ -1568,14 +1568,20 @@ export function createServerEnvironmentAtoms<R, E>(
     string,
     ReadonlyArray<ThreadBackgroundWorkflow>
   >();
-  const activeBackgroundWorkflowsForThreadsFamily = Atom.family((key: string) => {
-    const [environmentIds, threadIds] = JSON.parse(key) as [EnvironmentId[], string[]];
-    if (environmentIds.length === 0 || threadIds.length === 0) {
+  const activeBackgroundWorkflowsForThreads = Atom.family((key: string) => {
+    const entries = JSON.parse(key) as ReadonlyArray<
+      readonly [EnvironmentId, ReadonlyArray<string>]
+    >;
+    if (entries.length === 0) {
       return Atom.make(emptyActiveBackgroundWorkflows);
     }
     return Atom.make((get) => {
       const merged = new Map<string, ReadonlyArray<ThreadBackgroundWorkflow>>();
-      for (const environmentId of environmentIds) {
+      for (const [environmentId, rawThreadIds] of entries) {
+        const threadIds = [
+          ...new Set(rawThreadIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+        ];
+        if (threadIds.length === 0) continue;
         const activeResult = get(
           workflowsActiveForThreads({ environmentId, input: { threadIds } }),
         );
@@ -1590,18 +1596,16 @@ export function createServerEnvironmentAtoms<R, E>(
               },
             },
           ]);
-          for (const rawThreadId of threadIds) {
-            const trimmed = rawThreadId.trim();
-            if (trimmed.length === 0) continue;
-            const tKey = threadKey({ environmentId, threadId: ThreadId.make(trimmed) });
-            const entries = indexed.get(tKey);
-            if (entries !== undefined && entries.length > 0) {
-              cachedBackgroundWorkflowsByThread.set(tKey, entries);
+          for (const threadId of threadIds) {
+            const tKey = threadKey({ environmentId, threadId: ThreadId.make(threadId) });
+            const entriesForThread = indexed.get(tKey);
+            if (entriesForThread !== undefined && entriesForThread.length > 0) {
+              cachedBackgroundWorkflowsByThread.set(tKey, entriesForThread);
             } else {
               cachedBackgroundWorkflowsByThread.delete(tKey);
             }
           }
-          for (const [tKey, entries] of indexed) merged.set(tKey, entries);
+          for (const [tKey, entriesForThread] of indexed) merged.set(tKey, entriesForThread);
           continue;
         }
         if (activeResult._tag === "Failure") {
@@ -1610,18 +1614,16 @@ export function createServerEnvironmentAtoms<R, E>(
             AsyncResult.value(get(workflowsLive({ environmentId, input: {} }))),
           );
           if (fallback !== undefined) {
-            for (const [tKey, entries] of indexActiveBackgroundWorkflowsByThread([
+            for (const [tKey, entriesForThread] of indexActiveBackgroundWorkflowsByThread([
               { environmentId, snapshot: fallback },
             ])) {
-              merged.set(tKey, entries);
+              merged.set(tKey, entriesForThread);
             }
           }
           continue;
         }
-        for (const rawThreadId of threadIds) {
-          const trimmed = rawThreadId.trim();
-          if (trimmed.length === 0) continue;
-          const tKey = threadKey({ environmentId, threadId: ThreadId.make(trimmed) });
+        for (const threadId of threadIds) {
+          const tKey = threadKey({ environmentId, threadId: ThreadId.make(threadId) });
           const cached = cachedBackgroundWorkflowsByThread.get(tKey);
           if (cached !== undefined) merged.set(tKey, cached);
         }
@@ -1629,10 +1631,6 @@ export function createServerEnvironmentAtoms<R, E>(
       return merged.size === 0 ? emptyActiveBackgroundWorkflows : merged;
     }).pipe(Atom.withLabel(`environment-data:server:workflows:active-for-threads:${key}`));
   });
-  const activeBackgroundWorkflowsForThreads = (environmentIdsKey: string, threadIdsKey: string) =>
-    activeBackgroundWorkflowsForThreadsFamily(
-      JSON.stringify([JSON.parse(environmentIdsKey), JSON.parse(threadIdsKey)]),
-    );
   const scheduledTasksLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:scheduled-tasks:live",
     tag: WS_METHODS.scheduledTasksSubscribe,

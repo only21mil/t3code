@@ -17,8 +17,9 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
+  formatActiveWorkflowQueryKey,
   hasAnyThreadSubagents,
   type SubagentThreadTarget,
   subagentThreadTarget,
@@ -116,7 +117,7 @@ const EMPTY_BACKGROUND_WORKFLOWS: ReadonlyMap<
 const EMPTY_BACKGROUND_WORKFLOWS_ATOM = Atom.make(EMPTY_BACKGROUND_WORKFLOWS);
 const NO_BACKGROUND_WORKFLOW_ATOM = Atom.make(false);
 
-const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
+const workflowEnvironmentIdsAtom = Atom.make((get) => {
   const presentations = get(environmentPresentations.presentationsAtom);
   const ids: EnvironmentId[] = [];
   for (const [environmentId, presentation] of presentations) {
@@ -127,13 +128,12 @@ const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
       ids.push(environmentId);
     }
   }
-  return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
+  return ids;
 });
 
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
-  const envKey = JSON.stringify([ref.environmentId]);
-  const threadIdsKey = JSON.stringify([ref.threadId]);
+  const queryKey = JSON.stringify([[ref.environmentId, [ref.threadId]]]);
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (
@@ -143,22 +143,21 @@ const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) =>
       return false;
     }
     return (
-      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey)).get(key)
-        ?.length ?? 0) > 0
+      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(queryKey)).get(key)?.length ?? 0) >
+      0
     );
   });
 });
 
 function useActiveBackgroundWorkflows(
-  threadIds: ReadonlyArray<string>,
+  threadsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>,
 ): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
-  const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
-  const threadIdsKey =
-    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
+  const enabledEnvIds = useAtomValue(workflowEnvironmentIdsAtom);
+  const key = formatActiveWorkflowQueryKey(threadsByEnvironment, new Set(enabledEnvIds));
   return useAtomValue(
-    envKey === "[]" || threadIdsKey === "[]"
+    key === "[]"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
-      : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
+      : serverEnvironment.activeBackgroundWorkflowsForThreads(key),
   );
 }
 
@@ -644,16 +643,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const isCaptain = parent?.captain != null;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
-  const displayedThreadIds = useMemo(
+  const displayedThreadsByEnvironment = useMemo(
     () =>
-      collectDisplayedSubagentThreadIds({
+      collectDisplayedSubagentThreadIdsByEnvironment({
+        environmentId: threadRef.environmentId,
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
       }),
-    [descendantShells, subagentsSource, threadRef.threadId],
+    [descendantShells, subagentsSource, threadRef.environmentId, threadRef.threadId],
   );
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadsByEnvironment);
 
   const providerLookup = useMemo(() => buildSubagentProviderLookup(serverConfig), [serverConfig]);
   const projectsById = useMemo(() => {

@@ -18,8 +18,9 @@ import {
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadShell, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
+  formatActiveWorkflowQueryKey,
   hasAnyThreadSubagents,
   subagentThreadTarget,
   type SubagentThreadTarget,
@@ -272,17 +273,15 @@ const EMPTY_BACKGROUND_WORKFLOWS: ReadonlyMap<
 > = new Map();
 const EMPTY_BACKGROUND_WORKFLOWS_ATOM = Atom.make(EMPTY_BACKGROUND_WORKFLOWS);
 
-const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
+const workflowEnvironmentIdsAtom = Atom.make((get) => {
   const connected = get(connectedEnvironmentIdsAtom);
   const configs = get(environmentPresentations.serverConfigsAtom);
-  const ids = connected.filter((id) => configs.get(id)?.settings.workflowsEnabled === true);
-  return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
+  return connected.filter((id) => configs.get(id)?.settings.workflowsEnabled === true);
 });
 
 const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
-  const envKey = JSON.stringify([ref.environmentId]);
-  const threadIdsKey = JSON.stringify([ref.threadId]);
+  const queryKey = JSON.stringify([[ref.environmentId, [ref.threadId]]]);
   return Atom.make((get) => {
     const presentation = get(environmentPresentations.presentationAtom(ref.environmentId));
     if (
@@ -292,23 +291,22 @@ const threadHasActiveBackgroundWorkflowAtomFamily = Atom.family((key: string) =>
       return false;
     }
     return (
-      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey)).get(key)
-        ?.length ?? 0) > 0
+      (get(serverEnvironment.activeBackgroundWorkflowsForThreads(queryKey)).get(key)?.length ?? 0) >
+      0
     );
   }).pipe(Atom.withLabel(`mobile-thread-has-background-workflow:${key}`));
 });
 const NO_BACKGROUND_WORKFLOW_ATOM = Atom.make(false);
 
 function useActiveBackgroundWorkflows(
-  threadIds: ReadonlyArray<string>,
+  threadsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>,
 ): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
-  const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
-  const threadIdsKey =
-    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
+  const enabledEnvIds = useAtomValue(workflowEnvironmentIdsAtom);
+  const key = formatActiveWorkflowQueryKey(threadsByEnvironment, new Set(enabledEnvIds));
   return useAtomValue(
-    envKey === "[]" || threadIdsKey === "[]"
+    key === "[]"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
-      : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
+      : serverEnvironment.activeBackgroundWorkflowsForThreads(key),
   );
 }
 
@@ -382,12 +380,13 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const captain = parent?.captain ? parent : null;
   const serverConfig = useEnvironmentServerConfig(target.environmentId);
   const allProjects = useProjects();
-  const displayedThreadIds = collectDisplayedSubagentThreadIds({
+  const displayedThreadsByEnvironment = collectDisplayedSubagentThreadIdsByEnvironment({
+    environmentId: target.environmentId,
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
   });
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadsByEnvironment);
 
   const providerLookup = buildSubagentProviderLookup(serverConfig);
   const projectsById = new Map<ProjectId, OrchestrationProjectShell>();

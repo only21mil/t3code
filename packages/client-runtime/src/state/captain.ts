@@ -20,7 +20,11 @@ import { deadlineStore } from "../clock.ts";
 import { errorDisplayMessage } from "../errors/translatable.ts";
 import type { LinkRequestItem } from "../linkRequest.ts";
 import type { SecretRequestItem } from "../secretRequest.ts";
-import { type ThreadBackgroundWorkflow, workflowRunNeedsPerson } from "../workflows.ts";
+import {
+  type ThreadBackgroundWorkflow,
+  workflowRunNeedsPerson,
+  workflowRunState,
+} from "../workflows.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   type EnvironmentThreadShell,
@@ -1023,24 +1027,40 @@ function workflowMemberBackgroundWorkflows(
   return found;
 }
 
-function collectActiveWorkflowParentKeys(
+interface WorkflowParentKeys {
+  readonly active: ReadonlySet<string>;
+  readonly needsYou: ReadonlySet<string>;
+}
+
+function collectWorkflowParentKeys(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
   workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
-): ReadonlySet<string> {
-  const parents = new Set<string>();
+): WorkflowParentKeys {
+  const active = new Set<string>();
+  const needsYou = new Set<string>();
   const path: ThreadSubagentOverviewRow[] = [];
   for (const row of rows) {
     while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
     if (row.backgroundWorkflow !== undefined) {
-      for (const ancestor of path) parents.add(ancestor.key);
+      const needsPerson = workflowRunNeedsPerson(row.backgroundWorkflow.node);
+      for (const ancestor of path) {
+        active.add(ancestor.key);
+        if (needsPerson) needsYou.add(ancestor.key);
+      }
     }
-    if (workflowMemberBackgroundWorkflows(row, workflowMemberDescendants).length > 0) {
-      parents.add(row.key);
-      for (const ancestor of path) parents.add(ancestor.key);
+    const memberWorkflows = workflowMemberBackgroundWorkflows(row, workflowMemberDescendants);
+    if (memberWorkflows.length > 0) {
+      const needsPerson = memberWorkflows.some((workflow) => workflowRunNeedsPerson(workflow.node));
+      active.add(row.key);
+      if (needsPerson) needsYou.add(row.key);
+      for (const ancestor of path) {
+        active.add(ancestor.key);
+        if (needsPerson) needsYou.add(ancestor.key);
+      }
     }
     path.push(row);
   }
-  return parents;
+  return { active, needsYou };
 }
 
 /** Active background workflow rows nested directly underneath each captain lead row. */
@@ -1077,18 +1097,20 @@ function captainThreadGroup(
   row: ThreadSubagentOverviewRow,
   needsYou: ReadonlySet<string>,
   environmentId: EnvironmentId,
-  activeWorkflowParentKeys?: ReadonlySet<string>,
+  workflowParents?: WorkflowParentKeys,
 ): CaptainThreadGroup {
   if (row.backgroundWorkflow !== undefined) {
     if (workflowRunNeedsPerson(row.backgroundWorkflow.node)) return "needsYou";
-    return row.backgroundWorkflow.node.run.status === "running" ? "working" : "waiting";
+    return workflowRunState(row.backgroundWorkflow.node).tone === "working" ? "working" : "waiting";
   }
   const key = captainRowThreadKey(row, environmentId);
-  if (key !== null && needsYou.has(key)) return "needsYou";
+  if ((key !== null && needsYou.has(key)) || workflowParents?.needsYou.has(row.key) === true) {
+    return "needsYou";
+  }
   // The captain recovers from a failure, so it is not the user's to settle.
   if (row.status === "failed") return "failed";
   if (row.status === "pending" || row.status === "waiting") return "waiting";
-  if (row.active || activeWorkflowParentKeys?.has(row.key) === true) return "working";
+  if (row.active || workflowParents?.active.has(row.key) === true) return "working";
   return row.status === "completed" ? "done" : "stopped";
 }
 
@@ -1116,12 +1138,12 @@ export function groupCaptainThreads(
   workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlyMap<CaptainThreadGroup, ReadonlyArray<ThreadSubagentOverviewRow>> {
   const needsYou = threadKeys(requestThreads);
-  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows, workflowMemberDescendants);
+  const workflowParents = collectWorkflowParentKeys(rows, workflowMemberDescendants);
   const groups = new Map<CaptainThreadGroup, ThreadSubagentOverviewRow[]>();
   for (const group of CAPTAIN_THREAD_GROUPS) groups.set(group, []);
   for (const row of rows) {
     if (row.depth > 0 && row.backgroundWorkflow !== undefined) continue;
-    const group = captainThreadGroup(row, needsYou, environmentId, activeWorkflowParentKeys);
+    const group = captainThreadGroup(row, needsYou, environmentId, workflowParents);
     if (row.depth > 0 && (group === "done" || group === "stopped")) continue;
     groups.get(group)!.push(row);
   }
@@ -1141,11 +1163,11 @@ export function orderCaptainRows(
   workflowMemberDescendants?: ReadonlyMap<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>,
 ): ReadonlyArray<ThreadSubagentOverviewRow> {
   const needsYou = threadKeys(requestThreads);
-  const activeWorkflowParentKeys = collectActiveWorkflowParentKeys(rows, workflowMemberDescendants);
+  const workflowParents = collectWorkflowParentKeys(rows, workflowMemberDescendants);
   const trees: { readonly rows: ThreadSubagentOverviewRow[]; rank: number }[] = [];
   for (const row of rows) {
     const rank = CAPTAIN_THREAD_GROUPS.indexOf(
-      captainThreadGroup(row, needsYou, environmentId, activeWorkflowParentKeys),
+      captainThreadGroup(row, needsYou, environmentId, workflowParents),
     );
     const tree = trees.at(-1);
     if (row.depth === 0 || tree === undefined) {

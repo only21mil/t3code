@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { formatActiveWorkflowQueryKey } from "@t3tools/client-runtime/state/thread-subagents";
 import type { ThreadBackgroundWorkflow } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
@@ -28,22 +29,16 @@ const EMPTY_BACKGROUND_WORKFLOWS: ReadonlyMap<
 > = new Map();
 const EMPTY_BACKGROUND_WORKFLOWS_ATOM = Atom.make(EMPTY_BACKGROUND_WORKFLOWS);
 
-const workflowEnvironmentIdsKeyAtom = Atom.make((get) => {
-  const ids = get(workflowEnvironmentIdsAtom);
-  return ids.length === 0 ? "[]" : JSON.stringify([...ids].sort());
-});
-
-/** Active top-level background workflow runs for the given thread ids across connected servers. */
+/** Active top-level background workflow runs for the given threads, querying only each thread's owning server. */
 export function useActiveBackgroundWorkflows(
-  threadIds: ReadonlyArray<string>,
+  threadsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>,
 ): ReadonlyMap<string, ReadonlyArray<ThreadBackgroundWorkflow>> {
-  const envKey = useAtomValue(workflowEnvironmentIdsKeyAtom);
-  const threadIdsKey =
-    threadIds.length === 0 ? "[]" : JSON.stringify([...new Set(threadIds)].sort());
+  const enabledEnvIds = useAtomValue(workflowEnvironmentIdsAtom);
+  const key = formatActiveWorkflowQueryKey(threadsByEnvironment, new Set(enabledEnvIds));
   return useAtomValue(
-    envKey === "[]" || threadIdsKey === "[]"
+    key === "[]"
       ? EMPTY_BACKGROUND_WORKFLOWS_ATOM
-      : serverEnvironment.activeBackgroundWorkflowsForThreads(envKey, threadIdsKey),
+      : serverEnvironment.activeBackgroundWorkflowsForThreads(key),
   );
 }
 

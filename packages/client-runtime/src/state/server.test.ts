@@ -786,13 +786,15 @@ it.effect(
       const leadRun = makeRun("run-lead", "lead-1");
       const fallbackRun = makeRun("run-fallback", "older-thread");
       const liveSubscriptions: Array<string> = [];
+      const requestArrived =
+        yield* Queue.unbounded<readonly [EnvironmentId, ReadonlyArray<string>]>();
       const activeStreams = new Map<
         string,
         Queue.Queue<Exit.Exit<WorkflowRunsAbout, RpcClientError.RpcClientError>>
       >();
-      const queueFor = (threadIds: ReadonlyArray<string>) =>
+      const queueFor = (environmentId: EnvironmentId, threadIds: ReadonlyArray<string>) =>
         Effect.gen(function* () {
-          const key = threadIds.join(",");
+          const key = `${environmentId}:${threadIds.join(",")}`;
           const existing = activeStreams.get(key);
           if (existing !== undefined) return existing;
           const created =
@@ -800,41 +802,54 @@ it.effect(
           activeStreams.set(key, created);
           return created;
         });
-      const session = {
-        client: {
-          [WS_METHODS.workflowsActiveForThreads]: ({
-            threadIds,
-          }: {
-            threadIds: ReadonlyArray<string>;
-          }) =>
-            Stream.unwrap(
-              Effect.map(queueFor(threadIds), (queue) =>
-                Stream.fromQueue(queue).pipe(
-                  Stream.mapEffect((item) =>
-                    Exit.isSuccess(item)
-                      ? Effect.succeed(item.value)
-                      : Effect.failCause(item.cause),
+      const makeSupervisor = (environmentId: EnvironmentId) =>
+        Effect.gen(function* () {
+          const session = {
+            client: {
+              [WS_METHODS.workflowsActiveForThreads]: ({
+                threadIds,
+              }: {
+                threadIds: ReadonlyArray<string>;
+              }) => {
+                Queue.offerUnsafe(requestArrived, [environmentId, threadIds]);
+                return Stream.unwrap(
+                  Effect.map(queueFor(environmentId, threadIds), (queue) =>
+                    Stream.fromQueue(queue).pipe(
+                      Stream.mapEffect((item) =>
+                        Exit.isSuccess(item)
+                          ? Effect.succeed(item.value)
+                          : Effect.failCause(item.cause),
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ),
-          [WS_METHODS.workflowsSubscribe]: () =>
-            Stream.suspend(() => {
-              liveSubscriptions.push("subscribe");
-              return Stream.make({
-                workflows: [],
-                runs: [fallbackRun],
-                questions: [],
-              } satisfies WorkflowRunsUpdate);
-            }),
-        },
-      };
-      const sessionRef = yield* SubscriptionRef.make(Option.some(session));
-      const supervisor = {
-        target: { environmentId: ENVIRONMENT_ID },
-        session: sessionRef,
-        openingSession: yield* SubscriptionRef.make(Option.none()),
-      } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+                );
+              },
+              [WS_METHODS.workflowsSubscribe]: () =>
+                Stream.suspend(() => {
+                  liveSubscriptions.push("subscribe");
+                  return Stream.make({
+                    workflows: [],
+                    runs: [fallbackRun],
+                    questions: [],
+                  } satisfies WorkflowRunsUpdate);
+                }),
+            },
+          };
+          const sessionRef = yield* SubscriptionRef.make(Option.some(session));
+          return {
+            target: { environmentId },
+            session: sessionRef,
+            openingSession: yield* SubscriptionRef.make(Option.none()),
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+        });
+      const envB = EnvironmentId.make("env-b");
+      const supervisors = new Map<
+        EnvironmentId,
+        EnvironmentSupervisor.EnvironmentSupervisor["Service"]
+      >([
+        [ENVIRONMENT_ID, yield* makeSupervisor(ENVIRONMENT_ID)],
+        [envB, yield* makeSupervisor(envB)],
+      ]);
       const runtime = Atom.runtime(
         Layer.mergeAll(
           Layer.succeed(EnvironmentServers.EnvironmentServers, {
@@ -844,11 +859,14 @@ it.effect(
           Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
             entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, unknown>>(new Map()),
             followStream: (
-              _environmentId: EnvironmentId,
+              environmentId: EnvironmentId,
               stream: Stream.Stream<unknown, unknown, EnvironmentSupervisor.EnvironmentSupervisor>,
             ) =>
               stream.pipe(
-                Stream.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+                Stream.provideService(
+                  EnvironmentSupervisor.EnvironmentSupervisor,
+                  supervisors.get(environmentId)!,
+                ),
               ),
           } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
           cacheOf({}),
@@ -858,10 +876,11 @@ it.effect(
         initialConfigValueAtom: () => Atom.make(null),
       });
       const registry = AtomRegistry.make();
-      const envKey = JSON.stringify([ENVIRONMENT_ID]);
+      const envKey = (threads: ReadonlyArray<string>) =>
+        JSON.stringify([[ENVIRONMENT_ID, threads]]);
 
       const readActive = (threadIds: ReadonlyArray<string>) =>
-        registry.get(atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)));
+        registry.get(atoms.activeBackgroundWorkflowsForThreads(envKey(threadIds)));
       const mountActive = (threadIds: ReadonlyArray<string>) =>
         Effect.gen(function* () {
           const seen =
@@ -872,7 +891,7 @@ it.effect(
               >
             >();
           const unsubscribe = registry.subscribe(
-            atoms.activeBackgroundWorkflowsForThreads(envKey, JSON.stringify(threadIds)),
+            atoms.activeBackgroundWorkflowsForThreads(envKey(threadIds)),
             (value) => Queue.offerUnsafe(seen, value),
             { immediate: true },
           );
@@ -899,7 +918,7 @@ it.effect(
       expect(liveSubscriptions).toHaveLength(0);
 
       // Once the server answers, the run is shown for lead-1.
-      const leadQueue = yield* queueFor(["lead-1"]);
+      const leadQueue = yield* queueFor(ENVIRONMENT_ID, ["lead-1"]);
       yield* Queue.offer(leadQueue, Exit.succeed({ runs: [leadRun], questions: [] }));
       const loadedLead = yield* leadSub.nextMatching((value) => value.size > 0);
       const leadKey = threadKey({
@@ -923,7 +942,7 @@ it.effect(
       expect(liveSubscriptions).toHaveLength(0);
 
       // When the expanded key answers with no runs, the cached entry clears.
-      const expandedQueue = yield* queueFor(["lead-1", "sub-1"]);
+      const expandedQueue = yield* queueFor(ENVIRONMENT_ID, ["lead-1", "sub-1"]);
       yield* Queue.offer(expandedQueue, Exit.succeed({ runs: [], questions: [] }));
       yield* expandedSub.nextMatching((value) => value.size === 0);
       expect(readActive(["lead-1", "sub-1"]).size).toBe(0);
@@ -933,7 +952,7 @@ it.effect(
       const olderSub = yield* mountActive(["older-thread"]);
       expect((yield* Queue.take(olderSub.seen)).size).toBe(0);
       expect(liveSubscriptions).toHaveLength(0);
-      const olderQueue = yield* queueFor(["older-thread"]);
+      const olderQueue = yield* queueFor(ENVIRONMENT_ID, ["older-thread"]);
       yield* Queue.offer(
         olderQueue,
         Exit.die(new Error(`Unknown request tag: ${WS_METHODS.workflowsActiveForThreads}`)),
@@ -944,6 +963,36 @@ it.effect(
         "run-fallback",
       ]);
       olderSub.unsubscribe();
+
+      // Each environment receives only its own thread ids, never another environment's.
+      const seenBeforeScoped = yield* Queue.takeAll(requestArrived);
+      expect(seenBeforeScoped.length).toBeGreaterThan(0);
+      const scopedUnsub = registry.subscribe(
+        atoms.activeBackgroundWorkflowsForThreads(
+          JSON.stringify([
+            [ENVIRONMENT_ID, ["private-a"]],
+            [envB, ["private-b"]],
+          ]),
+        ),
+        () => {},
+        { immediate: true },
+      );
+      const scopedRequests = [yield* Queue.take(requestArrived), yield* Queue.take(requestArrived)];
+      const sortedScopedRequests = [...scopedRequests].sort(([left], [right]) =>
+        left.localeCompare(right),
+      );
+      const expectedScopedRequests: Array<readonly [EnvironmentId, ReadonlyArray<string>]> = [
+        [ENVIRONMENT_ID, ["private-a"]],
+        [envB, ["private-b"]],
+      ];
+      expect(sortedScopedRequests).toEqual(
+        expectedScopedRequests.sort(([left], [right]) => left.localeCompare(right)),
+      );
+      const queueA = yield* queueFor(ENVIRONMENT_ID, ["private-a"]);
+      const queueB = yield* queueFor(envB, ["private-b"]);
+      yield* Queue.offer(queueA, Exit.succeed({ runs: [], questions: [] }));
+      yield* Queue.offer(queueB, Exit.succeed({ runs: [], questions: [] }));
+      scopedUnsub();
       registry.dispose();
     }),
 );

@@ -297,6 +297,8 @@ export class WorkflowStore extends Context.Service<
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
+      readonly subject?: ReferenceInput | undefined;
+      readonly ownerThreadId?: string | undefined;
     }) => Effect.Effect<boolean>;
     readonly runStatus: (
       runId: string,
@@ -986,21 +988,98 @@ export const make = Effect.gen(function* () {
     changes,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
+      const subject =
+        run.subject === undefined
+          ? undefined
+          : (() => {
+              const isThread = run.subject.kind === WorkflowReferenceKind.thread;
+              const key = isThread ? run.subject.key.trim() : run.subject.key;
+              if (isThread && key.length === 0) return undefined;
+              const address =
+                isThread &&
+                key !== run.subject.key &&
+                run.subject.address !== null &&
+                typeof run.subject.address === "object" &&
+                !Array.isArray(run.subject.address) &&
+                typeof (run.subject.address as { readonly threadId?: unknown }).threadId ===
+                  "string"
+                  ? { ...run.subject.address, threadId: key }
+                  : run.subject.address;
+              return {
+                kind: run.subject.kind,
+                key,
+                address,
+                title: subjectTitle(run.subject.title),
+                refTitle: graphemePrefix(run.subject.title, REFERENCE_TITLE_KEPT),
+                url: run.subject.url ?? null,
+                state: run.subject.state ?? null,
+              };
+            })();
+      const ownerThreadId = run.ownerThreadId?.trim();
+      const ownerRef =
+        ownerThreadId !== undefined &&
+        ownerThreadId.length > 0 &&
+        (subject?.kind !== WorkflowReferenceKind.thread || subject.key !== ownerThreadId)
+          ? {
+              kind: WorkflowReferenceKind.thread,
+              key: ownerThreadId,
+              address: { threadId: ownerThreadId } satisfies Schema.Json,
+              refTitle: "",
+              url: null,
+              state: null,
+            }
+          : undefined;
+      const refs = [subject, ownerRef].filter((ref) => ref !== undefined);
+      const insertRun = sql`
+        INSERT INTO workflow_runs (
+          run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
+          parent_run_id, parent_wait, subject_kind, subject_key, subject_url, subject_json,
+          started_at, updated_at
+        ) VALUES (
+          ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
+          ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
+          ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
+          ${subject?.kind ?? null}, ${subject?.key ?? null}, ${subject?.url ?? null},
+          ${
+            subject === undefined
+              ? null
+              : jsonText({
+                  kind: subject.kind,
+                  key: subject.key,
+                  address: subject.address,
+                  title: subject.title,
+                  url: subject.url,
+                } satisfies WorkflowRunSubject)
+          },
+          ${at}, ${at}
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING run_id
+      `;
       // A start under a key that already has its run changes nothing, and tells nobody.
-      const inserted = yield* sql`
-          INSERT INTO workflow_runs (
-            run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
-          ) VALUES (
-            ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
-            ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
-            ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
-          )
-          ON CONFLICT DO NOTHING
-          RETURNING run_id
-        `.pipe(Effect.orDie);
-      if (inserted.length === 0) return false;
+      const inserted = yield* (
+        refs.length === 0
+          ? insertRun.pipe(Effect.map((rows) => rows.length > 0))
+          : sql.withTransaction(
+              Effect.gen(function* () {
+                const rows = yield* insertRun;
+                if (rows.length === 0) return false;
+                for (const ref of refs) {
+                  yield* sql`
+                    INSERT INTO workflow_run_references (
+                      run_id, kind, key, address_json, title, url, state, steps_json, origin, noted_at
+                    ) VALUES (
+                      ${run.runId}, ${ref.kind}, ${ref.key}, ${jsonText(ref.address)}, ${ref.refTitle},
+                      ${ref.url}, ${ref.state}, '[]', 'trigger', ${at}
+                    )
+                    ON CONFLICT DO NOTHING
+                  `;
+                }
+                return true;
+              }),
+            )
+      ).pipe(Effect.orDie);
+      if (!inserted) return false;
       yield* PubSub.publish(changes, run.runId);
       yield* tell(run.runId, run.runId, at, { type: "workflow.run_started" });
       return true;

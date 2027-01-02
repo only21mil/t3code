@@ -19,7 +19,7 @@ import {
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
@@ -302,12 +302,13 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const hiddenKeys = useHiddenThreadKeys();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
-  const displayedThreadIds = collectDisplayedSubagentThreadIds({
+  const displayedThreadsByEnvironment = collectDisplayedSubagentThreadIdsByEnvironment({
+    environmentId,
     currentThreadId: threadId,
     projection,
     shells,
   });
-  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadIds);
+  const activeWorkflowsByThread = useActiveBackgroundWorkflows(displayedThreadsByEnvironment);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const stopThread = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const moveToCaptain = useMoveToCaptain();

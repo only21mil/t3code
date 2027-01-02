@@ -26,6 +26,7 @@ import WorkflowExpiryIndexesMigration from "../persistence/Migrations/155_Workfl
 import WorkflowRunsParentWaitIndexMigration from "../persistence/Migrations/158_WorkflowRunsParentWaitIndex.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { startSubjectReference, threadReference } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
@@ -1045,6 +1046,60 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       assert.deepStrictEqual(
         activeTreeIds,
         new Set(["thread-running", "child-active", "grandchild-paused"]),
+      );
+    }),
+  ),
+);
+
+it.effect("persists initial subject and owner with the winning run and trims thread subjects", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const urlSubject = startSubjectReference("https://github.com/pingdotgg/t3code/pull/77");
+      const won = yield* store.runStarted({
+        runId: "atomic-url",
+        workflow: "review",
+        version: 1,
+        engineTag: "review@1",
+        idempotencyKey: "atomic-url",
+        input: {},
+        subject: urlSubject,
+        ownerThreadId: "lead-atomic",
+      });
+      assert.isTrue(won);
+      const lost = yield* store.runStarted({
+        runId: "atomic-url",
+        workflow: "review",
+        version: 1,
+        engineTag: "review@1",
+        idempotencyKey: "atomic-url",
+        input: {},
+        subject: threadReference("lead-loser"),
+        ownerThreadId: "lead-loser",
+      });
+      assert.isFalse(lost);
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-atomic"])).map((run) => run.run_id),
+        ["atomic-url"],
+      );
+      assert.deepStrictEqual(yield* store.activeForThreads(["lead-loser"]), []);
+      const atomicRow = yield* store.run("atomic-url");
+      assert.equal(JSON.parse(atomicRow?.subject_json ?? "{}").key, urlSubject.key);
+
+      const paddedSubject = startSubjectReference(" lead-9 ");
+      assert.equal(paddedSubject.key, "lead-9");
+      yield* store.runStarted({
+        runId: "padded-lead",
+        workflow: "review",
+        version: 1,
+        engineTag: "review@1",
+        idempotencyKey: "padded-lead",
+        input: {},
+        subject: paddedSubject,
+      });
+      assert.deepStrictEqual(
+        (yield* store.activeForThreads(["lead-9"])).map((run) => run.run_id),
+        ["padded-lead"],
       );
     }),
   ),

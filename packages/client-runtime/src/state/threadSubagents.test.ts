@@ -8,8 +8,9 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as DateTime from "effect/DateTime";
 
 import {
-  collectDisplayedSubagentThreadIds,
+  collectDisplayedSubagentThreadIdsByEnvironment,
   deriveThreadSubagentsOverview,
+  formatActiveWorkflowQueryKey,
   hasAnyThreadSubagents,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -832,29 +833,154 @@ describe("deriveThreadSubagentsOverview", () => {
     expect(captainOrdered.indexOf("subagent:claude-wf")).toBeLessThan(
       captainOrdered.indexOf("thread:lead-c"),
     );
-    expect(
-      collectDisplayedSubagentThreadIds({
-        currentThreadId: captainId,
-        projection: {
-          runs: [],
-          subagents: [
-            subagent({
-              id: "claude-wf",
-              threadId: captainId,
-              childThreadId: null,
-              driver: ProviderDriverKind.make("claudeAgent"),
-              status: "completed",
-              workflow: {
-                phases: [],
-                agents: [
-                  { index: 0, childThreadId: memberId, label: "Reviewer", state: "completed" },
-                ],
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const displayedByEnv = collectDisplayedSubagentThreadIdsByEnvironment({
+      environmentId: env,
+      currentThreadId: captainId,
+      projection: {
+        runs: [],
+        subagents: [
+          subagent({
+            id: "claude-wf",
+            threadId: captainId,
+            childThreadId: null,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            status: "completed",
+            workflow: {
+              phases: [],
+              agents: [
+                { index: 0, childThreadId: memberId, label: "Reviewer", state: "completed" },
+              ],
+            },
+          }),
+          subagent({
+            id: "remote-lead",
+            threadId: captainId,
+            childThreadId: null,
+            status: "running",
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: ThreadId.make("remote-thread-1"),
+              label: "Remote",
+            },
+          }),
+        ],
+      },
+      shells: [workerShell],
+    });
+    expect(displayedByEnv.get(env)).toEqual([captainId, memberId, workerId].sort());
+    expect(displayedByEnv.get(remoteEnv)).toEqual(["remote-thread-1"]);
+    expect(formatActiveWorkflowQueryKey(displayedByEnv, new Set([env]))).toBe(
+      JSON.stringify([[env, [captainId, memberId, workerId].sort()]]),
+    );
+    expect(formatActiveWorkflowQueryKey(displayedByEnv, new Set([env, remoteEnv]))).toBe(
+      JSON.stringify([
+        [env, [captainId, memberId, workerId].sort()],
+        [remoteEnv, ["remote-thread-1"]],
+      ]),
+    );
+  });
+
+  it("places a url-subject run on the deepest referencing thread regardless of sibling order", () => {
+    const env = EnvironmentId.make("env-1");
+    const captainId = ThreadId.make("captain-1");
+    const leadA = ThreadId.make("lead-a");
+    const leadB = ThreadId.make("lead-b");
+    const workerW = ThreadId.make("worker-w");
+
+    const activeByThread = indexActiveBackgroundWorkflowsByThread([
+      {
+        environmentId: env,
+        snapshot: {
+          workflows: [{ name: "review", version: 1, triggers: [] }],
+          questions: [],
+          runs: [
+            {
+              runId: "moved-to-url",
+              workflow: "review",
+              version: 1,
+              title: "URL run",
+              status: "waiting",
+              detail: "agent step",
+              result: null,
+              pauses: 0,
+              retired: false,
+              resumesAt: null,
+              parentRunId: null,
+              parentStep: null,
+              startedAt: "2026-06-20T01:00:00.000Z",
+              updatedAt: "2026-06-20T01:00:05.000Z",
+              endedAt: null,
+              subject: {
+                kind: "url",
+                key: "https://github.com/pingdotgg/t3code/pull/123",
+                address: { url: "https://github.com/pingdotgg/t3code/pull/123" },
+                title: "",
+                url: "https://github.com/pingdotgg/t3code/pull/123",
               },
-            }),
+              threadIds: [leadB, workerW],
+            },
           ],
         },
+      },
+    ]);
+
+    const workerShell = {
+      id: workerW,
+      title: "Worker W",
+      status: "idle",
+      activityRunStatus: "completed",
+      lineage: {
+        rootThreadId: captainId,
+        parentThreadId: leadA,
+        relationshipToParent: "subagent",
+      },
+      createdAt: at("2026-06-20T00:00:00.000Z"),
+      updatedAt: at("2026-06-20T00:05:00.000Z"),
+      latestRunStartedAt: at("2026-06-20T00:00:00.000Z"),
+      latestRunCompletedAt: at("2026-06-20T00:05:00.000Z"),
+      activityRunStartedAt: null,
+      runningSubagentCount: 0,
+      forkedFrom: null,
+    } as unknown as OrchestrationV2ThreadShell;
+
+    const leadASubagent = subagent({
+      id: "lead-a-node",
+      threadId: captainId,
+      childThreadId: leadA,
+      status: "completed",
+      title: "Lead A",
+    });
+    const leadBSubagent = subagent({
+      id: "lead-b-node",
+      threadId: captainId,
+      childThreadId: leadB,
+      status: "completed",
+      title: "Lead B",
+    });
+
+    for (const ordered of [
+      [leadBSubagent, leadASubagent],
+      [leadASubagent, leadBSubagent],
+    ]) {
+      const overview = deriveThreadSubagentsOverview({
+        currentThreadId: captainId,
+        environmentId: env,
+        projection: {
+          runs: [run("run-1", "completed")],
+          subagents: ordered,
+        },
         shells: [workerShell],
-      }),
-    ).toEqual([captainId, memberId, workerId].sort());
+        activeWorkflowsByThread: activeByThread,
+      });
+      const byParent = groupBackgroundWorkflowsByParent(overview.rows);
+      expect(byParent.get("thread:lead-b") ?? []).toEqual([]);
+      expect(byParent.get(`thread:${workerW}`)?.map((entry) => entry.node.run.runId)).toEqual([
+        "moved-to-url",
+      ]);
+      expect(overview.rows.find((row) => row.key === `workflow:${env}:moved-to-url`)?.status).toBe(
+        "running",
+      );
+    }
   });
 });

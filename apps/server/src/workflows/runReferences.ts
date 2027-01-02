@@ -77,25 +77,29 @@ export const issueReference = (
 });
 
 /** A thread that started or is attached to a workflow run. */
-export const threadReference = (threadId: string): ReferenceInput => ({
-  kind: WorkflowReferenceKind.thread,
-  key: threadId,
-  address: { threadId },
-  title: "",
-});
+export const threadReference = (threadId: string): ReferenceInput => {
+  const normalized = threadId.trim();
+  return {
+    kind: WorkflowReferenceKind.thread,
+    key: normalized,
+    address: { threadId: normalized },
+    title: "",
+  };
+};
 
 /** A CLI `--subject` value: a web address when valid http(s), otherwise a thread id. */
 export const startSubjectReference = (subject: string): ReferenceInput => {
-  if (URL.canParse(subject) && /^https?:$/.test(new URL(subject).protocol)) {
+  const normalized = subject.trim();
+  if (URL.canParse(normalized) && /^https?:$/.test(new URL(normalized).protocol)) {
     return {
       kind: WorkflowReferenceKind.url,
-      key: subject,
-      address: { url: subject },
+      key: normalized,
+      address: { url: normalized },
       title: "",
-      url: subject,
+      url: normalized,
     };
   }
-  return threadReference(subject);
+  return threadReference(normalized);
 };
 
 /** A pull request by its normalized host and repository, so every way of naming it is one. */
