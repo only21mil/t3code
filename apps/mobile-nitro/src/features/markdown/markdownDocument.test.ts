@@ -432,10 +432,30 @@ describe("inline markdown image extraction and rewriting", () => {
       "https://dev.azure.com/org/project/_apis/git/repositories/repo/pullRequests/42/attachments/demo.gif";
     const text = `See [![demo](${image})](https://example.com/details) here.`;
     expect(markdownParts(text)).toEqual([{ kind: "markdown", line: 0, text }]);
+    expect(extractInlineMarkdownImageUrls(text)).toEqual([]);
     expect(extractInlineMarkdownImageUrls(text, { includeLinked: true })).toEqual([image]);
     expect(rewriteInlineMarkdownImageUrls(text, new Map([[image, "https://env/signed"]]))).toBe(
       "See [![demo](<https://env/signed>)](https://example.com/details) here.",
     );
+
+    const linkedThumb = "[![Preview](./thumb.png)](./full.png)";
+    expect(markdownParts(linkedThumb)).toEqual([{ kind: "markdown", line: 0, text: linkedThumb }]);
+    expect(extractInlineMarkdownImageUrls(linkedThumb)).toEqual([]);
+    expect(extractInlineMarkdownImageUrls(linkedThumb, { includeLinked: true })).toEqual([
+      "./thumb.png",
+    ]);
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        linkedThumb,
+        new Map([["./thumb.png", "https://env/signed-thumb"]]),
+      ),
+    ).toBe("[![Preview](<https://env/signed-thumb>)](./full.png)");
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "[![Preview](./thumb.png)](./thumb.png)",
+        new Map([["./thumb.png", "https://env/signed-thumb"]]),
+      ),
+    ).toBe("[![Preview](<https://env/signed-thumb>)](./thumb.png)");
   });
 
   it("extracts and rewrites nested images in lists and tables without touching code", () => {

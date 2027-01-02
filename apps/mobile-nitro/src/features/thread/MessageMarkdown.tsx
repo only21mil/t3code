@@ -962,11 +962,15 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       if (part.kind === "image") {
         images.push(part.image);
       } else if (part.kind === "markdown") {
-        for (const href of extractInlineMarkdownImageUrls(part.text)) {
+        // Keep linked images out of the inline video conversion path.
+        const unlinkedUrls = part.text.includes("[![")
+          ? new Set(extractInlineMarkdownImageUrls(part.text))
+          : null;
+        for (const href of extractInlineMarkdownImageUrls(part.text, { includeLinked: true })) {
           if (seenNested.has(href)) continue;
-          seenNested.add(href);
           const resolved = resolveMessageMedia(href, "", mediaContext);
           if (resolved.kind === "direct-video" || resolved.kind === "environment-video") {
+            if (unlinkedUrls !== null && !unlinkedUrls.has(href)) continue;
             videos.set(href, resolved);
           } else if (resolved.kind === "environment-image") {
             nestedAssets.push({
@@ -984,6 +988,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
           if (resolved.kind === "environment-image" || resolved.kind === "direct-image") {
             images.push({ url: href, alt: "" });
           }
+          seenNested.add(href);
         }
       }
     }
