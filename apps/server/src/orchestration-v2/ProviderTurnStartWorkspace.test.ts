@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -674,6 +675,67 @@ it.effect(
       assert.isTrue(yield* fs.exists(path.join(worktreePath, "other.txt")));
       assert.isTrue(yield* fs.exists(path.join(aside, ".env")));
       assert.isTrue(yield* fs.exists(path.join(aside, ".git")));
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("checks .git once on a healthy task folder where worktreePath equals projectPath", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, thread } = yield* fixture;
+    const store = yield* TaskFolderStore.TaskFolderStore;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    yield* store.put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: workspaceRoot,
+      anchor: workspaceRoot,
+      projectPath: worktreePath,
+      projectIsWorktree: true,
+      repositories: [],
+    });
+
+    const gitPath = path.resolve(path.join(worktreePath, ".git"));
+    let gitExistsChecks = 0;
+    const countingFs: FileSystem.FileSystem = {
+      ...fs,
+      exists: (target) => {
+        if (path.resolve(target) === gitPath) gitExistsChecks++;
+        return fs.exists(target);
+      },
+    };
+    const restore = yield* WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void).pipe(
+      Effect.provideService(FileSystem.FileSystem, countingFs),
+    );
+    yield* restore(thread);
+    assert.equal(gitExistsChecks, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!symlinksSupported)(
+  "reports keptFolder when a symlink replaces a worktree with a stopped removal aside",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      const aside = `${worktreePath}.removing-abc123`;
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+
+      const otherDir = path.join(baseDir, "other", path.basename(worktreePath));
+      yield* fs.makeDirectory(otherDir, { recursive: true });
+      yield* fs.symlink(otherDir, worktreePath);
+
+      const error = yield* Effect.flip(restore.restore(thread));
+      assert.equal(error._tag, "WorktreeRecreateError");
+      if (error._tag === "WorktreeRecreateError") {
+        assert.equal(error.keptFolder, worktreePath);
+        assert.equal(error.hasFiles, true);
+      }
+      assert.isFalse(yield* fs.exists(path.join(otherDir, ".env")));
+      assert.isTrue(yield* fs.exists(path.join(aside, ".env")));
       assert.isTrue(yield* fs.exists(path.join(adminDir, "t3-removing")));
     }).pipe(Effect.provide(layerTest)),
 );

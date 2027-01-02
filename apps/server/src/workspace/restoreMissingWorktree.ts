@@ -83,7 +83,50 @@ interface WorktreeThread {
   readonly linkOrigin?: OrchestrationV2LinkOrigin | undefined;
 }
 
+type WorktreeProbe = "present" | "no-git" | "leftover" | "missing";
+
 // Only folders holding nothing but leftovers are cleared, never user files.
+const isOnlyLeftoverEntries = (
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  worktreePath: string,
+) =>
+  fileSystem.readDirectory(worktreePath).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(entries, (entry) =>
+        LEFTOVER_WORKTREE_ENTRIES.has(entry)
+          ? fileSystem
+              .stat(path.join(worktreePath, entry))
+              .pipe(Effect.map((info) => info.type === "Directory"))
+          : Effect.succeed(false),
+      ),
+    ),
+    Effect.map((leftovers) => leftovers.every(Boolean)),
+  );
+
+const probeWorktree = (
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  worktreePath: string,
+): Effect.Effect<WorktreeProbe> =>
+  fileSystem.exists(worktreePath).pipe(
+    Effect.orElseSucceed(() => true),
+    Effect.flatMap((exists) =>
+      exists
+        ? fileSystem.exists(path.join(worktreePath, ".git")).pipe(
+            Effect.flatMap((hasGit) =>
+              hasGit
+                ? Effect.succeed<WorktreeProbe>("present")
+                : isOnlyLeftoverEntries(fileSystem, path, worktreePath).pipe(
+                    Effect.map((leftover): WorktreeProbe => (leftover ? "leftover" : "no-git")),
+                  ),
+            ),
+            Effect.orElseSucceed((): WorktreeProbe => "present"),
+          )
+        : Effect.succeed<WorktreeProbe>("missing"),
+    ),
+  );
+
 const isLeftoverWorktreeFolder = (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
@@ -91,20 +134,7 @@ const isLeftoverWorktreeFolder = (
 ) =>
   fileSystem.exists(path.join(worktreePath, ".git")).pipe(
     Effect.flatMap((hasGit) =>
-      hasGit
-        ? Effect.succeed(false)
-        : fileSystem.readDirectory(worktreePath).pipe(
-            Effect.flatMap((entries) =>
-              Effect.forEach(entries, (entry) =>
-                LEFTOVER_WORKTREE_ENTRIES.has(entry)
-                  ? fileSystem
-                      .stat(path.join(worktreePath, entry))
-                      .pipe(Effect.map((info) => info.type === "Directory"))
-                  : Effect.succeed(false),
-              ),
-            ),
-            Effect.map((leftovers) => leftovers.every(Boolean)),
-          ),
+      hasGit ? Effect.succeed(false) : isOnlyLeftoverEntries(fileSystem, path, worktreePath),
     ),
     Effect.orElseSucceed(() => false),
   );
@@ -114,11 +144,8 @@ const isRemovedWorktree = (
   path: Path.Path,
   worktreePath: string,
 ) =>
-  fileSystem.exists(worktreePath).pipe(
-    Effect.orElseSucceed(() => true),
-    Effect.flatMap((exists) =>
-      exists ? isLeftoverWorktreeFolder(fileSystem, path, worktreePath) : Effect.succeed(true),
-    ),
+  probeWorktree(fileSystem, path, worktreePath).pipe(
+    Effect.map((state) => state === "missing" || state === "leftover"),
   );
 
 // A checkout that is gone or holds only leftovers, which restoring would check out again.
@@ -281,7 +308,21 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   );
   const recoverStoppedRemoval = Effect.fn("restoreMissingWorktree.recoverStoppedRemoval")(
     function* (worktreePath: string, requireManaged: boolean) {
-      if (requireManaged && !(yield* isManagedWorktreePath(worktreePath))) return false;
+      if (requireManaged && !(yield* isManagedWorktreePath(worktreePath))) {
+        // A symlink replacing a managed checkout resolves outside the managed root; check its
+        // parent location so a stopped removal aside beside the link is still caught and kept.
+        const targetPath = path.resolve(worktreePath);
+        const isSymlink = yield* fileSystem.lstat(targetPath).pipe(
+          Effect.map((stat) => stat.type === "SymbolicLink"),
+          Effect.orElseSucceed(() => false),
+        );
+        if (
+          !isSymlink ||
+          !(yield* isManagedWorktreePath(path.join(path.dirname(targetPath), ".t3-probe")))
+        ) {
+          return false;
+        }
+      }
       const stopped = yield* findStoppedRemovalAside(worktreePath).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -428,33 +469,53 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
             Effect.map((exists) => !exists),
             Effect.orElseSucceed(() => true),
           );
+      const isSameAsProject = path.resolve(worktreePath) === path.resolve(taskFolder.projectPath);
       // Setup ran in the thread's own folder, so only that folder coming back needs it again.
-      let removed = yield* folderRemoved;
+      let removed: boolean;
+      let projectPresent: boolean | undefined;
       if (taskFolder.projectIsWorktree) {
-        const projectHasGit =
-          !removed &&
-          (yield* fileSystem
-            .exists(path.join(taskFolder.projectPath, ".git"))
-            .pipe(Effect.orElseSucceed(() => true)));
-        if (!projectHasGit) {
+        const worktreeState = yield* probeWorktree(fileSystem, path, worktreePath);
+        removed = worktreeState === "missing" || worktreeState === "leftover";
+        const projectState = isSameAsProject
+          ? worktreeState
+          : yield* probeWorktree(fileSystem, path, taskFolder.projectPath);
+        if (projectState !== "present") {
           const recoveredProject = yield* recoverStoppedRemoval(taskFolder.projectPath, false).pipe(
-            Effect.mapError(
-              (cause) =>
-                new WorktreeRecreateError({
-                  worktreePath: taskFolder.projectPath,
-                  branch,
-                  cause,
-                }),
+            Effect.mapError((cause) =>
+              cause._tag === "PlatformError" && cause.reason._tag === "AlreadyExists"
+                ? new WorktreeRecreateError({
+                    worktreePath: taskFolder.projectPath,
+                    branch,
+                    keptFolder: taskFolder.projectPath,
+                    hasFiles: true,
+                    cause,
+                  })
+                : new WorktreeRecreateError({
+                    worktreePath: taskFolder.projectPath,
+                    branch,
+                    cause,
+                  }),
             ),
           );
           if (recoveredProject && removed) removed = yield* folderRemoved;
+          projectPresent = recoveredProject
+            ? yield* fileSystem
+                .exists(taskFolder.projectPath)
+                .pipe(Effect.orElseSucceed(() => true))
+            : projectState !== "missing";
+        } else {
+          projectPresent = true;
         }
+      } else {
+        removed = yield* folderRemoved;
+        projectPresent = isSameAsProject ? !removed : undefined;
       }
       yield* taskFolders
         .restore({
           taskFolder,
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+          ...(projectPresent === undefined ? {} : { projectPresent }),
           recreate: (checkout) =>
             Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,

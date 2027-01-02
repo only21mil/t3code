@@ -290,6 +290,8 @@ export class TaskFolders extends Context.Service<
       readonly projectCommands: ProjectCommandsNow;
       /** The thread's branch, for a project that lays its folder out with its own command. */
       readonly branch: string;
+      /** Set when the caller already probed (and recovered) `taskFolder.projectPath`. */
+      readonly projectPresent?: boolean;
       readonly recreate: (checkout: TaskFolderCheckout) => Effect.Effect<void, E>;
     }) => Effect.Effect<void, TaskFolderError | TaskFolderCheckoutBlockedError | E>;
     /** The project's layout commands as its `t3.json` holds them now, and whether each is approved. */
@@ -2155,6 +2157,7 @@ const make = Effect.gen(function* () {
     taskFolder,
     branch,
     projectCommands,
+    projectPresent: inputProjectPresent,
     recreate,
   }) {
     const restoreFailed = fail("create", "Could not restore the worktrees");
@@ -2170,7 +2173,9 @@ const make = Effect.gen(function* () {
         Effect.mapError(restoreFailed),
       );
     let projectPresent: boolean;
-    if (taskFolder.projectIsWorktree) {
+    if (inputProjectPresent !== undefined) {
+      projectPresent = inputProjectPresent;
+    } else if (taskFolder.projectIsWorktree) {
       projectPresent = yield* exists(path.join(taskFolder.projectPath, ".git"));
       if (!projectPresent) {
         yield* recoverStopped(taskFolder.projectPath);
