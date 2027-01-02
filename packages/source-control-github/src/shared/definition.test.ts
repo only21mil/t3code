@@ -185,6 +185,7 @@ describe("GitHub repository keys", () => {
       },
     };
     const link = parse("https://github.com/acme/app/pull/5")!;
+    expect(registry.changeRequestHost(identity, "github")).toBe("github.com");
     expect(definition.isChangeRequestInRepository(identity, link)).toBe(true);
     expect(definition.canReadChangeRequestOnHost(identity, link)).toBe(true);
     expect(definition.checkoutChangeRequestHost(identity)).toBe("github.com");
@@ -202,6 +203,7 @@ describe("GitHub repository keys", () => {
   ])("leaves the key of %s alone", (remoteUrl, key) => {
     expect(registry.repositoryKeyFromRemote(remoteUrl)).toBe(key);
     expect(registry.canonicalRepositoryKey(key)).toBe(key);
+    expect(registry.changeRequestHost({ canonicalKey: key }, "github")).toBe(key.split("/")[0]);
   });
 });
 
