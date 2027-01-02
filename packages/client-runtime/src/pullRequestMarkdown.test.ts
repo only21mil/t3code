@@ -561,6 +561,45 @@ describe("media tables", () => {
       [[`attachment:${before}`], [`attachment:${after}`]],
     ]);
   });
+
+  it("keeps a balanced captioned table in one markdown segment while still lifting media outside it", () => {
+    const outside = "https://example.org/outside.png";
+    const table = [
+      "<table>",
+      "<caption>Results</caption>",
+      "<tr><th>Version</th><th>Preview</th></tr>",
+      "<tr><td>Before</td><td>",
+      "",
+      "https://example.org/before.png",
+      "",
+      "</td></tr>",
+      "<tr><td>After</td><td>Fixed</td></tr>",
+      "</table>",
+    ].join("\n");
+    const body = `Intro\n\n${table}\n\n${outside}\n\n- [ ] Done`;
+    const segments = split(body);
+    expect(segments).toEqual([
+      {
+        id: "markdown:0",
+        kind: "markdown",
+        text: `Intro\n\n${table}`,
+        sourceOffset: 0,
+      },
+      { id: "attachment:1", kind: "attachment", url: outside, media: "image" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: "- [ ] Done",
+        sourceOffset: body.indexOf("- [ ] Done"),
+      },
+    ]);
+
+    const unclosed = `<table>\n<tr><td>Oops\n\n${outside}`;
+    expect(split(unclosed)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: "<table>\n<tr><td>Oops", sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: outside, media: "image" },
+    ]);
+  });
 });
 
 describe("change request reference autolinks", () => {

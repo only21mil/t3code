@@ -390,7 +390,7 @@ function mediaTableAt(
   startOffset: number,
   mediaHost: string | undefined,
   resolveUrl: ((url: string) => string) | undefined,
-): { end: number; rows: TableRows | null } {
+): { end: number; balanced: boolean; rows: TableRows | null } {
   const lastCandidate = Math.min(start + TABLE_MAX_LINES, lines.length) - 1;
   let depth = 0;
   let end = start;
@@ -401,7 +401,9 @@ function mediaTableAt(
       (line.match(TABLE_CLOSE_PATTERN)?.length ?? 0);
     if (depth <= 0 || end === lastCandidate) break;
   }
-  if (depth !== 0 || !TABLE_END_PATTERN.test(lines[end]!)) return { end, rows: null };
+  if (depth !== 0 || !TABLE_END_PATTERN.test(lines[end]!)) {
+    return { end, balanced: false, rows: null };
+  }
   // Lifting attachment links out of a table's cells would tear the table apart.
   const rows = tableRows(
     lines.slice(start, end + 1).join("\n"),
@@ -412,7 +414,7 @@ function mediaTableAt(
   const hasMedia = rows?.some((cells) =>
     cells.some((cell) => cell.segments.some((segment) => segment.kind === "attachment")),
   );
-  return { end, rows: hasMedia ? rows : null };
+  return { end, balanced: true, rows: hasMedia ? rows : null };
 }
 
 /**
@@ -654,9 +656,14 @@ function splitBodyAt(
     if (index > tableScannedThrough && TABLE_START_PATTERN.test(line)) {
       const table = mediaTableAt(lines, index, lineStart, mediaHost, resolveUrl);
       tableScannedThrough = table.end;
-      if (table.rows !== null) {
-        flushMarkdown();
-        segments.push({ id: `table:${segments.length}`, kind: "table", rows: table.rows });
+      if (table.rows !== null || table.balanced) {
+        if (table.rows !== null) {
+          flushMarkdown();
+          segments.push({ id: `table:${segments.length}`, kind: "table", rows: table.rows });
+        } else {
+          // Keep balanced fallback tables in one document so cell media cannot split them.
+          markdown.push(...lines.slice(index, table.end + 1));
+        }
         for (; index < table.end; index += 1) lineStart += lines[index]!.length + 1;
         continue;
       }
