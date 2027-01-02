@@ -63,7 +63,7 @@ import {
   removeRebuildableFolders,
   removeWorktreeContents,
 } from "./worktreeContentsWorker.ts";
-import { REMOVAL_MARK, undoStoppedRemoval } from "./worktreeRemoval.ts";
+import { hasPendingRemovalAside, REMOVAL_MARK, undoStoppedRemoval } from "./worktreeRemoval.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
@@ -11552,6 +11552,36 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isTrue(lstatSync(secondLink).isSymbolicLink());
         assert.equal(fs.readlinkSync(secondLink), "../target.txt");
         assert.isFalse(fs.existsSync(mark));
+      }),
+    );
+
+    it.effect("restores a missing worktree and keeps its admin marker until undone", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const root = yield* makeTmpDir("git-worktrees-");
+        const adminDir = yield* makeTmpDir("git-worktree-admin-");
+        const worktreePath = pathService.join(root, "stopped");
+        const aside = pathService.join(root, "stopped.removing-abc123");
+        yield* writeTextFile(aside, ".git", `gitdir: ${adminDir}\n`);
+        yield* writeTextFile(aside, "ignored.log", "keep\n");
+        yield* writeTextFile(adminDir, "HEAD", "saved\n");
+        fs.linkSync(pathService.join(adminDir, "HEAD"), pathService.join(adminDir, "HEAD.lock"));
+        yield* writeTextFile(adminDir, REMOVAL_MARK, aside);
+
+        assert.isTrue(yield* hasPendingRemovalAside(adminDir, worktreePath));
+        assert.isFalse(fs.existsSync(worktreePath));
+
+        yield* undoStoppedRemoval(worktreePath, adminDir);
+
+        assert.isFalse(yield* hasPendingRemovalAside(adminDir, worktreePath));
+        assert.isFalse(fs.existsSync(aside));
+        assert.equal(
+          fs.readFileSync(pathService.join(worktreePath, "ignored.log"), "utf8"),
+          "keep\n",
+        );
+        assert.isFalse(fs.existsSync(pathService.join(adminDir, "HEAD.lock")));
+        assert.isFalse(fs.existsSync(pathService.join(adminDir, REMOVAL_MARK)));
       }),
     );
 

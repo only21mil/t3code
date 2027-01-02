@@ -274,6 +274,32 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     Effect.provideService(Path.Path, path),
     Effect.orElseSucceed(() => null),
   );
+  const findStoppedRemovalForMissing = Effect.fn(
+    "restoreMissingWorktree.findStoppedRemovalForMissing",
+  )(
+    function* (worktreePath: string) {
+      const parent = yield* fileSystem.realPath(path.dirname(worktreePath));
+      const prefix = `${path.basename(worktreePath)}.removing-`;
+      for (const name of yield* fileSystem.readDirectory(parent)) {
+        if (!name.startsWith(prefix)) continue;
+        const aside = path.join(parent, name);
+        const stat = yield* fileSystem
+          .lstat(aside)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+        if (stat?.type !== "Directory") continue;
+        const adminDir = Option.getOrNull(yield* linkedAdminDir(aside));
+        if (adminDir === null) continue;
+        const mark = yield* fileSystem
+          .readFileString(path.join(adminDir, REMOVAL_MARK))
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+        if (mark === aside) return { adminDir, removal: true, submodules: false };
+      }
+      return null;
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+    Effect.orElseSucceed(() => null),
+  );
   const finishInterrupted = Effect.fn("restoreMissingWorktree.finishInterrupted")(
     function* (checkout: { readonly cwd: string; readonly worktreePath: string }) {
       const interrupted = yield* findInterrupted(checkout.worktreePath);
@@ -483,7 +509,13 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         : fileSystem.exists(worktreePath)
     ).pipe(Effect.orElseSucceed(() => true));
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
-    const interrupted = exists && !leftover ? yield* findInterrupted(worktreePath) : null;
+    const interrupted = exists
+      ? !leftover
+        ? yield* findInterrupted(worktreePath)
+        : null
+      : (yield* isManagedWorktreePath(worktreePath))
+        ? yield* findStoppedRemovalForMissing(worktreePath)
+        : null;
     if (interrupted?.removal) {
       yield* undoStoppedRemoval(worktreePath, interrupted.adminDir).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -491,12 +523,16 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
       );
     }
+    const present =
+      exists ||
+      (interrupted?.removal === true &&
+        (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))));
     const pending = branch !== null && interrupted?.submodules === true;
     const hasGit = fileSystem.exists(path.join(worktreePath, ".git"));
     const noCheckout =
-      exists && !leftover && !(yield* hasGit.pipe(Effect.orElseSucceed(() => true)));
+      present && !leftover && !(yield* hasGit.pipe(Effect.orElseSucceed(() => true)));
     if (
-      (exists && !leftover && !pending && !noCheckout) ||
+      (present && !leftover && !pending && !noCheckout) ||
       !(yield* isManagedWorktreePath(worktreePath))
     )
       return;
