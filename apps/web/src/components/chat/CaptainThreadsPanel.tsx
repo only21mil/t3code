@@ -9,6 +9,7 @@ import {
   captainThreadModel,
   captainRowRemoval,
   groupCaptainThreads,
+  hasCaptainStoppableWork,
   pickCaptainRequest,
   sharedCaptainModel,
   type CaptainRequest,
@@ -57,6 +58,7 @@ import {
   useQuietThreadProjection,
   useRemoteDescendantSubagents,
   useReopenedRemoteTasks,
+  useServerConfigs,
 } from "~/state/entities";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
 import { useLinkedThreadOpener } from "~/state/linkedThreadView";
@@ -264,6 +266,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const hiddenKeys = useHiddenThreadKeys();
   const reopenedRemoteTasks = useReopenedRemoteTasks(threadRef);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const serverConfigs = useServerConfigs();
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const stopThread = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const moveToCaptain = useMoveToCaptain();
@@ -312,11 +315,12 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
     folded === ""
       ? listed
       : new Map(CAPTAIN_THREAD_GROUPS.map((group) => [group, listed.get(group)!.filter(matches)]));
-  const busy =
-    overview.rows.some((row) => row.active) ||
-    projection?.runs.some((run) =>
-      ["preparing", "starting", "running", "waiting"].includes(run.status),
-    ) === true;
+  const busy = hasCaptainStoppableWork({
+    rows: overview.rows,
+    runs: projection?.runs,
+    supportsClaimOnlyThreadStop:
+      serverConfigs.get(environmentId)?.environment.capabilities.claimOnlyThreadStop === true,
+  });
 
   const anyLive = (["needsYou", "working", "waiting"] as const).some(
     (group) => listed.get(group)!.length > 0,

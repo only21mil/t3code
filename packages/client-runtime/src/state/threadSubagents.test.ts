@@ -9,7 +9,12 @@ import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { captainRowRemoval, captainRowThreadKey, groupCaptainThreads } from "./captain.ts";
+import {
+  captainRowRemoval,
+  captainRowThreadKey,
+  groupCaptainThreads,
+  hasCaptainStoppableWork,
+} from "./captain.ts";
 import { threadKey } from "./entities.ts";
 import {
   createRemoteDescendantSubagentsAtom,
@@ -999,5 +1004,126 @@ describe("deriveThreadSubagentsOverview", () => {
         isRemoteThreadHidden: (envId, id) => envId === remoteEnv && id === activeChild.id,
       }),
     ).toBe(false);
+  });
+
+  it("excludes claim-only remote descendants from Stop all threads on servers without claimOnlyThreadStop", () => {
+    const remoteEnv = EnvironmentId.make("hx370db2");
+    const remoteLeadId = ThreadId.make("remote-lead");
+    const claim = remoteClaim("hx370db2", "remote-lead", "claim-only", "HX370DB2");
+    const remoteKey = remoteSubagentKey({ environmentId: remoteEnv, threadId: remoteLeadId });
+    const worker = remoteShell("remote-worker", "remote-lead", {
+      activityRunStatus: "running",
+      title: "Direct worker",
+    });
+    const idleRuns = [run("run-1", "completed")];
+    const claimOnlyProjection = {
+      runs: idleRuns,
+      subagents: [],
+      thread: {
+        id: parentId,
+        createdAt: at("2026-06-20T00:00:00.000Z"),
+        linkedThreads: [claim],
+      },
+    };
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: claimOnlyProjection,
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [worker]]]),
+    });
+
+    // The worker stays visible under the idle captain's Threads panel.
+    const groups = groupCaptainThreads(overview.rows, [], EnvironmentId.make("local"));
+    expect(groups.get("working")?.map((row) => row.subagent?.remoteChild?.threadId)).toEqual([
+      "remote-worker",
+    ]);
+    // Older servers only forward remote stops for recorded tasks.
+    expect(
+      hasCaptainStoppableWork({
+        rows: overview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(false);
+    expect(hasCaptainStoppableWork({ rows: overview.rows, runs: idleRuns })).toBe(false);
+    // Servers that advertise claimOnlyThreadStop queue and deliver the claim-only stop.
+    expect(
+      hasCaptainStoppableWork({
+        rows: overview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: true,
+      }),
+    ).toBe(true);
+    // An active captain run still enables Stop all threads regardless of capability.
+    expect(
+      hasCaptainStoppableWork({
+        rows: overview.rows,
+        runs: [run("run-2", "running")],
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(true);
+
+    // Grandchildren under a claim-only lead remain excluded on older servers too.
+    const mid = remoteShell("remote-mid", "remote-lead", {
+      status: "completed",
+      activityRunStatus: null,
+      title: "Mid",
+    });
+    const grandchild = remoteShell("remote-grandchild", "remote-mid", {
+      activityRunStatus: "running",
+      title: "Grandchild",
+    });
+    const nestedOverview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: claimOnlyProjection,
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [mid, grandchild]]]),
+    });
+    expect(
+      hasCaptainStoppableWork({
+        rows: nestedOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(false);
+    expect(
+      hasCaptainStoppableWork({
+        rows: nestedOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: true,
+      }),
+    ).toBe(true);
+
+    // A recorded task for the same claim remains stoppable even on older servers.
+    const taskedOverview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: {
+        ...claimOnlyProjection,
+        subagents: [
+          subagent({
+            id: "task-1",
+            runId: RunId.make("run-1"),
+            childThreadId: null,
+            status: "completed",
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: remoteLeadId,
+              label: "HX370DB2",
+              title: "Remote lead",
+              claimId: "claim-only",
+            },
+          }),
+        ],
+      },
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [worker]]]),
+    });
+    expect(
+      hasCaptainStoppableWork({
+        rows: taskedOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(true);
   });
 });
