@@ -204,6 +204,36 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("keeps escaped and multiline-code-span video tags inside a caption as markdown", () => {
+    const first = '<video src="https://example.com/a.mp4"></video>';
+    const example = '<video src="https://example.com/example.mp4"></video>';
+    const second = '<video src="https://example.com/b.mp4"></video>';
+
+    const escaped = `${first} \\${example}`;
+    expect(split(escaped)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: ` \\${example}`, sourceOffset: first.length },
+    ]);
+
+    const doubleEscaped = `${first} \\\\${second}`;
+    expect(split(doubleEscaped)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      { id: "markdown:1", kind: "markdown", text: " \\\\", sourceOffset: first.length },
+      { id: "attachment:2", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+    ]);
+
+    const multilineCode = `${first} \`${example}\ncontinued\``;
+    expect(split(multilineCode)).toEqual([
+      { id: "attachment:0", kind: "attachment", url: "https://example.com/a.mp4", media: "video" },
+      {
+        id: "markdown:1",
+        kind: "markdown",
+        text: ` \`${example}\ncontinued\``,
+        sourceOffset: first.length,
+      },
+    ]);
+  });
+
   it("leaves the img tag GitHub writes for a dropped image as markdown", () => {
     const body =
       '<img width="1414" alt="image" src="https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422" />';

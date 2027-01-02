@@ -703,10 +703,24 @@ function splitBodyAt(
       ? lines.slice(index, cursor + 1).join("\n")
       : "";
     // Only text after the first clip can be a caption. Mask code without shifting its offsets.
-    const tags = html.includes("`") ? html.replace(/<\/video>.+/iu, blankMarkdownCode) : html;
+    // Include bounded following-line context so multiline code spans are recognized.
+    let tags = html;
+    if (html.includes("`")) {
+      let end = cursor + 1;
+      const latest = Math.min(lines.length, end + CODE_SPAN_MAX_LINES);
+      while (end < latest && !BLANK_LINE_PATTERN.test(lines[end]!)) end += 1;
+      const context =
+        end > cursor + 1 ? `${html}\n${lines.slice(cursor + 1, end).join("\n")}` : html;
+      tags = context.replace(/<\/video>.+/isu, blankMarkdownCode).slice(0, html.length);
+    }
     let previousEnd = 0;
     let videoStart: number | undefined;
     for (const tag of tags.matchAll(VIDEO_SOURCE_TAG_PATTERN)) {
+      if (videoStart === undefined) {
+        let slashes = 0;
+        while (html[tag.index - 1 - slashes] === "\\") slashes += 1;
+        if (slashes % 2 === 1) continue;
+      }
       if (STANDALONE_VIDEO_TAG_PATTERN.test(tag[0])) videoStart ??= tag.index;
       if (videoStart === undefined || !tag[0].startsWith("</")) continue;
       const source = videoTagSource(html.slice(videoStart, tag.index));
