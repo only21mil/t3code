@@ -398,19 +398,35 @@ export const isCaptainClaimReleasedError = (error: unknown): boolean =>
   "cause" in error &&
   error.cause === CAPTAIN_CLAIM_RELEASED_CAUSE;
 
-/** Claims whose whole-thread stop was committed by this `thread.stop` or `run.interrupt`. */
-export const stoppedClaimIdsFromEvents = (
+export interface StoppedClaim {
+  readonly claimId: string;
+  readonly stopCount: number;
+}
+
+/**
+ * Claims and stop generations whose whole-thread stop was committed by this
+ * `thread.stop` or `run.interrupt`. Returns `undefined` when the command
+ * wrote no claim-stop update (such as a Stop committed before claim stops were
+ * recorded), so callers still forward remote task stops instead of skipping them.
+ */
+export const stoppedClaimsFromEvents = (
   threadId: ThreadId,
   storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
-): ReadonlyArray<string> => {
-  const lastTags = storedEvents.findLast(
-    ({ event }) => event.threadId === threadId && event.type === "thread.tags-updated",
+): ReadonlyArray<StoppedClaim> | undefined => {
+  const claimStopEvent = storedEvents.findLast(
+    ({ event }) =>
+      event.threadId === threadId &&
+      event.type === "thread.tags-updated" &&
+      isCaptainHere(event.payload) &&
+      event.payload.linkedThreads?.some(
+        (claim) => claim.stoppedThere === false && claim.stopCount !== undefined,
+      ) === true,
   );
-  if (lastTags?.event.type !== "thread.tags-updated" || !isCaptainHere(lastTags.event.payload)) {
-    return [];
-  }
-  return (lastTags.event.payload.linkedThreads ?? []).flatMap((claim) =>
-    claim.stoppedThere === false ? [claim.claimId] : [],
+  if (claimStopEvent?.event.type !== "thread.tags-updated") return undefined;
+  return (claimStopEvent.event.payload.linkedThreads ?? []).flatMap((claim) =>
+    claim.stoppedThere === false && claim.stopCount !== undefined
+      ? [{ claimId: claim.claimId, stopCount: claim.stopCount }]
+      : [],
   );
 };
 

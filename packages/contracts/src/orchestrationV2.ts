@@ -1285,6 +1285,11 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   /** The takeover this task belongs to. Once the captain no longer holds it, the task is inert. */
   claimId: Schema.optional(TrimmedNonEmptyString),
   /**
+   * The claim's `stopCount` when this task was recorded, so a replayed Stop
+   * never claims to cover a follow-up started under the same claim afterward.
+   */
+  claimStopCount: Schema.optional(NonNegativeInt),
+  /**
    * Nothing is left to stop there: a stop reached it, was refused for good, or the thread
    * or link is gone. A run ending there by itself sets it too, unless the task here was
    * cancelled or stopped and still owes a stop, which its follower keeps sending across
@@ -4711,6 +4716,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+    /** Refuses the command once this claim no longer runs the thread on behalf of a linked captain. */
+    expectedCaptainClaimId: Schema.optional(Schema.String),
+    /** The thread whose claim `expectedCaptainClaimId` must still match (defaults to `parentThreadId`). */
+    expectedCaptainClaimThreadId: Schema.optional(ThreadId),
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on
@@ -4722,6 +4731,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+    /** Refuses the command once this claim no longer runs the thread on behalf of a linked captain. */
+    expectedCaptainClaimId: Schema.optional(Schema.String),
+    /** The thread whose claim `expectedCaptainClaimId` must still match (defaults to `parentThreadId`). */
+    expectedCaptainClaimThreadId: Schema.optional(ThreadId),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

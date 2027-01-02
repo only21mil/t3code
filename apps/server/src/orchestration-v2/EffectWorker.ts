@@ -777,9 +777,9 @@ export const layerExecutor: Layer.Layer<
                 commandId: effect.commandId,
                 requestedAt: effect.createdAt,
                 reason: effect.request.reason,
-                ...(effect.request.claimStopIds === undefined
+                ...(effect.request.claimStops === undefined
                   ? {}
-                  : { claimStopIds: effect.request.claimStopIds }),
+                  : { claimStops: effect.request.claimStops }),
               })
               .pipe(
                 Effect.mapError(
