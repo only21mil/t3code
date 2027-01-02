@@ -3,16 +3,13 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
-  phoneAlertHoldPublishingIds,
-  phoneAlertHoldSnapshotIds,
+  createPhoneAlertHoldPublishingAtom,
+  createPhoneAlertHoldSnapshotKeyAtom,
   phoneAlertHoldSnapshotKey,
   phoneAlertHoldTargets,
-  readPhoneAlertHoldPublishing,
   refreshPhoneAlertHoldPublishing,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { AuthRelayReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
@@ -79,30 +76,22 @@ function PhoneAlertHoldSection() {
   }));
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const canReadRelay = useEnvironmentsWithScope(environments, AuthRelayReadScope);
-  const eligibleKey = JSON.stringify(
-    [...phoneAlertHoldPublishingIds(environments, (id) => canReadRelay.has(id))].sort(),
+  const baseSnapshotKey = phoneAlertHoldSnapshotKey(environments, (id) => canReadRelay.has(id));
+  const snapshotKeyAtom = useMemo(
+    () => createPhoneAlertHoldSnapshotKeyAtom(baseSnapshotKey, environmentCatalog.stateAtom),
+    [baseSnapshotKey],
   );
-  const snapshotKey = phoneAlertHoldSnapshotKey(environments, (id) => canReadRelay.has(id));
+  const snapshotKey = useAtomValue(snapshotKeyAtom);
   const livePublishingAtom = useMemo(
-    () =>
-      Atom.make((get) =>
-        readPhoneAlertHoldPublishing(
-          JSON.parse(eligibleKey) as ReadonlyArray<EnvironmentId>,
-          (id) => get(cloudLinkStateAtom(id)),
-        ),
-      ),
-    [eligibleKey],
+    () => createPhoneAlertHoldPublishingAtom(snapshotKey, cloudLinkStateAtom, appAtomRegistry),
+    [snapshotKey],
   );
   const livePublishing = useAtomValue(livePublishingAtom);
   const focused = useIsFocused();
   // Other clients can change publishing while this screen is covered or across a reconnect.
   useEffect(() => {
     if (!focused) return;
-    refreshPhoneAlertHoldPublishing(
-      appAtomRegistry,
-      cloudLinkStateAtom,
-      phoneAlertHoldSnapshotIds(snapshotKey),
-    );
+    refreshPhoneAlertHoldPublishing(appAtomRegistry, cloudLinkStateAtom, snapshotKey);
   }, [focused, snapshotKey]);
   const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m, livePublishing);
   if (targets.length === 0) return null;

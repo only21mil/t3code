@@ -33,8 +33,9 @@ import type {
 } from "./connection/presentation.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import {
+  createPhoneAlertHoldPublishingAtom,
+  createPhoneAlertHoldSnapshotKeyAtom,
   phoneAlertHoldPublishingIds,
-  phoneAlertHoldSnapshotIds,
   phoneAlertHoldSnapshotKey,
   phoneAlertHoldTargets,
   readPhoneAlertHoldPublishing,
@@ -543,13 +544,20 @@ describe("phoneAlertHoldTargets", () => {
       const registry = AtomRegistry.make();
       yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
 
-      const initialKey = phoneAlertHoldSnapshotKey([env], () => true);
-      const updatedKey = phoneAlertHoldSnapshotKey([updatedEnv], () => true);
+      const initialKey = phoneAlertHoldSnapshotKey(
+        [env],
+        () => true,
+        () => 1,
+      );
+      const updatedKey = phoneAlertHoldSnapshotKey(
+        [updatedEnv],
+        () => true,
+        () => 2,
+      );
       expect(updatedKey).not.toBe(initialKey);
-      expect(phoneAlertHoldSnapshotIds(initialKey)).toEqual([env.environmentId]);
 
       // An unstarted Initial atom is skipped so subscription does not double-fetch.
-      expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, [env.environmentId])).toBe(0);
+      expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, initialKey)).toBe(0);
       expect(reads).toBe(1);
 
       yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
@@ -560,8 +568,10 @@ describe("phoneAlertHoldTargets", () => {
           [env],
           () => true,
           mSource,
-          readPhoneAlertHoldPublishing([env.environmentId], (id) =>
-            registry.get(linkStateAtom(id)),
+          readPhoneAlertHoldPublishing(
+            [env.environmentId],
+            (id) => registry.get(linkStateAtom(id)),
+            { registry, key: initialKey },
           ),
         ),
       ).toEqual([]);
@@ -573,19 +583,15 @@ describe("phoneAlertHoldTargets", () => {
           [updatedEnv],
           () => true,
           mSource,
-          readPhoneAlertHoldPublishing([updatedEnv.environmentId], (id) =>
-            registry.get(linkStateAtom(id)),
+          readPhoneAlertHoldPublishing(
+            [updatedEnv.environmentId],
+            (id) => registry.get(linkStateAtom(id)),
+            { registry, key: updatedKey },
           ),
-        ),
-      ).toEqual([]);
+        ).map((target) => target.environment.environmentId),
+      ).toEqual([env.environmentId]);
 
-      expect(
-        refreshPhoneAlertHoldPublishing(
-          registry,
-          linkStateAtom,
-          phoneAlertHoldSnapshotIds(updatedKey),
-        ),
-      ).toBe(1);
+      expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, updatedKey)).toBe(1);
       yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
         suspendOnWaiting: true,
       });
@@ -594,12 +600,146 @@ describe("phoneAlertHoldTargets", () => {
           [updatedEnv],
           () => true,
           mSource,
-          readPhoneAlertHoldPublishing([updatedEnv.environmentId], (id) =>
-            registry.get(linkStateAtom(id)),
+          readPhoneAlertHoldPublishing(
+            [updatedEnv.environmentId],
+            (id) => registry.get(linkStateAtom(id)),
+            { registry, key: updatedKey },
           ),
         ).map((target) => target.environment.environmentId),
       ).toEqual([env.environmentId]);
     }),
+  );
+
+  it.effect(
+    "masks stale waiting results and restarts in-flight reads when an environment reconnects",
+    () =>
+      Effect.gen(function* () {
+        const publishingEnv = makeEnvironment("mini", {
+          agentActivityPublishing: true,
+          phoneAlertHold: true,
+        });
+        const nonPublishingEnv = makeEnvironment("mini", {
+          agentActivityPublishing: false,
+          phoneAlertHold: true,
+        });
+        const connectionState = Atom.make(AsyncResult.success({ generation: 1 }));
+        const pendingReads: Array<{
+          readonly read: number;
+          readonly resolve: (value: boolean) => void;
+        }> = [];
+        const linkStateAtom = Atom.family((_id: EnvironmentId) =>
+          Atom.make(
+            Effect.callback<PhoneAlertHoldLinkState>((resume) => {
+              const read = pendingReads.length + 1;
+              pendingReads.push({
+                read,
+                resolve: (publishAgentActivity) =>
+                  resume(
+                    Effect.succeed({
+                      linked: true,
+                      linkRevoked: false,
+                      relayUrl: "https://relay.example",
+                      publishAgentActivity,
+                    }),
+                  ),
+              });
+            }),
+          ).pipe(Atom.swr({ staleTime: 5_000, revalidateOnMount: true }), Atom.setIdleTTL(300_000)),
+        );
+
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+
+        const baseTrueKey = phoneAlertHoldSnapshotKey([publishingEnv], () => true);
+        const trueKeyAtom = createPhoneAlertHoldSnapshotKeyAtom(baseTrueKey, () => connectionState);
+        const gen1Key = registry.get(trueKeyAtom);
+        const gen1PublishingAtom = createPhoneAlertHoldPublishingAtom(
+          gen1Key,
+          linkStateAtom,
+          registry,
+        );
+        const unmountGen1 = registry.mount(gen1PublishingAtom);
+        yield* Effect.addFinalizer(() => Effect.sync(unmountGen1));
+
+        // Initial read starts once; completing it caches `true`.
+        expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, gen1Key)).toBe(0);
+        expect(pendingReads).toHaveLength(1);
+        pendingReads[0]?.resolve(true);
+        yield* AtomRegistry.getResult(registry, linkStateAtom(publishingEnv.environmentId), {
+          suspendOnWaiting: true,
+        });
+        expect(registry.get(gen1PublishingAtom).get(publishingEnv.environmentId)).toBe(true);
+
+        // A slow pre-reconnect refresh retains the cached `true` with `waiting=true`, which must be masked.
+        expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, gen1Key)).toBe(1);
+        expect(pendingReads).toHaveLength(2);
+        const baseFalseKey = phoneAlertHoldSnapshotKey([nonPublishingEnv], () => true);
+        const falseKeyAtom = createPhoneAlertHoldSnapshotKeyAtom(
+          baseFalseKey,
+          () => connectionState,
+        );
+        registry.set(connectionState, AsyncResult.success({ generation: 2 }));
+        const gen2FalseKey = registry.get(falseKeyAtom);
+        expect(gen2FalseKey).not.toBe(gen1Key);
+
+        // Even before refresh runs on reconnect, the cached pre-reconnect `true` is masked.
+        const gen2FalsePublishingAtom = createPhoneAlertHoldPublishingAtom(
+          gen2FalseKey,
+          linkStateAtom,
+          registry,
+        );
+        expect(
+          phoneAlertHoldTargets(
+            [nonPublishingEnv],
+            () => true,
+            mSource,
+            registry.get(gen2FalsePublishingAtom),
+          ),
+        ).toEqual([]);
+
+        // Even with read #2 still pending, reconnect interrupts it and starts read #3.
+        expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, gen2FalseKey)).toBe(1);
+        expect(pendingReads).toHaveLength(3);
+
+        // While read #3 is in flight, the cached `true` stays hidden under the `false` snapshot.
+        expect(
+          phoneAlertHoldTargets(
+            [nonPublishingEnv],
+            () => true,
+            mSource,
+            registry.get(gen2FalsePublishingAtom),
+          ),
+        ).toEqual([]);
+
+        // A late response from pre-reconnect read #2 must not win; read #3 decides.
+        pendingReads[1]?.resolve(true);
+        yield* Effect.yieldNow;
+        expect(registry.get(gen2FalsePublishingAtom).size).toBe(0);
+        pendingReads[2]?.resolve(false);
+        yield* AtomRegistry.getResult(registry, linkStateAtom(nonPublishingEnv.environmentId), {
+          suspendOnWaiting: true,
+        });
+        expect(registry.get(gen2FalsePublishingAtom).get(nonPublishingEnv.environmentId)).toBe(
+          false,
+        );
+
+        // Reconnecting again with the same `true` snapshot bumps the generation key so cooldowns reset.
+        registry.set(connectionState, AsyncResult.success({ generation: 3 }));
+        const gen3TrueKey = registry.get(trueKeyAtom);
+        expect(gen3TrueKey).not.toBe(gen1Key);
+        expect(refreshPhoneAlertHoldPublishing(registry, linkStateAtom, gen3TrueKey)).toBe(1);
+        expect(pendingReads).toHaveLength(4);
+        pendingReads[3]?.resolve(true);
+        yield* AtomRegistry.getResult(registry, linkStateAtom(publishingEnv.environmentId), {
+          suspendOnWaiting: true,
+        });
+        const gen3TruePublishingAtom = createPhoneAlertHoldPublishingAtom(
+          gen3TrueKey,
+          linkStateAtom,
+          registry,
+        );
+        expect(registry.get(gen3TruePublishingAtom).get(publishingEnv.environmentId)).toBe(true);
+      }),
   );
 
   it.effect("reflects activity toggles immediately through a shared linkStateAtom", () =>

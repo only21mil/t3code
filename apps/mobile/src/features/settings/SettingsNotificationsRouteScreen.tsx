@@ -9,11 +9,10 @@ import {
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
-  phoneAlertHoldPublishingIds,
-  phoneAlertHoldSnapshotIds,
+  createPhoneAlertHoldPublishingAtom,
+  createPhoneAlertHoldSnapshotKeyAtom,
   phoneAlertHoldSnapshotKey,
   phoneAlertHoldTargets,
-  readPhoneAlertHoldPublishing,
   refreshPhoneAlertHoldPublishing,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
@@ -38,7 +37,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -69,6 +67,7 @@ import {
   subscribeAgentAwarenessRegistrationStatus,
   updateAgentAwarenessRegistrationPreferences,
 } from "../agent-awareness/remoteRegistration";
+import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import {
   CloudEnvironmentLinkError,
@@ -125,7 +124,9 @@ const updateEnvironmentPreference = Effect.fn("updateEnvironmentPreference")(fun
     updateLiveActivityPreference.run(appAtomRegistry, { environmentId, input: enabled }),
   );
   if (Exit.isSuccess(exit)) {
-    if (exit.value === "updated") refreshPhoneAlertLink(environmentId);
+    if (exit.value === "updated" || exit.value === "unlinked") {
+      refreshPhoneAlertLink(environmentId);
+    }
     return exit.value;
   }
   if (!Cause.hasInterruptsOnly(exit.cause)) refreshPhoneAlertLink(environmentId);
@@ -231,28 +232,20 @@ function PhoneAlertHoldRow() {
   const { environments } = useEnvironments();
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const canReadRelay = useEnvironmentsWithScope(environments, AuthRelayReadScope);
-  const eligibleKey = JSON.stringify(
-    [...phoneAlertHoldPublishingIds(environments, (id) => canReadRelay.has(id))].sort(),
+  const baseSnapshotKey = phoneAlertHoldSnapshotKey(environments, (id) => canReadRelay.has(id));
+  const snapshotKeyAtom = useMemo(
+    () => createPhoneAlertHoldSnapshotKeyAtom(baseSnapshotKey, environmentCatalog.stateAtom),
+    [baseSnapshotKey],
   );
-  const snapshotKey = phoneAlertHoldSnapshotKey(environments, (id) => canReadRelay.has(id));
+  const snapshotKey = useAtomValue(snapshotKeyAtom);
   const livePublishingAtom = useMemo(
-    () =>
-      Atom.make((get) =>
-        readPhoneAlertHoldPublishing(
-          JSON.parse(eligibleKey) as ReadonlyArray<EnvironmentId>,
-          (id) => get(cloudLinkStateAtom(id)),
-        ),
-      ),
-    [eligibleKey],
+    () => createPhoneAlertHoldPublishingAtom(snapshotKey, cloudLinkStateAtom, appAtomRegistry),
+    [snapshotKey],
   );
   const livePublishing = useAtomValue(livePublishingAtom);
   useFocusEffect(
     useCallback(() => {
-      refreshPhoneAlertHoldPublishing(
-        appAtomRegistry,
-        cloudLinkStateAtom,
-        phoneAlertHoldSnapshotIds(snapshotKey),
-      );
+      refreshPhoneAlertHoldPublishing(appAtomRegistry, cloudLinkStateAtom, snapshotKey);
     }, [snapshotKey]),
   );
   const [saving, setSaving] = useState<boolean | null>(null);

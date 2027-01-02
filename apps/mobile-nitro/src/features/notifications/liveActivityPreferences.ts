@@ -346,6 +346,7 @@ export async function applyLiveActivityUpdatesPreference(input: {
           > => {
             const canUpdate = canManageConnect(env.environmentId, AuthRelayWriteScope);
             let status: "updated" | "unlinked" | "unsupported" | "disconnected" = "unlinked";
+            let reportedUnlinked = false;
             if (canUpdate) {
               const exit = await Effect.runPromiseExit(
                 updateLiveActivityPreferenceCommand.run(appAtomRegistry, {
@@ -364,6 +365,7 @@ export async function applyLiveActivityUpdatesPreference(input: {
               }
               status = exit.value;
               if (status === "updated") input.onEnvironmentSettled?.(env.environmentId);
+              reportedUnlinked = status === "unlinked";
             }
             if (status === "updated" || status === "disconnected") return status;
             if (
@@ -374,6 +376,7 @@ export async function applyLiveActivityUpdatesPreference(input: {
                 canManageConnect(env.environmentId, AuthRelayWriteScope)
               )
             ) {
+              if (reportedUnlinked) input.onEnvironmentSettled?.(env.environmentId);
               return status;
             }
             const linkExit = await Effect.runPromiseExit(
