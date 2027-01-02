@@ -895,7 +895,15 @@ it.effect(
       const headSnapshots = yield* Ref.make<ReadonlyArray<string>>([]);
       const statusCalls = yield* Ref.make(0);
       const restoreProbeStarted = yield* Ref.make<Deferred.Deferred<void> | null>(null);
-      const restoreRealPathStarted = yield* Ref.make<Deferred.Deferred<void> | null>(null);
+      const restoreRealPathGate = yield* Ref.make<{
+        readonly remaining: number;
+        readonly done: Deferred.Deferred<void>;
+      } | null>(null);
+      const statusGate = yield* Ref.make<{
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+        readonly failWhenReleased: boolean;
+      } | null>(null);
       const activeGate = yield* Ref.make<{
         readonly started: Deferred.Deferred<void>;
         readonly release: Deferred.Deferred<void>;
@@ -918,19 +926,18 @@ it.effect(
           return FileSystem.FileSystem.of({
             ...fs,
             realPath: (target) =>
-              fs
-                .realPath(target)
-                .pipe(
-                  Effect.ensuring(
-                    target === cwd
-                      ? Ref.get(restoreRealPathStarted).pipe(
-                          Effect.flatMap((gate) =>
-                            gate === null ? Effect.void : Deferred.succeed(gate, undefined),
-                          ),
-                        )
-                      : Effect.void,
-                  ),
-                ),
+              (target === cwd
+                ? Ref.modify(restoreRealPathGate, (gate) => {
+                    if (gate === null) return [null, null] as const;
+                    if (gate.remaining <= 1) return [gate.done, null] as const;
+                    return [null, { ...gate, remaining: gate.remaining - 1 }] as const;
+                  }).pipe(
+                    Effect.flatMap((done) =>
+                      done === null ? Effect.void : Deferred.succeed(done, undefined),
+                    ),
+                  )
+                : Effect.void
+              ).pipe(Effect.as(target)),
           });
         }),
       ).pipe(Layer.provide(NodeServices.layer));
@@ -961,6 +968,21 @@ it.effect(
               resolveCleanHead: (target) =>
                 Effect.gen(function* () {
                   if (yield* Ref.get(restoring)) yield* Ref.set(statusDuringRestore, true);
+                  const gate = yield* Ref.get(statusGate);
+                  if (gate !== null && target === cwd) {
+                    yield* Ref.set(statusGate, null);
+                    yield* Deferred.succeed(gate.started, undefined);
+                    yield* Deferred.await(gate.release);
+                    if (gate.failWhenReleased) {
+                      return yield* new VcsProcessExitError({
+                        operation: "resolveCleanHead",
+                        command: "git",
+                        cwd: target,
+                        exitCode: 128,
+                        detail: "transient index read conflict during restore",
+                      });
+                    }
+                  }
                   yield* Ref.update(statusCalls, (count) => count + 1);
                   return (yield* Ref.get(heads)).get(target) ?? null;
                 }),
@@ -1047,8 +1069,38 @@ it.effect(
         assert.isTrue(Option.isSome(turnB1));
         assert.deepEqual(yield* Ref.get(headSnapshots), ["a", "a", "b"]);
 
-        // Thread B's next turn reuses its known ordinal state with zero extra status calls even
-        // while the shared repo is dirty and thread A holds the capture lock again.
+        // Thread B's next turn reuses its known ordinal state with zero extra status calls while
+        // thread A holds the lock for an immutable commit snapshot.
+        const gateClean = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: true,
+        };
+        yield* Ref.set(activeGate, gateClean);
+        const captureAClean = yield* checkpoints
+          .captureRepository({
+            scope: repoA!,
+            runId: rootA.runId!,
+            nodeId: rootA.nodeId,
+            ordinalWithinScope: 2,
+            capturedAt: rootA.createdAt,
+            baselineCapturedAt: rootA.createdAt,
+            baselineRecorded: false,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(gateClean.started);
+        const statusesBeforeCleanB1 = yield* Ref.get(statusCalls);
+        const baselineCleanB1 = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* Fiber.join(baselineCleanB1);
+        assert.strictEqual(yield* Ref.get(statusCalls), statusesBeforeCleanB1);
+        yield* Deferred.succeed(gateClean.release, undefined);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(captureAClean);
+
+        // While thread A holds the lock for a dirty worktree capture, thread B must wait even
+        // when its cached ordinal matches, so it cannot edit files before A finishes staging.
         const gate2 = {
           started: yield* Deferred.make<void>(),
           release: yield* Deferred.make<void>(),
@@ -1061,7 +1113,7 @@ it.effect(
             scope: repoA!,
             runId: rootA.runId!,
             nodeId: rootA.nodeId,
-            ordinalWithinScope: 2,
+            ordinalWithinScope: 3,
             capturedAt: rootA.createdAt,
             baselineCapturedAt: rootA.createdAt,
             baselineRecorded: false,
@@ -1072,11 +1124,14 @@ it.effect(
         const baselineB1 = yield* checkpoints
           .captureBaseline({ scope: rootB, ordinalWithinScope: 1, thread })
           .pipe(Effect.forkChild);
-        yield* Fiber.join(baselineB1);
-        assert.strictEqual(yield* Ref.get(statusCalls), statusesBeforeB1);
+        yield* TestClock.adjust("1 second");
+        const pollDuringDirtyCapture = baselineB1.pollUnsafe();
         yield* Deferred.succeed(gate2.release, undefined);
         yield* TestClock.adjust("10 seconds");
         yield* Fiber.join(captureA2);
+        yield* Fiber.join(baselineB1);
+        assert.isUndefined(pollDuringDirtyCapture);
+        assert.strictEqual(yield* Ref.get(statusCalls), statusesBeforeB1);
 
         // When a restore is rewriting the shared folder, thread B still waits for its lock even
         // when its cached ordinal matches or when it would otherwise take the lock-free path.
@@ -1146,7 +1201,7 @@ it.effect(
 
         // Interrupting a queued restore must clear its pending state so later turns proceed.
         const interruptedRealPath = yield* Deferred.make<void>();
-        yield* Ref.set(restoreRealPathStarted, interruptedRealPath);
+        yield* Ref.set(restoreRealPathGate, { remaining: 2, done: interruptedRealPath });
         const interruptedRestore = yield* checkpoints
           .restore({ targets: [{ scope: repoA!, checkpoint: target }], scopes: [repoA!] })
           .pipe(Effect.forkChild);
@@ -1158,7 +1213,7 @@ it.effect(
 
         // A live queued restore blocks both the cached and lock-free baseline shortcuts.
         const queuedRealPath = yield* Deferred.make<void>();
-        yield* Ref.set(restoreRealPathStarted, queuedRealPath);
+        yield* Ref.set(restoreRealPathGate, { remaining: 2, done: queuedRealPath });
         const queuedRestore = yield* checkpoints
           .restore({ targets: [{ scope: repoA!, checkpoint: target }], scopes: [repoA!] })
           .pipe(Effect.forkChild);
@@ -1201,6 +1256,62 @@ it.effect(
         assert.isUndefined(uncachedPollDuringQueuedRestore);
         assert.isUndefined(cachedPollAfterCaptureRelease);
         assert.isUndefined(uncachedPollAfterCaptureRelease);
+        assert.isFalse(yield* Ref.get(statusDuringRestore));
+
+        // If a lock-free status probe fails after a concurrent restore starts, thread B falls back
+        // to waiting for the restore lock instead of returning early with a logged warning.
+        yield* Ref.set(heads, new Map([[cwd, headB]]));
+        const captureDGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: true,
+          sleepAfterRelease: false,
+        };
+        yield* Ref.set(activeGate, captureDGate);
+        const captureD = yield* checkpoints
+          .captureRepository({
+            scope: repoC!,
+            runId: rootC.runId!,
+            nodeId: rootC.nodeId,
+            ordinalWithinScope: 2,
+            capturedAt: rootC.createdAt,
+            baselineCapturedAt: rootC.createdAt,
+            baselineRecorded: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(captureDGate.started);
+
+        const raceStatusGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          failWhenReleased: true,
+        };
+        yield* Ref.set(statusGate, raceStatusGate);
+        const baselineRacingRestore = yield* checkpoints
+          .captureBaseline({ scope: rootB, ordinalWithinScope: 3, thread })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(raceStatusGate.started);
+
+        const raceRestoreGate = {
+          started: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+          slow: false,
+        };
+        yield* Ref.set(activeGate, raceRestoreGate);
+        yield* Deferred.succeed(captureDGate.release, undefined);
+        yield* Fiber.join(captureD);
+        const raceRestore = yield* checkpoints
+          .restore({ targets: [{ scope: repoA!, checkpoint: target }], scopes: [repoA!] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(raceRestoreGate.started);
+
+        yield* Deferred.succeed(raceStatusGate.release, undefined);
+        yield* TestClock.adjust("100 millis");
+        const pollDuringFailedProbeRestore = baselineRacingRestore.pollUnsafe();
+        yield* Deferred.succeed(raceRestoreGate.release, undefined);
+        yield* Fiber.join(raceRestore);
+        yield* Fiber.join(baselineRacingRestore);
+        assert.isUndefined(pollDuringFailedProbeRestore);
         assert.isFalse(yield* Ref.get(statusDuringRestore));
       }).pipe(Effect.provide(layerTest));
     }),

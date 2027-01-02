@@ -443,28 +443,30 @@ export const layer: Layer.Layer<
       refusedStartRef(scopeId, turnOrdinal).pipe(Effect.provideService(Digest.Digest, crypto));
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const workspaceLocks = yield* KeyedLock.make<string>();
-    const pendingOrActiveRestores = new Map<string, number>();
-    const restoreVersions = new Map<string, number>();
-    const bumpRestoreVersion = (cwd: string) => {
-      restoreVersions.set(cwd, (restoreVersions.get(cwd) ?? 0) + 1);
+    const pendingOrActiveWorktreeOps = new Map<string, number>();
+    const worktreeOpVersions = new Map<string, number>();
+    const bumpWorktreeOpVersion = (cwd: string) => {
+      worktreeOpVersions.set(cwd, (worktreeOpVersions.get(cwd) ?? 0) + 1);
     };
     const withWorkspaceLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
       workspaceLocks.withLock(cwd, effect);
-    const withRestoreLock = <A, E, R>(cwd: string, run: Effect.Effect<A, E, R>) =>
+    const trackWorktreeOp = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
       Effect.acquireUseRelease(
         Effect.sync(() => {
-          pendingOrActiveRestores.set(cwd, (pendingOrActiveRestores.get(cwd) ?? 0) + 1);
-          bumpRestoreVersion(cwd);
+          pendingOrActiveWorktreeOps.set(cwd, (pendingOrActiveWorktreeOps.get(cwd) ?? 0) + 1);
+          bumpWorktreeOpVersion(cwd);
         }),
-        () => withWorkspaceLock(cwd, run),
+        () => effect,
         () =>
           Effect.sync(() => {
-            const remaining = (pendingOrActiveRestores.get(cwd) ?? 1) - 1;
-            if (remaining <= 0) pendingOrActiveRestores.delete(cwd);
-            else pendingOrActiveRestores.set(cwd, remaining);
-            bumpRestoreVersion(cwd);
+            const remaining = (pendingOrActiveWorktreeOps.get(cwd) ?? 1) - 1;
+            if (remaining <= 0) pendingOrActiveWorktreeOps.delete(cwd);
+            else pendingOrActiveWorktreeOps.set(cwd, remaining);
+            bumpWorktreeOpVersion(cwd);
           }),
       );
+    const withWorktreeLock = <A, E, R>(cwd: string, run: Effect.Effect<A, E, R>) =>
+      trackWorktreeOp(cwd, withWorkspaceLock(cwd, run));
 
     const captureTimeouts = yield* Cache.make<string, number>({
       capacity: 128,
@@ -665,7 +667,7 @@ export const layer: Layer.Layer<
       readonly sourceOrdinalWithinScope?: number | undefined;
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) =>
-      withWorkspaceLock(
+      withWorktreeLock(
         input.scope.cwd,
         Effect.gen(function* () {
           if (!(yield* checkpointStore.isGitRepository(input.scope.cwd))) {
@@ -780,27 +782,33 @@ export const layer: Layer.Layer<
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) {
       const { cwd, id } = input.scope;
-      const version = restoreVersions.get(cwd) ?? 0;
-      if ((pendingOrActiveRestores.get(cwd) ?? 0) === 0) {
+      const version = worktreeOpVersions.get(cwd) ?? 0;
+      const canBypass = () =>
+        (pendingOrActiveWorktreeOps.get(cwd) ?? 0) === 0 &&
+        (worktreeOpVersions.get(cwd) ?? 0) === version;
+      if ((pendingOrActiveWorktreeOps.get(cwd) ?? 0) === 0) {
         if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
-        if (
-          (yield* workspaceLocks.activeKeys).includes(cwd) &&
-          (pendingOrActiveRestores.get(cwd) ?? 0) === 0 &&
-          (restoreVersions.get(cwd) ?? 0) === version
-        ) {
-          const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
-          const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-          if (
-            cleanHead !== null &&
-            (pendingOrActiveRestores.get(cwd) ?? 0) === 0 &&
-            (restoreVersions.get(cwd) ?? 0) === version
-          ) {
-            repositoryStates.set(id, { ordinal: input.ordinalWithinScope, cleanHead, seenAt });
-            return;
+        if ((yield* workspaceLocks.activeKeys).includes(cwd) && canBypass()) {
+          const resolved = yield* checkpointStore.resolveCleanHead(cwd).pipe(
+            Effect.map((cleanHead) => ({ ok: true as const, cleanHead })),
+            Effect.catch((error) =>
+              canBypass() ? Effect.fail(error) : Effect.succeed({ ok: false as const }),
+            ),
+          );
+          if (resolved.ok && resolved.cleanHead !== null) {
+            const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+            if (canBypass()) {
+              repositoryStates.set(id, {
+                ordinal: input.ordinalWithinScope,
+                cleanHead: resolved.cleanHead,
+                seenAt,
+              });
+              return;
+            }
           }
         }
       }
-      return yield* withWorkspaceLock(
+      return yield* withWorktreeLock(
         cwd,
         Effect.gen(function* () {
           // Usually the state its last run ended with, so most turns start without asking Git.
@@ -1135,6 +1143,8 @@ export const layer: Layer.Layer<
           };
         }),
       ).pipe(
+        (effect) =>
+          input.cleanHead === undefined ? trackWorktreeOp(input.scope.cwd, effect) : effect,
         Effect.mapError(
           (cause) =>
             new CheckpointCaptureError({
@@ -1275,7 +1285,7 @@ export const layer: Layer.Layer<
         yield* Effect.forEach(
           input.targets,
           (target, index) =>
-            withRestoreLock(
+            withWorktreeLock(
               target.scope.cwd,
               Effect.gen(function* () {
                 // Git restores populated submodules recursively, even without a separate target.
@@ -1366,7 +1376,7 @@ export const layer: Layer.Layer<
             Effect.forEach(
               snapshots.toReversed(),
               (snapshot) =>
-                withRestoreLock(
+                withWorktreeLock(
                   snapshot.cwd,
                   checkpointStore
                     .restoreCheckpoint(snapshot)
