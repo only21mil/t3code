@@ -1,10 +1,13 @@
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { expect, it } from "@effect/vitest";
 
 import {
   advanceScopedPullRequestRefreshState,
   appendPullRequestRefreshLog,
   EMPTY_PULL_REQUEST_REFRESH_LOG,
+  patchPullRequestListEntries,
   pullRequestRefreshMatchesList,
   pullRequestRefreshMatchesListStats,
   pullRequestRefreshMatchesRef,
@@ -595,4 +598,60 @@ it("matches Azure DevOps URL, legacy, shorthand, and selector panels against can
   expect(pullRequestRefreshMatchesListStats(coldAzureMutation, { refs: [otherOrgLegacyRef] })).toBe(
     false,
   );
+});
+
+it("sorts patched pull request list entries with unparseable updatedAt timestamps last", () => {
+  const projectId = ProjectId.make("project-1");
+  const provider = SourceControlProviderKind.make("github");
+  const makeEntry = (number: number, updatedAt: string): PullRequestListEntry => ({
+    provider,
+    host: "github.com",
+    projectId,
+    projectTitle: "code",
+    repository: "acme/web",
+    number,
+    title: `PR ${number}`,
+    url: `https://github.com/acme/web/pull/${number}`,
+    author: null,
+    headBranch: "feature",
+    baseBranch: "main",
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    additions: 0,
+    deletions: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt,
+    viewerReviewRequested: false,
+    labels: [],
+  });
+  const entries = [
+    makeEntry(1, "2026-02-01T00:00:00.000Z"),
+    makeEntry(2, ""),
+    makeEntry(3, "2026-03-01T00:00:00.000Z"),
+    makeEntry(4, "not-a-date"),
+  ];
+  const reply: PullRequestSummary = {
+    provider,
+    projectId,
+    repository: "acme/web",
+    number: 3,
+    title: "PR 3 updated",
+    url: "https://github.com/acme/web/pull/3",
+    state: "open",
+    isDraft: false,
+    headBranch: "feature",
+    baseBranch: "main",
+    updatedAt: "2026-03-02T00:00:00.000Z",
+  };
+
+  const patched = patchPullRequestListEntries(
+    { state: "open" },
+    entries,
+    { projectId, host: "github.com", repository: "acme/web", number: 3 },
+    reply,
+  );
+
+  expect(patched).not.toBe("refresh");
+  expect(Array.isArray(patched) ? patched.map((entry) => entry.number) : []).toEqual([3, 1, 2, 4]);
 });

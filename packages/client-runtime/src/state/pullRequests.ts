@@ -68,6 +68,7 @@ import type { PullRequestRefreshLog } from "./pullRequestRefreshes.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { canPerformPullRequestAction } from "../pullRequestActions.ts";
+import { sortByUpdatedAtDesc } from "../pullRequestList.ts";
 import { isStalePullRequestReply } from "../pullRequestReply.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
@@ -646,9 +647,7 @@ export function patchPullRequestListEntries<Entry extends PullRequestListEntry>(
       ? "refresh"
       : entries;
   }
-  return changed
-    ? patched.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-    : entries;
+  return changed ? sortByUpdatedAtDesc(patched) : entries;
 }
 
 /**
