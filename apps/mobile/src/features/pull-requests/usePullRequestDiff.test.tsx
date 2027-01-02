@@ -18,7 +18,11 @@ vi.mock("../../state/diff-preferences", async () => {
 });
 vi.mock("../../state/pull-requests", () => ({ composerPullRequests: { diff: mocks.diff } }));
 
-import { usePullRequestDiff, usePullRequestDiffEntry } from "./usePullRequestDiff";
+import {
+  pullRequestTarget,
+  usePullRequestDiff,
+  usePullRequestDiffEntry,
+} from "./usePullRequestDiff";
 import * as reviewModel from "../review/reviewModel";
 import { getCachedNativeReviewDiffData } from "../review/nativeReviewDiffAdapter";
 
@@ -280,4 +284,31 @@ it("keeps diff pages from mixing revisions when the connection returns", async (
 
   expect(screen.current.patch).toContain("+after-reconnect");
   expect(screen.current.patch).not.toContain("+before-reconnect");
+});
+
+it("resolves the full Azure DevOps repository path when a short selector collides", () => {
+  expect(
+    pullRequestTarget({
+      environmentId: "env-1",
+      projectId: "shared-project",
+      host: "dev.azure.com",
+      repository: "web",
+      number: 42,
+      initialSummary: {
+        provider: "azure-devops",
+        projectId: "shared-project",
+        repository: "web",
+        number: 42,
+        title: "org-b PR",
+        url: "https://dev.azure.com/org-b/platform/_git/web/pullrequest/42",
+        state: "open",
+        isDraft: false,
+        headBranch: "feat",
+        baseBranch: "main",
+        updatedAt: "2026-10-01T00:00:00Z",
+        author: null,
+        mergeability: "unknown",
+      } as Parameters<typeof pullRequestTarget>[0]["initialSummary"],
+    }).input.repository,
+  ).toBe("org-b/platform/_git/web");
 });

@@ -47,6 +47,7 @@ import {
   pullRequestListInput,
   pullRequestListRowsAreEqual,
   pullRequestSelectionKey as pullRequestKey,
+  pullRequestTargetRepository,
   type EnvironmentPullRequestListEntry,
   withoutScratchProjectScope,
   pullRequestProjectChoices,
@@ -145,7 +146,7 @@ export function PullRequestsScreen(
     const params = {
       environmentId: String(item.environmentId),
       projectId: String(item.projectId),
-      repository: item.repository,
+      repository: pullRequestTargetRepository(item),
       number: item.number,
       host: item.host,
       initialSummary: item,

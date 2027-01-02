@@ -4394,6 +4394,69 @@ it.effect(
 );
 
 it.effect(
+  "routes Azure actions by full repository path when one project tracks sibling checkouts sharing a short selector",
+  () =>
+    Effect.gen(function* () {
+      const actionCwds: Array<string> = [];
+      const identityFor = (repository: string, workspaceRoot: string) =>
+        project({
+          id: "x",
+          title: "x",
+          workspaceRoot,
+          repository,
+          provider: SourceControlProviderKind.make("azure-devops"),
+          host: "dev.azure.com",
+        }).repositoryIdentity!;
+      const identities: Record<string, ReturnType<typeof identityFor>> = {
+        "/ws/org-a": identityFor("org-a/platform/_git/web", "/ws/org-a"),
+        "/ws/org-b": identityFor("org-b/platform/_git/web", "/ws/org-b"),
+      };
+      const service = yield* makeService({
+        projects: [
+          {
+            ...project({ id: "shared", title: "shared", workspaceRoot: "/ws" }),
+            trackedFolders: [
+              { name: "org-a", path: "/ws/org-a", discovered: true },
+              { name: "org-b", path: "/ws/org-b", discovered: true },
+            ],
+          },
+          project({
+            id: "other-org-b",
+            title: "other-org-b",
+            workspaceRoot: "/other/org-b",
+            repository: "org-b/platform/_git/web",
+            provider: SourceControlProviderKind.make("azure-devops"),
+            host: "dev.azure.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("azure-devops"), {
+            ...keyedByCanonicalKey,
+            getChangeRequestSummary: () =>
+              Effect.succeed(changeRequest(42, "2026-07-02T00:00:00Z")),
+            runAction: ({ cwd }) =>
+              Effect.sync(() => {
+                actionCwds.push(cwd);
+                return undefined;
+              }),
+          }),
+        ],
+        resolveRepositoryIdentity: (cwd) => Effect.succeed(identities[cwd] ?? null),
+      });
+
+      yield* service.runAction({
+        projectId: "shared" as ProjectId,
+        host: "dev.azure.com",
+        repository: "org-b/platform/_git/web",
+        number: 42,
+        action: "close",
+      });
+
+      assert.deepStrictEqual(actionCwds, ["/ws/org-b"]);
+    }),
+);
+
+it.effect(
   "preserves newer project and repository epochs when overlapping refreshAfterTurn calls finish out of order",
   () =>
     Effect.gen(function* () {

@@ -8,8 +8,10 @@ import {
   filterPullRequestList,
   isSamePullRequestSelection,
   matchesPullRequestSelectionKey,
+  pullRequestListCoveredRepositories,
   pullRequestListEntryIdentityKey,
   pullRequestSelectionKey,
+  pullRequestTargetRepository,
   type PullRequestListControls,
 } from "./pullRequestList.ts";
 
@@ -189,5 +191,129 @@ describe("filterPullRequestList", () => {
     expect(isSamePullRequestSelection(orgA, { ...selectedWithoutUrl, projectId: undefined })).toBe(
       false,
     );
+  });
+
+  it("extracts and matches full Azure paths when sibling checkouts share a project and short selector", () => {
+    const orgA = {
+      ...entry(42, "2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+      provider: SourceControlProviderKind.make("azure-devops"),
+      environmentId: "env-1",
+      projectId: ProjectId.make("shared-project"),
+      host: "dev.azure.com",
+      repository: "web",
+      url: "https://dev.azure.com/org-a/platform/_git/web/pullrequest/42",
+    };
+    const orgB = {
+      ...orgA,
+      url: "https://dev.azure.com/org-b/platform/_git/web/pullrequest/42",
+    };
+
+    expect(pullRequestTargetRepository(orgA)).toBe("org-a/platform/_git/web");
+    expect(pullRequestTargetRepository(orgB)).toBe("org-b/platform/_git/web");
+
+    const selectedOrgBWithoutUrl = {
+      environmentId: "env-1",
+      projectId: ProjectId.make("shared-project"),
+      host: "dev.azure.com",
+      repository: "org-b/platform/_git/web",
+      number: 42,
+    };
+    expect(
+      matchesPullRequestSelectionKey(pullRequestSelectionKey(selectedOrgBWithoutUrl), orgA),
+    ).toBe(false);
+    expect(
+      matchesPullRequestSelectionKey(pullRequestSelectionKey(selectedOrgBWithoutUrl), orgB),
+    ).toBe(true);
+    expect(isSamePullRequestSelection(orgA, selectedOrgBWithoutUrl)).toBe(false);
+    expect(isSamePullRequestSelection(orgB, selectedOrgBWithoutUrl)).toBe(true);
+    expect(isSamePullRequestSelection(orgA, orgB)).toBe(false);
+  });
+
+  it("matches identical GitLab URLs across login hosts while keeping distinct ports separate", () => {
+    const internal = {
+      ...entry(7, "2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.internal.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+    };
+    const external = {
+      ...internal,
+      host: "gitlab.example.test",
+    };
+    const otherPort = {
+      ...external,
+      url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+    };
+
+    expect(pullRequestListEntryIdentityKey(internal)).toBe("gitlab.example.test:8443/acme/web#7");
+    expect(pullRequestListEntryIdentityKey(internal)).toBe(
+      pullRequestListEntryIdentityKey(external),
+    );
+    expect(pullRequestListEntryIdentityKey(internal)).not.toBe(
+      pullRequestListEntryIdentityKey(otherPort),
+    );
+  });
+
+  it("derives coverage from the repository authority while keeping other GitLab ports independent", () => {
+    const connected = new Set(["env-online"]);
+    const covered = pullRequestListCoveredRepositories(
+      [
+        {
+          environmentId: "env-online",
+          head: {
+            viewers: { "gitlab.example.test": "alice" },
+            providers: [
+              {
+                host: "gitlab.example.test",
+                kind: SourceControlProviderKind.make("gitlab"),
+                searchesOnHost: true,
+                projectCount: 1,
+                configured: true,
+                detail: null,
+                projectIds: [ProjectId.make("p-online")],
+              },
+            ],
+            errors: [],
+          },
+        },
+      ],
+      [
+        {
+          id: "p-online",
+          environmentId: "env-online",
+          repositoryIdentity: {
+            canonicalKey: "gitlab.example.test/acme/web",
+            locator: { remoteUrl: "https://gitlab.example.test:8443/acme/web.git" },
+          },
+        },
+      ],
+      connected,
+    );
+
+    expect([...covered.keys()]).toEqual(["gitlab.example.test:8443/acme/web"]);
+    const stale8443 = {
+      ...entry(7, "2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z"),
+      provider: SourceControlProviderKind.make("gitlab"),
+      environmentId: "env-offline",
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+    };
+    const other9443 = {
+      ...stale8443,
+      url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+    };
+    expect(
+      filterPullRequestList(
+        [stale8443, other9443],
+        DEFAULT_PR_LIST_CONTROLS,
+        {},
+        "",
+        new Set(),
+        connected,
+        covered,
+      ).map((row) => row.url),
+    ).toEqual([other9443.url]);
   });
 });

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { allowedPullRequestMergeMethods } from "@t3tools/client-runtime/pull-request-actions";
 import type { PullRequestAction, PullRequestSummary } from "@t3tools/contracts/pullRequest";
@@ -25,7 +26,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 type PullRequestSpeedActionEntry = Pick<
   EnvironmentPullRequestEntry,
   "environmentId" | "projectId" | "host" | "repository" | "number" | "state" | "isDraft"
-> & { readonly stack?: object | undefined };
+> & { readonly stack?: object | undefined; readonly url?: string | undefined };
 
 export interface PullRequestSpeedActionResult<Entry = EnvironmentPullRequestEntry> {
   readonly entry: Entry;
@@ -62,7 +63,14 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
   const reference = {
     projectId: entry.projectId,
     host: entry.host,
-    repository: entry.repository,
+    repository:
+      entry.url === undefined
+        ? entry.repository
+        : pullRequestTargetRepository({
+            host: entry.host,
+            repository: entry.repository,
+            url: entry.url,
+          }),
     number: entry.number,
   };
   const { actionPending, perform } = usePullRequestActionRunner({

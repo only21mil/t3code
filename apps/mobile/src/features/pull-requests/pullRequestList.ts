@@ -36,6 +36,7 @@ export {
   pullRequestListRowsAreEqual,
   pullRequestProjectChoices,
   pullRequestSelectionKey,
+  pullRequestTargetRepository,
   toggledPullRequestLabels,
   withoutScratchProjectScope,
   type PullRequestListControls,

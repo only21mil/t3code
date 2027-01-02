@@ -1,4 +1,5 @@
 import { useAtomCommand } from "~/state/use-atom-command";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -331,7 +332,7 @@ export function usePullRequestCloseBatch(
           input: {
             projectId: entry.projectId,
             host: entry.host,
-            repository: entry.repository,
+            repository: pullRequestTargetRepository(entry),
             number: entry.number,
             action: "close",
           },

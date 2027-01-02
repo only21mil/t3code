@@ -1,4 +1,5 @@
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -103,7 +104,11 @@ function pullRequestRowStatus(entry: EnvironmentPullRequestEntry, resolve: Messa
         checksState={entry.checksState}
         environmentId={entry.environmentId}
         reference={{
-          ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),
+          ...pullRequestPanelReference({
+            ...entry,
+            host: entry.host.toLowerCase(),
+            repository: pullRequestTargetRepository(entry),
+          }),
           allowStale: false,
         }}
         label={<span className="truncate">{label}</span>}
@@ -170,7 +175,7 @@ function pullRequestRowStatus(entry: EnvironmentPullRequestEntry, resolve: Messa
 export type PullRequestRowTarget = Pick<
   EnvironmentPullRequestEntry,
   "environmentId" | "projectId" | "host" | "repository" | "number"
->;
+> & { readonly url?: string | undefined };
 
 function PullRequestRowImpl({
   entry,
@@ -275,7 +280,7 @@ function PullRequestRowImpl({
                   reference={{
                     projectId: entry.projectId,
                     host: entry.host,
-                    repository: entry.repository,
+                    repository: pullRequestTargetRepository(entry),
                     number: entry.number,
                   }}
                   membership={entry.stack}
@@ -289,7 +294,7 @@ function PullRequestRowImpl({
                 reference={{
                   projectId: entry.projectId,
                   host: entry.host,
-                  repository: entry.repository,
+                  repository: pullRequestTargetRepository(entry),
                   number: entry.number,
                 }}
                 additions={entry.additions}

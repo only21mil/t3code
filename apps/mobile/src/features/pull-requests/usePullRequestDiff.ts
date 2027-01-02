@@ -1,3 +1,4 @@
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
@@ -47,11 +48,20 @@ export function pullRequestParams(params: PullRequestParams): PullRequestParams 
 }
 
 export function pullRequestTarget(params: PullRequestParams) {
+  const url = params.initialSummary?.url ?? params.navigationUrl;
+  const repository =
+    url === undefined
+      ? params.repository
+      : pullRequestTargetRepository({
+          host: params.host ?? "",
+          repository: params.repository,
+          url,
+        });
   return {
     environmentId: EnvironmentId.make(params.environmentId),
     input: {
       projectId: ProjectId.make(params.projectId),
-      repository: params.repository,
+      repository,
       number: params.number,
       ...(params.host ? { host: params.host } : {}),
     },

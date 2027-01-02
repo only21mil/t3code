@@ -1,3 +1,4 @@
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
 import {
   type EnvironmentPullRequestEntry,
@@ -1217,6 +1218,9 @@ export function PullRequestsPage() {
                   selectedProject.repositoryIdentity.provider,
                 )
               : undefined),
+          ...(activePullRequestSurface.url === undefined
+            ? {}
+            : { url: activePullRequestSurface.url }),
         }
       : null;
 
@@ -1262,9 +1266,25 @@ export function PullRequestsPage() {
   );
   const selectEntry = (entry: PullRequestRowTarget) => {
     if (rightPanelRef === null) return;
-    useRightPanelStore.getState().openPullRequest(rightPanelRef, entry);
+    const repository =
+      entry.url === undefined
+        ? entry.repository
+        : pullRequestTargetRepository({
+            host: entry.host ?? "",
+            repository: entry.repository,
+            url: entry.url,
+          });
+    const target = {
+      environmentId: entry.environmentId,
+      projectId: entry.projectId,
+      host: entry.host,
+      repository,
+      number: entry.number,
+      ...(entry.url === undefined ? {} : { url: entry.url }),
+    };
+    useRightPanelStore.getState().openPullRequest(rightPanelRef, target);
     updateSearch({
-      repository: entry.repository,
+      repository,
       number: entry.number,
       selectedProjectId: entry.projectId,
       selectedEnvironmentId: entry.environmentId,
@@ -1775,6 +1795,14 @@ export function PullRequestsPage() {
               reference={pullRequestPanelReference({
                 ...renderedPullRequestSurface,
                 projectId: renderedPullRequestSurface.projectId as ProjectId,
+                repository:
+                  renderedPullRequestSurface.url === undefined
+                    ? renderedPullRequestSurface.repository
+                    : pullRequestTargetRepository({
+                        host: renderedPullRequestSurface.host ?? "",
+                        repository: renderedPullRequestSurface.repository,
+                        url: renderedPullRequestSurface.url,
+                      }),
               })}
               listEntry={
                 listedPullRequestsBySurface.get(

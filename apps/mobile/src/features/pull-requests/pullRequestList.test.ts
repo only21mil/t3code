@@ -16,6 +16,7 @@ import {
   pullRequestListHead,
   pullRequestListInput,
   pullRequestSelectionKey,
+  pullRequestTargetRepository,
   scopedPullRequestListKey,
 } from "./pullRequestList";
 import { pullRequestSelectionKeyFromParams, selectedPullRequestKey } from "./pullRequestSelection";
@@ -405,5 +406,67 @@ describe("mobile PR scan and filters", () => {
       [orgA.url, "closed"],
       [orgB.url, "open"],
     ]);
+    expect(pullRequestTargetRepository(orgB)).toBe("org-b/platform/_git/web");
+  });
+
+  it("clears stale offline GitLab MRs when the connected checkout shares the :8443 authority", () => {
+    const connected = new Set(["desktop"]);
+    const covered = pullRequestListCoveredRepositories(
+      [
+        {
+          environmentId: "desktop",
+          head: {
+            viewers: { "gitlab.example.test": "alice" },
+            providers: [
+              {
+                host: "gitlab.example.test",
+                kind: SourceControlProviderKind.make("gitlab"),
+                searchesOnHost: true,
+                projectCount: 1,
+                configured: true,
+                detail: null,
+                projectIds: ["p-desktop" as PullRequestListEntry["projectId"]],
+              },
+            ],
+            errors: [],
+          },
+        },
+      ],
+      [
+        {
+          id: "p-desktop",
+          environmentId: "desktop",
+          repositoryIdentity: {
+            canonicalKey: "gitlab.example.test/acme/web",
+            locator: { remoteUrl: "https://gitlab.example.test:8443/acme/web.git" },
+          },
+        },
+      ],
+      connected,
+    );
+    const staleClosed = {
+      ...entry(7, {
+        provider: SourceControlProviderKind.make("gitlab"),
+        host: "gitlab.example.test",
+        repository: "acme/web",
+        url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+      }),
+      environmentId: "laptop",
+    };
+    const otherPort = {
+      ...staleClosed,
+      url: "https://gitlab.example.test:9443/acme/web/-/merge_requests/7",
+    };
+    expect(
+      filterPullRequestList(
+        [staleClosed, otherPort],
+        DEFAULT_PR_LIST_CONTROLS,
+        {},
+        "",
+        new Set(),
+        connected,
+        covered,
+      ).map((row) => row.url),
+    ).toEqual([otherPort.url]);
   });
 });

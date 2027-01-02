@@ -7,6 +7,7 @@ import {
   type PullRequestListEntry,
   type PullRequestListResult,
 } from "@t3tools/contracts/pullRequest";
+import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
 import * as Schema from "effect/Schema";
 
@@ -212,7 +213,11 @@ export function pullRequestListCoveredRepositories(
     readonly id: string;
     readonly environmentId: string;
     readonly isScratch?: true;
-    readonly repositoryIdentity?: { readonly canonicalKey?: string | null } | null;
+    readonly repositoryIdentity?: {
+      readonly canonicalKey?: string | null;
+      readonly webUrl?: string | null;
+      readonly locator?: { readonly remoteUrl?: string | null } | null;
+    } | null;
   }[],
   connectedEnvironmentIds: ReadonlySet<string>,
 ): ReadonlyMap<string, ReadonlySet<string>> {
@@ -222,18 +227,38 @@ export function pullRequestListCoveredRepositories(
     const resolveProject = (project: (typeof projects)[number]) => {
       const rawCanonicalKey = project.repositoryIdentity?.canonicalKey?.toLowerCase();
       if (!rawCanonicalKey) return null;
-      const slash = rawCanonicalKey.indexOf("/");
+      const rawSlash = rawCanonicalKey.indexOf("/");
+      if (rawSlash <= 0) return null;
+      const rawHost = rawCanonicalKey.slice(0, rawSlash);
+      const canonicalBase = sourceControlClients.canonicalRepositoryKey(rawCanonicalKey);
+      const slash = canonicalBase.indexOf("/");
       if (slash <= 0) return null;
-      const rawHost = rawCanonicalKey.slice(0, slash);
-      const rawPath = rawCanonicalKey.slice(slash + 1);
+      const canonicalHost = canonicalBase.slice(0, slash);
+      const canonicalPath = canonicalBase.slice(slash + 1);
       const provider =
         source.head.providers.find((item) => item.projectIds?.some((id) => id === project.id)) ??
-        source.head.providers.find((item) => item.host.toLowerCase() === rawHost);
-      const host = provider ? provider.host.toLowerCase() : rawHost;
+        source.head.providers.find((item) => {
+          const itemHost = item.host.toLowerCase();
+          return itemHost === rawHost || itemHost === canonicalHost;
+        });
+      const providerHost = provider ? provider.host.toLowerCase() : canonicalHost;
+      const authority = projectAuthority(project.repositoryIdentity);
+      const keyHost =
+        authority !== undefined &&
+        !hasExplicitPort(providerHost) &&
+        (authority.fromWebUrl ||
+          authority.host === canonicalHost ||
+          authority.hostname === canonicalHost ||
+          authority.host === rawHost ||
+          authority.hostname === rawHost ||
+          authority.host === providerHost ||
+          authority.hostname === providerHost)
+          ? authority.host
+          : providerHost;
       return {
-        key: sourceControlClients.canonicalRepositoryKey(`${host}/${rawPath}`),
+        key: sourceControlClients.canonicalRepositoryKey(`${keyHost}/${canonicalPath}`),
         provider,
-        host,
+        host: providerHost,
       };
     };
     const failedProjectIds = new Set<string>(source.head.errors.map((error) => error.projectId));
@@ -271,6 +296,40 @@ export function pullRequestListCoveredRepositories(
   return covered;
 }
 
+function hasExplicitPort(host: string): boolean {
+  return host.startsWith("[") ? /\]:\d+$/u.test(host) : /:\d+$/u.test(host);
+}
+
+function projectAuthority(
+  identity:
+    | {
+        readonly webUrl?: string | null;
+        readonly locator?: { readonly remoteUrl?: string | null } | null;
+      }
+    | null
+    | undefined,
+): { readonly host: string; readonly hostname: string; readonly fromWebUrl: boolean } | undefined {
+  const candidates = [
+    { value: identity?.webUrl, fromWebUrl: true },
+    { value: identity?.locator?.remoteUrl, fromWebUrl: false },
+  ] as const;
+  for (const candidate of candidates) {
+    if (!candidate.value) continue;
+    try {
+      const url = new URL(candidate.value);
+      if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+      const host = url.host.toLowerCase();
+      const hostname = url.hostname.toLowerCase();
+      if (host.length > 0 && hostname.length > 0) {
+        return { host, hostname, fromWebUrl: candidate.fromWebUrl };
+      }
+    } catch {
+      // Ignore non-URL remotes such as SCP-style SSH remotes.
+    }
+  }
+  return undefined;
+}
+
 function parseUrlHost(value: string): string | undefined {
   try {
     const host = new URL(value).host.toLowerCase();
@@ -278,6 +337,28 @@ function parseUrlHost(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function parsedUrlMatchesEntryHost(
+  parsed: NonNullable<ReturnType<typeof sourceControlClients.parseChangeRequestUrl>>,
+  parsedHost: string,
+  canonicalParsed: string,
+  entryHost: string,
+): boolean {
+  if (
+    parsedHost === entryHost ||
+    parsed.link.host.toLowerCase() === entryHost ||
+    canonicalParsed.startsWith(`${entryHost}/`)
+  ) {
+    return true;
+  }
+  const slash = canonicalParsed.indexOf("/");
+  return (
+    slash >= 0 &&
+    sourceControlClients.canonicalRepositoryKey(
+      `${entryHost}/${canonicalParsed.slice(slash + 1)}`,
+    ) === canonicalParsed
+  );
 }
 
 function pullRequestListEntryRepositoryKey(
@@ -295,18 +376,10 @@ function pullRequestListEntryRepositoryKey(
     );
     const entryHost = entry.host.toLowerCase();
     if (
-      parsedHost === entryHost ||
-      parsed.link.host.toLowerCase() === entryHost ||
-      canonicalParsed.startsWith(`${entryHost}/`)
-    ) {
-      return canonicalParsed;
-    }
-    const slash = canonicalParsed.indexOf("/");
-    if (
-      slash >= 0 &&
-      sourceControlClients.canonicalRepositoryKey(
-        `${entryHost}/${canonicalParsed.slice(slash + 1)}`,
-      ) === canonicalParsed
+      parsedUrlMatchesEntryHost(parsed, parsedHost, canonicalParsed, entryHost) ||
+      (parsed.definition.kind === "gitlab" &&
+        canonicalRepositoryPath(parsed.link.repository) ===
+          canonicalRepositoryPath(entry.repository))
     ) {
       return canonicalParsed;
     }
@@ -314,6 +387,37 @@ function pullRequestListEntryRepositoryKey(
   return sourceControlClients.canonicalRepositoryKey(
     `${entry.host}/${entry.repository}`.toLowerCase(),
   );
+}
+
+/**
+ * Returns the full Azure DevOps repository path from a parseable change-request URL when
+ * `entry.repository` is only a short selector, so action and selection targets disambiguate
+ * sibling checkouts that share a short name inside one project.
+ */
+export function pullRequestTargetRepository(
+  entry: Pick<PullRequestListEntry, "host" | "repository" | "url">,
+): string {
+  if (entry.repository.includes("/")) return entry.repository;
+  const parsed = sourceControlClients.parseChangeRequestUrl(entry.url);
+  if (
+    parsed === null ||
+    parsed.definition.kind !== "azure-devops" ||
+    !parsed.link.repository.includes("/")
+  ) {
+    return entry.repository;
+  }
+  const parsedHost = (
+    parsed.link.authority ??
+    parseUrlHost(entry.url) ??
+    parsed.link.host
+  ).toLowerCase();
+  const canonicalParsed = sourceControlClients.canonicalRepositoryKey(
+    `${parsedHost}/${parsed.link.repository}`.toLowerCase(),
+  );
+  const entryHost = entry.host.toLowerCase();
+  return parsedUrlMatchesEntryHost(parsed, parsedHost, canonicalParsed, entryHost)
+    ? parsed.link.repository
+    : entry.repository;
 }
 
 /** Case-insensitive repository-aware PR identity that preserves full paths and nondefault ports from parseable URLs. */
@@ -361,11 +465,24 @@ export function matchesPullRequestSelectionKey(
   entry: PullRequestIdentityRef,
 ): boolean {
   if (!selectedKey) return false;
-  return (
-    selectedKey === pullRequestSelectionKey(entry) ||
-    (entry.projectId !== undefined &&
-      selectedKey === pullRequestSelectionKey({ ...entry, url: undefined }))
-  );
+  if (selectedKey === pullRequestSelectionKey(entry)) return true;
+  if (entry.projectId === undefined) return false;
+  if (selectedKey === pullRequestSelectionKey({ ...entry, url: undefined })) return true;
+  if (entry.url !== undefined) {
+    const targetRepository = pullRequestTargetRepository({
+      host: entry.host ?? "",
+      repository: entry.repository,
+      url: entry.url,
+    });
+    if (
+      targetRepository !== entry.repository &&
+      selectedKey ===
+        pullRequestSelectionKey({ ...entry, repository: targetRepository, url: undefined })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function urlRequiresProjectDisambiguation(ref: PullRequestIdentityRef): boolean {
@@ -396,6 +513,25 @@ export function isSamePullRequestSelection(
     sourceControlClients.parseChangeRequestUrl(selected.url) !== null
   ) {
     return pullRequestSelectionKey(entry) === pullRequestSelectionKey(selected);
+  }
+  const effectiveRepo = (ref: PullRequestIdentityRef) =>
+    ref.url === undefined
+      ? ref.repository
+      : pullRequestTargetRepository({
+          host: ref.host ?? "",
+          repository: ref.repository,
+          url: ref.url,
+        });
+  const entryTargetRepo = effectiveRepo(entry);
+  const selectedTargetRepo = effectiveRepo(selected);
+  if (entryTargetRepo !== entry.repository || selectedTargetRepo !== selected.repository) {
+    const entryTargetKey = sourceControlClients.canonicalRepositoryKey(
+      `${entry.host ?? ""}/${entryTargetRepo}`.toLowerCase(),
+    );
+    const selectedTargetKey = sourceControlClients.canonicalRepositoryKey(
+      `${selected.host ?? ""}/${selectedTargetRepo}`.toLowerCase(),
+    );
+    if (entryTargetKey === selectedTargetKey) return true;
   }
   const entryRepoKey = sourceControlClients.canonicalRepositoryKey(
     `${entry.host ?? ""}/${entry.repository}`.toLowerCase(),

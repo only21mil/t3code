@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
@@ -27,11 +28,20 @@ import type { ReviewParsedDiff } from "../review/reviewModel.ts";
 export type PullRequestParams = DetailRoutes["PullRequest"];
 
 export function pullRequestTarget(params: PullRequestParams) {
+  const url = params.initialSummary?.url;
+  const repository =
+    url === undefined
+      ? params.repository
+      : pullRequestTargetRepository({
+          host: params.host ?? "",
+          repository: params.repository,
+          url,
+        });
   return {
     environmentId: params.environmentId,
     input: {
       projectId: params.projectId,
-      repository: params.repository,
+      repository,
       number: params.number,
       ...(params.host ? { host: params.host } : {}),
     },

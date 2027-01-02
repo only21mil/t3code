@@ -3,6 +3,7 @@ import type {
   PullRequestListFilters,
   PullRequestListResult,
 } from "@t3tools/contracts/pullRequest";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import {
   sortPullRequestsByRecency,
   type EnvironmentPullRequestEntry,
@@ -22,8 +23,19 @@ import {
   type PullRequestPartitionsSnapshot,
 } from "./pullRequestList.logic";
 
-export const pullRequestListEntryId = (target: Parameters<typeof pullRequestSurfaceId>[0]) =>
-  pullRequestSurfaceId({ ...target, repository: target.repository.toLowerCase() });
+export const pullRequestListEntryId = (
+  target: Parameters<typeof pullRequestSurfaceId>[0] & { readonly url?: string | undefined },
+) => {
+  const repository =
+    target.url === undefined
+      ? target.repository
+      : pullRequestTargetRepository({
+          host: target.host ?? "",
+          repository: target.repository,
+          url: target.url,
+        });
+  return pullRequestSurfaceId({ ...target, repository: repository.toLowerCase() });
+};
 
 /** The held rows narrowed to what the reader asked for, in the groups the list shows. */
 export function pullRequestGroups({
@@ -113,7 +125,7 @@ export function pullRequestGroups({
   const listedPullRequestTabStatuses: Record<string, PullRequestTabStatusSeed> = Object.fromEntries(
     groups.flatMap((group) =>
       group.entries.map((entry) => [
-        pullRequestSurfaceId(entry),
+        pullRequestSurfaceId({ ...entry, repository: pullRequestTargetRepository(entry) }),
         { state: entry.state, isDraft: entry.isDraft },
       ]),
     ),

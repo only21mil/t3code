@@ -20,7 +20,11 @@ import { canPerformPullRequestAction } from "@t3tools/client-runtime/pull-reques
 import { openOnProviderLabel, pullRequestActionLabel } from "./pullRequestActions";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
-import { pullRequestSelectionKey, type EnvironmentPullRequestListEntry } from "./pullRequestList";
+import {
+  pullRequestSelectionKey,
+  pullRequestTargetRepository,
+  type EnvironmentPullRequestListEntry,
+} from "./pullRequestList";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { pullRequestTarget } from "./usePullRequestDiff";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -57,7 +61,7 @@ export function usePullRequestListActions(
     environmentId: String(entry.environmentId),
     projectId: String(entry.projectId),
     host: entry.host,
-    repository: entry.repository,
+    repository: pullRequestTargetRepository(entry),
     number: entry.number,
     initialSummary: entry,
   });

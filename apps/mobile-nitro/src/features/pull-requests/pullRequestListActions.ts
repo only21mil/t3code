@@ -1,4 +1,5 @@
 import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
+import { pullRequestTargetRepository } from "@t3tools/client-runtime/pull-request-list";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -30,7 +31,7 @@ function entryParams(entry: EnvironmentPullRequestListEntry): DetailRoutes["Pull
     environmentId: entry.environmentId,
     projectId: entry.projectId,
     host: entry.host,
-    repository: entry.repository,
+    repository: pullRequestTargetRepository(entry),
     number: entry.number,
     title: `#${entry.number}`,
     initialSummary: entry,

@@ -1463,6 +1463,14 @@ const make = Effect.gen(function* () {
         }
         const referenceKey = `${host}/${repository}`.toLowerCase();
         const repositoryKey = sourceControlDefinitions.canonicalRepositoryKey(referenceKey);
+        const ownKeyMatch =
+          repositoryKey === null
+            ? undefined
+            : supported.find(
+                (candidate) =>
+                  candidate.repositoryKey !== null && candidate.repositoryKey === repositoryKey,
+              );
+        if (ownKeyMatch !== undefined) return Effect.succeed(ownKeyMatch);
         // A host that spells one repository several ways (Azure's SSH and legacy clone hosts)
         // can differ from the browser URL's host. Compare the complete repository identity
         // before narrowing those checkouts by host.

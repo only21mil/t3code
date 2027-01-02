@@ -34,7 +34,7 @@ import {
   withDiffStat,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
-import { pullRequestGroups } from "./pullRequestListGroups.logic";
+import { pullRequestGroups, pullRequestListEntryId } from "./pullRequestListGroups.logic";
 
 const VIEWERS = { "github.com": "Bilal" } as const;
 
@@ -513,6 +513,39 @@ describe("partitioning with the hosts' own priority reads", () => {
     });
     expect(pullRequestEntryKey(azureA)).not.toBe(pullRequestEntryKey(azureB));
     expect(pullRequestEntryKey(gitlabA)).not.toBe(pullRequestEntryKey(gitlabB));
+    expect(pullRequestListEntryId(azureA)).not.toBe(pullRequestListEntryId(azureB));
+    expect(
+      pullRequestListEntryId({
+        environmentId: azureB.environmentId,
+        projectId: azureB.projectId,
+        host: azureB.host,
+        repository: "org-b/platform/_git/web",
+        number: azureB.number,
+      }),
+    ).toBe(pullRequestListEntryId(azureB));
+  });
+
+  it("groups identical GitLab URLs reported through different login hosts into Authored only", () => {
+    const mainRow = entry({
+      environmentId: ENV_1,
+      number: 7,
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.internal.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+    });
+    const authoredRow = entry({
+      environmentId: ENV_2,
+      number: 7,
+      provider: SourceControlProviderKind.make("gitlab"),
+      host: "gitlab.example.test",
+      repository: "acme/web",
+      url: "https://gitlab.example.test:8443/acme/web/-/merge_requests/7",
+    });
+    const groups = partitionPullRequestsWithPriority([mainRow], [authoredRow], []);
+    expect(groups.map((group) => [group.key, group.entries.map((row) => row.number)])).toEqual([
+      ["authored", [7]],
+    ]);
   });
 });
 
