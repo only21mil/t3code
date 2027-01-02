@@ -1344,6 +1344,116 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "does not duplicate an MCP elicitation form message already present in its questions",
+    () =>
+      Effect.gen(function* () {
+        const cases = [
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                changes: { type: "string", title: "Which changes?" },
+                target: { type: "string", title: "Target" },
+              },
+              required: ["changes"],
+            },
+            answers: { changes: "updates" },
+            expectedQuestions: ["Which changes?\n\nAudit summary", "Target"],
+          },
+          {
+            message: "  Audit summary  ",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                changes: { type: "string", title: "Audit summary" },
+                target: { type: "string", title: "Target" },
+              },
+              required: ["changes"],
+            },
+            answers: { changes: "updates" },
+            expectedQuestions: ["Audit summary", "Target"],
+          },
+          {
+            message: "  Audit summary  ",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                summary: { type: "string", title: "Summary", description: "Audit summary" },
+              },
+              required: ["summary"],
+            },
+            answers: { summary: "ok" },
+            expectedQuestions: ["Audit summary"],
+          },
+          {
+            message: "Audit summary",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                target: { type: "string", title: "Second title" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["First description", "Second title\n\nAudit summary"],
+          },
+          {
+            message: "  Audit summary  ",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                scope: { type: "string", title: "Scope", description: "First description" },
+                target: { type: "string", title: "Target", description: "Second description" },
+              },
+              required: ["scope"],
+            },
+            answers: { scope: "prod" },
+            expectedQuestions: ["Audit summary\n\nFirst description", "Second description"],
+          },
+        ] as const;
+
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "mcp-form-message-dedup",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                for (const entry of cases) {
+                  yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                    threadId,
+                    turnId,
+                    serverName: "auditor",
+                    mode: "form",
+                    message: entry.message,
+                    requestedSchema: entry.requestedSchema,
+                  });
+                }
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+
+        const turn = yield* thread.startTurn("Run audit form checks.", {
+          runtimePolicy: { runtimeMode: "full-access" },
+        });
+        const seen = new Set<string>();
+        for (const entry of cases) {
+          const request = yield* turn.awaitRequest((candidate) => !seen.has(candidate.id));
+          seen.add(request.id);
+          yield* turn.respond({ requestId: request.id, answers: entry.answers });
+        }
+        yield* turn.awaitTerminal();
+
+        const asked = harness.turnItems().filter((item) => item.type === "user_input_request");
+        assert.deepEqual(
+          asked.map((item) => item.questions.map((question) => question.question)),
+          cases.map((entry) => [...entry.expectedQuestions]),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { runtimeMode: "full-access" as const, turnIdKind: "present" as const },
     { runtimeMode: "auto-accept-edits" as const, turnIdKind: "null" as const },

@@ -8035,6 +8035,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 nativeRequestId,
                 questions: [],
               });
+              const message = trimText(payload.message);
+              const messageShown =
+                message === undefined ||
+                form.questions.some((question) => {
+                  const questionText = question.question.trim();
+                  return questionText === message || questionText.endsWith(`\n\n${message}`);
+                });
               const answers = yield* awaitUserInputAnswers({
                 ...artifacts,
                 turnItem: {
@@ -8043,11 +8050,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   questions: form.questions.map((question, index) => ({
                     ...question,
                     question:
-                      index === 0 && question.question !== payload.message
-                        ? nonEmptyText(
-                            `${payload.message}\n\n${question.question}`,
-                            question.header,
-                          )
+                      index === 0 && !messageShown
+                        ? nonEmptyText(`${message}\n\n${question.question}`, question.header)
                         : nonEmptyText(question.question, question.header),
                   })),
                 },
