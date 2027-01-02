@@ -180,4 +180,76 @@ describe("a captain's threads by group", () => {
         .map(({ key }) => key),
     ).toEqual(["lead-9", "wf-ask", "lead-10", "wf-paused", "claude-wf"]);
   });
+
+  it("limits flat needsYou to rows displaying each workflow and sorts thread approvals first", () => {
+    const questionFor = (runId: string): WorkflowQuestion => ({
+      runId,
+      name: "approval",
+      request: { title: "Proceed?" },
+      askedAt: "2026-06-20T01:00:05.000Z",
+      thread: null,
+    });
+    const nestedWorkflowRows = [1, 2, 3, 4].flatMap((index) => [
+      row(`lead-${index}`, 0, "completed"),
+      row(`worker-${index}`, 1, "completed"),
+      backgroundWorkflowRow(`wf-${index}`, 2, { status: "waiting", detail: "ask approval" }, [
+        questionFor(`wf-${index}`),
+      ]),
+    ]);
+    const memberLead = row("lead-member", 0, "completed");
+    const nestedMemberGroup: ThreadSubagentOverviewRow = {
+      ...row("claude-wf", 1, "completed"),
+      childThreadId: null,
+      workflowGroup: {
+        workflow: { id: "claude-wf", status: "completed" } as never,
+        phases: [],
+        unphasedMembers: [
+          { childThreadId: "member-1", label: "Reviewer", state: "completed" } as never,
+        ],
+      } as never,
+    };
+    const memberDescendants = new Map<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>([
+      [
+        ThreadId.make("member-1"),
+        [
+          backgroundWorkflowRow("wf-member-ask", 1, { status: "waiting", detail: "ask approval" }, [
+            questionFor("wf-member-ask"),
+          ]),
+        ],
+      ],
+    ]);
+    const workingLead = row("lead-working", 0, "running");
+    const approvalLead = row("lead-5", 0, "waiting");
+    const rows = [workingLead, ...nestedWorkflowRows, memberLead, nestedMemberGroup, approvalLead];
+    const requestThreads = [{ environmentId, id: ThreadId.make("lead-5") }];
+
+    const groups = groupCaptainThreads(rows, requestThreads, environmentId, memberDescendants);
+    expect(groups.get("needsYou")?.map(({ key }) => key)).toEqual([
+      "lead-5",
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "claude-wf",
+    ]);
+    expect(groups.get("working")?.map(({ key }) => key)).toEqual([
+      "lead-working",
+      "lead-1",
+      "lead-2",
+      "lead-3",
+      "lead-4",
+      "lead-member",
+    ]);
+    expect(groups.get("done")).toEqual([]);
+
+    const orderedKeys = orderCaptainRows(
+      rows,
+      requestThreads as never,
+      environmentId,
+      memberDescendants,
+    ).map(({ key }) => key);
+    expect(orderedKeys.indexOf("lead-1")).toBeLessThan(orderedKeys.indexOf("lead-working"));
+    expect(orderedKeys.indexOf("lead-member")).toBeLessThan(orderedKeys.indexOf("lead-working"));
+    expect(orderedKeys.indexOf("lead-5")).toBeLessThan(orderedKeys.indexOf("lead-working"));
+  });
 });

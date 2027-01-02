@@ -1042,23 +1042,21 @@ function collectWorkflowParentKeys(
   for (const row of rows) {
     while (path.length > 0 && path.at(-1)!.depth >= row.depth) path.pop();
     if (row.backgroundWorkflow !== undefined) {
-      const needsPerson = workflowRunNeedsPerson(row.backgroundWorkflow.node);
-      for (const ancestor of path) {
-        active.add(ancestor.key);
-        if (needsPerson) needsYou.add(ancestor.key);
-      }
+      for (const ancestor of path) active.add(ancestor.key);
     }
-    const memberWorkflows = workflowMemberBackgroundWorkflows(row, workflowMemberDescendants);
-    if (memberWorkflows.length > 0) {
-      const needsPerson = memberWorkflows.some((workflow) => workflowRunNeedsPerson(workflow.node));
+    if (workflowMemberBackgroundWorkflows(row, workflowMemberDescendants).length > 0) {
       active.add(row.key);
-      if (needsPerson) needsYou.add(row.key);
-      for (const ancestor of path) {
-        active.add(ancestor.key);
-        if (needsPerson) needsYou.add(ancestor.key);
-      }
+      for (const ancestor of path) active.add(ancestor.key);
     }
     path.push(row);
+  }
+  for (const [parentKey, workflows] of groupBackgroundWorkflowsByParent(
+    rows,
+    workflowMemberDescendants,
+  )) {
+    if (workflows.some((workflow) => workflowRunNeedsPerson(workflow.node))) {
+      needsYou.add(parentKey);
+    }
   }
   return { active, needsYou };
 }
@@ -1149,8 +1147,11 @@ export function groupCaptainThreads(
   }
   // The order their cards have.
   const order = [...needsYou];
-  const place = (row: ThreadSubagentOverviewRow) =>
-    order.indexOf(captainRowThreadKey(row, environmentId)!);
+  const place = (row: ThreadSubagentOverviewRow) => {
+    const key = captainRowThreadKey(row, environmentId);
+    const index = key === null ? -1 : order.indexOf(key);
+    return index === -1 ? order.length : index;
+  };
   groups.get("needsYou")!.sort((a, b) => place(a) - place(b));
   return groups;
 }
