@@ -254,13 +254,19 @@ type UnlinkedLink = {
   readonly type?: "junction" | "file";
 };
 
+const isWindowsOs = () => process.getBuiltinModule("node:os").type() === "Windows_NT";
+
+const isRootRenameFallbackError = (code: string | undefined) =>
+  code === "EXDEV" ||
+  (isWindowsOs() && (code === "EPERM" || code === "EACCES" || code === "EBUSY"));
+
 function unlinkSymlinkIfPresent(
   fs: typeof NodeFS,
   link: string,
 ): Omit<UnlinkedLink, "rel"> | undefined {
   try {
     if (!fs.lstatSync(link).isSymbolicLink()) return undefined;
-    const isWindows = process.getBuiltinModule("node:os").type() === "Windows_NT";
+    const isWindows = isWindowsOs();
     // Preserve raw target bytes on POSIX so non-UTF-8 symlink targets roll back intact.
     const target = isWindows
       ? fs.readlinkSync(link)
@@ -310,12 +316,12 @@ function isWritableFd(fs: typeof NodeFS, pid: number, fd: string): boolean {
  * On Linux, checks `/proc` for another process holding an open writable descriptor or cwd inside
  * any of `roots`, excluding `ignoredPids` (the worker and its server caller).
  */
-function hasLiveProcess(
+function findLiveWriters(
   fs: typeof NodeFS,
   roots: ReadonlyArray<string>,
   ignoredPids: ReadonlySet<number>,
-): boolean {
-  if (!fs.existsSync("/proc/self/mountinfo")) return false;
+): { readonly active: boolean; readonly writableRels: ReadonlyArray<string> } {
+  if (!fs.existsSync("/proc/self/mountinfo")) return { active: false, writableRels: [] };
   const resolved = roots.flatMap((root) => {
     const trimmed = root.length > 1 && root.endsWith("/") ? root.slice(0, -1) : root;
     try {
@@ -329,15 +335,17 @@ function hasLiveProcess(
   try {
     entries = fs.readdirSync("/proc");
   } catch {
-    return false;
+    return { active: false, writableRels: [] };
   }
+  let active = false;
+  const writableRels = new Set<string>();
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
     if (ignoredPids.has(pid)) continue;
     try {
       const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
-      if (resolved.some((root) => isInsidePath(cwd, root))) return true;
+      if (resolved.some((root) => isInsidePath(cwd, root))) active = true;
     } catch {
       // Process exited or belongs to another user.
     }
@@ -350,15 +358,20 @@ function hasLiveProcess(
     for (const fd of fds) {
       try {
         const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-        if (resolved.some((root) => isInsidePath(target, root)) && isWritableFd(fs, pid, fd)) {
-          return true;
+        const matchRoot = resolved.find((root) => isInsidePath(target, root));
+        if (matchRoot !== undefined && isWritableFd(fs, pid, fd)) {
+          active = true;
+          if (target.length > matchRoot.length) {
+            const prefix = matchRoot.endsWith("/") ? matchRoot : `${matchRoot}/`;
+            writableRels.add(target.slice(prefix.length));
+          }
         }
       } catch {
         // Descriptor closed or unreadable.
       }
     }
   }
-  return false;
+  return { active, writableRels: [...writableRels] };
 }
 
 // Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
@@ -517,7 +530,6 @@ export function removeWorktreeContents(
   };
   // Deleting what moved as one piece must not stop partway, so whatever would have refused to
   // move refuses here.
-  let wholeRenameCrossDevice = false;
   let wholeFallbackMoveTree = false;
   const fallbackMoveTreeSentinel = Symbol("fallback-move-tree");
   const ignoredPids = new Set([process.pid, serverPid]);
@@ -527,6 +539,34 @@ export function removeWorktreeContents(
       ([rel, mtimeMs]) =>
         fs.lstatSync(NodePath.join(baseDir, rel), { throwIfNoEntry: false })?.mtimeMs !== mtimeMs,
     );
+  const fileStats = fs.existsSync("/proc/self/mountinfo")
+    ? new Map<string, readonly [ino: number, mtimeMs: number, ctimeMs: number, size: number]>()
+    : undefined;
+  const seenWritableRels = new Set<string>();
+  const recordWritableRels = (rels: ReadonlyArray<string>) => {
+    if (fileStats === undefined) return;
+    for (const rel of rels) {
+      if (fileStats.has(rel)) seenWritableRels.add(rel);
+    }
+  };
+  const hasWritableFileChanged = (baseDir: string) => {
+    if (fileStats === undefined || seenWritableRels.size === 0) return false;
+    for (const rel of seenWritableRels) {
+      const baseline = fileStats.get(rel);
+      if (baseline === undefined) continue;
+      const current = fs.lstatSync(NodePath.join(baseDir, rel), { throwIfNoEntry: false });
+      if (
+        current === undefined ||
+        current.ino !== baseline[0] ||
+        current.mtimeMs !== baseline[1] ||
+        current.ctimeMs !== baseline[2] ||
+        current.size !== baseline[3]
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const moveWhole = (from: string, to: string, beforeLock?: () => void) => {
     const isRootMove = from === worktreePath;
     refuseMountPoints(fs, from);
@@ -554,7 +594,18 @@ export function removeWorktreeContents(
           }
           links.push(NodePath.join(to, NodePath.relative(from, source)));
           knownLinks.add(source);
-        } else refuseProtected(fs, source, dev, fs.lstatSync(source), stickyOwner);
+        } else {
+          const stat = fs.lstatSync(source);
+          refuseProtected(fs, source, dev, stat, stickyOwner);
+          if (isRootMove && fileStats !== undefined && stat.isFile()) {
+            fileStats.set(NodePath.relative(from, source), [
+              stat.ino,
+              stat.mtimeMs,
+              stat.ctimeMs,
+              stat.size,
+            ]);
+          }
+        }
       }
     };
     inspect(from);
@@ -569,18 +620,28 @@ export function removeWorktreeContents(
     }
     // Check `/proc` before writing the mark, locking HEAD, or renaming so killing the worker
     // during the scan leaves the checkout and `.git` untouched.
-    if (isRootMove && hasLiveProcess(fs, [worktreePath], ignoredPids)) {
-      // An idle shell, editor, stopping terminal, or process with an open log or database may
-      // hold cwd or a writable descriptor without modifying directories. Settle briefly and
-      // refuse only if a directory mtime moves (or the path is recreated after rename).
-      const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-      for (let attempt = 0; attempt < LIVE_WRITER_SETTLE_STEPS; attempt++) {
-        stopWithServer();
-        if (hasDirMtimeChanged(worktreePath)) throw ebusyError(worktreePath);
-        Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
-        if (!hasLiveProcess(fs, [worktreePath], ignoredPids)) break;
+    if (isRootMove) {
+      const live = findLiveWriters(fs, [worktreePath], ignoredPids);
+      if (live.active) {
+        // An idle shell, editor, stopping terminal, or process with an open log or database may
+        // hold cwd or a writable descriptor without writing. Settle briefly and refuse only if a
+        // directory mtime moves, an open file changes in place, or the path is recreated.
+        recordWritableRels(live.writableRels);
+        const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+        for (let attempt = 0; attempt < LIVE_WRITER_SETTLE_STEPS; attempt++) {
+          stopWithServer();
+          if (hasDirMtimeChanged(worktreePath) || hasWritableFileChanged(worktreePath)) {
+            throw ebusyError(worktreePath);
+          }
+          Atomics.wait(sleepBuf, 0, 0, LIVE_WRITER_POLL_MS);
+          const recheck = findLiveWriters(fs, [worktreePath], ignoredPids);
+          recordWritableRels(recheck.writableRels);
+          if (!recheck.active) break;
+        }
+        if (hasDirMtimeChanged(worktreePath) || hasWritableFileChanged(worktreePath)) {
+          throw ebusyError(worktreePath);
+        }
       }
-      if (hasDirMtimeChanged(worktreePath)) throw ebusyError(worktreePath);
     }
     stopWithServer();
     // Last, as inspecting a large worktree takes time.
@@ -591,8 +652,8 @@ export function removeWorktreeContents(
     try {
       fs.renameSync(from, to);
     } catch (cause) {
-      if (isRootMove && (cause as NodeJS.ErrnoException).code === "EXDEV") {
-        wholeRenameCrossDevice = true;
+      if (isRootMove && isRootRenameFallbackError((cause as NodeJS.ErrnoException).code)) {
+        wholeFallbackMoveTree = true;
       }
       throw cause;
     }
@@ -621,16 +682,17 @@ export function removeWorktreeContents(
       });
       asides.push(wholeAside);
       movedWhole = true;
-      // Refuse before deleting anything if a writer recreated the path or changed directory mtimes
-      // during the rename. `/proc` was already scanned before moving anything.
+      // Refuse before deleting anything if a writer recreated the path, changed directory mtimes,
+      // or wrote to an open file during the rename. `/proc` was already scanned before moving.
       if (
         fs.lstatSync(worktreePath, { throwIfNoEntry: false }) !== undefined ||
-        hasDirMtimeChanged(wholeAside)
+        hasDirMtimeChanged(wholeAside) ||
+        hasWritableFileChanged(wholeAside)
       ) {
         throw ebusyError(worktreePath);
       }
     } catch (cause) {
-      if (!wholeRenameCrossDevice && !wholeFallbackMoveTree) throw cause;
+      if (!wholeFallbackMoveTree) throw cause;
       if (headLock !== undefined) {
         fs.rmSync(headLock, { force: true });
         headLock = undefined;
@@ -639,7 +701,6 @@ export function removeWorktreeContents(
         fs.rmSync(mark, { force: true });
         markWritten = false;
       }
-      wholeRenameCrossDevice = false;
       wholeFallbackMoveTree = false;
       asides.push(fs.mkdtempSync(prefix));
       // Record the aside before moving entries so undoStoppedRemoval can finish if killed.
@@ -647,9 +708,20 @@ export function removeWorktreeContents(
       markWritten = true;
       moveTree(worktreePath, asides[0]!);
     }
+    // Clear the lock and mark before the first unlink so a killed worker never leaves recovery
+    // restoring a partially stripped checkout. Keep the loop inside rollback so a synchronous
+    // link-cleanup error still restores the tree and links.
+    stopWithServer();
+    if (headLock !== undefined) {
+      fs.rmSync(headLock, { force: true });
+      headLock = undefined;
+    }
+    if (markWritten) {
+      fs.rmSync(mark, { force: true });
+      markWritten = false;
+    }
     // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
     // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
-    // Keep this inside rollback and record each unlinked link so a later failure restores them.
     const aside = asides[0]!;
     for (const link of movedLinks) {
       const removed = unlinkSymlinkIfPresent(fs, link);
@@ -708,16 +780,6 @@ export function removeWorktreeContents(
       );
     }
     throw cause;
-  }
-  // Deletion cannot be rolled back; clear the lock and mark so a killed deleteTree never
-  // causes recovery to restore a half-deleted checkout.
-  if (headLock !== undefined) {
-    fs.rmSync(headLock, { force: true });
-    headLock = undefined;
-  }
-  if (markWritten) {
-    fs.rmSync(mark, { force: true });
-    markWritten = false;
   }
   for (const aside of asides) deleteTree(aside);
 }

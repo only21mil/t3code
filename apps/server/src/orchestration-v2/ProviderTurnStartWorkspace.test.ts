@@ -480,6 +480,97 @@ it.effect("restores a worktree whose entire directory was moved aside by a stopp
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("does not steal a sibling worktree's stopped removal aside with a matching prefix", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    const sibling = `${worktreePath}.removing-old`;
+    const siblingBranch = `${thread.branch}-sibling`;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", siblingBranch, sibling]);
+    const siblingAdminDir = yield* git(sibling, ["rev-parse", "--absolute-git-dir"]);
+    yield* fs.writeFileString(path.join(sibling, ".env"), "SIBLING=1\n");
+    const siblingAside = `${sibling}.removing-abc123`;
+    yield* fs.writeFileString(path.join(siblingAdminDir, "t3-removing"), siblingAside);
+    yield* fs.rename(sibling, siblingAside);
+
+    yield* restore.restore(thread);
+    assert.isFalse(yield* fs.exists(path.join(worktreePath, ".env")));
+    assert.isTrue(yield* fs.exists(path.join(siblingAside, ".env")));
+    assert.isTrue(yield* fs.exists(path.join(siblingAdminDir, "t3-removing")));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "recovers a stopped single-rename removal when a leftover folder or file replaced it",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      const aside = `${worktreePath}.removing-abc123`;
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+      yield* fs.makeDirectory(path.join(worktreePath, ".next"), { recursive: true });
+      yield* fs.writeFileString(path.join(worktreePath, ".next", "cache.txt"), "new\n");
+
+      yield* restore.restore(thread);
+      assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+      assert.equal(
+        yield* fs.readFileString(path.join(worktreePath, ".next", "cache.txt")),
+        "new\n",
+      );
+      assert.isFalse(yield* fs.exists(aside));
+      assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+
+      // Also recover when an ordinary file (no leftover classification) appeared at the path.
+      yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+      yield* fs.rename(worktreePath, aside);
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      yield* fs.writeFileString(path.join(worktreePath, "notes.txt"), "written\n");
+
+      yield* restore.restore(thread);
+      assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, ".env")), "SECRET=1\n");
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, "notes.txt")), "written\n");
+      assert.isFalse(yield* fs.exists(aside));
+      assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("recovers a stopped single-rename removal of a task-folder repository", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    const store = yield* TaskFolderStore.TaskFolderStore;
+    const apiRepository = path.join(baseDir, "api");
+    const api = path.join(worktreePath, "api");
+    yield* git(baseDir, ["clone", "--quiet", workspaceRoot, apiRepository]);
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    yield* git(apiRepository, ["worktree", "add", "-b", thread.branch, api]);
+    yield* fs.writeFileString(path.join(workspaceRoot, ".git", "info", "exclude"), "/api/\n");
+    yield* fs.writeFileString(path.join(api, ".env"), "API_SECRET=1\n");
+    const apiAdminDir = yield* git(api, ["rev-parse", "--absolute-git-dir"]);
+    const apiAside = `${api}.removing-abc123`;
+    yield* fs.writeFileString(path.join(apiAdminDir, "t3-removing"), apiAside);
+    yield* fs.rename(api, apiAside);
+    yield* store.put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: workspaceRoot,
+      anchor: workspaceRoot,
+      projectPath: worktreePath,
+      projectIsWorktree: true,
+      repositories: [{ repositoryPath: apiRepository, worktreePath: api, name: "api" }],
+    });
+
+    yield* restore.restore(thread);
+    assert.isTrue(yield* fs.exists(path.join(api, ".git")));
+    assert.equal(yield* fs.readFileString(path.join(api, ".env")), "API_SECRET=1\n");
+    assert.isFalse(yield* fs.exists(apiAside));
+    assert.isFalse(yield* fs.exists(path.join(apiAdminDir, "t3-removing")));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;

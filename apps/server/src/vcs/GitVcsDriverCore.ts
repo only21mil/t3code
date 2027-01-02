@@ -86,6 +86,7 @@ import {
 import { makeWorktreeCheckoutCache, runPostCheckoutHook } from "./worktreeCheckoutCache.ts";
 import { readHeadState } from "./worktreeContentsWorker.ts";
 import {
+  hasPendingRemovalAside,
   linkedAdminDir,
   PAUSED_OPERATION_STATES,
   removeLinkedWorktree,
@@ -13351,6 +13352,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ).pipe(Effect.orElseSucceed(() => []));
       const [adminDir] = registrations;
       if (adminDir === undefined || registrations.length !== 1) return;
+      // Keep the admin directory and marker while a stopped single-rename removal aside exists.
+      if (
+        yield* hasPendingRemovalAside(adminDir, target).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.orElseSucceed(() => true),
+        )
+      )
+        return;
       const { exitCode } = yield* executeGit(
         "GitVcsDriver.pruneWorktrees",
         input.cwd,

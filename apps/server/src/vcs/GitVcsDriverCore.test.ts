@@ -11451,6 +11451,96 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses removal when a live process writes in place to an open file during settling",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "active-inplace-writer");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "tracked.txt", "clean\n");
+          const filePath = pathService.join(worktreePath, "tracked.txt");
+          const writer = childProcess.spawn(
+            process.execPath,
+            [
+              "-e",
+              [
+                "const fs = require('node:fs');",
+                "const fd = fs.openSync(process.argv[1], 'r+');",
+                "console.log('ready');",
+                "setTimeout(() => { fs.writeSync(fd, 'dirty!', 0, 'utf8'); }, 30);",
+                "setInterval(() => { void fd; }, 10_000);",
+              ].join(" "),
+              filePath,
+            ],
+            { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              writer.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                writer.stdout.once("data", () => resolve());
+                writer.once("error", reject);
+                writer.once("exit", () => reject(new Error("writer exited early")));
+              }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EBUSY: resource busy or locked/,
+          );
+          assert.equal(fs.readFileSync(filePath, "utf8"), "dirty!");
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect("falls back to moveTree on Windows when root rename throws EPERM", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const os = process.getBuiltinModule("node:os");
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "win-share-delete");
+        const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), "t3-removing");
+        yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+        yield* writeTextFile(worktreePath, "src/index.ts", "export const ok = true;\n");
+        const osType = vi.spyOn(os, "type").mockReturnValue("Windows_NT");
+        const { renameSync } = fs;
+        let refusedRoot = false;
+        let movedChild = false;
+        const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (String(from) === worktreePath && !refusedRoot) {
+            refusedRoot = true;
+            throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}'`), {
+              code: "EPERM",
+            });
+          }
+          if (String(from).endsWith(pathService.join("src", "index.ts"))) movedChild = true;
+          renameSync(from, to);
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            osType.mockRestore();
+            rename.mockRestore();
+          }),
+        );
+
+        removeWorktreeContents(worktreePath, mark, process.pid);
+        assert.isTrue(refusedRoot);
+        assert.isTrue(movedChild);
+        assert.deepEqual(fs.readdirSync(root), []);
+        assert.isFalse(fs.existsSync(mark));
+      }),
+    );
+
     it.effect("writes the removal mark before locking HEAD on the whole-rename path", () =>
       Effect.gen(function* () {
         const pathService = yield* Path.Path;
@@ -11596,12 +11686,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         fs.symlinkSync("target.txt", firstLink);
         fs.mkdirSync(pathService.dirname(secondLink), { recursive: true });
         fs.symlinkSync("../target.txt", secondLink);
-        const { renameSync, lstatSync } = fs;
+        const { renameSync, lstatSync, unlinkSync } = fs;
         let aside = "";
         let firstLinkUnlinked = false;
+        let markPresentDuringFirstUnlink = true;
         const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
           if (from === worktreePath) aside = String(to);
           renameSync(from, to);
+        });
+        const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+          if (aside !== "" && String(target) === pathService.join(aside, "a-link")) {
+            markPresentDuringFirstUnlink = fs.existsSync(mark);
+          }
+          unlinkSync(target);
         });
         const lstat = vi.spyOn(fs, "lstatSync").mockImplementation(((
           path: string,
@@ -11618,6 +11715,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             rename.mockRestore();
+            unlink.mockRestore();
             lstat.mockRestore();
           }),
         );
@@ -11626,6 +11724,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           () => removeWorktreeContents(worktreePath, mark, process.pid),
           /ENAMETOOLONG: name too long/,
         );
+        assert.isFalse(markPresentDuringFirstUnlink);
         assert.isTrue(firstLinkUnlinked);
         assert.deepEqual(fs.readdirSync(root), ["link-restore"]);
         assert.isTrue(lstatSync(firstLink).isSymbolicLink());
@@ -12228,6 +12327,39 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* fileSystem.readFileString(pathService.join(moved, "notes.txt")),
           "later edit",
         );
+
+        // A stopped single-rename removal aside keeps both its registration and its marker.
+        const stoppedPath = pathService.join(worktreesRoot, "stopped-aside");
+        yield* driver.createWorktree({
+          cwd,
+          path: stoppedPath,
+          refName: initialBranch,
+          newRefName: "feature/stopped-aside",
+        });
+        const stoppedAdminDir = pathService.resolve(
+          stoppedPath,
+          (yield* git(stoppedPath, ["rev-parse", "--absolute-git-dir"])).trim(),
+        );
+        yield* writeTextFile(stoppedPath, "untracked.txt", "keep\n");
+        const stoppedAside = `${stoppedPath}.removing-abc123`;
+        yield* writeTextFile(stoppedAdminDir, REMOVAL_MARK, stoppedAside);
+        yield* fileSystem.rename(stoppedPath, stoppedAside);
+        yield* driver.pruneWorktrees({ cwd, path: stoppedPath, branch: "feature/stopped-aside" });
+        assert.isTrue(NodeFS.existsSync(pathService.join(stoppedAdminDir, REMOVAL_MARK)));
+        assert.isTrue(NodeFS.existsSync(stoppedAside));
+
+        // Retrying removeWorktree without force undoes the stopped aside and refuses on untracked files.
+        const removeError = yield* Effect.flip(
+          driver.removeWorktree({ cwd, path: stoppedPath, force: false }),
+        );
+        assert.include(removeError.detail, "contains modified or untracked files");
+        assert.isTrue(NodeFS.existsSync(pathService.join(stoppedPath, ".git")));
+        assert.equal(
+          yield* fileSystem.readFileString(pathService.join(stoppedPath, "untracked.txt")),
+          "keep\n",
+        );
+        assert.isFalse(NodeFS.existsSync(stoppedAside));
+        assert.isFalse(NodeFS.existsSync(pathService.join(stoppedAdminDir, REMOVAL_MARK)));
       }),
     );
 
