@@ -136,11 +136,9 @@ it.effect("does not reuse an inflight partial read once legacy transcripts finis
 
       yield* importer.importPendingTranscripts;
       const secondFiber = yield* Effect.forkChild(wrapped.read());
-      // Let the second read run past the inflight check without waiting on the blocked first read.
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      yield* Deferred.succeed(releaseFirstRead, undefined);
+      // Keep the first partial read blocked until the complete read finishes and is cached.
       const second = yield* Fiber.join(secondFiber);
+      yield* Deferred.succeed(releaseFirstRead, undefined);
       const first = yield* Fiber.join(firstFiber);
       assert.equal(second.prompts.length, 24);
       assert.equal(second.countsPaths, 1);
