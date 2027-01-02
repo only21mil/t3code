@@ -12,6 +12,7 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { MODEL_PICKER_FAVORITES_SECTION_KEY, type ModelPickerSectionId } from "./modelPickerKeys";
 
 function describeUnavailableInstance(
   entry: ProviderInstanceEntry,
@@ -59,7 +60,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId> | undefined;
   getDisabledInstanceTooltip: ((entry: ProviderInstanceEntry) => string) | undefined;
   messageResolver: MessageResolver;
-  onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
+  onSelectInstance: (instanceId: ModelPickerSectionId) => void;
   setHoveredInstanceId: Dispatch<SetStateAction<ProviderInstanceId | null>>;
 }) {
   const isUnavailable = !isProviderInstancePickerReady(props.entry);
@@ -140,8 +141,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
 });
 
 export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
-  selectedInstanceId: ProviderInstanceId | "favorites";
-  onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
+  selectedInstanceId: ModelPickerSectionId;
+  onSelectInstance: (instanceId: ModelPickerSectionId) => void;
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   /** Resolved over the picker's full instance list, so the rail matches the rows and trigger. */
@@ -205,16 +206,21 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           ) : null}
           {showFavorites ? (
             <>
-              <div className="relative w-full" data-model-picker-provider="favorites">
+              <div
+                className="relative w-full"
+                data-model-picker-provider={MODEL_PICKER_FAVORITES_SECTION_KEY}
+              >
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Toolbar.Button
                         className={RAIL_BUTTON_CLASS_NAME}
-                        onClick={() => props.onSelectInstance("favorites")}
+                        onClick={() => props.onSelectInstance(MODEL_PICKER_FAVORITES_SECTION_KEY)}
                         type="button"
                         aria-label={m(msg("Favorites"))}
-                        aria-pressed={props.selectedInstanceId === "favorites"}
+                        aria-pressed={
+                          props.selectedInstanceId === MODEL_PICKER_FAVORITES_SECTION_KEY
+                        }
                       >
                         <StarIcon className="size-5 fill-current shrink-0" aria-hidden />
                       </Toolbar.Button>

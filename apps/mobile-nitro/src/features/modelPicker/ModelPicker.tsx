@@ -90,10 +90,13 @@ import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import {
   buildModelOptions,
+  FAVORITES_SECTION_KEY,
   findModelOption,
   groupByProvider,
   type ModelOption,
+  type ModelPickerRail,
   optionDescriptors,
+  resolveModelPickerRail,
   withOption,
 } from "./modelOptions.ts";
 import { ProviderIcon, ProviderInstanceIcon } from "./ProviderIcon.tsx";
@@ -121,7 +124,7 @@ export type DraftModelPickerTarget = {
   };
 };
 type PickerTarget = ThreadRef | DraftModelPickerTarget;
-type Rail = "favorites" | string;
+type Rail = ModelPickerRail;
 
 function isDraftTarget(target: PickerTarget | null): target is DraftModelPickerTarget {
   return target !== null && "kind" in target && target.kind === "draft";
@@ -835,21 +838,17 @@ function ModelPickerContent() {
     ),
   );
   const groups = groupByProvider(options);
-  const validRailChoice =
-    railChoice !== null &&
-    (railChoice === "favorites" || groups.some((group) => group.providerKey === railChoice))
-      ? railChoice
-      : null;
-  const rail: Rail =
-    validRailChoice ??
-    (favoriteKeys.size > 0
-      ? "favorites"
-      : (current?.providerKey ?? groups[0]?.providerKey ?? "favorites"));
+  const rail = resolveModelPickerRail({
+    railChoice,
+    groups,
+    currentProviderKey: current?.providerKey ?? null,
+    hasFavorites: favoriteKeys.size > 0,
+  });
   const searching = query.trim().length > 0;
   const inRail = options.filter(
     (option) =>
       searching ||
-      (rail === "favorites" ? favoriteKeys.has(option.key) : option.providerKey === rail),
+      (rail === FAVORITES_SECTION_KEY ? favoriteKeys.has(option.key) : option.providerKey === rail),
   );
   // As on web, a provider lists its older models last, behind "Show more"; a favorite is never
   // older, the selected model always shows, and search and Favorites stay flat.
@@ -1027,8 +1026,10 @@ function ModelPickerContent() {
   );
 
   const activeGroup =
-    rail === "favorites" ? null : (groups.find((group) => group.providerKey === rail) ?? null);
-  const showProviderOnRow = searching || rail === "favorites";
+    rail === FAVORITES_SECTION_KEY
+      ? null
+      : (groups.find((group) => group.providerKey === rail) ?? null);
+  const showProviderOnRow = searching || rail === FAVORITES_SECTION_KEY;
   const currentInVisibleRail =
     current !== null && visible.some((option) => option.key === current.key);
   const optionsSignature = [
@@ -1058,14 +1059,14 @@ function ModelPickerContent() {
   const railItems = [
     {
       type: "rail" as const,
-      key: "favorites",
+      key: FAVORITES_SECTION_KEY,
       data: {
-        id: "favorites" as Rail,
+        id: FAVORITES_SECTION_KEY as Rail,
         title: m(msg({ context: "section heading for favorite models" })`Favorites`),
         driver: null,
         iconUrl: null,
         badge: undefined,
-        selected: rail === "favorites",
+        selected: rail === FAVORITES_SECTION_KEY,
       },
     },
     ...groups.map((group) => ({
@@ -1104,10 +1105,10 @@ function ModelPickerContent() {
       const { label, selected } = draftTarget.noModel;
       mainItems.push({ type: "noModel", key: "noModel", data: { label, selected } });
     }
-    if (rail === "favorites") {
+    if (rail === FAVORITES_SECTION_KEY) {
       mainItems.push({
         type: "header",
-        key: "header:favorites",
+        key: `header:${FAVORITES_SECTION_KEY}`,
         data: {
           title: m(msg({ context: "section heading for favorite models" })`Favorites`),
           driver: null,
@@ -1136,7 +1137,7 @@ function ModelPickerContent() {
       data: {
         message: searching
           ? m(msg("No matching models"))
-          : rail === "favorites"
+          : rail === FAVORITES_SECTION_KEY
             ? m(msg("No favorite models"))
             : m(msg("No available models")),
       },

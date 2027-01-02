@@ -162,3 +162,86 @@ it("locks background scroll on the owning pop-out window instead of the main win
   expect(wheel(popout.document.body)).toBe(false);
   expect(popout.document.body.style.overflow).toBe("");
 });
+
+it("keeps a provider whose instance ID is favorites separate from the Favorites tab", async () => {
+  const favoritesInstanceId = ProviderInstanceId.make("favorites");
+  const entry = (id: ProviderInstanceId, displayName: string) => ({
+    instanceId: id,
+    driver: ProviderDriverKind.make("codex"),
+    displayName,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready" as const,
+    auth: { status: "authenticated" as const },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  });
+  const modelOptionsByInstance = new Map([
+    [instanceId, [{ slug: "default-model", name: "Default model" }]],
+    [favoritesInstanceId, [{ slug: "work-model", name: "Work model" }]],
+  ]);
+  const instanceEntries = deriveProviderInstanceEntries([
+    entry(instanceId, "Codex"),
+    entry(favoritesInstanceId, "Work"),
+  ]);
+
+  await using _screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="default-model"
+      lockedProvider={null}
+      instanceEntries={instanceEntries}
+      keybindings={[
+        {
+          command: "modelPicker.nextProvider",
+          shortcut: {
+            key: "n",
+            metaKey: false,
+            ctrlKey: true,
+            shiftKey: false,
+            altKey: false,
+            modKey: false,
+          },
+        },
+      ]}
+      modelOptionsByInstance={modelOptionsByInstance}
+      settingLabel="Model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+
+  await page.getByRole("button", { name: "Model: Default model" }).click();
+  await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
+
+  const workTab = page.getByRole("button", { name: "Work" });
+  const favoritesTab = page.getByRole("button", { name: "Favorites" });
+  await workTab.click();
+
+  await expect.element(workTab).toHaveAttribute("aria-pressed", "true");
+  await expect.element(favoritesTab).toHaveAttribute("aria-pressed", "false");
+  await expect.element(page.getByRole("option", { name: /Work model/ })).toBeVisible();
+  await expect.element(page.getByText("No favorites yet")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("option", { name: /Default model/ })).not.toBeInTheDocument();
+
+  // The selection indicator should align with Work, not the Favorites button.
+  const indicator = document.querySelector<HTMLElement>("[data-model-picker-selected-indicator]");
+  const workItem = workTab.element().closest<HTMLElement>("[data-model-picker-provider]");
+  const indicatorTop = indicator ? Number.parseFloat(indicator.style.top) : Number.NaN;
+  const expectedTop = workItem ? workItem.offsetTop + workItem.offsetHeight / 2 - 10 : Number.NaN;
+  expect(indicatorTop).toBe(expectedTop);
+
+  // Cycling from Work must advance past Work (wrapping to Favorites), not stay at index 0 (Codex).
+  await userEvent.keyboard("{Control>}n{/Control}");
+  await expect.element(favoritesTab).toHaveAttribute("aria-pressed", "true");
+  await expect.element(workTab).toHaveAttribute("aria-pressed", "false");
+  await expect.element(page.getByText("No favorites yet")).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Work model/ })).not.toBeInTheDocument();
+
+  // Search still finds Work's model when on Favorites.
+  await page.getByPlaceholder("Search models...").fill("Work model");
+  await expect.element(page.getByRole("option", { name: /Work model/ })).toBeVisible();
+});

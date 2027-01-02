@@ -45,6 +45,28 @@ export type ProviderGroup = {
   readonly models: ReadonlyArray<ModelOption>;
 };
 
+// Contains ":", which ProviderInstanceId forbids, so a provider named "favorites" never collides.
+export const FAVORITES_SECTION_KEY = "section:favorites";
+export type ModelPickerRail = typeof FAVORITES_SECTION_KEY | string;
+
+export function resolveModelPickerRail(input: {
+  readonly railChoice: ModelPickerRail | null;
+  readonly groups: ReadonlyArray<Pick<ProviderGroup, "providerKey">>;
+  readonly currentProviderKey: string | null;
+  readonly hasFavorites: boolean;
+}): ModelPickerRail {
+  if (
+    input.railChoice !== null &&
+    (input.railChoice === FAVORITES_SECTION_KEY ||
+      input.groups.some((group) => group.providerKey === input.railChoice))
+  ) {
+    return input.railChoice;
+  }
+  return input.hasFavorites
+    ? FAVORITES_SECTION_KEY
+    : (input.currentProviderKey ?? input.groups[0]?.providerKey ?? FAVORITES_SECTION_KEY);
+}
+
 type Provider = ServerConfig["providers"][number];
 
 /** A saved selection can name a model by an alias, such as Antigravity's default. */

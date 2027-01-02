@@ -4,6 +4,10 @@ const MODEL_KEY_PREFIX = "model:";
 const LEGACY_SECTION_KEY_PREFIX = "legacy-models:";
 const SUB_PROVIDER_SECTION_KEY_PREFIX = "sub-provider:";
 
+// Contains ":", which ProviderInstanceId forbids, so a provider named "favorites" never collides.
+export const MODEL_PICKER_FAVORITES_SECTION_KEY = "section:favorites";
+export type ModelPickerSectionId = ProviderInstanceId | typeof MODEL_PICKER_FAVORITES_SECTION_KEY;
+
 export function modelPickerModelKey(instanceId: ProviderInstanceId, slug: string): string {
   return `${MODEL_KEY_PREFIX}${instanceId.length}:${instanceId}${slug}`;
 }

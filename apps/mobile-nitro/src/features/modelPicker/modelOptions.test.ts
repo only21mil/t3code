@@ -2,7 +2,12 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildModelOptions, groupByProvider } from "./modelOptions.ts";
+import {
+  buildModelOptions,
+  FAVORITES_SECTION_KEY,
+  groupByProvider,
+  resolveModelPickerRail,
+} from "./modelOptions.ts";
 
 const makeConfig = (hiddenModels: ReadonlyArray<string>) =>
   ({
@@ -90,5 +95,47 @@ describe("buildModelOptions", () => {
       ["acpRegistry_devin", iconUrl],
       ["codex", null],
     ]);
+  });
+});
+
+describe("resolveModelPickerRail", () => {
+  it("keeps a provider whose instance ID is favorites distinct from the Favorites section", () => {
+    const groups = [{ providerKey: "codex" }, { providerKey: "favorites" }];
+    expect(FAVORITES_SECTION_KEY).toContain(":");
+
+    expect(
+      resolveModelPickerRail({
+        railChoice: "favorites",
+        groups,
+        currentProviderKey: "codex",
+        hasFavorites: false,
+      }),
+    ).toBe("favorites");
+
+    expect(
+      resolveModelPickerRail({
+        railChoice: FAVORITES_SECTION_KEY,
+        groups,
+        currentProviderKey: "favorites",
+        hasFavorites: false,
+      }),
+    ).toBe(FAVORITES_SECTION_KEY);
+
+    expect(
+      resolveModelPickerRail({
+        railChoice: null,
+        groups,
+        currentProviderKey: "favorites",
+        hasFavorites: false,
+      }),
+    ).toBe("favorites");
+    expect(
+      resolveModelPickerRail({
+        railChoice: null,
+        groups,
+        currentProviderKey: "favorites",
+        hasFavorites: true,
+      }),
+    ).toBe(FAVORITES_SECTION_KEY);
   });
 });
