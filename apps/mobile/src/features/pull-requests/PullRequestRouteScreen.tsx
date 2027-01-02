@@ -3,6 +3,7 @@ import {
   withFileDiffFold,
   type FileDiffFoldChoices,
 } from "@t3tools/client-runtime/pull-request-diff-fold";
+import { pullRequestChangedFilesCount } from "@t3tools/client-runtime/pull-request-file-count";
 import { updatedAgo } from "@t3tools/client-runtime/relative-time";
 import {
   parsePullRequestAnchor,
@@ -1558,6 +1559,27 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       : commit
         ? activity.data?.commits.find((entry) => entry.oid === commit)?.changedFiles
         : detail.data?.changedFiles;
+  const fileCount = pullRequestChangedFilesCount(
+    data.files.length,
+    reportedFileCount,
+    result.nextCursor !== null,
+  );
+  const fileCountLabel =
+    fileCount.kind === "at-least"
+      ? gt`${plural(
+          { count: fileCount.loaded },
+          {
+            one: part`${{ count: fileCount.loaded }}+ files`,
+            other: part`${{ count: fileCount.loaded }}+ files`,
+          },
+        )}`
+      : gt`${plural(
+          { count: fileCount.total },
+          {
+            one: part`${{ count: fileCount.total }} file`,
+            other: part`${{ count: fileCount.total }} files`,
+          },
+        )}`;
   const seekingFile = !targetFile && result.nextCursor !== null;
   const loadingDiff = (result.isPending && !data.rows.length) || (seekingFile && !result.error);
   const verticalControls = usePullRequestVerticalControls();
@@ -1645,13 +1667,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
     <View className="flex-1 android:bg-header ios:bg-screen">
       <AppBar
         title={title}
-        subtitle={`${commit ? commit.slice(0, 7) : `#${route.params.number}`} · ${gt`${plural(
-          { count: Math.max(reportedFileCount ?? 0, data.files.length) },
-          {
-            one: part`${{ count: Math.max(reportedFileCount ?? 0, data.files.length) }} file`,
-            other: part`${{ count: Math.max(reportedFileCount ?? 0, data.files.length) }} files`,
-          },
-        )}`}${
+        subtitle={`${commit ? commit.slice(0, 7) : `#${route.params.number}`} · ${fileCountLabel}${
           filter.hideTestFiles && filter.hiddenCount
             ? ` · ${gt`${plural(
                 { count: filter.hiddenCount },

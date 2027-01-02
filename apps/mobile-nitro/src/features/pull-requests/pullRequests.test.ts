@@ -391,5 +391,21 @@ describe("pullRequestChangedFilesLabel", () => {
     expect(pullRequestChangedFilesLabel(30, 25, false, mSource)).toEqual(["30 changed files"]);
     expect(pullRequestChangedFilesLabel(30, 30, true, mSource)).toEqual(["30 changed files"]);
     expect(pullRequestChangedFilesLabel(30, 30, false, mSource)).toEqual(["30 changed files"]);
+    expect(pullRequestChangedFilesLabel(30, 0, true, mSource)).toEqual(["30+ files"]);
+  });
+
+  it("uses a lower bound without substituting the unfiltered total when filtered", () => {
+    expect(pullRequestChangedFilesLabel(29, 310, true, mSource, { filtered: true })).toEqual([
+      "29+ files",
+    ]);
+    expect(pullRequestChangedFilesLabel(30, 310, true, mSource, { filtered: true })).toEqual([
+      "30+ files",
+    ]);
+    expect(pullRequestChangedFilesLabel(309, 310, false, mSource, { filtered: true })).toEqual([
+      "309 files",
+    ]);
+    expect(pullRequestChangedFilesLabel(1, 5, false, mSource, { filtered: true })).toEqual([
+      "1 file",
+    ]);
   });
 });

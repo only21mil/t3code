@@ -367,12 +367,24 @@ export function pullRequestChangedFilesLabel(
   reported: number | undefined,
   hasMore: boolean,
   resolve: MessageResolver,
+  options?: { readonly filtered?: boolean },
 ): ReadonlyArray<string> {
-  const count = pullRequestChangedFilesCount(loaded, reported, hasMore);
+  const count = pullRequestChangedFilesCount(
+    loaded,
+    options?.filtered ? undefined : reported,
+    hasMore,
+  );
   if (count.kind === "at-least") {
     return [
       resolve(
         msg`${plural({ count: count.loaded }, { one: part`${{ count: count.loaded }}+ files`, other: part`${{ count: count.loaded }}+ files` })}`,
+      ),
+    ];
+  }
+  if (options?.filtered) {
+    return [
+      resolve(
+        msg`${plural({ count: count.total }, { one: part`${{ count: count.total }} file`, other: part`${{ count: count.total }} files` })}`,
       ),
     ];
   }

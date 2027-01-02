@@ -275,18 +275,13 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     }
     const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
     const summary = [
-      ...(hideTests
-        ? [
-            m(
-              msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
-            ),
-          ]
-        : pullRequestChangedFilesLabel(
-            parsed.fileCount,
-            reportedChangedFiles,
-            diff.nextCursor !== null,
-            m,
-          )),
+      ...pullRequestChangedFilesLabel(
+        parsed.fileCount,
+        reportedChangedFiles,
+        diff.nextCursor !== null,
+        m,
+        { filtered: hideTests },
+      ),
       `+${parsed.additions} −${parsed.deletions}`,
       viewed.supported
         ? m(
