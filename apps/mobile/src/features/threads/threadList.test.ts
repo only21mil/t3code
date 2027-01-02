@@ -1237,6 +1237,223 @@ describe("pending mobile thread moves", () => {
         placement: "after",
       }),
     ).toHaveLength(1);
+
+    // Captains-only Active (or one captain group) still accepts a non-captain below the last row.
+    const capGroup = { id: "g-cap", name: "Captain group" };
+    const captainsOnlyRows = [
+      row("C1", "a", { captain: { promotedAt: NOW }, group: capGroup }),
+      row("M1", "b", { group: capGroup }),
+    ];
+    const captainsOnlyOrdered = getThreadListOrderedSection({
+      threads: captainsOnlyRows,
+      section: "active",
+      now: NOW,
+    });
+    const settled = row("S1", "e", { settledOverride: "settled", settledAt: NOW });
+    const captainsOnlyPlan = createThreadMovePlanner({
+      ordered: captainsOnlyOrdered,
+      allThreads: [pinned, settled, ...captainsOnlyRows],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+    });
+    expect(
+      captainsOnlyPlan(`${environmentId}:P1`, {
+        section: "active",
+        targetId: `${environmentId}:M1`,
+        placement: "after",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:P1` })]);
+    expect(
+      captainsOnlyPlan(`${environmentId}:S1`, {
+        section: "active",
+        targetId: `${environmentId}:M1`,
+        placement: "after",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:S1` })]);
+    expect(
+      captainsOnlyPlan(`${environmentId}:P1`, {
+        section: "active",
+        targetId: `${environmentId}:C1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      captainsOnlyPlan(`${environmentId}:P1`, {
+        targetId: `${environmentId}:M1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+
+    // Ordinary-only Active enforces an empty leading captain tier for entering captains.
+    const plainOnlyRows = [row("T1", "a"), row("T2", "b")];
+    const plainOnlyOrdered = getThreadListOrderedSection({
+      threads: plainOnlyRows,
+      section: "active",
+      now: NOW,
+    });
+    const pinnedCaptain = row("PC", "e", {
+      pinnedAt: NOW,
+      pinOrderKey: "a",
+      captain: { promotedAt: NOW },
+    });
+    const plainOnlyPlan = createThreadMovePlanner({
+      ordered: plainOnlyOrdered,
+      allThreads: [pinnedCaptain, ...plainOnlyRows],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+      now: NOW,
+    });
+    expect(
+      plainOnlyPlan(`${environmentId}:PC`, {
+        section: "active",
+        targetId: null,
+        placement: "before",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:PC` })]);
+    expect(
+      plainOnlyPlan(`${environmentId}:PC`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "before",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:PC` })]);
+    expect(
+      plainOnlyPlan(`${environmentId}:PC`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    expect(
+      plainOnlyPlan(`${environmentId}:PC`, {
+        section: "active",
+        targetId: `${environmentId}:T2`,
+        placement: "after",
+      }),
+    ).toBeNull();
+
+    // Releasing the last pin of a group with an awake unpinned captain enters the captain tier.
+    const leadGroup = { id: "g-lead", name: "Lead group" };
+    const pinnedMember = row("P", "e", { pinnedAt: NOW, pinOrderKey: "a", group: leadGroup });
+    const followerCaptain = row("F", "f", { group: leadGroup, captain: { promotedAt: NOW } });
+    const activeLead = row("C", "b", { captain: { promotedAt: NOW } });
+    const activePlain = row("N", "c");
+    const releaseRows = [pinnedMember, followerCaptain, activeLead, activePlain];
+    const releaseOrdered = getThreadListOrderedSection({
+      threads: releaseRows,
+      section: "active",
+      now: NOW,
+    });
+    expect(releaseOrdered.map((r) => r.id)).toEqual(["C", "N"]);
+    const releasePlan = createThreadMovePlanner({
+      ordered: releaseOrdered,
+      allThreads: releaseRows,
+      section: "active",
+      reorderableEnvironmentIds: writable,
+      now: NOW,
+    });
+    const released = releasePlan(`${environmentId}:P`, {
+      section: "active",
+      targetId: `${environmentId}:C`,
+      placement: "before",
+    });
+    expect(released).toEqual([expect.objectContaining({ id: `${environmentId}:P` })]);
+    expect(
+      releasePlan(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:N`,
+        placement: "after",
+      }),
+    ).toBeNull();
+    const afterRelease = releaseRows.map((entry) =>
+      entry.id === "P"
+        ? { ...entry, pinnedAt: null, pinOrderKey: null, activeOrderKey: released![0]!.orderKey }
+        : entry,
+    );
+    expect(
+      getThreadListOrderedSection({ threads: afterRelease, section: "active", now: NOW }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["P", "F", "C", "N"]);
+
+    // Another active pin in the group keeps the captain in Pinned, so the drop stays rejected.
+    const extraPin = row("P2", "g", { pinnedAt: NOW, pinOrderKey: "b", group: leadGroup });
+    const stillPinnedPlan = createThreadMovePlanner({
+      ordered: releaseOrdered,
+      allThreads: [extraPin, ...releaseRows],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+      now: NOW,
+    });
+    expect(
+      stillPinnedPlan(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "before",
+      }),
+    ).toBeNull();
+
+    // A snoozed captain follower stays parked on release; an expired snooze wakes into the lead tier.
+    const snoozedCaptain = row("F", "f", {
+      group: leadGroup,
+      captain: { promotedAt: NOW },
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    });
+    expect(
+      createThreadMovePlanner({
+        ordered: releaseOrdered,
+        allThreads: [pinnedMember, snoozedCaptain, activeLead, activePlain],
+        section: "active",
+        reorderableEnvironmentIds: writable,
+        now: NOW,
+      })(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "before",
+      }),
+    ).toBeNull();
+    const wokenCaptain = row("F", "f", {
+      group: leadGroup,
+      captain: { promotedAt: NOW },
+      snoozedUntil: "2026-06-01T18:00:00.000Z",
+      snoozedAt: "2026-06-01T12:00:00.000Z",
+    });
+    expect(
+      createThreadMovePlanner({
+        ordered: releaseOrdered,
+        allThreads: [pinnedMember, wokenCaptain, activeLead, activePlain],
+        section: "active",
+        reorderableEnvironmentIds: writable,
+        now: NOW,
+      })(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:C`,
+        placement: "before",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:P` })]);
+    // Also works against ordinary-only Active: before T1 succeeds, after T1/T2 is rejected.
+    const releaseIntoPlainPlan = createThreadMovePlanner({
+      ordered: plainOnlyOrdered,
+      allThreads: [pinnedMember, followerCaptain, ...plainOnlyRows],
+      section: "active",
+      reorderableEnvironmentIds: writable,
+      now: NOW,
+    });
+    expect(
+      releaseIntoPlainPlan(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:T1`,
+        placement: "before",
+      }),
+    ).toEqual([expect.objectContaining({ id: `${environmentId}:P` })]);
+    expect(
+      releaseIntoPlainPlan(`${environmentId}:P`, {
+        section: "active",
+        targetId: `${environmentId}:T2`,
+        placement: "after",
+      }),
+    ).toBeNull();
   });
 
   it("lets non-captains reorder without rewriting an offline captain with a later order key", () => {

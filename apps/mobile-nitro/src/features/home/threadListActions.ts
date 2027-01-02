@@ -817,6 +817,7 @@ export async function moveThread(input: Thread, direction: ThreadMoveDestination
     allThreads: shells,
     ordered,
     section,
+    now: nowIso,
     reorderableEnvironmentIds: new Set(
       [...loaded].filter((id) => connected.has(id) && !holding.has(id)),
     ),

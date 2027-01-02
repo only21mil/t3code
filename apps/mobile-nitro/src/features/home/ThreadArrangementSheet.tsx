@@ -292,13 +292,14 @@ export function ThreadArrangementSheet() {
         ordered: section === "pinned" ? sections.arrangeablePinned : sections.active,
         allThreads: threads,
         section,
+        now,
         reorderableEnvironmentIds: new Set(
           [...reorderable].filter((id) => !holdingEnvironmentIds.has(id)),
         ),
       });
     };
     return { pinned: planner("pinned"), active: planner("active") };
-  }, [sections, threads, listEnvironments, activeAutoSorted, holdingEnvironmentIds]);
+  }, [sections, threads, now, listEnvironments, activeAutoSorted, holdingEnvironmentIds]);
 
   const rows = useMemo(() => {
     const result: Row[] = [];

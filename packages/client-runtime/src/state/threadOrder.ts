@@ -70,9 +70,27 @@ export type OrderRow = Pick<
   | "pinnedAt"
 > &
   // A group member's move is dated, so it does not drag members created before it.
-  Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">> &
-  Partial<Pick<EnvironmentThreadShell, "captain">>;
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      | "activeOrderAt"
+      | "group"
+      | "captain"
+      | "archivedAt"
+      | "settledOverride"
+      | "snoozedUntil"
+      | "snoozedAt"
+      | "hasPendingApprovals"
+      | "hasPendingUserInput"
+      | "pendingUserInputAt"
+      | "pendingSubagentRequest"
+      | "pendingGuestMessageCount"
+      | "latestUserMessageAt"
+      | "latestRun"
+      | "runtime"
+      | "source"
+    >
+  >;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -196,9 +214,13 @@ function resolveTierDestination(input: {
   if (tierRows.some((row) => rowId(row) === destination.targetId)) {
     return { tierRows, destination };
   }
-  if (tierRows.length === 0) return { tierRows, destination };
-  const tierSlot = movedLeads ? slot : slot - split;
   const sectionField = destination.section === undefined ? {} : { section: destination.section };
+  if (tierRows.length === 0) {
+    return destination.section === undefined
+      ? null
+      : { tierRows, destination: { ...sectionField, targetId: null, placement: "before" } };
+  }
+  const tierSlot = movedLeads ? slot : slot - split;
   if (tierSlot <= 0) {
     return {
       tierRows,
@@ -221,11 +243,49 @@ function resolveTierDestination(input: {
   };
 }
 
+function isAwakeForPinnedGroup(row: OrderRow, now: string | undefined): boolean {
+  if (row.archivedAt != null || row.settledOverride === "settled") return false;
+  if (row.snoozedUntil == null) return true;
+  if (now === undefined) return false;
+  return !effectiveSnoozed(
+    {
+      ...row,
+      hasPendingApprovals: row.hasPendingApprovals ?? false,
+      hasPendingUserInput: row.hasPendingUserInput ?? false,
+    },
+    { now },
+  );
+}
+
+/** Releasing the last active pin in a group returns its awake unpinned captain to Active. */
+function movedRowLeadsActive(input: {
+  readonly movedId: string;
+  readonly movedRow: OrderRow;
+  readonly activeGroupIds: ReadonlySet<string>;
+  readonly allRows: readonly OrderRow[];
+  readonly now: string | undefined;
+}): boolean {
+  const { movedId, movedRow, activeGroupIds, allRows, now } = input;
+  if (isCaptainLead(movedRow, activeGroupIds)) return true;
+  const groupId = movedRow.group?.id;
+  if (groupId === undefined || movedRow.pinnedAt == null) return false;
+  if (!isAwakeForPinnedGroup(movedRow, now)) return false;
+  let hasAwakeUnpinnedCaptain = false;
+  for (const row of allRows) {
+    if (rowId(row) === movedId || row.group?.id !== groupId) continue;
+    if (!isAwakeForPinnedGroup(row, now)) continue;
+    if (row.pinnedAt != null) return false;
+    if (row.captain) hasAwakeUnpinnedCaptain = true;
+  }
+  return hasAwakeUnpinnedCaptain;
+}
+
 export function createThreadMovePlanner(input: {
   readonly ordered: readonly OrderRow[];
   readonly allThreads?: readonly OrderRow[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly now?: string;
 }) {
   const allRows = input.allThreads ?? input.ordered;
   const rowsById = new Map(allRows.map((row) => [rowId(row), row]));
@@ -244,6 +304,14 @@ export function createThreadMovePlanner(input: {
   const tierKeysById = tiers
     ? { leads: buildKeysById(tiers.leads), rest: buildKeysById(tiers.rest) }
     : null;
+  const emptyLeadKeysById =
+    input.section === "active" && tiers === null && input.ordered.length > 0
+      ? new Map(storedKeysById)
+      : null;
+  const emptyLeadTiers: NonNullable<ReturnType<typeof splitCaptainTiers<OrderRow>>> | null =
+    emptyLeadKeysById !== null
+      ? { leads: [], rest: [...input.ordered], groupIds: new Set() }
+      : null;
   const writableIds = new Set(
     allRows.filter((row) => input.reorderableEnvironmentIds.has(row.environmentId)).map(rowId),
   );
@@ -253,21 +321,41 @@ export function createThreadMovePlanner(input: {
     let planIds = orderedIds;
     let planDirection = direction;
     let keysById = defaultKeysById!;
-    if (tiers !== null && tierKeysById !== null) {
+    if (input.section === "active") {
+      const isCrossSection = !orderedIds.includes(movedId);
       const movedRow = rowsById.get(movedId);
-      const movedLeads = movedRow !== undefined && isCaptainLead(movedRow, tiers.groupIds);
-      const resolved = resolveTierDestination({
-        ordered: input.ordered,
-        tiers,
-        movedLeads,
-        isCrossSection: !orderedIds.includes(movedId),
-        destination: direction,
-      });
-      if (resolved === null) return null;
-      planRows = resolved.tierRows;
-      planIds = planRows.map(rowId);
-      planDirection = resolved.destination;
-      keysById = movedLeads ? tierKeysById.leads : tierKeysById.rest;
+      const activeTiers = tiers ?? emptyLeadTiers;
+      const movedLeads =
+        movedRow !== undefined &&
+        activeTiers !== null &&
+        (isCrossSection
+          ? movedRowLeadsActive({
+              movedId,
+              movedRow,
+              activeGroupIds: activeTiers.groupIds,
+              allRows,
+              now: input.now,
+            })
+          : isCaptainLead(movedRow, activeTiers.groupIds));
+      if (activeTiers !== null && (tiers !== null || movedLeads)) {
+        const resolved = resolveTierDestination({
+          ordered: input.ordered,
+          tiers: activeTiers,
+          movedLeads,
+          isCrossSection,
+          destination: direction,
+        });
+        if (resolved === null) return null;
+        planRows = resolved.tierRows;
+        planIds = planRows.map(rowId);
+        planDirection = resolved.destination;
+        keysById =
+          tiers !== null && tierKeysById !== null
+            ? movedLeads
+              ? tierKeysById.leads
+              : tierKeysById.rest
+            : emptyLeadKeysById!;
+      }
     }
     const step = resolveStep(planRows, movedId, planDirection);
     if (step === null) return null;
