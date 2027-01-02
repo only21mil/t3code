@@ -861,19 +861,16 @@ const make = Effect.gen(function* () {
             }
           });
 
-          const trackDelegatedBatch = (
+          const mergeDelegatedChildren = (
             children: ReadonlyArray<{
               readonly captainThreadId: ThreadId;
               readonly taskId: NodeId;
               readonly remoteChild: OrchestrationV2RemoteTaskChild;
             }>,
-            skipClearedBeforeHydration: boolean,
-          ): Set<EnvironmentId> => {
+          ) => {
             const affected = new Set<EnvironmentId>();
             for (const child of children) {
-              if (skipClearedBeforeHydration && clearedBeforeHydration.has(child.captainThreadId)) {
-                continue;
-              }
+              if (!hydrated && clearedBeforeHydration.has(child.captainThreadId)) continue;
               knownCaptains.add(child.captainThreadId);
               let tasks = trackedDelegated.get(child.captainThreadId);
               if (tasks === undefined) {
@@ -886,18 +883,6 @@ const make = Effect.gen(function* () {
             }
             return affected;
           };
-
-          const loadCaptainRemoteChildren = Effect.fnUntraced(function* (
-            captainThreadId: ThreadId,
-          ) {
-            knownCaptains.add(captainThreadId);
-            return trackDelegatedBatch(
-              yield* projections
-                .listCaptainsWithRemoteChildren(captainThreadId)
-                .pipe(Effect.orElseSucceed(() => [])),
-              false,
-            );
-          });
 
           const handleThread = Effect.fnUntraced(function* (
             threadId: ThreadId,
@@ -927,14 +912,26 @@ const make = Effect.gen(function* () {
               }
               return;
             }
-            const affectedEnvs = knownCaptains.has(threadId)
-              ? new Set<EnvironmentId>()
-              : yield* loadCaptainRemoteChildren(threadId);
+            const wasKnownCaptain = knownCaptains.has(threadId);
             const nextClaims = payload.linkedThreads ?? [];
+            const affected = new Set<EnvironmentId>();
+            if (!wasKnownCaptain) {
+              // Clear any pre-hydration demotion tombstone before reloading on re-promotion.
+              if (!hydrated) clearedBeforeHydration.delete(threadId);
+              const existingChildren = yield* Effect.option(
+                projections.listCaptainsWithRemoteChildren(threadId),
+              );
+              if (Option.isSome(existingChildren)) {
+                knownCaptains.add(threadId);
+                for (const environmentId of mergeDelegatedChildren(existingChildren.value)) {
+                  affected.add(environmentId);
+                }
+              }
+            }
             if (nextClaims.length > 0 || trackedClaims.has(threadId)) {
               yield* setTrackedClaims(threadId, nextClaims);
             }
-            for (const environmentId of affectedEnvs) {
+            for (const environmentId of affected) {
               yield* syncEnvironment(environmentId);
             }
           });
@@ -950,18 +947,27 @@ const make = Effect.gen(function* () {
             ) {
               return;
             }
+            let loadedAffected: Set<EnvironmentId> | undefined;
             if (!knownCaptains.has(threadId)) {
               if (!hydrated && clearedBeforeHydration.has(threadId)) return;
               const shell = yield* threads
                 .getThreadShell(threadId)
                 .pipe(Effect.orElseSucceed(() => null));
               if (shell === null || shell.deletedAt !== null || !isCaptainHere(shell)) return;
-              const affectedEnvs = yield* loadCaptainRemoteChildren(threadId);
-              for (const environmentId of affectedEnvs) {
-                yield* syncEnvironment(environmentId);
+              const existingChildren = yield* Effect.option(
+                projections.listCaptainsWithRemoteChildren(threadId),
+              );
+              if (Option.isSome(existingChildren)) {
+                knownCaptains.add(threadId);
+                loadedAffected = mergeDelegatedChildren(existingChildren.value);
               }
             }
             yield* setTrackedDelegated(threadId, payload.id, payload.remoteChild);
+            if (loadedAffected !== undefined) {
+              for (const environmentId of loadedAffected) {
+                yield* syncEnvironment(environmentId);
+              }
+            }
           });
 
           const ready = yield* Deferred.make<void>();
@@ -1005,7 +1011,7 @@ const make = Effect.gen(function* () {
             trackedClaims.set(captain.threadId, captain.linkedThreads);
             for (const claim of captain.linkedThreads) initialEnvs.add(claim.environmentId);
           }
-          for (const environmentId of trackDelegatedBatch(initialDelegated, true)) {
+          for (const environmentId of mergeDelegatedChildren(initialDelegated)) {
             initialEnvs.add(environmentId);
           }
           hydrated = true;

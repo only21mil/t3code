@@ -43,7 +43,6 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as DelegatedTaskAnalytics from "../telemetry/DelegatedTaskAnalytics.ts";
@@ -215,7 +214,6 @@ const makeMachine = Effect.fn(function* (
     setRun,
     links: Context.get(linking, PeerLinks.PeerLinks),
     orchestrator: Context.get(context, Orchestrator.OrchestratorV2),
-    projections: Context.get(context, ProjectionStore.ProjectionStoreV2),
     claims: Context.get(context, CaptainClaims.CaptainClaims),
     remote: Context.get(context, RemoteDelegation.RemoteDelegation),
   };
@@ -605,53 +603,65 @@ live(
   }),
 );
 
+const createRemoteHelper = Effect.fn(function* (
+  here: Machine,
+  there: Machine,
+  parentThreadId: ThreadId,
+  childId: ThreadId,
+) {
+  yield* there.threads.dispatch({
+    type: "thread.create",
+    createdBy: "agent",
+    creationSource: "mcp",
+    commandId: CommandId.make(`command:create:${childId}`),
+    threadId: childId,
+    projectId: ProjectId.make(`project:${box.label}`),
+    title: childId.replace("thread:", ""),
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    linkOrigin: {
+      sessionId: "peer-session",
+      label: laptop.label,
+      access: "full-access",
+    },
+    delegatedFrom: {
+      environmentId: laptop.environmentId,
+      threadId: parentThreadId,
+      title: parentThreadId.replace("thread:", ""),
+    },
+  });
+  const parentRun = yield* here.setRun(parentThreadId, "running");
+  yield* here.threads.dispatch({
+    type: "delegated_task.remote.request",
+    commandId: CommandId.make(`command:delegate:${childId}`),
+    parentThreadId,
+    parentRunId: parentRun,
+    parentNodeId: NodeId.make(`node:${parentThreadId}`),
+    task: "Help out remotely",
+    title: childId.replace("thread:", ""),
+    driver,
+    modelSelection,
+    remoteChild: {
+      environmentId: box.environmentId,
+      threadId: childId,
+      label: box.label,
+      title: childId.replace("thread:", ""),
+    },
+  });
+  const { subagents } = yield* here.threads.getThreadRecords(parentThreadId, ["subagents"]);
+  const task = subagents.find((candidate) => candidate.remoteChild?.threadId === childId)!;
+  return task;
+});
+
 live(
   "ordinary remote delegated children sync pin state onto their subagent rows",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
     const childId = ThreadId.make("thread:remote-helper");
-    yield* there.threads.dispatch({
-      type: "thread.create",
-      createdBy: "agent",
-      creationSource: "mcp",
-      commandId: CommandId.make("command:create:remote-helper"),
-      threadId: childId,
-      projectId: ProjectId.make(`project:${box.label}`),
-      title: "remote-helper",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      linkOrigin: {
-        sessionId: "peer-session",
-        label: laptop.label,
-        access: "full-access",
-      },
-      delegatedFrom: {
-        environmentId: laptop.environmentId,
-        threadId: captainId,
-        title: "captain",
-      },
-    });
-    const captainRun = yield* here.setRun(captainId, "running");
-    yield* here.threads.dispatch({
-      type: "delegated_task.remote.request",
-      commandId: CommandId.make("command:delegate:remote-helper"),
-      parentThreadId: captainId,
-      parentRunId: captainRun,
-      parentNodeId: NodeId.make(`node:${captainId}`),
-      task: "Help out remotely",
-      title: "remote-helper",
-      driver,
-      modelSelection,
-      remoteChild: {
-        environmentId: box.environmentId,
-        threadId: childId,
-        label: box.label,
-        title: "remote-helper",
-      },
-    });
+    yield* createRemoteHelper(here, there, captainId, childId);
     yield* here.claims.start();
     yield* there.threads.dispatch({
       type: "thread.pin",
@@ -681,244 +691,222 @@ live(
   }),
 );
 
-const createRemoteDelegatedTask = Effect.fn(function* (
-  here: Machine,
-  there: Machine,
-  options: {
-    readonly parentThreadId: ThreadId;
-    readonly childId: ThreadId;
-    readonly complete?: boolean;
-  },
-) {
-  yield* there.threads.dispatch({
-    type: "thread.create",
-    createdBy: "agent",
-    creationSource: "mcp",
-    commandId: CommandId.make(`command:create:${options.childId}`),
-    threadId: options.childId,
-    projectId: ProjectId.make(`project:${box.label}`),
-    title: options.childId,
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    linkOrigin: {
-      sessionId: "peer-session",
-      label: laptop.label,
-      access: "full-access",
-    },
-    delegatedFrom: {
-      environmentId: laptop.environmentId,
-      threadId: options.parentThreadId,
-      title: options.parentThreadId,
-    },
-  });
-  const parentRun = yield* here.setRun(options.parentThreadId, "running");
-  yield* here.threads.dispatch({
-    type: "delegated_task.remote.request",
-    commandId: CommandId.make(`command:delegate:${options.childId}`),
-    parentThreadId: options.parentThreadId,
-    parentRunId: parentRun,
-    parentNodeId: NodeId.make(`node:${options.parentThreadId}`),
-    task: "Help out remotely",
-    title: options.childId,
-    driver,
-    modelSelection,
-    remoteChild: {
-      environmentId: box.environmentId,
-      threadId: options.childId,
-      label: box.label,
-      title: options.childId,
-    },
-  });
-  const { subagents } = yield* here.threads.getThreadRecords(options.parentThreadId, ["subagents"]);
-  const task = subagents.find((candidate) => candidate.remoteChild?.threadId === options.childId)!;
-  if (options.complete) {
+live(
+  "promoting a thread after an ordinary remote task finishes syncs pin state for that helper",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    const threadId = ThreadId.make("thread:promoted-later");
+    const childId = ThreadId.make("thread:promoted-helper");
+    yield* here.addThread(threadId);
+    const task = yield* createRemoteHelper(here, there, threadId, childId);
     yield* here.threads.dispatch({
       type: "delegated_task.remote.complete",
-      commandId: CommandId.make(`command:complete:${options.childId}`),
-      parentThreadId: options.parentThreadId,
+      commandId: CommandId.make("command:complete:promoted-helper"),
+      parentThreadId: threadId,
       taskId: task.id,
       status: "completed",
       result: "Done.",
+      openQuestionRequestIds: [],
     });
-    yield* here.setRun(options.parentThreadId, "completed");
-  }
-  return task.id;
-});
-
-live(
-  "promoting a thread after its remote delegation finishes syncs pins on that helper",
-  Effect.gen(function* () {
-    const { here, there } = yield* setup();
-    const promotedId = ThreadId.make("thread:promoted-later");
-    const childId = ThreadId.make("thread:remote-helper-before-promote");
-    yield* here.addThread(promotedId);
-    yield* createRemoteDelegatedTask(here, there, {
-      parentThreadId: promotedId,
-      childId,
-      complete: true,
-    });
+    yield* here.setRun(threadId, "completed", "-done");
     yield* here.claims.start();
-
     yield* here.threads.dispatch({
       type: "thread.captain.set",
-      commandId: CommandId.make("command:promote-after-finish"),
-      threadId: promotedId,
+      commandId: CommandId.make("command:promote:promoted-later"),
+      threadId,
       captain: true,
     });
     yield* there.threads.dispatch({
       type: "thread.pin",
-      commandId: CommandId.make("command:pin:after-promote"),
+      commandId: CommandId.make("command:pin:promoted-helper"),
       threadId: childId,
       orderKey: "gm",
     });
-
-    const readPromotedTasks = here.threads
-      .getThreadRecords(promotedId, ["subagents"])
-      .pipe(Effect.map(({ subagents }) => subagents));
     const [pinnedTask] = yield* until(
       here,
-      promotedId,
-      readPromotedTasks,
-      ([task]) => task?.remoteChild?.pinned === true,
+      threadId,
+      here.threads
+        .getThreadRecords(threadId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents)),
+      ([current]) => current?.remoteChild?.pinned === true,
     );
     assert.strictEqual(pinnedTask?.remoteChild?.threadId, childId);
+    yield* there.threads.dispatch({
+      type: "thread.unpin",
+      commandId: CommandId.make("command:unpin:promoted-helper"),
+      threadId: childId,
+    });
+    const [unpinnedTask] = yield* until(
+      here,
+      threadId,
+      here.threads
+        .getThreadRecords(threadId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents)),
+      ([current]) => current?.remoteChild?.pinned === false,
+    );
+    assert.strictEqual(unpinnedTask?.remoteChild?.threadId, childId);
   }),
 );
 
 live(
-  "demoting and re-promoting a captain resumes pin sync for finished ordinary remote helpers",
+  "demoting and re-promoting a captain reloads finished remote helpers so later pin changes sync",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
-    const childId = ThreadId.make("thread:remote-helper-repromote");
-    yield* createRemoteDelegatedTask(here, there, {
+    const childId = ThreadId.make("thread:repromoted-helper");
+    const task = yield* createRemoteHelper(here, there, captainId, childId);
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete:repromoted-helper"),
       parentThreadId: captainId,
-      childId,
-      complete: true,
+      taskId: task.id,
+      status: "completed",
+      result: "Done.",
+      openQuestionRequestIds: [],
     });
+    yield* here.setRun(captainId, "completed", "-done");
     yield* here.claims.start();
-    yield* until(here, captainId, tasks(here), ([task]) => task?.remoteChild?.pinned === false);
-
+    yield* until(
+      here,
+      captainId,
+      tasks(here),
+      ([current]) => current?.remoteChild?.pinned === false,
+    );
     yield* here.threads.dispatch({
       type: "thread.captain.set",
-      commandId: CommandId.make("command:demote-captain"),
+      commandId: CommandId.make("command:demote:captain"),
       threadId: captainId,
       captain: false,
     });
     yield* here.threads.dispatch({
       type: "thread.captain.set",
-      commandId: CommandId.make("command:repromote-captain"),
+      commandId: CommandId.make("command:repromote:captain"),
       threadId: captainId,
       captain: true,
     });
     yield* there.threads.dispatch({
       type: "thread.pin",
-      commandId: CommandId.make("command:pin:after-repromote"),
+      commandId: CommandId.make("command:pin:repromoted-helper"),
       threadId: childId,
       orderKey: "gm",
     });
-
     const [pinnedTask] = yield* until(
       here,
       captainId,
       tasks(here),
-      ([task]) => task?.remoteChild?.pinned === true,
+      ([current]) => current?.remoteChild?.pinned === true,
     );
     assert.strictEqual(pinnedTask?.remoteChild?.threadId, childId);
   }),
 );
 
 live(
-  "first remote pin sync after restart preserves thread activity time and avoids replaying completion analytics",
+  "pin sync preserves the captain activity time and does not replay completed task analytics",
   Effect.gen(function* () {
     const { here, there } = yield* setup();
-    const childId = ThreadId.make("thread:remote-helper-upgrade");
-    const newerId = ThreadId.make("thread:newer");
-    const sentinelChildId = ThreadId.make("thread:remote-helper-sentinel");
-    yield* createRemoteDelegatedTask(here, there, {
+    const childId = ThreadId.make("thread:upgrade-helper");
+    const task = yield* createRemoteHelper(here, there, captainId, childId);
+    yield* here.threads.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("command:complete:upgrade-helper"),
       parentThreadId: captainId,
-      childId,
-      complete: true,
+      taskId: task.id,
+      status: "completed",
+      result: "Done.",
+      openQuestionRequestIds: [],
     });
-    const captainBefore = yield* here.read(captainId);
+    const newerThreadId = ThreadId.make("thread:newer");
+    yield* here.addThread(newerThreadId);
+    // Move the captain before the newer thread so a pin-sync bump would reorder them.
+    const sql = Context.get(here.kept.database, SqlClient.SqlClient);
+    const oldUpdatedAt = "2026-01-01T00:00:00.000Z";
+    const newerUpdatedAt = "2026-01-02T00:00:00.000Z";
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET updated_at = ${oldUpdatedAt}
+      WHERE thread_id = ${captainId}
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET updated_at = ${newerUpdatedAt}
+      WHERE thread_id = ${newerThreadId}
+    `;
     const [taskBefore] = yield* tasks(here);
-    assert.isUndefined(taskBefore?.remoteChild?.pinned);
+    assert.isDefined(taskBefore);
+    const taskUpdatedBefore = taskBefore.updatedAt;
+    const [beforeRow] = yield* sql<{ readonly updated_at: string }>`
+      SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ${captainId}
+    `;
+    assert.strictEqual(beforeRow?.updated_at, oldUpdatedAt);
 
-    yield* here.addThread(newerId);
-    const sentinelTaskId = yield* createRemoteDelegatedTask(here, there, {
-      parentThreadId: newerId,
-      childId: sentinelChildId,
+    const restarted = yield* makeMachine(laptop, {
+      database: here.kept.database,
+      linking: here.kept.linking,
     });
-
-    const restarted = yield* makeMachine(laptop, here.kept);
-    const recorded: Array<string> = [];
+    // Start a fresh DelegatedTaskAnalytics instance on the restarted machine (simulating restart/upgrade).
+    const recorded: Array<Readonly<Record<string, unknown>>> = [];
     const sawSentinel = yield* Deferred.make<void>();
-    yield* Layer.build(
-      DelegatedTaskAnalytics.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            Layer.succeed(Orchestrator.OrchestratorV2, restarted.orchestrator),
-            Layer.succeed(
-              ProviderRegistry.ProviderRegistry,
-              Context.get(restarted.context, ProviderRegistry.ProviderRegistry),
-            ),
-            Layer.succeed(
-              AnalyticsService.AnalyticsService,
-              makeTestAnalytics((event) =>
-                Effect.gen(function* () {
-                  recorded.push(event);
-                  if (event === "mcp.delegated_task.finished") {
-                    yield* Deferred.succeed(sawSentinel, undefined);
-                  }
-                  return true;
-                }),
-              ),
-            ),
-          ),
+    yield* DelegatedTaskAnalytics.layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          AnalyticsService.AnalyticsService,
+          makeTestAnalytics((event, properties) => {
+            if (event !== "mcp.delegated_task.finished") return Effect.succeed(false);
+            recorded.push(properties ?? {});
+            if (properties?.status === "failed") {
+              return Deferred.succeed(sawSentinel, undefined).pipe(Effect.as(true));
+            }
+            return Effect.succeed(true);
+          }),
         ),
       ),
+      Layer.provide(Layer.succeedContext(restarted.context)),
+      Layer.build,
     );
     yield* restarted.claims.start();
-
-    const [taskAfter] = yield* until(
+    const [syncedTask] = yield* until(
       restarted,
       captainId,
       tasks(restarted),
-      ([task]) => task?.remoteChild?.pinned === false,
+      ([current]) => current?.remoteChild?.pinned === false,
     );
-    const captainAfter = yield* restarted.read(captainId);
+    assert.strictEqual(syncedTask?.remoteChild?.threadId, childId);
     assert.strictEqual(
-      DateTime.toEpochMillis(captainAfter.updatedAt),
-      DateTime.toEpochMillis(captainBefore.updatedAt),
-    );
-    assert.strictEqual(
-      DateTime.toEpochMillis(taskAfter!.updatedAt),
-      DateTime.toEpochMillis(taskBefore!.updatedAt),
-    );
-    const newestPage = yield* restarted.projections.listActiveThreadPage({
-      projectId: null,
-      archived: false,
-      cursor: 0,
-      limit: 1,
-      excludeLocalSubagents: false,
-    });
-    assert.deepEqual(
-      newestPage.threads.map((thread) => thread.id),
-      [newerId],
+      DateTime.formatIso(syncedTask!.updatedAt),
+      DateTime.formatIso(taskUpdatedBefore),
     );
 
+    const projections = Context.get(restarted.context, ProjectionStore.ProjectionStoreV2);
+    const page = yield* projections.listActiveThreadPage({
+      projectId: ProjectId.make(`project:${laptop.label}`),
+      cursor: 0,
+      limit: 1,
+    });
+    assert.strictEqual(page.threads[0]?.id, newerThreadId);
+    const [afterRow] = yield* sql<{ readonly updated_at: string }>`
+      SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ${captainId}
+    `;
+    assert.strictEqual(afterRow?.updated_at, oldUpdatedAt);
+
+    // Emit a real completion afterward so we deterministically wait until analytics processed the pin sync.
+    const sentinelChildId = ThreadId.make("thread:sentinel-helper");
+    const sentinelTask = yield* createRemoteHelper(
+      restarted,
+      there,
+      newerThreadId,
+      sentinelChildId,
+    );
     yield* restarted.threads.dispatch({
       type: "delegated_task.remote.complete",
-      commandId: CommandId.make("command:complete:sentinel"),
-      parentThreadId: newerId,
-      taskId: sentinelTaskId,
-      status: "completed",
-      result: "Sentinel done.",
+      commandId: CommandId.make("command:complete:sentinel-helper"),
+      parentThreadId: newerThreadId,
+      taskId: sentinelTask.id,
+      status: "failed",
+      result: "Sentinel.",
+      openQuestionRequestIds: [],
     });
     yield* Deferred.await(sawSentinel);
-    assert.deepEqual(recorded, ["mcp.delegated_task.finished"]);
+    assert.deepEqual(
+      recorded.map((entry) => entry.status),
+      ["failed"],
+    );
   }),
 );
 

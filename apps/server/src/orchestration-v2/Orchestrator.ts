@@ -15161,13 +15161,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* emit(
       events,
       command,
-    )({
+    )<Extract<OrchestrationV2DomainEvent, { readonly type: "subagent.updated" }>>({
       type: "subagent.updated",
       threadId: command.parentThreadId,
       ...(task.runId === null ? {} : { runId: task.runId }),
       nodeId: task.id,
       driver: task.driver,
       cleanup: true,
+      metadataOnly: true,
       occurredAt: now,
       payload: {
         ...task,

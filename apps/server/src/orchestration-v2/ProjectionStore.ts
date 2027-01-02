@@ -16103,7 +16103,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }).pipe(Effect.mapError(shellSnapshotReadError));
 
     const listCaptainsWithRemoteChildren: ProjectionStoreV2Shape["listCaptainsWithRemoteChildren"] =
-      Effect.fn("ProjectionStore.listCaptainsWithRemoteChildren")(function* (captainThreadId) {
+      Effect.fn("ProjectionStore.listCaptainsWithRemoteChildren")(function* (
+        captainThreadId?: ThreadId,
+      ) {
         const rows = yield* sql<{
           readonly thread_id: string;
           readonly subagent_id: string;
@@ -16113,7 +16115,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             FROM orchestration_v2_projection_subagents s
             JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
             WHERE t.deleted_at IS NULL
-              ${captainThreadId === undefined ? sql`` : sql`AND s.thread_id = ${captainThreadId}`}
+              ${captainThreadId === undefined ? sql`` : sql`AND t.thread_id = ${captainThreadId}`}
               AND json_type(t.payload_json, '$.captain') = 'object'
               AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
               AND s.origin = 'app_owned'

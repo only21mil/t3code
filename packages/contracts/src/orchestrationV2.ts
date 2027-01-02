@@ -2828,6 +2828,8 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("subagent.updated"),
+    /** Refreshes metadata on an existing row without replaying task completion. */
+    metadataOnly: Schema.optional(Schema.Literal(true)),
     payload: OrchestrationV2Subagent,
   }),
   Schema.Struct({
@@ -3769,6 +3771,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("subagent.updated"),
+    metadataOnly: Schema.optional(Schema.Literal(true)),
     payload: OrchestrationV2SubagentJson,
   }),
   Schema.Struct({
