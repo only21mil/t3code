@@ -2175,6 +2175,23 @@ describe("ChatMarkdown copy of a details block", () => {
     );
   });
 
+  it("keeps display math formulas with blank lines inside one summary block", async () => {
+    setup();
+    settingsOverrides.mathRenderingEnabled = true;
+    await using screen = await renderText(
+      "<details>\n<summary>\n\n$$\nx\n\ny\n$$\n\n</summary>\n\nBody\n\n</details>",
+    );
+    expect(screen.container.querySelector("[data-markdown-math='display']")).not.toBeNull();
+    const range = document.createRange();
+    range.selectNodeContents(screen.container);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+
+    expect(chatMarkdownClipboardPayload(window.getSelection()!)?.text).toContain(
+      "<summary>\\[\nx\ny\n\\]</summary>",
+    );
+  });
+
   it("skips hidden chrome and svg titles while keeping file-link chip labels in its summary", async () => {
     setup();
     await using screen = await renderText(

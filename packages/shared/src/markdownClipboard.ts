@@ -304,7 +304,11 @@ function serializeDetails(details: Element, inTableCell: boolean): string {
   const contentNode = details.querySelector(":scope > * [data-markdown-details-content]");
   const content = contentNode ? serializeChildren(contentNode, inTableCell).trim() : "";
   const open = details.getAttribute("data-markdown-details-open") === "true" ? " open" : "";
-  return `<details${open}>\n<summary>${escapeTablePipes(escapeHtml(summary).replaceAll(CELL_LINE_BREAK, "<br>"), inTableCell)}</summary>${content ? `\n\n${content}` : ""}\n</details>\n\n`;
+  // A blank line ends the raw <details> HTML block under CommonMark, parsing the rest as Markdown.
+  const escapedSummary = escapeHtml(summary)
+    .replaceAll(CELL_LINE_BREAK, "<br>")
+    .replace(/(?:\r\n?|\n)(?:[ \t]*(?:\r\n?|\n))+/g, "\n");
+  return `<details${open}>\n<summary>${escapeTablePipes(escapedSummary, inTableCell)}</summary>${content ? `\n\n${content}` : ""}\n</details>\n\n`;
 }
 
 // Prose that would read as inline Markdown once pasted back: a backslash before punctuation,
