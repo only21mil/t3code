@@ -249,4 +249,29 @@ describe("searchSettings", () => {
       expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
     }
   });
+
+  it("opens Fast worktree checkout from All environments and single-environment scopes only", () => {
+    const items = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+      hasFastWorktreeCheckoutEnvironment: true,
+    });
+    const match = searchSettings("Fast worktree checkout", items).find(
+      (item) => item.id === "worktree-fast-checkout",
+    );
+    expect(match).toMatchObject({
+      id: "worktree-fast-checkout",
+      to: "/settings/worktrees",
+      scope: "environment-defaults",
+    });
+    const scope = getSettingsSearchTargetScope("worktree-fast-checkout")!.scope;
+    expect(isSettingsSearchScopeAvailable(scope, "all")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(scope, "environment")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(false);
+    expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(false);
+  });
 });

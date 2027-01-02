@@ -698,7 +698,7 @@ const SETTINGS_ROWS = [
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/worktrees",
-    scope: "environment",
+    scope: "environment-defaults",
     fastWorktreeCheckoutOnly: true,
     searchTerms: [
       msg({ context: "settings section about creating worktrees" })`Creation`,
