@@ -137,7 +137,7 @@ import * as Stream from "effect/Stream";
 import {
   isCaptainClaimReleasedError,
   originalTaskId,
-  stoppedClaimIdsFromEvents,
+  stoppedClaimsFromEvents,
 } from "../orchestration-v2/captain.ts";
 import * as ServerConfig from "../config.ts";
 import { withVisibleDel } from "../orchestration-v2/ContextHandoffDelivery.ts";
@@ -5227,12 +5227,13 @@ const make = Effect.gen(function* () {
             return undefined;
           }
           // A retry with the same clientRequestId repeats only the stops that failed.
+          const claimStops = stoppedClaimsFromEvents(input.threadId, stopped.storedEvents);
           yield* threadManagement.stopDelegatedTasks({
             threadId: input.threadId,
             commandId,
             reason,
             stoppedBy,
-            claimStopIds: stoppedClaimIdsFromEvents(input.threadId, stopped.storedEvents),
+            ...(claimStops === undefined ? {} : { claimStops }),
             ...(scope.captainClaimId === undefined
               ? {}
               : {

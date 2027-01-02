@@ -1167,6 +1167,50 @@ describe("deriveThreadSubagentsOverview", () => {
       }),
     ).toBe(true);
 
+    // A finished recorded claim reopened by a connected web client must keep its raw projected
+    // status so older servers still treat descendants under it as unstoppable.
+    const reopenedFinishedOverview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: {
+        ...claimOnlyProjection,
+        subagents: [
+          subagent({
+            id: "task-old-run",
+            runId: RunId.make("run-1"),
+            childThreadId: null,
+            status: "completed",
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: remoteLeadId,
+              label: "HX370DB2",
+              title: "Remote lead",
+              claimId: "claim-only",
+              runId: RunId.make("old-remote-run"),
+            },
+          }),
+        ],
+      },
+      shells: [],
+      remoteDescendantShells: new Map([[remoteKey, [worker]]]),
+      reopenedRemoteTaskIds: new Set([NodeId.make("task-old-run")]),
+    });
+    expect(reopenedFinishedOverview.rows[0]?.status).toBe("running");
+    expect(reopenedFinishedOverview.rows[0]?.rawSubagent?.status).toBe("completed");
+    expect(
+      hasCaptainStoppableWork({
+        rows: reopenedFinishedOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: false,
+      }),
+    ).toBe(false);
+    expect(
+      hasCaptainStoppableWork({
+        rows: reopenedFinishedOverview.rows,
+        runs: idleRuns,
+        supportsClaimOnlyThreadStop: true,
+      }),
+    ).toBe(true);
+
     // An active recorded claim with a runId remains stoppable even on older servers.
     const activeRunIdOverview = deriveThreadSubagentsOverview({
       currentThreadId: parentId,

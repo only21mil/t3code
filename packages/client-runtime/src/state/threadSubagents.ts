@@ -768,24 +768,27 @@ export function deriveThreadSubagentsOverview(input: {
 
   const latestByRemoteKey = new Map<string, Subagent>();
   const threadlessNative: Subagent[] = [];
+  const reopenRemote = (subagent: Subagent): Subagent => {
+    if (input.reopenedRemoteTaskIds?.has(subagent.id) !== true) return subagent;
+    const { progress: _progress, ...rest } = subagent;
+    return {
+      ...rest,
+      status: "running",
+      startedAt: null,
+      completedAt: null,
+      result: null,
+    };
+  };
   for (const subagent of eligible) {
     if (subagent.childThreadId !== null) continue;
     if (subagent.remoteChild !== undefined) {
-      let candidate: Subagent = subagent;
-      if (input.reopenedRemoteTaskIds?.has(subagent.id) === true) {
-        const { progress: _progress, ...rest } = subagent;
-        candidate = {
-          ...rest,
-          status: "running",
-          startedAt: null,
-          completedAt: null,
-          result: null,
-        };
-      }
       const key = remoteSubagentKey(subagent.remoteChild);
       const existing = latestByRemoteKey.get(key);
-      if (existing === undefined || isPreferredRemoteSubagent(candidate, existing)) {
-        latestByRemoteKey.set(key, candidate);
+      if (
+        existing === undefined ||
+        isPreferredRemoteSubagent(reopenRemote(subagent), reopenRemote(existing))
+      ) {
+        latestByRemoteKey.set(key, subagent);
       }
       continue;
     }
@@ -801,7 +804,7 @@ export function deriveThreadSubagentsOverview(input: {
     if (subagent.workflow !== undefined) workflowCandidates.push(subagent);
   }
   for (const subagent of latestByRemoteKey.values()) {
-    if (subagent.workflow !== undefined) workflowCandidates.push(subagent);
+    if (subagent.workflow !== undefined) workflowCandidates.push(reopenRemote(subagent));
   }
   for (const subagent of threadlessNative) {
     if (subagent.workflow !== undefined) workflowCandidates.push(subagent);
@@ -1023,8 +1026,12 @@ export function deriveThreadSubagentsOverview(input: {
         : projected === null
           ? null
           : (workflowGroupsById.get(projected.id) ?? null);
+    const displayProjected =
+      projected?.remoteChild !== undefined ? reopenRemote(projected) : projected;
     const reconciled =
-      projected === null ? null : reconcileProjectedSubagentWithShell(projected, childShell);
+      displayProjected === null
+        ? null
+        : reconcileProjectedSubagentWithShell(displayProjected, childShell);
     const status = workflowGroup
       ? normalizeSubagentStatus(workflowGroup.workflow.status)
       : reconciled !== null
@@ -1086,7 +1093,7 @@ export function deriveThreadSubagentsOverview(input: {
         childShell,
         workflowGroup,
         stopTarget: resolveOverviewSubagentStopTarget({
-          subagent: projected,
+          subagent: displayProjected,
           childThreadId,
           childShell,
           active,

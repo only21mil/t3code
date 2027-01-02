@@ -93,7 +93,8 @@ import {
   holdsClaim,
   isCaptainClaimReleasedError,
   isRunBy,
-  stoppedClaimIdsFromEvents,
+  stoppedClaimsFromEvents,
+  type StoppedClaim,
 } from "./captain.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -727,10 +728,11 @@ export interface ThreadManagementServiceShape {
     readonly reason?: string | undefined;
     readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
     /**
-     * Claims whose whole-thread stop was committed by this Stop. Undefined means
-     * the caller did not record claim stops (such as an older outbox effect).
+     * Claims and stop generations whose whole-thread stop was committed by this
+     * Stop. Undefined means the caller did not record claim stops (such as an
+     * older outbox effect or a pre-upgrade MCP Stop receipt).
      */
-    readonly claimStopIds?: ReadonlyArray<string> | undefined;
+    readonly claimStops?: ReadonlyArray<StoppedClaim> | undefined;
     /** Claim on the root thread that must still hold while descendants are stopped. */
     readonly expectedCaptainClaim?:
       | { readonly threadId: ThreadId; readonly claimId: string }
@@ -3053,7 +3055,10 @@ const make = Effect.gen(function* () {
         ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
         : [],
     );
-    const claimStopIds = input.claimStopIds === undefined ? undefined : new Set(input.claimStopIds);
+    const claimStops =
+      input.claimStops === undefined
+        ? undefined
+        : new Map(input.claimStops.map((entry) => [entry.claimId, entry.stopCount]));
     // Those that work for it now. Its records also name threads the user took back, and none that
     // was idle when a captain took it over.
     for (const threadId of yield* orchestrator.listAppOwnedChildThreadIds(input.threadId)) {
@@ -3084,7 +3089,7 @@ const make = Effect.gen(function* () {
               : yield* orchestrator.getThreadRecords(threadId, ["runs"], { runIds: itemRunIds });
           shouldStop = childNeedsStop({ ...child, runs: [...itemRuns, ...child.runs] });
         }
-        let childClaimStopIds: ReadonlyArray<string> = [];
+        let childClaimStops: ReadonlyArray<StoppedClaim> = [];
         if (shouldStop) {
           const stoppedChild = yield* dispatch({
             type: "thread.stop",
@@ -3101,7 +3106,7 @@ const make = Effect.gen(function* () {
             ...(input.reason === undefined ? {} : { reason: input.reason }),
             ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
           });
-          childClaimStopIds = stoppedClaimIdsFromEvents(threadId, stoppedChild.storedEvents);
+          childClaimStops = stoppedClaimsFromEvents(threadId, stoppedChild.storedEvents) ?? [];
         } else {
           yield* assertExpectedCaptainClaim(input.expectedCaptainClaim, input.commandId);
         }
@@ -3112,7 +3117,7 @@ const make = Effect.gen(function* () {
             requestedAt,
             reason: input.reason,
             stoppedBy: input.stoppedBy,
-            claimStopIds: childClaimStopIds,
+            claimStops: childClaimStops,
             ...(input.expectedCaptainClaim === undefined
               ? {}
               : { expectedCaptainClaim: input.expectedCaptainClaim }),
@@ -3152,12 +3157,19 @@ const make = Effect.gen(function* () {
       if (task.remoteChild === undefined) continue;
       const { claimId } = task.remoteChild;
       if (claimId !== undefined && !holdsClaim(thread, claimId)) continue;
-      // A Stop that recorded its own claim stops covers only those claims; a
-      // newer claim added before a retry was never part of that Stop.
-      if (claimId !== undefined && claimStopIds !== undefined && !claimStopIds.has(claimId)) {
-        continue;
+      // A Stop that recorded its own claim stops covers only those claims and
+      // tasks created before that stop generation; a newer claim or follow-up
+      // added before a retry was never part of that Stop.
+      const claimStopCount = claimId === undefined ? undefined : claimStops?.get(claimId);
+      if (claimId !== undefined && claimStops !== undefined) {
+        if (
+          claimStopCount === undefined ||
+          (task.remoteChild.claimStopCount ?? 0) >= claimStopCount
+        ) {
+          continue;
+        }
       }
-      const claimStopCovered = claimId !== undefined && claimStopIds?.has(claimId) === true;
+      const claimStopCovered = claimStopCount !== undefined;
       if (task.result !== null) {
         // A captain's Stop that already owes this claim one whole-thread stop skips the task stop.
         if (!claimStopCovered) walk.finishedRemoteTasks.push({ ...input, taskId: task.id });
@@ -3170,6 +3182,12 @@ const make = Effect.gen(function* () {
         parentThreadId: input.threadId,
         taskId: task.id,
         status: "interrupted",
+        ...(input.expectedCaptainClaim === undefined
+          ? {}
+          : {
+              expectedCaptainClaimId: input.expectedCaptainClaim.claimId,
+              expectedCaptainClaimThreadId: input.expectedCaptainClaim.threadId,
+            }),
         ...(!claimStopCovered
           ? {}
           : {
@@ -3183,12 +3201,14 @@ const make = Effect.gen(function* () {
             ? "Stopped with its parent."
             : `Stopped with its parent: ${input.reason}`,
       }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Unable to stop a delegated task", {
-            parentThreadId: input.threadId,
-            taskId: task.id,
-            error,
-          }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
+        Effect.catchIf(
+          (error) => !isCaptainClaimReleasedError(error),
+          (error) =>
+            Effect.logWarning("Unable to stop a delegated task", {
+              parentThreadId: input.threadId,
+              taskId: task.id,
+              error,
+            }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
         ),
       );
     }
@@ -3218,13 +3238,21 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`${commandId}:stop:${taskId}`),
         parentThreadId: threadId,
         taskId,
+        ...(expectedCaptainClaim === undefined
+          ? {}
+          : {
+              expectedCaptainClaimId: expectedCaptainClaim.claimId,
+              expectedCaptainClaimThreadId: expectedCaptainClaim.threadId,
+            }),
       }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Unable to stop a finished remote task", {
-            parentThreadId: threadId,
-            taskId,
-            error,
-          }).pipe(Effect.andThen(Effect.sync(() => walk.failures.push(error)))),
+        Effect.catchIf(
+          (error) => !isCaptainClaimReleasedError(error),
+          (error) =>
+            Effect.logWarning("Unable to stop a finished remote task", {
+              parentThreadId: threadId,
+              taskId,
+              error,
+            }).pipe(Effect.andThen(Effect.sync(() => walk.failures.push(error)))),
         ),
       );
     }

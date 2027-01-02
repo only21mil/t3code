@@ -151,7 +151,14 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
     /** Absent on effects written before claim-level stops were recorded. */
-    claimStopIds: Schema.optional(Schema.Array(Schema.String)),
+    claimStops: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          claimId: Schema.String,
+          stopCount: NonNegativeInt,
+        }),
+      ),
+    ),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
