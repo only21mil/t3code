@@ -771,13 +771,15 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const canMoveThreads = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const sharedModel = isCaptain
     ? sharedCaptainModel(
-        overview.rows.map((row) =>
-          captainThreadModel(
-            row,
-            (remote) => (remote === undefined ? [...providerLookup.values()] : undefined),
-            m,
+        overview.rows
+          .filter((row) => row.backgroundWorkflow === undefined)
+          .map((row) =>
+            captainThreadModel(
+              row,
+              (remote) => (remote === undefined ? [...providerLookup.values()] : undefined),
+              m,
+            ),
           ),
-        ),
       )
     : null;
   const tree: AgentTreeContext = {

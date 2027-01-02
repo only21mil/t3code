@@ -1,5 +1,5 @@
 import * as DateTime from "effect/DateTime";
-import { type EnvironmentId, NodeId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   canStopNativeSubagent,
   isOrchestrationV2WorkActive,
@@ -9,6 +9,7 @@ import {
   type OrchestrationV2TurnItemStatus,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { WorkflowReferenceKind } from "@t3tools/contracts/workflow";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
@@ -810,6 +811,17 @@ export function deriveThreadSubagentsOverview(input: {
       ) ?? []
     );
   };
+  const nodeThreadRef = (
+    row: Pick<ThreadSubagentOverviewRow, "childThreadId" | "rawSubagent" | "subagent">,
+  ): { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null => {
+    if (row.childThreadId !== null && input.environmentId !== undefined) {
+      return { environmentId: input.environmentId, threadId: row.childThreadId };
+    }
+    const remote = (row.rawSubagent ?? row.subagent)?.remoteChild;
+    return remote === undefined
+      ? null
+      : { environmentId: remote.environmentId, threadId: remote.threadId };
+  };
 
   const buildNode = (params: {
     readonly key: string;
@@ -877,14 +889,6 @@ export function deriveThreadSubagentsOverview(input: {
             }),
           );
         }
-      }
-    }
-    const leadEnvId =
-      childThreadId !== null ? input.environmentId : projected?.remoteChild?.environmentId;
-    const leadThreadId = childThreadId ?? projected?.remoteChild?.threadId ?? null;
-    if (leadThreadId !== null) {
-      for (const workflow of backgroundWorkflowsFor(leadEnvId, leadThreadId)) {
-        childNodes.push(buildBackgroundWorkflowNode(workflow, leadThreadId, params.depth + 1));
       }
     }
     childNodes.sort(compareOverviewNodes);
@@ -1127,9 +1131,6 @@ export function deriveThreadSubagentsOverview(input: {
     }
   }
   for (const candidate of deferredRoots) appendRoot(candidate);
-  for (const workflow of backgroundWorkflowsFor(input.environmentId, input.currentThreadId)) {
-    rootNodes.push(buildBackgroundWorkflowNode(workflow, input.currentThreadId, 0));
-  }
 
   const materializedWorkflowMemberIds = new Set<ThreadId>();
   const collectMaterializedWorkflowMembers = (nodes: ReadonlyArray<OverviewTreeNode>) => {
@@ -1146,7 +1147,7 @@ export function deriveThreadSubagentsOverview(input: {
   };
   collectMaterializedWorkflowMembers(rootNodes);
 
-  const workflowMemberDescendants = new Map<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>();
+  const workflowMemberDescendantNodes = new Map<ThreadId, OverviewTreeNode[]>();
   for (const memberThreadId of materializedWorkflowMemberIds) {
     const memberChildNodes: OverviewTreeNode[] = [];
     for (const nestedShell of childSubagentsByParentId.get(memberThreadId) ?? []) {
@@ -1163,8 +1164,108 @@ export function deriveThreadSubagentsOverview(input: {
       }
     }
     if (memberChildNodes.length === 0) continue;
+    workflowMemberDescendantNodes.set(memberThreadId, memberChildNodes);
+  }
+
+  const presentThreadKeys = new Set<string>();
+  if (input.environmentId !== undefined) {
+    presentThreadKeys.add(
+      threadKey({ environmentId: input.environmentId, threadId: input.currentThreadId }),
+    );
+  }
+  const collectNodeThreadKeys = (nodes: ReadonlyArray<OverviewTreeNode>) => {
+    for (const node of nodes) {
+      const ref = nodeThreadRef(node.row);
+      if (ref !== null) presentThreadKeys.add(threadKey(ref));
+      if (node.children.length > 0) collectNodeThreadKeys(node.children);
+    }
+  };
+  collectNodeThreadKeys(rootNodes);
+  if (input.environmentId !== undefined) {
+    for (const memberThreadId of materializedWorkflowMemberIds) {
+      presentThreadKeys.add(
+        threadKey({ environmentId: input.environmentId, threadId: memberThreadId }),
+      );
+    }
+  }
+  for (const nodes of workflowMemberDescendantNodes.values()) {
+    collectNodeThreadKeys(nodes);
+  }
+
+  // Place each workflow run once per overview, preferring its thread subject when that thread is
+  // in this tree and otherwise the deepest thread that references it.
+  const placedWorkflowKeys = new Set<string>();
+  const claimBackgroundWorkflowsFor = (
+    targetEnvironmentId: EnvironmentId | undefined,
+    targetThreadId: ThreadId,
+  ): ReadonlyArray<ThreadBackgroundWorkflow> => {
+    if (targetEnvironmentId === undefined) return [];
+    const targetKey = threadKey({ environmentId: targetEnvironmentId, threadId: targetThreadId });
+    const claimed: ThreadBackgroundWorkflow[] = [];
+    for (const workflow of backgroundWorkflowsFor(targetEnvironmentId, targetThreadId)) {
+      const runKey = `${workflow.environmentId}:${workflow.node.run.runId}`;
+      if (placedWorkflowKeys.has(runKey)) continue;
+      const subject = workflow.node.run.subject;
+      if (subject?.kind === WorkflowReferenceKind.thread) {
+        const subjectId = subject.key.trim();
+        if (subjectId.length > 0) {
+          const subjectKey = threadKey({
+            environmentId: workflow.environmentId,
+            threadId: ThreadId.make(subjectId),
+          });
+          if (presentThreadKeys.has(subjectKey) && subjectKey !== targetKey) continue;
+        }
+      }
+      placedWorkflowKeys.add(runKey);
+      claimed.push(workflow);
+    }
+    return claimed;
+  };
+  const attachBackgroundWorkflowsToNode = (node: OverviewTreeNode): OverviewTreeNode => {
+    const children = node.children.map(attachBackgroundWorkflowsToNode);
+    const ref = nodeThreadRef(node.row);
+    const workflowNodes =
+      ref === null
+        ? []
+        : claimBackgroundWorkflowsFor(ref.environmentId, ref.threadId).map((workflow) =>
+            buildBackgroundWorkflowNode(workflow, ref.threadId, node.row.depth + 1),
+          );
+    if (
+      workflowNodes.length === 0 &&
+      children.every((child, index) => child === node.children[index])
+    ) {
+      return node;
+    }
+    const nextChildren = workflowNodes.length > 0 ? [...children, ...workflowNodes] : children;
+    nextChildren.sort(compareOverviewNodes);
+    return {
+      row: {
+        ...node.row,
+        subtreeActive: node.row.active || nextChildren.some((child) => child.row.subtreeActive),
+        childCount: nextChildren.length,
+      },
+      children: nextChildren,
+    };
+  };
+
+  const attachedRootNodes = rootNodes.map(attachBackgroundWorkflowsToNode);
+  const workflowMemberDescendants = new Map<ThreadId, ReadonlyArray<ThreadSubagentOverviewRow>>();
+  for (const memberThreadId of materializedWorkflowMemberIds) {
+    const baseNodes = (workflowMemberDescendantNodes.get(memberThreadId) ?? []).map(
+      attachBackgroundWorkflowsToNode,
+    );
+    const memberWorkflowNodes = claimBackgroundWorkflowsFor(
+      input.environmentId,
+      memberThreadId,
+    ).map((workflow) => buildBackgroundWorkflowNode(workflow, memberThreadId, 1));
+    const memberChildNodes =
+      memberWorkflowNodes.length > 0 ? [...baseNodes, ...memberWorkflowNodes] : baseNodes;
+    if (memberChildNodes.length === 0) continue;
     memberChildNodes.sort(compareOverviewNodes);
     workflowMemberDescendants.set(memberThreadId, flattenOverviewNodes(memberChildNodes));
+  }
+  for (const workflow of claimBackgroundWorkflowsFor(input.environmentId, input.currentThreadId)) {
+    attachedRootNodes.push(buildBackgroundWorkflowNode(workflow, input.currentThreadId, 0));
   }
 
   const markWorkflowSubtreeActive = (node: OverviewTreeNode): OverviewTreeNode => {
@@ -1183,7 +1284,7 @@ export function deriveThreadSubagentsOverview(input: {
   };
 
   const rows = flattenOverviewNodes(
-    rootNodes.map(markWorkflowSubtreeActive).sort(compareOverviewNodes),
+    attachedRootNodes.map(markWorkflowSubtreeActive).sort(compareOverviewNodes),
   );
 
   const statuses: OrchestrationV2TurnItemStatus[] = [];

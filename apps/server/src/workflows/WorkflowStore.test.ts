@@ -962,6 +962,14 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       });
       yield* start("paused");
       yield* store.runPaused("paused", "gave up", true);
+      yield* start("thread-running");
+      yield* store.runStatus("thread-running", "running", "working");
+      yield* store.referenceNoted("thread-running", null, {
+        kind: "thread",
+        key: "lead-1",
+        address: { threadId: "lead-1" },
+        title: "",
+      });
       for (let index = 0; index < 500; index++) {
         yield* TestClock.adjust("1 second");
         yield* start(`new-${index}`);
@@ -972,9 +980,15 @@ it.effect("a run waiting on you is listed however many runs started after it", (
         ["old"],
       );
       // Needs you lists the paused runs and open questions it is sent; one it is not sent is lost.
+      // Active thread-linked runs stay listed too so Agents panels keep them past the 500 window.
       const listed = new Set((yield* store.runs(undefined)).map((run) => run.run_id));
       assert.isTrue(listed.has("old"));
       assert.isTrue(listed.has("paused"));
+      assert.isTrue(listed.has("thread-running"));
+      assert.deepStrictEqual(
+        (yield* store.threadReferences(["thread-running"])).get("thread-running"),
+        ["lead-1"],
+      );
     }),
   ),
 );

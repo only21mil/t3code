@@ -1218,7 +1218,7 @@ export function workflowRunsAboutIssue(
 }
 
 /** Whether a run is an active top-level background workflow (excluding child runs nested under a parent). */
-export function isActiveBackgroundWorkflowRun(
+function isActiveBackgroundWorkflowRun(
   run: Pick<WorkflowRun, "status" | "endedAt" | "parentRunId">,
 ): boolean {
   return (
@@ -1229,7 +1229,7 @@ export function isActiveBackgroundWorkflowRun(
 }
 
 /** Thread ids attached to a run via its subject or recorded thread references. */
-export function workflowRunThreadIds(
+function workflowRunThreadIds(
   run: Pick<WorkflowRun, "subject" | "threadIds">,
 ): ReadonlyArray<string> {
   const ids: string[] = [];

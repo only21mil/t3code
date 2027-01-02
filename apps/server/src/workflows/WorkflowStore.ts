@@ -1993,10 +1993,9 @@ export const make = Effect.gen(function* () {
       const columns = result === "preview" ? previewColumns : summaryColumns;
       const rows = yield* (
         status === undefined
-          ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
-            // not push the runs that did something out of the list. Runs waiting on a person are
-            // listed however old, up to their own limit, since a busy server has thousands.
-            // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
+          ? // Skipped runs are counted apart so they cannot push active work out of the list.
+            // Runs waiting on a person and active thread-linked runs stay listed past 500 too;
+            // rowid breaks ties so a burst sharing one started_at keeps the newest.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
                 SELECT * FROM (
@@ -2014,6 +2013,22 @@ export const make = Effect.gen(function* () {
                 SELECT * FROM (
                   SELECT ${columns}, rowid AS start_order FROM workflow_runs
                   WHERE status = 'paused' OR run_id IN (${openQuestionRuns})
+                  ORDER BY started_at DESC, rowid DESC LIMIT ${WAITING_LISTED}
+                )
+                UNION
+                SELECT * FROM (
+                  SELECT ${columns}, rowid AS start_order FROM workflow_runs
+                  WHERE parent_run_id IS NULL
+                    AND ended_at IS NULL
+                    AND status IN ('running', 'waiting')
+                    AND (
+                      subject_kind = ${WorkflowReferenceKind.thread}
+                      OR EXISTS (
+                        SELECT 1 FROM workflow_run_references ref
+                        WHERE ref.run_id = workflow_runs.run_id
+                          AND ref.kind = ${WorkflowReferenceKind.thread}
+                      )
+                    )
                   ORDER BY started_at DESC, rowid DESC LIMIT ${WAITING_LISTED}
                 )
               ) ORDER BY started_at DESC, start_order DESC
