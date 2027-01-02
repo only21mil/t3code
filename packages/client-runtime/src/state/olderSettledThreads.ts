@@ -8,6 +8,7 @@ import {
   type OrchestrationV2OlderSettledCursor,
   type OrchestrationV2OlderSettledThreadsPage,
   type OrchestrationV2SearchThreadsInput,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -179,6 +180,22 @@ export function isListedSettledThread(
   return frontier === null || atOrAboveCursor(thread, frontier);
 }
 
+function isCountedOlderSettled(thread: OlderSettledRow, older: OlderSettled): boolean {
+  return (
+    isOlderSettledThreadShell(thread, older.beforeMs) ||
+    (thread.delegatedFrom != null &&
+      older.delegatedFrom?.includes(thread.delegatedFrom.environmentId) === true &&
+      isOlderSettledDelegatedShell(thread, older.beforeMs))
+  );
+}
+
+type OlderSettledLoadedThread = {
+  readonly environmentId: EnvironmentId;
+  readonly source: OlderSettledRow;
+};
+
+const EMPTY_LOADED_THREADS: ReadonlyArray<OlderSettledLoadedThread> = [];
+
 /**
  * Older settled threads in scope that this client does not hold: the server's counts minus the
  * older rows it has. Add it to the local rows for the Settled label or a project's thread count.
@@ -187,10 +204,12 @@ export function unloadedOlderSettledCount(input: {
   readonly olderSettled: (environmentId: EnvironmentId) => OlderSettled | null;
   readonly scopes: ReadonlyArray<OlderSettledScope>;
   /** Every row the client holds in scope, in any section. */
-  readonly threads: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly source: OlderSettledRow;
-  }>;
+  readonly threads: ReadonlyArray<OlderSettledLoadedThread>;
+  /**
+   * Additional loaded rows omitted from filtered thread lists (for example, a moved thread's
+   * departed source copy or a hidden-tag row). Entries already in `threads` win.
+   */
+  readonly loadedThreads?: ReadonlyArray<OlderSettledLoadedThread>;
 }): number {
   let unloaded = 0;
   for (const scope of input.scopes) {
@@ -201,20 +220,126 @@ export function unloadedOlderSettledCount(input: {
     } else {
       for (const projectId of scope.projectIds) unloaded += older.counts.get(projectId) ?? 0;
     }
+    const seen =
+      input.loadedThreads === undefined || input.loadedThreads.length === 0
+        ? null
+        : new Set<ThreadId>();
     for (const thread of input.threads) {
+      if (thread.environmentId !== scope.environmentId) continue;
+      if (seen !== null) seen.add(thread.source.id);
       if (
-        thread.environmentId === scope.environmentId &&
         (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
-        (isOlderSettledThreadShell(thread.source, older.beforeMs) ||
-          (thread.source.delegatedFrom != null &&
-            older.delegatedFrom?.includes(thread.source.delegatedFrom.environmentId) === true &&
-            isOlderSettledDelegatedShell(thread.source, older.beforeMs)))
+        isCountedOlderSettled(thread.source, older)
       ) {
         unloaded -= 1;
       }
     }
+    if (seen !== null && input.loadedThreads !== undefined) {
+      for (const thread of input.loadedThreads) {
+        if (thread.environmentId !== scope.environmentId) continue;
+        if (seen.has(thread.source.id)) continue;
+        seen.add(thread.source.id);
+        if (
+          (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
+          isCountedOlderSettled(thread.source, older)
+        ) {
+          unloaded -= 1;
+        }
+      }
+    }
   }
   return Math.max(0, unloaded);
+}
+
+/**
+ * Older settled rows currently present in each scope's unfiltered snapshot, keyed so streaming
+ * updates that do not add, remove, or reclassify a counted older row keep the previous reference.
+ */
+export function createOlderSettledLoadedThreadsAtom(sources: {
+  readonly snapshotAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+  readonly olderSettledAtom: (environmentId: EnvironmentId) => Atom.Atom<OlderSettled | null>;
+}) {
+  const sameOlderRule = (left: OlderSettled, right: OlderSettled) =>
+    left.beforeMs === right.beforeMs &&
+    arrayElementsEqual(left.delegatedFrom ?? NO_DELEGATORS, right.delegatedFrom ?? NO_DELEGATORS);
+  const envKey = (thread: OlderSettledRow, older: OlderSettled): string | null =>
+    isCountedOlderSettled(thread, older) ? `${thread.id}:${thread.projectId}` : null;
+  const sameEnvKey = (
+    previous: ReadonlyArray<OrchestrationV2ThreadShell>,
+    next: ReadonlyArray<OrchestrationV2ThreadShell>,
+    older: OlderSettled,
+  ): boolean => {
+    const index = getShellArrayReplacementIndex(previous, next);
+    return index !== undefined && envKey(previous[index]!, older) === envKey(next[index]!, older);
+  };
+  const environmentAtom = Atom.family((environmentId: EnvironmentId) => {
+    let last: {
+      threads: ReadonlyArray<OrchestrationV2ThreadShell>;
+      older: OlderSettled;
+      readonly key: string;
+      readonly rows: ReadonlyArray<OlderSettledLoadedThread>;
+    } | null = null;
+    return Atom.make((get): ReadonlyArray<OlderSettledLoadedThread> => {
+      const older = get(sources.olderSettledAtom(environmentId));
+      if (older === null) {
+        last = null;
+        return EMPTY_LOADED_THREADS;
+      }
+      const snapshot = get(sources.snapshotAtom(environmentId));
+      if (snapshot === null) {
+        last = null;
+        return EMPTY_LOADED_THREADS;
+      }
+      if (
+        last !== null &&
+        sameOlderRule(last.older, older) &&
+        (last.threads === snapshot.threads || sameEnvKey(last.threads, snapshot.threads, older))
+      ) {
+        last.threads = snapshot.threads;
+        last.older = older;
+        return last.rows;
+      }
+      const rows: OlderSettledLoadedThread[] = [];
+      const keys: string[] = [];
+      for (const thread of snapshot.threads) {
+        const part = envKey(thread, older);
+        if (part === null) continue;
+        keys.push(part);
+        rows.push({ environmentId, source: thread });
+      }
+      const key = keys.sort().join(",");
+      if (last !== null && sameOlderRule(last.older, older) && last.key === key) {
+        last.threads = snapshot.threads;
+        last.older = older;
+        return last.rows;
+      }
+      const nextRows = rows.length === 0 ? EMPTY_LOADED_THREADS : rows;
+      last = { threads: snapshot.threads, older, key, rows: nextRows };
+      return nextRows;
+    }).pipe(Atom.withLabel(`environment-older-settled-loaded-threads:${environmentId}`));
+  });
+  const environmentsAtom = Atom.family((key: string) => {
+    const environmentIds = JSON.parse(key) as ReadonlyArray<EnvironmentId>;
+    let previous: ReadonlyArray<OlderSettledLoadedThread> = EMPTY_LOADED_THREADS;
+    let previousPerEnv: ReadonlyArray<ReadonlyArray<OlderSettledLoadedThread>> = [];
+    return Atom.make((get): ReadonlyArray<OlderSettledLoadedThread> => {
+      const perEnv = environmentIds.map((environmentId) => get(environmentAtom(environmentId)));
+      if (
+        perEnv.length === previousPerEnv.length &&
+        perEnv.every((rows, index) => rows === previousPerEnv[index])
+      ) {
+        return previous;
+      }
+      previousPerEnv = perEnv;
+      const next = perEnv.flat();
+      previous = next.length === 0 ? EMPTY_LOADED_THREADS : next;
+      return previous;
+    }).pipe(Atom.withLabel(`older-settled-loaded-threads:${key}`));
+  });
+  return (scopes: ReadonlyArray<OlderSettledScope>) =>
+    environmentsAtom(JSON.stringify([...new Set(scopes.map((scope) => scope.environmentId))]));
 }
 
 /**

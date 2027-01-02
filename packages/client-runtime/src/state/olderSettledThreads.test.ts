@@ -36,6 +36,7 @@ import type { EnvironmentCatalogState } from "./connections.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./shell.ts";
 import { applyShellStreamEvent, type ShellStreamEvent } from "./shellReducer.ts";
 import {
+  createOlderSettledLoadedThreadsAtom,
   createOlderSettledThreadAtoms,
   isListedSettledThread,
   settledShelfFrontier,
@@ -140,6 +141,87 @@ it("counts older threads the client does not hold, once", () => {
       ],
     }),
   ).toBe(18);
+  // A suppressed row present in loadedThreads subtracts once, while entries in threads win.
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled,
+      scopes: [{ environmentId, projectIds: null }],
+      threads: [{ source: row("snoozed-old", { settledDay: 10 }), environmentId }],
+      loadedThreads: [
+        { source: row("snoozed-old", { settledDay: 10 }), environmentId },
+        { source: row("moved-source", { settledDay: 20 }), environmentId },
+        { source: row("moved-source", { settledDay: 20 }), environmentId },
+        { source: row("recent", { settledDay: 60 }), environmentId },
+      ],
+    }),
+  ).toBe(1);
+  // If threads holds an unsettled copy of the same id, loadedThreads does not subtract it.
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled,
+      scopes: [{ environmentId, projectIds: null }],
+      threads: [{ source: row("moved-source", { createdDay: 10 }), environmentId }],
+      loadedThreads: [{ source: row("moved-source", { settledDay: 20 }), environmentId }],
+    }),
+  ).toBe(3);
+});
+
+it("tracks loaded older rows across streaming updates, removals, and rule changes", () => {
+  const registry = AtomRegistry.make();
+  try {
+    const olderAtom = Atom.make<OlderSettled | null>(older);
+    const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(
+      liveSnapshot([row("active", { createdDay: 60 }), row("moved-source", { settledDay: 20 })]),
+    );
+    const loadedAtomFor = createOlderSettledLoadedThreadsAtom({
+      snapshotAtom: (id) => (id === environmentId ? snapshotAtom : Atom.make(null)),
+      olderSettledAtom: (id) => (id === environmentId ? olderAtom : Atom.make(null)),
+    });
+    const scopes = [
+      { environmentId, projectIds: [project] },
+      { environmentId, projectIds: null },
+    ];
+    const loadedAtom = loadedAtomFor(scopes);
+    registry.mount(loadedAtom);
+
+    const first = registry.get(loadedAtom);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.source.id).toBe("moved-source");
+
+    // A streaming patch on an unrelated active thread keeps the same reference.
+    const nextSnapshot = applyShellStreamEvent(
+      registry.get(snapshotAtom)!,
+      patched("active", 4, { itemCount: 2 }),
+    );
+    registry.set(snapshotAtom, nextSnapshot);
+    expect(registry.get(loadedAtom)).toBe(first);
+
+    // Changing only counts (same cut and delegators) also keeps the same reference.
+    registry.set(olderAtom, { ...older, counts: new Map([[project, 4]]) });
+    expect(registry.get(loadedAtom)).toBe(first);
+
+    // Unsettling the moved source drops it from loadedThreads.
+    registry.set(
+      snapshotAtom,
+      applyShellStreamEvent(
+        nextSnapshot,
+        patched("moved-source", 5, {
+          settledOverride: null,
+          settledAt: null,
+        }),
+      ),
+    );
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+
+    // Re-adding a moved source and changing the cut below its settle time drops it too.
+    const moved = row("moved-source", { settledDay: 20 });
+    registry.set(snapshotAtom, liveSnapshot([moved], 6));
+    expect(registry.get(loadedAtom)).toHaveLength(1);
+    registry.set(olderAtom, { ...older, beforeMs: 10 * DAY });
+    expect(registry.get(loadedAtom)).toHaveLength(0);
+  } finally {
+    registry.dispose();
+  }
 });
 
 describe("wantedOlderSettledPages", () => {

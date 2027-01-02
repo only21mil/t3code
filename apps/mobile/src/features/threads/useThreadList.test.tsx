@@ -1,17 +1,21 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state/threads";
+import type {
+  OlderSettled,
+  OlderSettledShelfEnvironment,
+} from "@t3tools/client-runtime/state/threads";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
 import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
-import { olderSettledThreads } from "../../state/threads";
+import { olderSettledThreads, threadFamilies } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import {
@@ -22,8 +26,8 @@ import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 
 vi.mock("../../state/threads", () => ({
-  olderSettledThreads: { shelfAtom: vi.fn() },
-  threadFamilies: { mountRows: () => () => {} },
+  olderSettledThreads: { shelfAtom: vi.fn(), olderSettledAtom: vi.fn() },
+  threadFamilies: { mountRows: () => () => {}, snapshotAtom: vi.fn() },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
 
@@ -31,7 +35,11 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  const olderAtom = Atom.make<OlderSettled | null>(null);
+  const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  vi.mocked(olderSettledThreads.olderSettledAtom).mockReturnValue(olderAtom);
+  vi.mocked(threadFamilies.snapshotAtom).mockReturnValue(snapshotAtom);
   const registry = AtomRegistry.make();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   const environmentId = EnvironmentId.make("environment-1");
@@ -256,11 +264,151 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   expect(loaded.items).not.toBe(loading.items);
 });
 
+it("drops the leftover unloaded count after loading a suppressed moved source", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const envA = EnvironmentId.make("env-moved-a");
+  const envB = EnvironmentId.make("env-moved-b");
+  const projectA = ProjectId.make("project-moved-a");
+  const projectB = ProjectId.make("project-moved-b");
+  const cut = "2026-02-01T00:00:00.000Z";
+  const older: OlderSettled = {
+    before: cut,
+    beforeMs: Date.parse(cut),
+    counts: new Map([[projectA, 1]]),
+  };
+  const movedSource = makeRawThreadShell({
+    id: ThreadId.make("moved-source"),
+    projectId: projectA,
+    title: "Moved source",
+    settledOverride: "settled",
+    settledAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+    handoff: {
+      state: "departed",
+      handoffId: "handoff-1",
+      environmentId: envB,
+      label: "Machine B",
+      threadId: ThreadId.make("moved-dest"),
+    },
+  });
+  const newerSettled = Array.from({ length: 25 }, (_, index) =>
+    makeRawThreadShell({
+      id: ThreadId.make(`settled-${String(index).padStart(2, "0")}`),
+      projectId: projectA,
+      title: `Settled ${index}`,
+      settledOverride: "settled",
+      settledAt: DateTime.makeUnsafe(Date.parse(cut) + index * 60_000),
+    }),
+  );
+  const movedDest = makeRawThreadShell({
+    id: ThreadId.make("moved-dest"),
+    projectId: projectB,
+    title: "Continuation on B",
+    movedFrom: { environmentId: envA, threadId: movedSource.id },
+  });
+  const page1 = { snapshotSequence: 3, threads: [movedSource], counts: [] };
+  const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(
+    new Map([
+      [envA, { older, pages: { reads: [page1], frontier: null, status: "ready" as const } }],
+      [envB, { older: null, pages: { reads: [], frontier: null, status: "ready" as const } }],
+    ]),
+  );
+  const olderAtoms = new Map<EnvironmentId, Atom.Atom<OlderSettled | null>>([
+    [envA, Atom.make<OlderSettled | null>(older)],
+    [envB, Atom.make<OlderSettled | null>(null)],
+  ]);
+  const snapshotA = Atom.make<OrchestrationV2ShellSnapshot | null>({
+    schemaVersion: 1,
+    snapshotSequence: 3,
+    projects: [],
+    threads: newerSettled,
+    archivedThreads: [],
+  });
+  const snapshotB = Atom.make<OrchestrationV2ShellSnapshot | null>({
+    schemaVersion: 1,
+    snapshotSequence: 1,
+    projects: [],
+    threads: [movedDest],
+    archivedThreads: [],
+  });
+  vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  vi.mocked(olderSettledThreads.olderSettledAtom).mockImplementation(
+    (id) => olderAtoms.get(id) ?? Atom.make(null),
+  );
+  vi.mocked(threadFamilies.snapshotAtom).mockImplementation((id) =>
+    id === envA ? snapshotA : snapshotB,
+  );
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  // Navigation shells already omit the departed source because its continuation on B is listed.
+  const threads = [
+    presentThreadShell(envB, movedDest),
+    ...newerSettled.map((thread) => presentThreadShell(envA, thread)),
+  ];
+  const environmentIds = new Set([envA, envB]);
+  const input: Parameters<typeof useThreadList>[0] = {
+    threads,
+    pendingTasks: [],
+    environmentId: null,
+    projectRefs: null,
+    searchQuery: "",
+    searchMatches: new Map(),
+    settlementEnvironmentIds: environmentIds,
+    pinReorderEnvironmentIds: environmentIds,
+    activeReorderEnvironmentIds: environmentIds,
+    queuedThreadKeys: new Set(),
+    settledLimit: 35,
+    now: "2026-02-02T00:00:00.000Z",
+    pendingOrder: null,
+    shelfPreferencesLoaded: true,
+    workingShelfEnabled: true,
+    workingShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    settledShelfExpanded: true,
+    selectedThreadKey: null,
+  };
+  let latest: ReturnType<typeof useThreadList> | undefined;
+  function Probe() {
+    const result = useThreadList(input);
+    useLayoutEffect(() => {
+      latest = result;
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe />
+      </RegistryContext>,
+    ),
+  );
+  expect(latest!.layout.settledCount).toBe(26);
+  expect(latest!.layout.hiddenSettledCount).toBe(1);
+
+  await act(async () => {
+    registry.set(snapshotA, {
+      schemaVersion: 1,
+      snapshotSequence: 3,
+      projects: [],
+      threads: [...newerSettled, movedSource],
+      archivedThreads: [],
+    });
+  });
+  expect(latest!.layout.settledCount).toBe(25);
+  expect(latest!.layout.hiddenSettledCount).toBe(0);
+});
+
 it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts becoming ready while updating real changes", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  const olderAtom = Atom.make<OlderSettled | null>(null);
+  const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  vi.mocked(olderSettledThreads.olderSettledAtom).mockReturnValue(olderAtom);
+  vi.mocked(threadFamilies.snapshotAtom).mockReturnValue(snapshotAtom);
   const registry = AtomRegistry.make();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
 
@@ -465,7 +613,11 @@ it("computes per-row reorderSupported accurately across single pinned, active, s
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  const olderAtom = Atom.make<OlderSettled | null>(null);
+  const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  vi.mocked(olderSettledThreads.olderSettledAtom).mockReturnValue(olderAtom);
+  vi.mocked(threadFamilies.snapshotAtom).mockReturnValue(snapshotAtom);
   const registry = AtomRegistry.make();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
 

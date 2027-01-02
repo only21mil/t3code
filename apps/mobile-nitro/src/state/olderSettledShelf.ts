@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  createOlderSettledLoadedThreadsAtom,
   isListedSettledThread,
   settledShelfFrontier,
   sortOlderSettledScopes,
@@ -15,6 +16,10 @@ import { appAtomRegistry } from "./registry.ts";
 import { olderSettledThreads, threadFamilies } from "./threads.ts";
 
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
+const loadedOlderThreadsAtom = createOlderSettledLoadedThreadsAtom({
+  snapshotAtom: (environmentId) => threadFamilies.snapshotAtom(environmentId),
+  olderSettledAtom: (environmentId) => olderSettledThreads.olderSettledAtom(environmentId),
+});
 
 /**
  * apps/mobile's state/olderSettledShelf.ts. The Settled shelf for one scope when shells leave older settled threads out: which rows it may
@@ -38,6 +43,7 @@ export function useOlderSettledShelf(input: {
   }));
   const shelfKey = JSON.stringify(shelfScopes);
   const shelf = useAtomValue(olderSettledThreads.shelfAtom(shelfScopes));
+  const loadedThreads = useAtomValue(loadedOlderThreadsAtom(scopes));
   // Mounts older settled thread pages into the shared thread registry while the shelf shows them.
   useEffect(() => {
     const releases = (JSON.parse(shelfKey) as typeof shelfScopes).flatMap(({ scope, pages }) =>
@@ -70,8 +76,9 @@ export function useOlderSettledShelf(input: {
         olderSettled: (environmentId) => shelf.get(environmentId)?.older ?? null,
         scopes,
         threads,
+        loadedThreads,
       }),
-    [shelf, scopes],
+    [shelf, scopes, loadedThreads],
   );
   const grow = useCallback(
     (next: ReadonlyMap<EnvironmentId, number>) => setRequested({ scopeKey, pages: next }),

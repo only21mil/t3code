@@ -14,7 +14,9 @@ import {
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import * as shelfHooks from "../state/olderSettledShelf";
+import { olderSettledThreads, threadFamilies } from "../state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
@@ -23,7 +25,10 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
+import { RegistryContext } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
@@ -1110,6 +1115,178 @@ describe("sidebar settled pagination", () => {
     await act(() => more().click());
 
     await expect.poll(settledRows).toBe(35);
+  });
+
+  it("drops Show 1 more after loading a moved thread's departed source copy", async () => {
+    const machineA = {
+      ...project("machine-a"),
+      environmentId: EnvironmentId.make("env-machine-a"),
+    };
+    const machineB = {
+      ...project("machine-b"),
+      environmentId: EnvironmentId.make("env-machine-b"),
+    };
+    const cut = "2026-02-01T00:00:00.000Z";
+    const older = {
+      before: cut,
+      beforeMs: Date.parse(cut),
+      counts: new Map([[machineA.id, 1]]),
+    };
+    const movedSource = makeThreadFixture({
+      environmentId: machineA.environmentId,
+      projectId: machineA.id,
+      id: ThreadId.make("moved-source"),
+      title: "Moved source thread",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+      handoff: {
+        state: "departed",
+        handoffId: "handoff-1",
+        environmentId: machineB.environmentId,
+        label: "Machine B",
+        threadId: ThreadId.make("moved-dest"),
+      },
+    });
+    const movedDest = makeThreadFixture({
+      environmentId: machineB.environmentId,
+      projectId: machineB.id,
+      id: ThreadId.make("moved-dest"),
+      title: "Continued on Machine B",
+      movedFrom: {
+        environmentId: machineA.environmentId,
+        threadId: movedSource.id,
+      },
+    });
+    const newerSettled = Array.from({ length: 25 }, (_, index) =>
+      makeThreadFixture({
+        environmentId: machineA.environmentId,
+        projectId: machineA.id,
+        id: ThreadId.make(`settled-${String(index).padStart(2, "0")}`),
+        title: `Settled thread ${index}`,
+        settledOverride: "settled",
+        settledAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(cut) + index * 60_000)),
+      }),
+    );
+    const page1 = { snapshotSequence: 3, threads: [movedSource.source], counts: [] };
+    const shelfState = Atom.make(
+      new Map([
+        [
+          machineA.environmentId,
+          {
+            older,
+            pages: { reads: [], frontier: { settledAt: cut }, status: "ready" as const },
+          },
+        ],
+        [
+          machineB.environmentId,
+          { older: null, pages: { reads: [], frontier: null, status: "ready" as const } },
+        ],
+      ]),
+    );
+    const shelfStateLoaded = Atom.make(
+      new Map([
+        [
+          machineA.environmentId,
+          {
+            older,
+            pages: { reads: [page1], frontier: null, status: "ready" as const },
+          },
+        ],
+        [
+          machineB.environmentId,
+          { older: null, pages: { reads: [], frontier: null, status: "ready" as const } },
+        ],
+      ]),
+    );
+    const snapshotA = Atom.make({
+      schemaVersion: 1,
+      snapshotSequence: 3,
+      projects: [],
+      threads: newerSettled.map((thread) => thread.source),
+      archivedThreads: [],
+    });
+    const snapshotB = Atom.make({
+      schemaVersion: 1,
+      snapshotSequence: 1,
+      projects: [],
+      threads: [movedDest.source],
+      archivedThreads: [],
+    });
+    let pageLoaded = false;
+    using _shelfAtom = vi.spyOn(olderSettledThreads, "shelfAtom").mockImplementation((scopes) => {
+      const requestedA = scopes.find((s) => s.scope.environmentId === machineA.environmentId);
+      if (requestedA && requestedA.pages > 0) {
+        if (!pageLoaded) {
+          pageLoaded = true;
+          vi.mocked(useQuietThreadShells).mockReturnValue([
+            movedDest,
+            ...newerSettled,
+            movedSource,
+          ]);
+        }
+        return shelfStateLoaded;
+      }
+      return shelfState;
+    });
+    const olderAtomA = Atom.make(older);
+    const olderAtomB = Atom.make(null);
+    using _olderAtom = vi
+      .spyOn(olderSettledThreads, "olderSettledAtom")
+      .mockImplementation((envId) => (envId === machineA.environmentId ? olderAtomA : olderAtomB));
+    using _snapshotAtom = vi
+      .spyOn(threadFamilies, "snapshotAtom")
+      .mockImplementation((envId) => (envId === machineA.environmentId ? snapshotA : snapshotB));
+    using _pageRowsAtom = vi
+      .spyOn(olderSettledThreads, "pageRowsAtom")
+      .mockReturnValue(Atom.make([page1]));
+    let mountedPage1 = false;
+    using _mountRows = vi
+      .spyOn(threadFamilies, "mountRows")
+      .mockImplementation((registry, envId) => {
+        if (envId === machineA.environmentId && !mountedPage1) {
+          mountedPage1 = true;
+          registry.set(snapshotA, {
+            schemaVersion: 1,
+            snapshotSequence: 3,
+            projects: [],
+            threads: [...newerSettled.map((thread) => thread.source), movedSource.source],
+            archivedThreads: [],
+          });
+        }
+        return () => {};
+      });
+
+    vi.mocked(useProjects).mockReturnValue([machineA, machineB]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([movedDest, ...newerSettled]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([machineA.environmentId, machineB.environmentId]),
+    );
+
+    await using screen = await render(
+      <RegistryContext value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </RegistryContext>,
+    );
+    const shelf = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:settled"]',
+    )!;
+    if (shelf.getAttribute("aria-expanded") === "false") await act(() => shelf.click());
+    const more = () =>
+      screen.container.querySelector<HTMLButtonElement>('[data-sidebar-row="settled:more"]');
+    await expect.poll(more).not.toBeNull();
+    // Click to reveal all settled threads (triggers loading the short last page holding movedSource).
+    await act(() => more()!.click());
+    await expect
+      .poll(
+        () =>
+          screen.container.querySelectorAll(
+            '[data-sidebar-parent="shelf:settled"][data-sidebar-row]:not([data-sidebar-row="settled:more"])',
+          ).length,
+      )
+      .toBe(25);
+    expect(more()?.textContent ?? null).toBeNull();
   });
 });
 

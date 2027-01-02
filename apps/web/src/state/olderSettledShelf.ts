@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  createOlderSettledLoadedThreadsAtom,
   isListedSettledThread,
   settledShelfFrontier,
   sortOlderSettledScopes,
@@ -15,6 +16,10 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { olderSettledThreads, threadFamilies } from "./threads";
 
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
+const loadedOlderThreadsAtom = createOlderSettledLoadedThreadsAtom({
+  snapshotAtom: (environmentId) => threadFamilies.snapshotAtom(environmentId),
+  olderSettledAtom: (environmentId) => olderSettledThreads.olderSettledAtom(environmentId),
+});
 
 /**
  * The Settled shelf for one scope when shells leave older settled threads out: which rows it may
@@ -38,6 +43,7 @@ export function useOlderSettledShelf(input: {
   }));
   const shelfKey = JSON.stringify(shelfScopes);
   const shelf = useAtomValue(olderSettledThreads.shelfAtom(shelfScopes));
+  const loadedThreads = useAtomValue(loadedOlderThreadsAtom(scopes));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts the requested older settled pages into the thread family registry while shown
   useEffect(() => {
     const releases = (JSON.parse(shelfKey) as typeof shelfScopes).flatMap(({ scope, pages }) =>
@@ -69,7 +75,7 @@ export function useOlderSettledShelf(input: {
     isListed: (thread: EnvironmentThreadShell) => isListedSettledThread(thread.source, frontier),
     /** Older settled threads in scope that are not local; add it to the local Settled rows. */
     unloadedCount: (threads: ReadonlyArray<EnvironmentThreadShell>) =>
-      unloadedOlderSettledCount({ olderSettled: olderOf, scopes, threads }),
+      unloadedOlderSettledCount({ olderSettled: olderOf, scopes, threads, loadedThreads }),
     loading: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "pending"),
     failed: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "failed"),
     retry: () => {
