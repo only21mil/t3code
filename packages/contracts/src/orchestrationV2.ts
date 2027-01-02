@@ -1293,6 +1293,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
    * one owed, so each reaches the thread there once however often it is sent.
    */
   stopCount: Schema.optional(NonNegativeInt),
+  /** Whether the delegated thread is pinned on its machine. Absent from older servers. */
+  pinned: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
@@ -4713,6 +4715,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  /** Updates cached pin state on a captain's ordinary remote delegated task row. */
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.pin"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    pinned: Schema.Boolean,
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

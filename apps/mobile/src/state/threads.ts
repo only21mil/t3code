@@ -175,6 +175,7 @@ export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainReque
   });
 export const captainRemotePinnedKeysAtom = createCaptainRemotePinnedKeysAtom(
   environmentThreadShells.quietThreadShellAtom,
+  environmentShell.stateValueAtom,
 );
 export const runningCaptainAtom = createRunningCaptainAtom({
   threadShellAtom: environmentThreadShells.quietThreadShellAtom,
