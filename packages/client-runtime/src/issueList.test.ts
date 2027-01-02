@@ -98,6 +98,51 @@ describe("continueIssuePage", () => {
     expect(done.errors).toEqual([failure]);
     expect(done.moreFailed).toBe(true);
   });
+
+  it("clears only the retried cursor's error after two trackers fail together", () => {
+    const github = issueCursorsForHost(cursors, "github.com");
+    const linear = issueCursorsForHost(cursors, "linear.app");
+    const githubFailure = { projectId: api, projectTitle: "api", message: "GitHub offline" };
+    const linearFailure = {
+      projectId: "eng" as ProjectId,
+      projectTitle: "ENG",
+      message: "Linear offline",
+    };
+    const first = hold(answer({ nextCursors: cursors }));
+    // Linear fails before GitHub: the server records each retained cursor alongside its error.
+    const bothFailed = continueIssuePage(
+      first,
+      answer({
+        errors: [linearFailure, githubFailure],
+        nextCursors: { ...linear, ...github },
+      }),
+      cursors,
+    );
+    expect(bothFailed.errors).toEqual([linearFailure, githubFailure]);
+
+    const githubRetried = continueIssuePage(
+      bothFailed,
+      answer({ entries: [entry({ key: "2" })] }),
+      github,
+    );
+    expect(githubRetried.nextCursors).toEqual(linear);
+    expect(githubRetried.errors).toEqual([linearFailure]);
+    expect(githubRetried.moreFailed).toBe(true);
+
+    const githubFailedAgain = continueIssuePage(
+      bothFailed,
+      answer({ errors: [githubFailure], nextCursors: github }),
+      github,
+    );
+    expect(githubFailedAgain.nextCursors).toEqual({ ...linear, ...github });
+    expect(githubFailedAgain.errors).toEqual([linearFailure, githubFailure]);
+    expect(githubFailedAgain.moreFailed).toBe(true);
+
+    const linearDone = continueIssuePage(githubRetried, answer({}), linear);
+    expect(linearDone.nextCursors).toEqual({});
+    expect(linearDone.errors).toEqual([]);
+    expect(linearDone.moreFailed).toBe(false);
+  });
 });
 
 describe("holdIssuePages", () => {

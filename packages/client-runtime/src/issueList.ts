@@ -209,13 +209,22 @@ export function continueIssuePage(
     .map((more) => ({ ...more, asked: more.asked.filter((key) => !(key in asked)) }))
     .filter((more) => more.asked.length > 0);
   if (next.errors.length > 0) {
-    const failed = Object.keys(asked).filter(
-      (key) => Object.hasOwn(next.nextCursors, key) && next.nextCursors[key] === asked[key],
+    // IssueService appends each retained cursor and its error synchronously as a scope fails,
+    // so next.nextCursors carries the failed keys in next.errors order when the counts match.
+    const failed = Object.keys(next.nextCursors).filter(
+      (key) => Object.hasOwn(asked, key) && next.nextCursors[key] === asked[key],
     );
-    moreErrors.push({
-      asked: failed.length > 0 ? failed : Object.keys(asked),
-      errors: next.errors,
-    });
+    if (failed.length === next.errors.length) {
+      for (const [index, key] of failed.entries()) {
+        const error = next.errors[index];
+        if (error !== undefined) moreErrors.push({ asked: [key], errors: [error] });
+      }
+    } else {
+      moreErrors.push({
+        asked: failed.length > 0 ? failed : Object.keys(asked),
+        errors: next.errors,
+      });
+    }
   }
   return {
     list: page.list,
