@@ -27,6 +27,7 @@ import {
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
 import {
+  getCapabilitySearchAvailability,
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
@@ -65,33 +66,35 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
       ? "fastWorktreeCheckout"
       : null;
   const capabilityAvailability = requiredCapability
-    ? {
-        eligibleEnvironmentIds: environments
-          .filter(
-            (environment) =>
-              environment.connection.phase === "connected" &&
-              environment.serverConfig?.environment.capabilities[requiredCapability] === true,
-          )
-          .map((environment) => environment.environmentId),
-        isTargetAvailable:
-          connectedEnvironments.length > 0 &&
-          connectedEnvironments.every(
-            (environment) =>
-              environment.serverConfig?.environment.capabilities[requiredCapability] === true,
-          ),
-      }
+    ? getCapabilitySearchAvailability(environments, connectedEnvironments, requiredCapability)
     : null;
   const targetAvailability =
     capabilityAvailability ??
     (searchTarget?.requiresThreadAutoSettlement
       ? getThreadAutoSettlementSearchAvailability(environments, scope)
       : null);
+  const scopeUnavailable =
+    scope.kind !== "unavailable" &&
+    searchTarget !== null &&
+    !isSettingsSearchScopeAvailable(searchTarget.scope, scope.kind);
+  const scopeTarget =
+    searchTarget?.scope === "environment" ||
+    searchTarget?.scope === "project" ||
+    searchTarget?.scope === "checkout"
+      ? searchTarget.scope
+      : "all";
+  // When All scope would fail the capability gate, skip offering it and list eligible environments directly.
+  const allScopeBlockedByCapability =
+    scopeUnavailable &&
+    scopeTarget === "all" &&
+    capabilityAvailability !== null &&
+    !capabilityAvailability.isAllScopeAvailable;
   if (
     scope.kind !== "unavailable" &&
     !configPending &&
     searchTarget &&
     targetAvailability &&
-    !targetAvailability.isTargetAvailable
+    (!targetAvailability.isTargetAvailable || allScopeBlockedByCapability)
   ) {
     return (
       <SettingsScopeNotice
@@ -105,19 +108,9 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
       </SettingsScopeNotice>
     );
   }
-  if (
-    scope.kind !== "unavailable" &&
-    searchTarget &&
-    !isSettingsSearchScopeAvailable(searchTarget.scope, scope.kind)
-  ) {
-    const target =
-      searchTarget.scope === "environment" ||
-      searchTarget.scope === "project" ||
-      searchTarget.scope === "checkout"
-        ? searchTarget.scope
-        : "all";
+  if (scopeUnavailable && searchTarget) {
     return (
-      <SettingsScopeNotice target={target} targetId={hash}>
+      <SettingsScopeNotice target={scopeTarget} targetId={hash}>
         {gt`${{ title: m(searchTarget.title) }} is not available for the selected target. Choose its owning scope to continue.`}
       </SettingsScopeNotice>
     );

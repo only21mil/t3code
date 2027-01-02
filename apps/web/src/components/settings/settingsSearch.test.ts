@@ -1,8 +1,10 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import { mSource, type Msg } from "gt-react";
 
 import {
   filterAvailableSettingsSearchItems,
+  getCapabilitySearchAvailability,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
@@ -260,5 +262,41 @@ describe("searchSettings", () => {
     expect(isSettingsSearchScopeAvailable(target!.scope, "environment")).toBe(true);
     expect(isSettingsSearchScopeAvailable(target!.scope, "project")).toBe(false);
     expect(isSettingsSearchScopeAvailable(target!.scope, "checkout")).toBe(false);
+  });
+
+  it("detects when All environments cannot satisfy a capability gate", () => {
+    const supported = {
+      environmentId: EnvironmentId.make("env-a"),
+      connection: { phase: "connected" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: true } } },
+    };
+    const unsupported = {
+      environmentId: EnvironmentId.make("env-b"),
+      connection: { phase: "connected" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: false } } },
+    };
+    const offline = {
+      environmentId: EnvironmentId.make("env-c"),
+      connection: { phase: "offline" as const },
+      serverConfig: { environment: { capabilities: { fastWorktreeCheckout: false } } },
+    };
+    expect(
+      getCapabilitySearchAvailability(
+        [supported, unsupported],
+        [supported],
+        "fastWorktreeCheckout",
+      ),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: true,
+      isAllScopeAvailable: false,
+    });
+    expect(
+      getCapabilitySearchAvailability([supported, offline], [supported], "fastWorktreeCheckout"),
+    ).toEqual({
+      eligibleEnvironmentIds: [supported.environmentId],
+      isTargetAvailable: true,
+      isAllScopeAvailable: true,
+    });
   });
 });

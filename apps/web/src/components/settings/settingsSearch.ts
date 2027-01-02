@@ -2168,6 +2168,40 @@ export function getSettingsSearchTargetScope(targetId: string) {
     : null;
 }
 
+type SearchCapability = "agentFeedback" | "fastWorktreeCheckout";
+
+interface CapabilitySearchEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+  readonly serverConfig: {
+    readonly environment: {
+      readonly capabilities: Readonly<Partial<Record<SearchCapability, boolean | undefined>>>;
+    };
+  } | null;
+}
+
+export function getCapabilitySearchAvailability(
+  environments: readonly CapabilitySearchEnvironment[],
+  connectedEnvironments: readonly CapabilitySearchEnvironment[],
+  capability: SearchCapability,
+) {
+  const readyEnvironments = environments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" && environment.serverConfig !== null,
+  );
+  const supportsCapability = (environment: CapabilitySearchEnvironment) =>
+    environment.serverConfig?.environment.capabilities[capability] === true;
+  return {
+    eligibleEnvironmentIds: readyEnvironments
+      .filter(supportsCapability)
+      .map((environment) => environment.environmentId),
+    isTargetAvailable:
+      connectedEnvironments.length > 0 && connectedEnvironments.every(supportsCapability),
+    isAllScopeAvailable:
+      readyEnvironments.length > 0 && readyEnvironments.every(supportsCapability),
+  };
+}
+
 interface AutoSettlementSearchEnvironment {
   readonly environmentId: EnvironmentId;
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
