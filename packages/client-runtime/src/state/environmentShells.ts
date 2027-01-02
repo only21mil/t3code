@@ -757,7 +757,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     }
     flushDeltas();
     yield* Ref.set(awaitingCompletion, waiting);
-    if (receivedAuthoritativeSnapshot && partialRowEvents !== undefined) yield* cancelActiveFill;
+    if (receivedAuthoritativeSnapshot) yield* cancelActiveFill;
     let nextOrigin = yield* Ref.get(origin);
     if (snapshotRequired) {
       // The rows stay on screen but reload before the next resume; the cache keeps the old
@@ -979,7 +979,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     }
   }
 
-  const applyHttpSnapshot = Effect.fnUntraced(function* (
+  const applyHttpSnapshotLocked = Effect.fnUntraced(function* (
     loaded: ShellSnapshotLoader.ShellHttpSnapshot,
     identity: ShellOriginIdentity | null,
     session: RpcSession | undefined,
@@ -994,15 +994,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const pendingLinkIds = new Set(
       deferred.loadPullRequests === undefined ? [] : deferred.threads.map((thread) => thread.id),
     );
-    const committed = yield* snapshotWriteLock.withPermit(
-      applyLocked([{ kind: "snapshot", snapshot }], identity, pendingLinkIds, session).pipe(
-        Effect.andThen(SubscriptionRef.get(state)),
-      ),
-    );
+    const committed = yield* applyLocked(
+      [{ kind: "snapshot", snapshot }],
+      identity,
+      pendingLinkIds,
+      session,
+    ).pipe(Effect.andThen(SubscriptionRef.get(state)));
     if (Option.isSome(committed.snapshot)) {
       yield* fillDeferredPullRequests(deferred, committed.snapshot.value);
     }
-  }, Effect.uninterruptible);
+  });
+  const applyHttpSnapshot = (
+    loaded: ShellSnapshotLoader.ShellHttpSnapshot,
+    identity: ShellOriginIdentity | null,
+    session: RpcSession | undefined,
+  ) =>
+    snapshotWriteLock
+      .withPermit(applyHttpSnapshotLocked(loaded, identity, session))
+      .pipe(Effect.uninterruptible);
 
   /**
    * One request to the HTTP shell route. Held rows that may resume are named, so the server

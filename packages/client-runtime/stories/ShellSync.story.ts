@@ -9,12 +9,18 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import * as EnvironmentSupervisor from "../src/connection/supervisor.ts";
 import * as EnvironmentShells from "../src/state/environmentShells.ts";
+import * as ShellSnapshotLoader from "../src/state/shellSnapshotHttp.ts";
 import {
   v2Project,
   v2ShellSnapshot,
@@ -562,6 +568,141 @@ describe("Spec: Environment Shell Synchronization", () => {
       Shell.expectDiskCache(relay, { threadPullRequests: [] }),
     );
   });
+
+  it.effect(
+    "cancels a deferred HTTP PR link fill when an authoritative WS snapshot replaces it",
+    () => {
+      const box = Shell.familyBox("env-pr-http-ws-race");
+      const encodeShellItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellStreamItem));
+      return Story.make({
+        name: "shell-pr-http-ws-race",
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [box],
+      })(
+        Shell.setClock(NOW),
+        Story.Relay.linkHost(box),
+        Story.Client.registerRelay(box),
+        Story.do("interleave HTTP applyHttpSnapshot with an authoritative WS snapshot", (state) =>
+          Effect.gen(function* () {
+            const stream = yield* recordRpcStream(
+              state.host(box),
+              ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+              { encode: encodeShellItem },
+            );
+            const scope = yield* Scope.make();
+            const httpGate = yield* Deferred.make<void>();
+            const httpReturned = yield* Deferred.make<void>();
+            const fillInterrupted = yield* Deferred.make<void>();
+            let loadCount = 0;
+            const wsSnapshot = {
+              ...v2ShellSnapshot,
+              snapshotSequence: HTTP_SEQUENCE + 1,
+              threads: [{ ...v2ThreadShell, pullRequests: [TEST_PR_LINK] }],
+            };
+            const initialHttpSnapshot: ShellSnapshotLoader.ShellHttpSnapshot = {
+              ...v2ShellSnapshot,
+              snapshotSequence: HTTP_SEQUENCE,
+              threads: [v2ThreadShell],
+              projectIdentities: "identities-1",
+            };
+            const httpSnapshot: ShellSnapshotLoader.ShellHttpSnapshot = {
+              ...v2ShellSnapshot,
+              snapshotSequence: HTTP_SEQUENCE,
+              threads: [v2ThreadShell],
+              projectIdentities: "identities-2",
+              loadPullRequests: Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(fillInterrupted, undefined).pipe(Effect.asVoid),
+                ),
+              ),
+            };
+            const customContext = Context.add(
+              state.runtimeContext(),
+              ShellSnapshotLoader.ShellSnapshotLoader,
+              {
+                load: () => {
+                  loadCount += 1;
+                  if (loadCount === 1) return Effect.succeedSome(initialHttpSnapshot);
+                  return Deferred.succeed(httpReturned, undefined).pipe(
+                    Effect.andThen(Deferred.await(httpGate)),
+                    Effect.as(Option.some(httpSnapshot)),
+                  );
+                },
+              },
+            );
+            const shellRef = yield* state
+              .registry()
+              .run(box.environmentId, EnvironmentShells.makeEnvironmentShellState())
+              .pipe(
+                Effect.provide(customContext),
+                Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+                Scope.provide(scope),
+              );
+            const sub = yield* stream.take();
+            sub.send({ kind: "synchronized" });
+            yield* SubscriptionRef.changes(shellRef).pipe(
+              Stream.filter((current) => current.status === "live"),
+              Stream.runHead,
+            );
+            // Trigger a second early HTTP load while the WS subscription is already live.
+            yield* state.registry().run(
+              box.environmentId,
+              Effect.gen(function* () {
+                const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+                const current = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
+                yield* SubscriptionRef.set(
+                  supervisor.prepared,
+                  Option.some({
+                    ...current,
+                    ...(current.descriptor === undefined
+                      ? {}
+                      : { descriptor: { ...current.descriptor, databaseMigration: 99 } }),
+                  }),
+                );
+              }),
+            );
+            // Send an authoritative WS snapshot as soon as the HTTP snapshot publishes.
+            const wsTrigger = yield* SubscriptionRef.changes(shellRef).pipe(
+              Stream.filter((current) => current.status === "synchronizing"),
+              Stream.take(1),
+              Stream.runForEach(() =>
+                Effect.sync(() =>
+                  sub.send({ kind: "snapshot", snapshot: wsSnapshot }, { kind: "synchronized" }),
+                ),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            yield* Deferred.await(httpReturned);
+            yield* Deferred.succeed(httpGate, undefined);
+            yield* Fiber.join(wsTrigger);
+            yield* SubscriptionRef.changes(shellRef).pipe(
+              Stream.filter(
+                (current) =>
+                  current.status === "live" &&
+                  Option.exists(
+                    current.snapshot,
+                    (snap) => snap.snapshotSequence === HTTP_SEQUENCE + 1,
+                  ),
+              ),
+              Stream.runHead,
+            );
+            yield* Story.advance("20 seconds").run(state);
+            const saved = state.storage.shellCache.get(box.environmentId);
+            expect({
+              sequence: saved?.snapshotSequence,
+              pullRequests: saved?.threads[0]?.pullRequests,
+              fillInterrupted: yield* Deferred.isDone(fillInterrupted),
+            }).toEqual({
+              sequence: HTTP_SEQUENCE + 1,
+              pullRequests: [TEST_PR_LINK],
+              fillInterrupted: true,
+            });
+            yield* Scope.close(scope, Exit.void);
+          }),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "skips early HTTP on resumable relay warm starts and reconnects and resumes directly over WS",
