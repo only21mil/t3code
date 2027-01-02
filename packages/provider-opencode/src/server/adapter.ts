@@ -5638,7 +5638,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
               }
               const reply = OpenCodeRuntime.toOpenCodePermissionReply(requestInput.decision);
-              // Recorded first: OpenCode can emit permission.replied before permission.reply returns.
+              // Recorded first and kept across failures: OpenCode may process the reply before
+              // acknowledging it or emit permission.replied before returning.
               pending.answered = true;
               yield* sdkCall(
                 "permission.reply",
@@ -5651,10 +5652,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     },
                     { signal },
                   ),
-              ).pipe(
-                Effect.timeout("10 seconds"),
-                Effect.tapError(() => Effect.sync(() => delete pending.answered)),
-              );
+              ).pipe(Effect.timeout("10 seconds"));
             },
             (effect, requestInput) =>
               effect.pipe(

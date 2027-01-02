@@ -168,6 +168,7 @@ interface PendingRequest {
   node: OrchestrationV2ExecutionNode;
   item: OrchestrationV2TurnItem;
   response?: Pick<OrchestrationV2RuntimeRequest, "decision" | "answers">;
+  autoApproval?: boolean;
   shown: boolean;
 }
 
@@ -1106,6 +1107,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const decideApproval = Effect.fnUntraced(function* (
         entry: PendingRequest,
         decision: ProviderApprovalDecision | undefined,
+        auto = false,
       ) {
         if (entry.native.type !== "approval") return;
         const approval = entry.native.value;
@@ -1113,11 +1115,20 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         if (!choice) return yield* protocolError("Muse did not offer this approval decision");
         // Recorded first: Muse can settle the approval before it acknowledges the command.
         entry.response = { decision };
+        if (auto) entry.autoApproval = true;
+        else delete entry.autoApproval;
         yield* request("approval/decide", {
           approvalId: approval.approvalId,
           requirementId: approval.currentRequirementId,
           choiceId: choice.choiceId,
-        }).pipe(Effect.tapError(() => Effect.sync(() => delete entry.response)));
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              delete entry.response;
+              delete entry.autoApproval;
+            }),
+          ),
+        );
       });
       const showRequest = Effect.fnUntraced(function* (entry: PendingRequest) {
         entry.shown = true;
@@ -1281,7 +1292,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         pending.set(requestId, entry);
         if (entry.shown) yield* showRequest(entry);
         if (autoApprove)
-          yield* decideApproval(entry, "accept").pipe(
+          yield* decideApproval(entry, "accept", true).pipe(
             Effect.catch(() =>
               Effect.gen(function* () {
                 // Native updates may settle or replace this entry while the RPC is in flight.
@@ -1329,12 +1340,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (candidate) => candidate.request.nativeRequestRef?.nativeId === id,
             );
             if (entry) {
-              const userAnswered = entry.response !== undefined;
               const native =
                 method === "approval/resolved" && typeof params.decision === "string"
                   ? museApprovalDecision({ decision: params.decision, scope: "once" })
                   : undefined;
-              if (!entry.response && native) entry.response = { decision: native };
+              const nativeCancelled = native === "decline" || native === "cancel";
+              const userAnswered = entry.response !== undefined && !entry.autoApproval;
+              if (native && (!entry.response || (entry.autoApproval && nativeCancelled)))
+                entry.response = { decision: native };
               const decision = entry.response?.decision;
               const cancelled = decision === "decline" || decision === "cancel";
               yield* resolvePending(

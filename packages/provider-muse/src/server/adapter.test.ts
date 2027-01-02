@@ -816,6 +816,49 @@ describe("MuseAdapter", () => {
       }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect(
+    "honors a native abort that arrives while full-access workflow child auto-approval is outstanding",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const { harness, thread } = yield* openMuse(fake);
+        yield* startTurn(thread, fake);
+        yield* harness.awaitEventOf(
+          "provider_session.updated",
+          (event) => event.providerSession.status === "running",
+        );
+        const acknowledgement = pendingPromise<Record<string, unknown>>();
+        fake.queueResponse("approval/decide", acknowledgement.promise);
+        const child = { ...approval("child-abort-1"), subagentOrigin: { subagentId: "a7" } };
+        yield* fake.emit("approval/requested", child);
+        assert.strictEqual((yield* fake.takeCall("approval/decide")).params.choiceId, "once");
+        const seenNodes = new Set(harness.eventsOf("node.updated"));
+        const seenItems = new Set(harness.eventsOf("turn_item.updated"));
+        yield* fake.emit("approval/resolved", {
+          approvalId: child.approvalId,
+          subagentOrigin: child.subagentOrigin,
+          decision: "abort",
+        });
+        const resolved = yield* harness.awaitEventOf(
+          "runtime_request.updated",
+          (event) =>
+            event.runtimeRequest.status !== "pending" &&
+            event.runtimeRequest.providerTurnId === null,
+        );
+        assert.strictEqual(resolved.runtimeRequest.status, "cancelled");
+        assert.strictEqual(resolved.runtimeRequest.decision, "cancel");
+        assert.strictEqual(
+          (yield* awaitNext(harness, "node.updated", seenNodes)).node.status,
+          "cancelled",
+        );
+        assert.strictEqual(
+          (yield* awaitNext(harness, "turn_item.updated", seenItems)).turnItem.status,
+          "cancelled",
+        );
+        acknowledgement.resolve({});
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("keeps a workflow child's approval pending for the user past the turn's end", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
