@@ -9,7 +9,10 @@ import {
   type ScheduledTaskThreadMode,
 } from "@t3tools/contracts/scheduledTask";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
-import { rebaseMobileScheduledTaskDraft } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+import {
+  rebaseMobileScheduledTaskDraft,
+  selectScheduledTaskThread,
+} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -67,6 +70,21 @@ export function updateScheduledTaskEditorDraft(
     ...session,
     draft: update(session.draft),
   });
+}
+
+export function selectScheduledTaskEditorThread(threadId: ThreadId): void {
+  const session = appAtomRegistry.get(scheduledTaskEditorAtom);
+  if (session === null) return;
+  const selected = selectScheduledTaskThread(
+    {
+      ...session.draft,
+      // A live update can switch the task to a new thread each run while this is open.
+      threadMode: session.draft.threadMode === "new_thread" ? "continue" : session.draft.threadMode,
+    },
+    threadId,
+    session.kept,
+  );
+  appAtomRegistry.set(scheduledTaskEditorAtom, { ...session, ...selected });
 }
 
 export function readScheduledTaskEditorSession(): ScheduledTaskEditorSession | null {

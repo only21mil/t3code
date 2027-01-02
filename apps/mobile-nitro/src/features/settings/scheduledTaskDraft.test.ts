@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { cannotInheritWebhookSettings } from "@t3tools/client-runtime/scheduled-task-webhook";
 
 import {
@@ -14,7 +15,10 @@ import {
   createDraft,
   editDraft,
   hasScheduledTaskDraftChanges,
+  readScheduledTaskEditorSession,
   rebaseScheduledTaskEditorSession,
+  selectScheduledTaskEditorThread,
+  setScheduledTaskEditorSession,
   unbindDraftFromThread,
 } from "./scheduledTaskDraft.ts";
 import { scheduleFromDraft } from "./scheduledTaskForm.ts";
@@ -318,5 +322,27 @@ describe("scheduledTaskDraft", () => {
       },
     };
     expect(toSave(typed, webhook)).toMatchObject({ filters, dedupe });
+  });
+
+  it("keeps an explicitly reselected thread after a live switch to new_thread", () => {
+    const thread2 = ThreadId.make("thread-2");
+    const opened = editorSession(task);
+    const rebased = rebaseScheduledTaskEditorSession(
+      { ...opened, draft: { ...opened.draft, threadMode: "fresh_session" } },
+      { ...task, threadId: null, threadMode: "new_thread" },
+    );
+    expect(scheduledTaskThreadInput(rebased.draft, rebased.base, rebased.kept)).toEqual({});
+
+    setScheduledTaskEditorSession(rebased);
+    try {
+      selectScheduledTaskEditorThread(thread2);
+      selectScheduledTaskEditorThread(thread1);
+      const reselected = readScheduledTaskEditorSession()!;
+      expect(scheduledTaskThreadInput(reselected.draft, reselected.base, reselected.kept)).toEqual({
+        threadId: thread1,
+      });
+    } finally {
+      setScheduledTaskEditorSession(null);
+    }
   });
 });

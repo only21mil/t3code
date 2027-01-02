@@ -7,6 +7,7 @@ import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-
 import {
   type RebasedDraft,
   scheduledTaskThreadInput,
+  selectScheduledTaskThread,
 } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -2071,7 +2072,12 @@ function ScheduledTaskEditorForm({
             threadMode={draft.threadMode}
             // Without thread modes there is no way back to a new thread each run, so stay read-only.
             disabled={saving || !connected || !offersThreadModes}
-            onSelect={(threadId) => setDraft((current) => ({ ...current, threadId }))}
+            onSelect={(threadId) =>
+              setSession((current) => ({
+                ...current,
+                ...selectScheduledTaskThread(current.draft, threadId, current.kept),
+              }))
+            }
             onThreadModeChange={
               offersThreadModes
                 ? (threadMode) =>

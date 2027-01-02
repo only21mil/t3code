@@ -1,5 +1,8 @@
-import { rebaseMobileScheduledTaskDraft } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  rebaseMobileScheduledTaskDraft,
+  selectScheduledTaskThread,
+} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 import * as Atom from "effect/reactivity/Atom";
@@ -71,6 +74,23 @@ export function updateScheduledTaskEditor(
     initial: session ? session.initial : previous,
     current: typeof update === "function" ? update(previous) : update,
     kept: session?.kept,
+    saving: session?.saving ?? false,
+  });
+}
+
+export function selectScheduledTaskEditorThread(
+  threadId: ThreadId,
+  defaultEditor: ScheduledTaskEditor | null,
+): void {
+  const session = appAtomRegistry.get(scheduledTaskEditorSessionAtom);
+  const previous = session ? session.current : defaultEditor;
+  if (!previous) return;
+  const selected = selectScheduledTaskThread(previous.draft, threadId, session?.kept);
+  appAtomRegistry.set(scheduledTaskEditorSessionAtom, {
+    id: session?.id ?? 0,
+    initial: session ? session.initial : previous,
+    current: { ...previous, draft: selected.draft },
+    kept: selected.kept,
     saving: session?.saving ?? false,
   });
 }

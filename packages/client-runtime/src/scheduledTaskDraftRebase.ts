@@ -10,7 +10,8 @@ type FieldGroup<T> = ReadonlyArray<keyof T>;
 
 /**
  * `base` holds, per field, what the server last sent while the draft still matched it. `kept`
- * names the fields both sides changed: such a field equal to `base` again is still the user's.
+ * names the fields both sides changed or explicitly chosen: such a field equal to `base` again is
+ * still the user's.
  */
 export type RebasedDraft<T> = {
   readonly base: T;
@@ -89,6 +90,18 @@ type TaskDestination = {
   readonly threadId: string | null;
   readonly threadMode: ScheduledTaskThreadMode;
 };
+
+/** Keeps an explicit thread choice even when a grouped update left `base` behind the server. */
+export function selectScheduledTaskThread<T extends Pick<TaskDestination, "threadId">>(
+  draft: T,
+  threadId: T["threadId"],
+  kept?: ReadonlySet<PropertyKey>,
+): { readonly draft: T; readonly kept: ReadonlySet<PropertyKey> } {
+  return {
+    draft: { ...draft, threadId },
+    kept: kept?.has("threadId") ? kept : new Set([...(kept ?? []), "threadId"]),
+  };
+}
 
 /** An inherited thread may have changed again by the time the server receives this edit. */
 export function scheduledTaskThreadInput(

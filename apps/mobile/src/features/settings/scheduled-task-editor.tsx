@@ -15,6 +15,7 @@ import { settingsTargetsForProject } from "./settings-environment-filter.logic";
 import {
   scheduledTaskEditorHasChanges,
   scheduledTaskEditorSessionAtom,
+  selectScheduledTaskEditorThread,
   setScheduledTaskEditorSaving,
   startScheduledTaskEditor,
   updateScheduledTaskEditor,
@@ -103,6 +104,8 @@ export function useScheduledTaskEditor() {
   const setEditor: Dispatch<SetStateAction<ScheduledTaskEditor | null>> = (update) => {
     updateScheduledTaskEditor(update, defaultEditor);
   };
+  const selectThread = (threadId: ThreadId) =>
+    selectScheduledTaskEditorThread(threadId, defaultEditor);
   const startEditor = startScheduledTaskEditor;
   const resetEditor = () => startEditor(defaultEditor);
   const readEditor = () => readScheduledTaskEditor(voiceOwnerKey, defaultEditor);
@@ -111,6 +114,7 @@ export function useScheduledTaskEditor() {
     voiceOwnerKey,
     readEditor,
     setEditor,
+    selectThread,
     startEditor,
     hasChanges,
     saving,

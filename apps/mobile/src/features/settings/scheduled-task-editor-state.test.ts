@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+import {
+  EnvironmentId,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -9,6 +15,7 @@ import {
   readScheduledTaskEditor,
   rebaseScheduledTaskEditor,
   scheduledTaskEditorSessionAtom,
+  selectScheduledTaskEditorThread,
   startScheduledTaskEditor,
   takeScheduledTaskNewLink,
   updateScheduledTaskEditor,
@@ -92,6 +99,43 @@ describe("live update of the edited task", () => {
       title: "Daily summary",
       baseRef: "main",
     });
+  });
+
+  it("keeps an explicitly reselected thread after a live switch to new_thread", () => {
+    const threadA = ThreadId.make("thread-a");
+    const threadB = ThreadId.make("thread-b");
+    const bound: ScheduledTask = { ...task, threadId: threadA, threadMode: "continue" };
+    startScheduledTaskEditor({
+      environmentId,
+      environmentLabel: "Environment",
+      draft: editDraft(bound),
+    });
+    updateScheduledTaskEditor(
+      (current) =>
+        current && { ...current, draft: { ...current.draft, threadMode: "fresh_session" } },
+      null,
+    );
+    rebaseScheduledTaskEditor(environmentId, {
+      ...bound,
+      threadId: null,
+      threadMode: "new_thread",
+    });
+
+    const untouched = appAtomRegistry.get(scheduledTaskEditorSessionAtom)!;
+    expect(
+      scheduledTaskThreadInput(untouched.current!.draft, untouched.initial!.draft, untouched.kept),
+    ).toEqual({});
+
+    selectScheduledTaskEditorThread(threadB, null);
+    selectScheduledTaskEditorThread(threadA, null);
+    const reselected = appAtomRegistry.get(scheduledTaskEditorSessionAtom)!;
+    expect(
+      scheduledTaskThreadInput(
+        reselected.current!.draft,
+        reselected.initial!.draft,
+        reselected.kept,
+      ),
+    ).toEqual({ threadId: threadA });
   });
 });
 

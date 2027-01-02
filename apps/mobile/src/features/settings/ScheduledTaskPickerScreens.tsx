@@ -181,7 +181,7 @@ export function ScheduledTaskThreadPickerRouteScreen() {
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const { editor, setEditor } = useScheduledTaskEditor();
+  const { editor, selectThread } = useScheduledTaskEditor();
   const environmentId = editor?.environmentId ?? null;
   const projectId = editor?.draft.projectId ?? null;
   const threadId = editor?.draft.threadId ?? null;
@@ -253,11 +253,7 @@ export function ScheduledTaskThreadPickerRouteScreen() {
             onPress={() => {
               void Haptics.selectionAsync();
               if (item.id !== threadId) {
-                setEditor((current) =>
-                  current
-                    ? { ...current, draft: { ...current.draft, threadId: item.id } }
-                    : current,
-                );
+                selectThread(item.id);
               }
               navigation.goBack();
             }}

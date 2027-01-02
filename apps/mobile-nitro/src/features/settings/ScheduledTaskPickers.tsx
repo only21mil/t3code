@@ -39,7 +39,11 @@ import { useTheme } from "../../ui/theme.ts";
 import { dismissKeyboard } from "../../ui/uikit.ts";
 import { ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import { ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
-import { scheduledTaskEditorAtom, updateScheduledTaskEditorDraft } from "./scheduledTaskDraft.ts";
+import {
+  scheduledTaskEditorAtom,
+  selectScheduledTaskEditorThread,
+  updateScheduledTaskEditorDraft,
+} from "./scheduledTaskDraft.ts";
 
 const NO_THREAD_SHELL = Atom.make(null);
 const NO_THREAD_FAMILY = Atom.make(AsyncResult.initial<never, never>());
@@ -377,13 +381,7 @@ export function ScheduledTaskThreadScreen() {
                   onPress={() => {
                     dismissKeyboard();
                     if (row.id !== threadId) {
-                      updateScheduledTaskEditorDraft((current) => ({
-                        ...current,
-                        threadId: row.id,
-                        // A live update can switch the task to a new thread each run while this is open.
-                        threadMode:
-                          current.threadMode === "new_thread" ? "continue" : current.threadMode,
-                      }));
+                      selectScheduledTaskEditorThread(row.id);
                     }
                     navigation.goBack();
                   }}

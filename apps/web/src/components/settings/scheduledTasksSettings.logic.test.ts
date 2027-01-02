@@ -1,4 +1,7 @@
-import { scheduledTaskThreadInput } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+import {
+  scheduledTaskThreadInput,
+  selectScheduledTaskThread,
+} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import {
   EnvironmentId,
   ProjectId,
@@ -188,6 +191,37 @@ it("follows the first run's thread while switching how sessions start in it", ()
 
   const separate = { ...draft, threadMode: "new_thread" } as const;
   expect(rebaseTaskDraft({ base, draft: separate }, bound).draft.threadId).toBe("");
+});
+
+it("keeps an explicitly reselected thread after a live switch to new_thread", () => {
+  const threadA = ThreadId.make("thread-a");
+  const threadB = ThreadId.make("thread-b");
+  const task: ScheduledTask = { ...legacyTask, threadId: threadA, threadMode: "continue" };
+  const base = taskToDraft(task);
+  const modeEdited = { ...base, threadMode: "fresh_session" } as const;
+  const clearedRemotely: ScheduledTask = { ...task, threadId: null, threadMode: "new_thread" };
+  const rebased = rebaseTaskDraft({ base, draft: modeEdited }, clearedRemotely);
+
+  // Untouched inherited binding stays omitted.
+  expect(scheduledTaskThreadInput(rebased.draft, rebased.base, rebased.kept)).toEqual({});
+
+  // Picking B then A keeps A explicit even though the grouped rebase left base at A.
+  const pickedB = selectScheduledTaskThread(rebased.draft, threadB, rebased.kept);
+  const pickedA = selectScheduledTaskThread(pickedB.draft, threadA, pickedB.kept);
+  expect(scheduledTaskThreadInput(pickedA.draft, rebased.base, pickedA.kept)).toEqual({
+    threadId: threadA,
+  });
+
+  // Picking B then A before the remote update also survives it.
+  const earlyB = selectScheduledTaskThread(modeEdited, threadB);
+  const earlyA = selectScheduledTaskThread(earlyB.draft, threadA, earlyB.kept);
+  const afterRemote = rebaseTaskDraft(
+    { base, draft: earlyA.draft, kept: earlyA.kept },
+    clearedRemotely,
+  );
+  expect(scheduledTaskThreadInput(afterRemote.draft, afterRemote.base, afterRemote.kept)).toEqual({
+    threadId: threadA,
+  });
 });
 
 it("merges days changed elsewhere into an open form unless its days were edited", () => {
