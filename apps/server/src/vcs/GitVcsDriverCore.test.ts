@@ -63,7 +63,12 @@ import {
   removeRebuildableFolders,
   removeWorktreeContents,
 } from "./worktreeContentsWorker.ts";
-import { hasPendingRemovalAside, REMOVAL_MARK, undoStoppedRemoval } from "./worktreeRemoval.ts";
+import {
+  findStoppedRemovalAside,
+  hasPendingRemovalAside,
+  REMOVAL_MARK,
+  undoStoppedRemoval,
+} from "./worktreeRemoval.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
@@ -12185,6 +12190,257 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isFalse(fs.existsSync(pathService.join(adminDir, "HEAD.lock")));
         assert.isFalse(fs.existsSync(pathService.join(adminDir, REMOVAL_MARK)));
       }),
+    );
+
+    it.effect("keeps HEAD.lock through tree deletion until Git removes the metadata", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const cwd = yield* makeTmpDir();
+        yield* commitInitialRepo(cwd);
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "detached");
+        yield* git(cwd, ["worktree", "add", "--detach", worktreePath]);
+        const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+        const commonDir = pathService.resolve(
+          worktreePath,
+          yield* git(worktreePath, ["rev-parse", "--git-common-dir"]),
+        );
+        const mark = pathService.join(adminDir, REMOVAL_MARK);
+        const headLock = pathService.join(adminDir, "HEAD.lock");
+        const headState = readHeadState(adminDir);
+
+        removeWorktreeContents(worktreePath, mark, process.pid, headState);
+
+        assert.isFalse(fs.existsSync(worktreePath));
+        assert.isFalse(fs.existsSync(mark));
+        assert.isTrue(fs.existsSync(headLock));
+        const head = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const refResult = process
+          .getBuiltinModule("node:child_process")
+          .spawnSync("git", [`--git-dir=${adminDir}`, "update-ref", "HEAD", head], {
+            cwd: commonDir,
+            encoding: "utf8",
+          });
+        assert.notEqual(refResult.status, 0);
+        assert.include(refResult.stderr, "HEAD.lock");
+
+        // Git still drops the admin directory cleanly when HEAD.lock is present.
+        yield* git(commonDir, [`--git-dir=${commonDir}`, "worktree", "remove", "--", worktreePath]);
+        assert.isFalse(fs.existsSync(adminDir));
+        assert.isFalse(fs.existsSync(headLock));
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "falls back to moveTree when an idle process holds cwd and preserves a file written before rmdir",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "idle-write-during-delete");
+          const adminDir = yield* makeTmpDir("git-worktree-admin-");
+          const mark = pathService.join(adminDir, REMOVAL_MARK);
+          yield* writeTextFile(adminDir, "HEAD", "saved\n");
+          yield* writeTextFile(worktreePath, ".git", `gitdir: ${adminDir}\n`);
+          yield* writeTextFile(worktreePath, "tracked.txt", "keep\n");
+          const holder = childProcess.spawn(
+            process.execPath,
+            ["-e", "console.log('ready'); setInterval(() => {}, 10_000);"],
+            { cwd: worktreePath, stdio: ["ignore", "pipe", "ignore"] },
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              holder.kill("SIGKILL");
+            }),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                holder.stdout.once("data", () => resolve());
+                holder.once("error", reject);
+                holder.once("exit", () => reject(new Error("holder exited early")));
+              }),
+          );
+
+          const { rmdirSync } = fs;
+          let injected = false;
+          const rmdirSpy = vi.spyOn(fs, "rmdirSync").mockImplementation((target) => {
+            if (!injected && String(target) === worktreePath) {
+              injected = true;
+              fs.writeFileSync(pathService.join(worktreePath, "note.txt"), "new file\n");
+            }
+            return rmdirSync(target);
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => rmdirSpy.mockRestore()));
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid, readHeadState(adminDir)),
+            /ENOTEMPTY/,
+          );
+          assert.isTrue(injected);
+          assert.equal(
+            fs.readFileSync(pathService.join(worktreePath, "note.txt"), "utf8"),
+            "new file\n",
+          );
+          assert.equal(
+            fs.readFileSync(pathService.join(worktreePath, "tracked.txt"), "utf8"),
+            "keep\n",
+          );
+          assert.isTrue(fs.existsSync(pathService.join(worktreePath, ".git")));
+          assert.isFalse(fs.existsSync(mark));
+          assert.isFalse(fs.existsSync(pathService.join(adminDir, "HEAD.lock")));
+        }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      "refuses single-rename when a process races cwd into the aside during rename",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const childProcess = process.getBuiltinModule("node:child_process");
+          const fs = process.getBuiltinModule("node:fs");
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "raced-cwd");
+          const mark = pathService.join(yield* makeTmpDir("git-worktree-admin-"), REMOVAL_MARK);
+          yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+          yield* writeTextFile(worktreePath, "tracked.txt", "keep\n");
+
+          const { renameSync } = fs;
+          let racer: ReturnType<typeof childProcess.spawn> | undefined;
+          const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            const result = renameSync(from, to);
+            if (from === worktreePath && racer === undefined) {
+              const ready = pathService.join(root, "racer-ready");
+              racer = childProcess.spawn(
+                process.execPath,
+                [
+                  "-e",
+                  "const fs = require('node:fs'); fs.writeFileSync(process.argv[1], '1'); setInterval(() => {}, 10_000);",
+                  ready,
+                ],
+                { cwd: String(to), stdio: "ignore" },
+              );
+              const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+              while (!fs.existsSync(ready)) Atomics.wait(sleepBuf, 0, 0, 5);
+            }
+            return result;
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              renameSpy.mockRestore();
+              racer?.kill("SIGKILL");
+            }),
+          );
+
+          assert.throws(
+            () => removeWorktreeContents(worktreePath, mark, process.pid),
+            /EBUSY: resource busy or locked/,
+          );
+          assert.isTrue(fs.existsSync(pathService.join(worktreePath, "tracked.txt")));
+          assert.isTrue(fs.existsSync(pathService.join(worktreePath, ".git")));
+          assert.isFalse(fs.existsSync(mark));
+        }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "rejects symlink, dangling symlink, regular file, and cross-parent aside in undoStoppedRemoval",
+      () =>
+        Effect.gen(function* () {
+          const pathService = yield* Path.Path;
+          const fs = process.getBuiltinModule("node:fs");
+          const base = yield* makeTmpDir("git-undo-guards-");
+          const wtParent = pathService.join(base, "wt");
+          const otherParent = pathService.join(base, "other");
+          const worktreePath = pathService.join(wtParent, "topic");
+          const aside = pathService.join(wtParent, "topic.removing-abc123");
+          const adminDir = pathService.join(base, "admin");
+          const mark = pathService.join(adminDir, REMOVAL_MARK);
+          fs.mkdirSync(wtParent, { recursive: true });
+          fs.mkdirSync(otherParent, { recursive: true });
+          yield* writeTextFile(aside, ".git", `gitdir: ${adminDir}\n`);
+          yield* writeTextFile(aside, ".env", "SECRET=1\n");
+          yield* writeTextFile(adminDir, "gitdir", `${pathService.join(worktreePath, ".git")}\n`);
+          yield* writeTextFile(adminDir, REMOVAL_MARK, aside);
+
+          const otherSameName = pathService.join(otherParent, "topic");
+          const otherDiffName = pathService.join(otherParent, "dir");
+          yield* writeTextFile(otherSameName, "other.txt", "keep\n");
+          yield* writeTextFile(otherDiffName, "other.txt", "keep\n");
+
+          const cases: ReadonlyArray<{ label: string; setup: () => void; target?: string }> = [
+            {
+              label: "symlink same basename",
+              setup: () => fs.symlinkSync(otherSameName, worktreePath),
+            },
+            {
+              label: "symlink same basename with trailing slash",
+              setup: () => fs.symlinkSync(otherSameName, worktreePath),
+              target: `${worktreePath}/`,
+            },
+            {
+              label: "symlink different basename",
+              setup: () => fs.symlinkSync(otherDiffName, worktreePath),
+            },
+            {
+              label: "dangling symlink",
+              setup: () => fs.symlinkSync(pathService.join(base, "missing"), worktreePath),
+            },
+            {
+              label: "regular file",
+              setup: () => fs.writeFileSync(worktreePath, "occupied\n"),
+            },
+          ];
+
+          for (const testCase of cases) {
+            fs.rmSync(worktreePath, { force: true });
+            testCase.setup();
+            const err = yield* Effect.flip(
+              undoStoppedRemoval(testCase.target ?? worktreePath, adminDir),
+            );
+            assert.equal(err._tag, "PlatformError", testCase.label);
+            assert.equal(err.reason._tag, "AlreadyExists", testCase.label);
+            assert.isTrue(fs.existsSync(pathService.join(aside, ".env")), testCase.label);
+            assert.isTrue(fs.existsSync(pathService.join(aside, ".git")), testCase.label);
+            assert.isTrue(fs.existsSync(mark), testCase.label);
+            assert.isFalse(fs.existsSync(pathService.join(otherSameName, ".env")), testCase.label);
+            assert.isFalse(fs.existsSync(pathService.join(otherSameName, ".git")), testCase.label);
+            assert.isFalse(fs.existsSync(pathService.join(otherDiffName, ".env")), testCase.label);
+            assert.isFalse(fs.existsSync(pathService.join(otherDiffName, ".git")), testCase.label);
+          }
+
+          // Cross-parent aside with the same basename prefix must not match.
+          assert.isFalse(yield* hasPendingRemovalAside(adminDir, otherSameName));
+          assert.isTrue(yield* hasPendingRemovalAside(adminDir, worktreePath));
+        }),
+    );
+
+    it.effect("matches stopped-removal asides case-insensitively on Windows", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const fs = process.getBuiltinModule("node:fs");
+        const root = yield* makeTmpDir("git-win-case-");
+        const adminDir = yield* makeTmpDir("git-win-admin-");
+        const upperPath = pathService.join(root, "Topic");
+        const lowerPath = pathService.join(root, "topic");
+        const aside = pathService.join(root, "Topic.removing-abc123");
+        yield* writeTextFile(aside, ".git", `gitdir: ${adminDir}\n`);
+        yield* writeTextFile(aside, "keep.txt", "ok\n");
+        yield* writeTextFile(adminDir, "gitdir", `${pathService.join(upperPath, ".git")}\n`);
+        yield* writeTextFile(adminDir, "HEAD", "saved\n");
+        yield* writeTextFile(adminDir, REMOVAL_MARK, aside);
+
+        assert.isTrue(yield* hasPendingRemovalAside(adminDir, lowerPath));
+        const found = yield* findStoppedRemovalAside(lowerPath);
+        assert.isNotNull(found);
+        assert.equal(found!.aside, aside);
+
+        yield* undoStoppedRemoval(lowerPath, adminDir);
+        assert.isFalse(fs.existsSync(aside));
+        assert.equal(fs.readFileSync(pathService.join(lowerPath, "keep.txt"), "utf8"), "ok\n");
+        assert.isFalse(fs.existsSync(pathService.join(adminDir, REMOVAL_MARK)));
+      }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
     );
 
     it.effect("removes a worktree with a 210-byte basename without ENAMETOOLONG", () =>
