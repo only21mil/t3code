@@ -381,18 +381,21 @@ export function resolveSidebarDropTarget(
         ? !item.marker.endsWith("-placeholder")
         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
     );
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
-  const crosses =
-    group === null
-      ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
-      : loose(before);
-  if (section === "active" && crosses) return null;
   const leads = (item: Exclude<SidebarListItem, { kind: "marker" }>) =>
     item.group === undefined
       ? item.kind === "thread" && item.captain === true
       : captainGroups.has(item.group);
   const dropLeads =
     group === null ? active.kind === "thread" && active.captain === true : captainGroups.has(group);
+  const crossesCaptain =
+    (!dropLeads && below !== undefined && below.kind !== "marker" && leads(below)) ||
+    (dropLeads && before !== undefined && before.kind !== "marker" && !leads(before));
+  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  const crosses =
+    (group === null
+      ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
+      : loose(before)) || crossesCaptain;
+  if (section === "active" && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
     const item = moved[index];

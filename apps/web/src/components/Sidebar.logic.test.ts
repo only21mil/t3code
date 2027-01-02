@@ -645,6 +645,42 @@ describe("Working shelf (beta)", () => {
       expect(drop("one", "two")[0]!.orderKey > "v").toBe(true);
       expect(drop("a", "offline")).toEqual([{ id: "a", orderKey: expect.any(String) }]);
       expect(drop("a", "offline")[0]!.orderKey < "h").toBe(true);
+      expect(resolveSidebarDropTarget(list, "a", "two")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "a", "one")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "two", "offline")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "one", "a")).toBeNull();
+    });
+
+    it("rejects drops across the captainsFirst seam with groups", () => {
+      const heading = (group: string): SidebarListItem => ({
+        kind: "group",
+        key: `heading:${group}`,
+        section: "active",
+        group,
+      });
+      const member = (key: string, group: string, captain = false): SidebarListItem => ({
+        kind: "thread",
+        key,
+        section: "active",
+        group,
+        ...(captain ? { captain: true as const } : {}),
+      });
+      const list: readonly SidebarListItem[] = [
+        marker("pinned-divider"),
+        heading("CG"),
+        member("cg1", "CG", true),
+        { kind: "thread", key: "c1", section: "active", captain: true },
+        heading("G"),
+        member("g1", "G"),
+        row("a1", "active"),
+        marker("settled-header"),
+      ];
+      expect(resolveSidebarDropTarget(list, "heading:G", "c1")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "heading:G", "heading:CG")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "c1", "g1")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "heading:CG", "g1")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "a1", "heading:CG")).toBeNull();
+      expect(resolveSidebarDropTarget(list, "a1", "cg1")).toMatchObject({ group: "CG" });
     });
 
     describe("thread groups", () => {
