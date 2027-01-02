@@ -114,7 +114,19 @@ interface QuitState {
   phase: "running" | "waiting" | "allowed";
   waitingSinceNanos: bigint;
   channelSwitch: boolean;
+  updaterAllowed: boolean;
+  isInstallActive: Effect.Effect<boolean>;
 }
+
+const syncRecoveredUpdaterQuit = Effect.fn("desktop.lifecycle.syncRecoveredUpdaterQuit")(function* (
+  quit: QuitState,
+  state: DesktopState.DesktopState["Service"],
+) {
+  if (quit.phase !== "allowed" || !quit.updaterAllowed) return;
+  if ((yield* Ref.get(state.quitting)) || (yield* quit.isInstallActive)) return;
+  quit.phase = "running";
+  quit.updaterAllowed = false;
+});
 
 // Longer than a backend's stop budget (SIGTERM, 5s grace, SIGKILL, 1s wait),
 // so a double Cmd-Q at the start of a normal quit cannot cut the backend stop
@@ -202,6 +214,7 @@ function handleBeforeQuit(
     }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuit")),
   ).finally(() => {
     quit.phase = "allowed";
+    quit.updaterAllowed = false;
     void runEffect(
       Effect.gen(function* () {
         const electronApp = yield* ElectronApp.ElectronApp;
@@ -225,7 +238,7 @@ function quitFromSignal(
     void runEffect(exitIfShutdownStalled(quit, signal));
     return;
   }
-  if (quit.phase === "allowed") {
+  if (quit.phase === "allowed" && !quit.updaterAllowed) {
     return;
   }
   void runEffect(
@@ -234,6 +247,8 @@ function quitFromSignal(
       const electronApp = yield* ElectronApp.ElectronApp;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const state = yield* DesktopState.DesktopState;
+      yield* syncRecoveredUpdaterQuit(quit, state);
+      if (quit.phase !== "running") return;
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
@@ -243,6 +258,7 @@ function quitFromSignal(
         Effect.ensuring(
           Effect.gen(function* () {
             quit.phase = "allowed";
+            quit.updaterAllowed = false;
             yield* electronApp.quit;
           }),
         ),
@@ -310,9 +326,15 @@ const make = (
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const state = yield* DesktopState.DesktopState;
-    if (quit.phase !== "running") return false;
+    yield* syncRecoveredUpdaterQuit(quit, state);
+    if (
+      quit.phase !== "running" ||
+      (yield* quit.isInstallActive) ||
+      (yield* Ref.getAndSet(state.quitting, true))
+    ) {
+      return false;
+    }
     yield* startWaitingForShutdown(quit, channelSwitch !== undefined);
-    yield* Ref.set(state.quitting, true);
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
@@ -355,8 +377,10 @@ const make = (
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
+    const state = yield* DesktopState.DesktopState;
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
+    quit.isInstallActive = isInstallActive;
     yield* electronTheme.onUpdated(() => {
       void runEffect(
         desktopWindow.syncAppearance.pipe(Effect.withSpan("desktop.lifecycle.themeUpdated")),
@@ -367,6 +391,7 @@ const make = (
       // Cancelling the following app "before-quit" event breaks that sequence,
       // most visibly on macOS where the native updater performs the relaunch.
       quit.phase = "allowed";
+      quit.updaterAllowed = true;
       // The updater's quit closes the windows too and waits for them. destroyAll
       // ends that wait when a page does not answer.
       void runEffect(
@@ -384,6 +409,7 @@ const make = (
     const beforeQuitScope = yield* Scope.make();
     yield* electronApp
       .on("before-quit", (event: Electron.Event) => {
+        Effect.runSyncWith(context)(syncRecoveredUpdaterQuit(quit, state));
         // Linux runs dpkg asynchronously. On macOS and Windows, hold-to-quit has already hidden the windows.
         handleBeforeQuit(
           event,
@@ -436,6 +462,7 @@ const make = (
         Effect.runSyncWith(context)(
           Effect.gen(function* () {
             const shutdown = yield* DesktopShutdown.DesktopShutdown;
+            yield* syncRecoveredUpdaterQuit(quit, state);
             // "allowed" without a finished shutdown is the updater's quit; its relaunched app is a child.
             if (quit.phase === "allowed" || (yield* shutdown.isComplete)) return;
             const attributes = { exitCode, quitPhase: quit.phase };
@@ -490,5 +517,14 @@ const make = (
 
 export const layer = (onSignalTakeover: (handler: SignalHandler) => void) =>
   Layer.sync(DesktopLifecycle, () =>
-    make({ phase: "running", waitingSinceNanos: 0n, channelSwitch: false }, onSignalTakeover),
+    make(
+      {
+        phase: "running",
+        waitingSinceNanos: 0n,
+        channelSwitch: false,
+        updaterAllowed: false,
+        isInstallActive: Effect.succeed(false),
+      },
+      onSignalTakeover,
+    ),
   );

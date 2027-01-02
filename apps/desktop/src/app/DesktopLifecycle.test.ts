@@ -124,6 +124,8 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
   input: {
     readonly startup?: Effect.Effect<void>;
     readonly clock?: Clock.Clock;
+    readonly isInstallActive?: Effect.Effect<boolean>;
+    readonly platform?: NodeJS.Platform;
   } = {},
 ) {
   const events: string[] = [];
@@ -166,7 +168,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     Layer.provideMerge(layerDesktopWindow()),
     Layer.provideMerge(
       Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-        platform: "linux",
+        platform: input.platform ?? "linux",
         isDevelopment: false,
         appImagePath: Option.none(),
       } as DesktopEnvironment.DesktopEnvironment["Service"]),
@@ -217,7 +219,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
             Effect.andThen(shutdown.markComplete),
           ),
         );
-        yield* lifecycle.register(Effect.succeed(false));
+        yield* lifecycle.register(input.isInstallActive ?? Effect.succeed(false));
         if (input.startup) {
           yield* Deferred.succeed(started, undefined);
           yield* Effect.raceFirst(input.startup, Deferred.await(testEnded));
@@ -245,6 +247,9 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     }
     return prevented;
   };
+  const emitBeforeQuitForUpdate = () => {
+    appListeners.get("before-quit-for-update")?.();
+  };
   return {
     events,
     backendStopStarted,
@@ -254,6 +259,7 @@ const runDesktopMain = Effect.fn("runDesktopMain")(function* (
     processExit,
     finish,
     emitBeforeQuit,
+    emitBeforeQuitForUpdate,
     requestRelaunch: (
       reason: string,
       channelSwitch?: {
@@ -592,14 +598,18 @@ describe("DesktopLifecycle", () => {
   );
 
   it.effect(
-    "accepts a channel-switch relaunch while quitting is already set and quit phase is running",
+    "refuses a competing channel-switch relaunch while an update install owns shutdown",
     () =>
       Effect.gen(function* () {
-        const main = yield* runDesktopMain();
+        const installing = yield* Ref.make(true);
+        const main = yield* runDesktopMain({
+          platform: "darwin",
+          isInstallActive: Ref.get(installing),
+        });
         // DesktopUpdates sets state.quitting while staging/installing with quit.phase still "running".
         yield* main.setQuitting(true);
 
-        assert.isTrue(
+        assert.isFalse(
           yield* main.requestRelaunch("switch channel to Nightly", {
             execPath: "/opt/T3 Code Nightly/t3code",
             reportFailure: Effect.sync(() => {
@@ -607,16 +617,96 @@ describe("DesktopLifecycle", () => {
             }),
           }),
         );
-        yield* Deferred.await(main.backendStopStarted);
-        yield* main.finish;
-
-        const options = yield* Deferred.await(main.relaunched);
-        const code = yield* Deferred.await(main.exited);
         yield* Effect.yieldNow;
 
-        assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
-        assert.equal(code, 0);
-        assert.deepEqual(main.events, ["relaunch", "exit 0"]);
+        // quitAndInstall still sees its before-quit-for-update listener and proceeds unimpeded.
+        main.emitBeforeQuitForUpdate();
+        yield* Effect.yieldNow;
+        assert.isFalse(main.emitBeforeQuit());
+        assert.deepEqual(main.events, ["destroy"]);
+      }),
+  );
+
+  it.effect(
+    "refuses a relaunch while an update install is active even before quitting is set",
+    () =>
+      Effect.gen(function* () {
+        const main = yield* runDesktopMain({
+          platform: "darwin",
+          isInstallActive: Effect.succeed(true),
+        });
+
+        assert.isFalse(
+          yield* main.requestRelaunch("switch channel to Nightly", {
+            execPath: "/opt/T3 Code Nightly/t3code",
+            reportFailure: Effect.sync(() => {
+              main.events.push("reportFailure");
+            }),
+          }),
+        );
+        yield* Effect.yieldNow;
+        assert.deepEqual(main.events, []);
+      }),
+  );
+
+  it.effect("accepts a relaunch after recovering from a failed updater-controlled quit", () =>
+    Effect.gen(function* () {
+      const installing = yield* Ref.make(true);
+      const main = yield* runDesktopMain({
+        platform: "darwin",
+        isInstallActive: Ref.get(installing),
+      });
+      yield* main.setQuitting(true);
+      main.emitBeforeQuitForUpdate();
+      yield* Effect.yieldNow;
+      assert.isFalse(main.emitBeforeQuit());
+
+      // DesktopUpdates.recoverFailedInstall clears install-active and quitting on updater error.
+      yield* Ref.set(installing, false);
+      yield* main.setQuitting(false);
+
+      assert.isTrue(
+        yield* main.requestRelaunch("switch channel to Nightly", {
+          execPath: "/opt/T3 Code Nightly/t3code",
+          reportFailure: Effect.sync(() => {
+            main.events.push("reportFailure");
+          }),
+        }),
+      );
+      yield* Deferred.await(main.backendStopStarted);
+      yield* main.finish;
+
+      const options = yield* Deferred.await(main.relaunched);
+      const code = yield* Deferred.await(main.exited);
+      yield* Effect.yieldNow;
+
+      assert.deepEqual(options, { execPath: "/opt/T3 Code Nightly/t3code", args: [] });
+      assert.equal(code, 0);
+      assert.deepEqual(main.events, ["destroy", "relaunch", "exit 0"]);
+    }),
+  );
+
+  it.effect(
+    "prevents before-quit to stop backends after recovering from a failed updater-controlled quit",
+    () =>
+      Effect.gen(function* () {
+        const installing = yield* Ref.make(true);
+        const main = yield* runDesktopMain({
+          platform: "darwin",
+          isInstallActive: Ref.get(installing),
+        });
+        yield* main.setQuitting(true);
+        main.emitBeforeQuitForUpdate();
+        yield* Effect.yieldNow;
+
+        yield* Ref.set(installing, false);
+        yield* main.setQuitting(false);
+
+        assert.isTrue(main.emitBeforeQuit());
+        yield* Deferred.await(main.backendStopStarted);
+        yield* main.finish;
+        yield* Deferred.await(main.quit);
+        assert.deepEqual(main.events, ["destroy", "destroy", "quit"]);
       }),
   );
 
