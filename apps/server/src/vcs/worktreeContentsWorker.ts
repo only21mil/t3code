@@ -182,7 +182,8 @@ function unlinkSymlinkIfPresent(fs: typeof NodeFS, link: string) {
   try {
     if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "EISDIR") throw cause;
   }
 }
 
@@ -521,6 +522,10 @@ export function removeWorktreeContents(
       markWritten = true;
       moveTree(worktreePath, asides[0]!);
     }
+    // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
+    // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
+    // Keep this inside rollback so a link cleanup failure never strands the moved checkout.
+    for (const link of movedLinks) unlinkSymlinkIfPresent(fs, link);
   } catch (cause) {
     if (headLock !== undefined) fs.rmSync(headLock, { force: true });
     const aside = asides[0];
@@ -558,9 +563,6 @@ export function removeWorktreeContents(
     }
     throw cause;
   }
-  // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
-  // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
-  for (const link of movedLinks) unlinkSymlinkIfPresent(fs, link);
   for (const aside of asides) deleteTree(aside);
   if (markWritten) fs.rmSync(mark, { force: true });
 }
