@@ -2039,10 +2039,14 @@ export const layerWithOptions = (
         Effect.forEach(
           released,
           (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
+            // Publish the interruption, cancellation note, and cleared roster together so
+            // subscribers cannot see an empty roster or ended subagent before the continuation.
+            eventSink.withProviderBatch(
+              writeReleasedToolCallEvents(providerThread, releasedAt).pipe(
+                Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
+                Effect.andThen(writeReleasedWorkNote(providerThread)),
+                Effect.andThen(writeReleasedRosterEvents(providerThread)),
+              ),
             ),
           { discard: true },
         );

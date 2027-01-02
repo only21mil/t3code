@@ -4528,6 +4528,24 @@ it.effect(
           ],
         });
 
+        const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+        const afterSequence = yield* eventSink.latestSequence();
+        const rosterCleared = yield* eventSink
+          .stream({ threadId, eventType: "provider-thread.updated", afterSequence })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "provider-thread.updated" &&
+                (stored.event.payload.pendingBackgroundTasks?.length ?? 0) === 0,
+            ),
+            Stream.mapEffect((stored) =>
+              effectOutbox
+                .get(`effect:restart-continuation:${laterRunId}`)
+                .pipe(Effect.map((continuation) => ({ stored, continuation }))),
+            ),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
         const workCancelled = yield* eventSink
           .stream({ threadId, eventType: "run.background-work-cancelled" })
           .pipe(Stream.runHead, Effect.forkScoped);
@@ -4539,7 +4557,14 @@ it.effect(
         yield* Queue.end(adapterQueue!);
 
         const event = yield* Fiber.join(workCancelled);
+        const cleared = yield* Fiber.join(rosterCleared);
         assert.isTrue(Option.isSome(event));
+        assert.isTrue(Option.isSome(cleared));
+        if (Option.isNone(event) || Option.isNone(cleared)) return;
+        assert.isTrue(Option.isSome(cleared.value.continuation));
+        if (Option.isNone(cleared.value.continuation)) return;
+        assert.strictEqual(cleared.value.continuation.value.status, "pending");
+        assert.isBelow(event.value.sequence, cleared.value.stored.sequence);
         const projection = yield* projectionStore.getThreadProjection(threadId);
         assert.deepEqual(projection.runs[1]?.restartCancelledBackgroundWork, [
           { kind: "shell", label: "node verify.mjs", id: itemId, awaited: true, runId },
