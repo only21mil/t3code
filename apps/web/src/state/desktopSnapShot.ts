@@ -72,9 +72,8 @@ export async function refreshDesktopSnapShotState(
   const requestId = ++stateRequestId;
   try {
     const next = await bridge.getSnapShotState();
-    if (requestId === stateRequestId) {
-      registry.set(desktopSnapShotAtom, { state: next, refreshError: null });
-    }
+    if (requestId !== stateRequestId) return undefined;
+    registry.set(desktopSnapShotAtom, { state: next, refreshError: null });
     return next;
   } catch (error) {
     if (requestId === stateRequestId) onError(error);

@@ -1,11 +1,18 @@
-import type { DesktopCaptureConfigPreview, DesktopSnapShotState } from "@t3tools/contracts/ipc";
+import type {
+  DesktopBridge,
+  DesktopCaptureConfigPreview,
+  DesktopSnapShotState,
+} from "@t3tools/contracts/ipc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 
 const bridge = vi.hoisted(() => ({
+  getSnapShotState: vi.fn<DesktopBridge["getSnapShotState"]>(),
+  onSnapShotEvent: vi.fn<DesktopBridge["onSnapShotEvent"]>(),
   previewSnapShotConfig: vi.fn(),
   applySnapShotConfig: vi.fn(),
   setSnapShotShortcutSuppressed: vi.fn(),
@@ -20,6 +27,7 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: toast } };
 });
 
+import { desktopSnapShotAtom, refreshDesktopSnapShotState } from "../../state/desktopSnapShot";
 import { CaptureShortcutConfig } from "./CaptureShortcutConfig";
 
 const preview: DesktopCaptureConfigPreview = {
@@ -57,7 +65,7 @@ async function renderConfig(desktop: "niri" | "hyprland" = "niri") {
     shortcutConfigPath: preview.path,
     shortcutBinding: "manual binding",
   };
-  const onSaved = vi.fn(async () => state);
+  const onSaved = vi.fn(async (): Promise<DesktopSnapShotState | undefined> => state);
   const config = (current: DesktopSnapShotState) => (
     <CaptureShortcutConfig state={current} onSaved={onSaved} onComplete={complete} />
   );
@@ -132,5 +140,32 @@ it("keeps setup open when Niri disconnects while saving the shortcut", async () 
   await screen.rerender(screen.config(disconnected));
   expect(screen.container.textContent).toContain("Restart T3 Code to finish connecting");
   expect(screen.container.textContent).not.toContain("from another app");
+  expect(screen.advanced().textContent).toContain("/config/backup");
+});
+
+it("ignores a registered shortcut reply superseded by a disconnect after saving", async () => {
+  using _env = setup();
+  await using screen = await renderConfig();
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  bridge.onSnapShotEvent.mockReset().mockReturnValue(() => {});
+  bridge.getSnapShotState.mockResolvedValue(screen.state);
+  registry.mount(desktopSnapShotAtom);
+  await screen.click("Review changes");
+
+  const [notify] = bridge.onSnapShotEvent.mock.calls[0]!;
+  bridge.getSnapShotState
+    .mockImplementationOnce(async () => {
+      notify({ type: "shortcut-changed" });
+      return screen.state;
+    })
+    .mockResolvedValue({ ...screen.state, shortcutActionRegistered: false });
+  screen.onSaved.mockImplementation(() => refreshDesktopSnapShotState(registry, vi.fn()));
+  await screen.click("Save shortcut");
+
+  expect(registry.get(desktopSnapShotAtom).state?.shortcutActionRegistered).toBe(false);
+  expect(complete).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Saved, but the shortcut needs attention");
   expect(screen.advanced().textContent).toContain("/config/backup");
 });
