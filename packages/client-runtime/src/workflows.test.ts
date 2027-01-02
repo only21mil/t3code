@@ -456,11 +456,49 @@ describe("applyWorkflowLiveChanges", () => {
 
     // A restart seed (`fromWhole: false`) bumps `whole` even after a whole snapshot.
     const restarted = applyWorkflowLiveChanges(
-      { whole: reconnected.whole, runs: new Map(), tracked: false, fromWhole: false },
+      {
+        whole: reconnected.whole,
+        runs: new Map(),
+        tracked: false,
+        fromWhole: false,
+        definitionRevision: undefined,
+      },
       empty,
     );
     expect(restarted.whole).toBe(3);
     expect(restarted.fromWhole).toBe(true);
+
+    // Consecutive whole snapshots with the same definition revision stay quiet; a changed
+    // revision means the server switched watchers and may have dropped a pending delta.
+    const rev1 = applyWorkflowLiveChanges(restarted, {
+      ...empty,
+      definition: { revision: 1, problem: null },
+    });
+    expect(rev1.whole).toBe(4);
+    expect(rev1.definitionRevision).toBe(1);
+    expect(
+      applyWorkflowLiveChanges(rev1, {
+        ...empty,
+        definition: { revision: 1, problem: null },
+      }),
+    ).toBe(rev1);
+    const rev2 = applyWorkflowLiveChanges(rev1, {
+      ...empty,
+      definition: { revision: 2, problem: "bad name.ts: It is not loaded." },
+    });
+    expect(rev2.whole).toBe(5);
+    expect(rev2.tracked).toBe(false);
+    expect(rev2.fromWhole).toBe(true);
+    expect(rev2.definitionRevision).toBe(2);
+    expect(
+      applyWorkflowLiveChanges(rev2, {
+        ...empty,
+        definition: { revision: 2, problem: "bad name.ts: It is not loaded." },
+      }),
+    ).toBe(rev2);
+    const revCleared = applyWorkflowLiveChanges(rev2, empty);
+    expect(revCleared.whole).toBe(6);
+    expect(revCleared.definitionRevision).toBeUndefined();
 
     const overflow = applyWorkflowLiveChanges(tracked, {
       _tag: "changed",

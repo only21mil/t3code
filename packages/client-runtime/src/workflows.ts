@@ -90,14 +90,16 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
 }
 
 export interface WorkflowLiveChanges {
-  /** Bumped on subscription restart, delta-to-whole resets, or tracking-cap rollovers. */
+  /** Bumped on subscription restart, delta-to-whole resets, definition revision changes, or tracking-cap rollovers. */
   readonly whole: number;
   /** Per-run revision counters bumped when delta frames report `changedRuns`. */
   readonly runs: ReadonlyMap<string, number>;
   /** True once a delta frame has carried `changedRuns` from the server. */
   readonly tracked: boolean;
-  /** True when the last frame was a whole snapshot, so consecutive whole lists keep `whole`. */
+  /** True when the last frame was a whole snapshot, so consecutive whole lists with the same revision keep `whole`. */
   readonly fromWhole: boolean;
+  /** Definition revision from the last whole snapshot; a change means the server restarted watchers. */
+  readonly definitionRevision: number | undefined;
 }
 
 const MAX_TRACKED_WORKFLOW_RUN_CHANGES = 512;
@@ -111,16 +113,26 @@ export function applyWorkflowLiveChanges(
   update: WorkflowRunsUpdate,
 ): WorkflowLiveChanges {
   if (!("_tag" in update)) {
-    if (state?.fromWhole === true) return state;
+    const definitionRevision = update.definition?.revision;
+    if (state?.fromWhole === true && state.definitionRevision === definitionRevision) return state;
     return {
       whole: (state?.whole ?? 0) + 1,
       runs: new Map(),
       tracked: false,
       fromWhole: true,
+      definitionRevision,
     };
   }
   if (update.changedRuns === undefined) {
-    if (state === undefined) return { whole: 0, runs: new Map(), tracked: false, fromWhole: false };
+    if (state === undefined) {
+      return {
+        whole: 0,
+        runs: new Map(),
+        tracked: false,
+        fromWhole: false,
+        definitionRevision: undefined,
+      };
+    }
     return state.fromWhole ? { ...state, fromWhole: false } : state;
   }
   if (update.changedRuns.length === 0) {
@@ -131,6 +143,7 @@ export function applyWorkflowLiveChanges(
           runs: state?.runs ?? new Map(),
           tracked: true,
           fromWhole: false,
+          definitionRevision: state?.definitionRevision,
         };
   }
   const next = new Map(state?.runs);
@@ -142,7 +155,13 @@ export function applyWorkflowLiveChanges(
     whole += 1;
     next.clear();
   }
-  return { whole, runs: next, tracked: true, fromWhole: false };
+  return {
+    whole,
+    runs: next,
+    tracked: true,
+    fromWhole: false,
+    definitionRevision: state?.definitionRevision,
+  };
 }
 
 export interface WorkflowRunRefreshOptions {

@@ -1571,6 +1571,7 @@ export function createServerEnvironmentAtoms<R, E>(
               runs: new Map(),
               tracked: false,
               fromWhole: false,
+              definitionRevision: undefined,
             };
             const changes = applyWorkflowLiveChanges(seed, update);
             workflowLiveWhole.set(environmentId, changes.whole);

@@ -1422,4 +1422,68 @@ describe("workflowRun live updates after cancellation", () => {
         expect(updated?.steps.find((s) => s.name === "builders")?.ahead).toBe(0);
       }),
   );
+
+  it.effect(
+    "refreshes a cancelled run on consecutive whole snapshots with a changed definition revision on one subscription",
+    () =>
+      Effect.gen(function* () {
+        for (const listed of [true, false]) {
+          const cancelled = makeRun(`r-def-rev-${listed ? "listed" : "unlisted"}`);
+          const harness = yield* makeHarness(
+            {
+              workflows: [],
+              runs: listed ? [cancelled] : [],
+              questions: [],
+              definition: { revision: 1, problem: null },
+            },
+            makeDetail(cancelled, [makeStep("work", "step", "failed", { detail: "cancelled" })]),
+          );
+
+          yield* harness.waitForDetail((d) =>
+            d.steps.some((s) => s.name === "work" && s.detail === "cancelled"),
+          );
+          const callsBefore = yield* Ref.get(harness.getCalls);
+
+          // Same definition revision stays quiet even on repeated whole snapshots.
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed ? [cancelled] : [],
+            questions: [],
+            definition: { revision: 1, problem: null },
+          });
+          yield* settle;
+          expect(yield* Ref.get(harness.getCalls)).toBe(callsBefore);
+
+          // Watcher restart after a definition revision change sends another whole list with no
+          // intervening delta while run.updatedAt and progress stay unchanged.
+          yield* Ref.set(
+            harness.currentDetail,
+            makeDetail(cancelled, [makeStep("work", "step", "failed", { detail: "disk full" })]),
+          );
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed ? [cancelled] : [],
+            questions: [],
+            definition: { revision: 2, problem: "bad name.ts: It is not loaded." },
+          });
+
+          const updated = yield* harness.waitForDetail((d) =>
+            d.steps.some((s) => s.name === "work" && s.detail === "disk full"),
+          );
+          expect(updated.run.runId).toBe(cancelled.runId);
+          yield* settle;
+          const callsAfterRevision = yield* Ref.get(harness.getCalls);
+
+          // Further whole snapshots at the new revision stay quiet.
+          yield* Queue.offer(harness.updates, {
+            workflows: [],
+            runs: listed ? [cancelled] : [],
+            questions: [],
+            definition: { revision: 2, problem: "bad name.ts: It is not loaded." },
+          });
+          yield* settle;
+          expect(yield* Ref.get(harness.getCalls)).toBe(callsAfterRevision);
+        }
+      }),
+  );
 });
