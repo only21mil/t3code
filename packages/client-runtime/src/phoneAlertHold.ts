@@ -23,20 +23,20 @@ export const PHONE_ALERT_HOLD_DESCRIPTION = msg(
 /**
  * The environments the switch covers, all at once: those that publish activity and can hold alerts.
  * The server names `agentActivityPublishing` once per connection, so a client that knows better says
- * so with `publishingId`.
+ * so with `publishing` (`true` or `false` overrides it; `undefined` keeps the snapshot value).
  */
 export function phoneAlertHoldTargets<Environment extends PhoneAlertEnvironment>(
   environments: ReadonlyArray<Environment>,
   canWrite: (environmentId: EnvironmentId) => boolean,
   resolve: M,
-  publishingId: EnvironmentId | null = null,
+  publishing: (environmentId: EnvironmentId) => boolean | undefined = () => undefined,
 ): ReadonlyArray<SwitchTarget<Environment>> {
   return environments.flatMap((environment) => {
     const { connection, environmentId, label, serverConfig } = environment;
     if (connection.phase !== "connected" || serverConfig === null) return [];
     const { agentActivityPublishing, phoneAlertHold } = serverConfig.environment.capabilities;
     if (phoneAlertHold !== true) return [];
-    if (agentActivityPublishing !== true && environmentId !== publishingId) return [];
+    if ((publishing(environmentId) ?? agentActivityPublishing) !== true) return [];
     return settingSwitchTargets(
       [
         {

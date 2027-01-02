@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,6 +29,7 @@ import { BearerConnectionProfile, type ConnectionRoute } from "./connection/cata
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import { setManagedRelaySession } from "./relay/index.ts";
+import { phoneAlertHoldTargets } from "./phoneAlertHold.ts";
 import { scopedSwitch, type SwitchTarget } from "./scopedSwitch.ts";
 import { createRuntimeCommand } from "./state/runtime.ts";
 
@@ -280,5 +282,104 @@ describe("the managed tunnel", () => {
       accessSettingTarget("tunnel", settings(use(relay), publish, admin))?.blocked.off;
     expect(off(true)).toBe("Turn off Agent activity first");
     expect(off(false)).toBeNull();
+  });
+});
+
+describe("phoneAlertHoldTargets", () => {
+  const machine = (input: {
+    readonly id: string;
+    readonly label: string;
+    readonly agentActivityPublishing: boolean;
+    readonly holdPhoneAlertsAtComputer: boolean;
+    readonly phoneAlertHold?: boolean;
+  }) => ({
+    environmentId: EnvironmentId.make(input.id),
+    label: input.label,
+    connection: { phase: "connected" as const },
+    serverConfig: {
+      environment: {
+        capabilities: {
+          agentActivityPublishing: input.agentActivityPublishing,
+          phoneAlertHold: input.phoneAlertHold ?? true,
+        },
+      },
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        holdPhoneAlertsAtComputer: input.holdPhoneAlertsAtComputer,
+      },
+    } as unknown as NonNullable<EnvironmentPresentation["serverConfig"]>,
+  });
+
+  it("drops a machine when live publishing is confirmed false despite a stale true snapshot", () => {
+    const primary = machine({
+      id: "primary",
+      label: "Primary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: true,
+    });
+    expect(
+      phoneAlertHoldTargets(
+        [primary],
+        () => true,
+        mSource,
+        (id) => (id === primary.environmentId ? false : undefined),
+      ),
+    ).toEqual([]);
+  });
+
+  it("excludes a nonpublishing primary machine from Mixed state and writes", () => {
+    const primary = machine({
+      id: "primary",
+      label: "Primary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: false,
+    });
+    const secondary = machine({
+      id: "secondary",
+      label: "Secondary",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: true,
+    });
+    const targets = phoneAlertHoldTargets(
+      [primary, secondary],
+      () => true,
+      mSource,
+      (id) => (id === primary.environmentId ? false : undefined),
+    );
+    const state = scopedSwitch(targets, mSource);
+    expect(state).toMatchObject({ value: true, mixed: false, note: null });
+    expect(state.writes(false).map(({ environmentId }) => environmentId)).toEqual([
+      secondary.environmentId,
+    ]);
+  });
+
+  it("keeps live true overrides and falls back to the snapshot when unknown", () => {
+    const turnedOn = machine({
+      id: "turned-on",
+      label: "Turned on",
+      agentActivityPublishing: false,
+      holdPhoneAlertsAtComputer: true,
+    });
+    const unknown = machine({
+      id: "unknown",
+      label: "Unknown",
+      agentActivityPublishing: true,
+      holdPhoneAlertsAtComputer: true,
+    });
+    const unsupported = machine({
+      id: "unsupported",
+      label: "Unsupported",
+      agentActivityPublishing: false,
+      holdPhoneAlertsAtComputer: true,
+      phoneAlertHold: false,
+    });
+    expect(
+      phoneAlertHoldTargets(
+        [turnedOn, unknown, unsupported],
+        () => true,
+        mSource,
+        (id) => (id === unknown.environmentId ? undefined : true),
+      ).map(({ environment: { environmentId } }) => environmentId),
+    ).toEqual([turnedOn.environmentId, unknown.environmentId]);
   });
 });

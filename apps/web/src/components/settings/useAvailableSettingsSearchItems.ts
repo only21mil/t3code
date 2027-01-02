@@ -75,12 +75,13 @@ export function useAvailableSettingsSearchItems() {
   const canMaintain = useEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope);
   const hasPeerLinkHost = usePeerLinkHosts().length > 0;
   const cloudLinkState = usePrimaryCloudLinkState().data;
+  const primaryPublishes = cloudLinkState?.publishAgentActivity;
   const hasPhoneAlertHoldEnvironment =
     phoneAlertHoldTargets(
       environments,
       () => true,
       mSource,
-      cloudLinkState?.publishAgentActivity === true ? primaryEnvironmentId : null,
+      (id) => (id === primaryEnvironmentId ? primaryPublishes : undefined),
     ).length > 0;
   // Same fallback as the Connections row: older servers imply a tunnel from `linked`.
   const managedTunnelActive =

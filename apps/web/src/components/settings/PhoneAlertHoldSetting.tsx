@@ -26,14 +26,14 @@ export function PhoneAlertHoldSetting() {
   const row = useSearchableSetting()("phone-alert-hold");
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const publishes = usePrimaryCloudLinkState().data?.publishAgentActivity === true;
+  const primaryPublishes = usePrimaryCloudLinkState().data?.publishAgentActivity;
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const [saving, setSaving] = useState<boolean | null>(null);
   const targets = phoneAlertHoldTargets(
     environments,
     (id) => writable.has(id),
     m,
-    publishes ? primaryEnvironmentId : null,
+    (id) => (id === primaryEnvironmentId ? primaryPublishes : undefined),
   );
   if (targets.length === 0) return null;
   const state = scopedSwitch(targets, m);
