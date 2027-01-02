@@ -1,8 +1,8 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupCaptainThreads } from "./captain.ts";
-import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
+import { captainRequestThreadKeys, captainRowThreadKey, groupCaptainThreads } from "./captain.ts";
+import { partitionThreadSubagentRows, type ThreadSubagentOverviewRow } from "./threadSubagents.ts";
 
 const environmentId = EnvironmentId.make("here");
 const row = (
@@ -57,5 +57,31 @@ describe("a captain's threads by group", () => {
       done: ["own-done"],
       stopped: ["own-idle"],
     });
+  });
+
+  it("matches local and remote asking rows from requestThreads before detail hydration", () => {
+    const remoteEnv = EnvironmentId.make("remote");
+    const remoteRow: ThreadSubagentOverviewRow = {
+      ...row("remote-asking", 0, "completed"),
+      childThreadId: null,
+      rawSubagent: {
+        remoteChild: {
+          environmentId: remoteEnv,
+          threadId: ThreadId.make("remote-thread"),
+          label: "Remote",
+          title: "Remote worker",
+        },
+      } as ThreadSubagentOverviewRow["rawSubagent"],
+    };
+    const keys = captainRequestThreadKeys([
+      { environmentId, id: ThreadId.make("local-asking") },
+      { environmentId: remoteEnv, id: ThreadId.make("remote-thread") },
+    ]);
+    const partition = partitionThreadSubagentRows(
+      [row("local-asking", 0, "completed"), remoteRow, row("quiet", 0, "completed")],
+      { isRowActive: (entry) => keys.has(captainRowThreadKey(entry, environmentId) ?? "") },
+    );
+    expect(partition.active.map((entry) => entry.key)).toEqual(["local-asking", "remote-asking"]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual(["quiet"]);
   });
 });

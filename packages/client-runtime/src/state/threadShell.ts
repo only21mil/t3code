@@ -8,10 +8,7 @@ import {
   type OrchestrationV2ThreadShell,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
-  isProviderNativeSubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
-import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
-import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -22,12 +19,17 @@ import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 import type { EnvironmentThreadShell, PendingSubagentRequest, ThreadStructure } from "./models.ts";
 import {
   delegatedChildIsWorking,
+  isChildRunLive,
   presentThreadShell,
+  requestOf,
   resolveThreadWorkingStartedAt,
   shellRuntime,
+  subagentRequest,
   threadFollowsConnection,
   threadRuntimeIsActive,
+  waitsOnUser,
 } from "./models.ts";
+export { subagentRequest } from "./models.ts";
 import type { CaptainWorker, ListedCaptain } from "./captain.ts";
 import { threadFamilyRead } from "./threadFamilies.ts";
 import { createListedThreadGroupsCache } from "./threadGroups.ts";
@@ -60,18 +62,6 @@ const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ProjectId,
   ReadonlyArray<ScopedThreadRef>
 > = new Map();
-
-// An async question outlives the subagent's run, but once that run ends the
-// parent is no longer waiting on the answer, so it stops counting as input.
-// The activity run stays set when a follow-up is queued behind a blocked run;
-// older servers omit it, so fall back to the latest run's status.
-const isChildRunLive = (thread: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">) =>
-  thread.activityRunStatus !== undefined
-    ? thread.activityRunStatus !== null
-    : thread.status === "preparing" ||
-      thread.status === "starting" ||
-      thread.status === "running" ||
-      thread.status === "waiting";
 
 /**
  * Whether a thread shows under its parent rather than in thread lists: a
@@ -193,31 +183,6 @@ export function resolveListedAncestorThreadRef(
     thread = findThread(current);
   }
   return ref;
-}
-
-const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null => {
-  const kind = thread.pendingRuntimeRequest?.kind;
-  if (kind === undefined || kind === "auth_refresh") return null;
-  return kind === "user_input" ? "user_input" : "approval";
-};
-
-// A wait only the user can end has no card and outlives the child's run; its end wakes the child.
-const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
-  backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
-
-/** Provider-native
-    subagents ask on their parent, so they are skipped. */
-export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  if (
-    (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
-    isProviderNativeSubagentThread(thread)
-  ) {
-    return null;
-  }
-  return (
-    (isChildRunLive(thread) || requestOutlivesRun(thread) ? requestOf(thread) : null) ??
-    (waitsOnUser(thread) ? "user_input" : null)
-  );
 }
 
 /** A user-only card or wait keeps its mark through roll-ups; clients see it as user_input. */

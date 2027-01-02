@@ -1004,6 +1004,9 @@ const threadKeys = (
 ): ReadonlySet<string> =>
   new Set(threads.map(({ environmentId, id }) => threadKey({ environmentId, threadId: id })));
 
+/** Keys of threads a captain's list treats as needing the user, matching `captainRowThreadKey`. */
+export const captainRequestThreadKeys = threadKeys;
+
 function captainThreadGroup(
   row: ThreadSubagentOverviewRow,
   needsYou: ReadonlySet<string>,

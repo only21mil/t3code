@@ -1,11 +1,12 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
@@ -21,6 +22,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
+import { delegatedChildIsWorking, type EnvironmentThreadShell } from "./models.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
@@ -78,6 +80,57 @@ export function createThreadActiveAgentCountAtom(input: {
   });
   const none = Atom.make(0);
   return (ref: ScopedThreadRef | null) => (ref === null ? none : family(threadKey(ref)));
+}
+
+/** Remote tasks that finished but whose thread on a connected environment is at work again. */
+export function createReopenedRemoteTasksAtom(input: {
+  readonly subagentsSourceAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<Pick<OrchestrationV2ThreadProjection, "subagents"> | null>;
+  readonly quietThreadShellAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<Pick<EnvironmentThreadShell, "connectionPhase" | "source"> | null>;
+}) {
+  const empty: ReadonlySet<NodeId> = new Set();
+  const emptyAtom = Atom.make(empty);
+  const family = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous: ReadonlySet<NodeId> = empty;
+    return Atom.make((get) => {
+      const reopened = new Set<NodeId>();
+      const seen = new Set<string>();
+      const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
+      // Follow-ups share a child thread, so only its newest task shows the live work.
+      for (let i = tasks.length - 1; i >= 0; i -= 1) {
+        const task = tasks[i]!;
+        const child = task.remoteChild;
+        if (child === undefined || seen.has(threadKey(child))) continue;
+        seen.add(threadKey(child));
+        const shell = get(input.quietThreadShellAtom(child));
+        if (
+          task.completedAt !== null &&
+          shell?.connectionPhase === "connected" &&
+          delegatedChildIsWorking(shell.source)
+        ) {
+          reopened.add(task.id);
+        }
+      }
+      const next = reopened.size === 0 ? empty : reopened;
+      if (previous.size === next.size) {
+        let same = true;
+        for (const id of next) {
+          if (!previous.has(id)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`reopened-remote-tasks:${key}`));
+  });
+  return (ref: ScopedThreadRef | null) => (ref === null ? emptyAtom : family(threadKey(ref)));
 }
 
 /**

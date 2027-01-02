@@ -503,6 +503,141 @@ describe("partitionThreadSubagentRows", () => {
     expect(partition.finished.map((entry) => entry.key)).toEqual(["quiet-child"]);
     expect(partition.finishedRootCount).toBe(1);
   });
+
+  it("keeps subagents whose requests outlive their run and their ancestors in active", () => {
+    const childShell = (overrides: Record<string, unknown>) =>
+      ({
+        id: ThreadId.make("child"),
+        lineage: { relationshipToParent: "subagent", parentThreadId: ThreadId.make("parent") },
+        status: "completed",
+        activityRunStatus: null,
+        pendingRuntimeRequest: null,
+        ...overrides,
+      }) as unknown as OrchestrationV2ThreadShell;
+
+    const rows = [
+      row("user-only-parent", { status: "completed", active: false, subtreeActive: false }),
+      row("user-only-child", {
+        depth: 1,
+        parentThreadId: ThreadId.make("user-only-parent"),
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+        childShell: childShell({
+          pendingRuntimeRequest: {
+            requestId: "req-1",
+            kind: "user_input",
+            userOnly: true,
+            createdAt: at("2026-06-20T00:00:00.000Z"),
+          },
+        }),
+      }),
+      row("needs-action-child", {
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+        childShell: childShell({
+          id: ThreadId.make("needs-action-child"),
+          pendingBackgroundTasks: [
+            { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+          ],
+        }),
+      }),
+      row("stale-request-child", {
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+        childShell: childShell({
+          id: ThreadId.make("stale-request-child"),
+          pendingRuntimeRequest: {
+            requestId: "req-2",
+            kind: "user_input",
+            createdAt: at("2026-06-20T00:00:00.000Z"),
+          },
+        }),
+      }),
+      row("provider-native-request-child", {
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+        childShell: childShell({
+          id: ThreadId.make("provider-native-request-child"),
+          creationSource: "provider",
+          pendingRuntimeRequest: {
+            requestId: "req-3",
+            kind: "user_input",
+            userOnly: true,
+            createdAt: at("2026-06-20T00:00:00.000Z"),
+          },
+        }),
+      }),
+    ];
+
+    const partition = partitionThreadSubagentRows(rows);
+    expect(partition.active.map((entry) => entry.key)).toEqual([
+      "user-only-parent",
+      "user-only-child",
+      "needs-action-child",
+    ]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual([
+      "stale-request-child",
+      "provider-native-request-child",
+    ]);
+    expect(partition.finishedRootCount).toBe(2);
+  });
+
+  it("keeps parked idle subagents and their ancestors outside finished", () => {
+    const parkedRaw = subagent({
+      id: "parked-raw",
+      origin: "provider_native",
+      status: "idle",
+      parked: true,
+      completedAt: null,
+    });
+    const parkedReconciled = subagent({
+      id: "parked-reconciled",
+      origin: "provider_native",
+      status: "idle",
+      parked: true,
+      completedAt: null,
+    });
+    const rows = [
+      row("swarm-lead", { status: "completed", active: false, subtreeActive: false }),
+      row("parked-raw-child", {
+        depth: 1,
+        parentThreadId: ThreadId.make("swarm-lead"),
+        status: "idle",
+        active: false,
+        subtreeActive: false,
+        rawSubagent: parkedRaw,
+      }),
+      row("parked-reconciled-root", {
+        status: "idle",
+        active: false,
+        subtreeActive: false,
+        subagent: parkedReconciled,
+      }),
+      row("plain-idle-root", { status: "idle", active: false, subtreeActive: false }),
+      row("completed-parked-flag-root", {
+        status: "completed",
+        active: false,
+        subtreeActive: false,
+        rawSubagent: { ...parkedRaw, status: "completed" },
+      }),
+    ];
+
+    const partition = partitionThreadSubagentRows(rows);
+    expect(partition.active.map((entry) => entry.key)).toEqual([
+      "swarm-lead",
+      "parked-raw-child",
+      "parked-reconciled-root",
+    ]);
+    expect(partition.finished.map((entry) => entry.key)).toEqual([
+      "plain-idle-root",
+      "completed-parked-flag-root",
+    ]);
+    expect(partition.finishedRootCount).toBe(2);
+  });
 });
 
 describe("isFinishedSubagentsExpanded", () => {

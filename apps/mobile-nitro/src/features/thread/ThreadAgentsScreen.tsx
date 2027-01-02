@@ -2,6 +2,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   captainRequestsByThread,
+  captainRequestThreadKeys,
   captainRequestText,
   captainRowThreadKey,
   captainRowRemoval,
@@ -54,6 +55,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  reopenedRemoteTasksAtom,
   threadFamilies,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -534,6 +536,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
+  const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(threadRef));
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
   const isCaptain = parent?.captain != null;
@@ -565,10 +568,18 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         currentThreadId: threadRef.threadId,
         projection: subagentsSource,
         shells: descendantShells,
+        reopenedRemoteTaskIds: reopenedRemoteTasks,
         excludedChildIds,
         resolve: m,
       }),
-    [descendantShells, excludedChildIds, m, subagentsSource, threadRef.threadId],
+    [
+      descendantShells,
+      excludedChildIds,
+      m,
+      reopenedRemoteTasks,
+      subagentsSource,
+      threadRef.threadId,
+    ],
   );
   const requests = useAtomValue(
     isCaptain ? captainRequestsAtom(threadRef) : NO_CAPTAIN_REQUESTS_ATOM,
@@ -582,12 +593,14 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     const orderedRows = isCaptain
       ? orderCaptainRows(overview.rows, requestThreads, threadRef.environmentId)
       : overview.rows;
+    const requestThreadKeys = isCaptain ? captainRequestThreadKeys(requestThreads) : null;
     return partitionThreadSubagentRows(orderedRows, {
-      isRowActive: isCaptain
-        ? (row) => requestByThread.has(captainRowThreadKey(row, threadRef.environmentId) ?? "")
-        : undefined,
+      isRowActive:
+        requestThreadKeys === null
+          ? undefined
+          : (row) => requestThreadKeys.has(captainRowThreadKey(row, threadRef.environmentId) ?? ""),
     });
-  }, [isCaptain, overview.rows, requestByThread, requestThreads, threadRef.environmentId]);
+  }, [isCaptain, overview.rows, requestThreads, threadRef.environmentId]);
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,
     userChoice: finishedExpandedChoice,

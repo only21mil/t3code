@@ -1,11 +1,13 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2GetShellSnapshotError,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -33,7 +35,12 @@ import {
   getShellArrayReplacementIndex,
   type ShellStreamEvent,
 } from "./shellReducer.ts";
-import { createThreadFamilyAtoms, threadFamilyRead } from "./threadFamilies.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import {
+  createReopenedRemoteTasksAtom,
+  createThreadFamilyAtoms,
+  threadFamilyRead,
+} from "./threadFamilies.ts";
 
 const row = (id: string, title = id) =>
   ({ id: ThreadId.make(id), title }) as unknown as OrchestrationV2ThreadShell;
@@ -327,4 +334,74 @@ describe("createThreadFamilyAtoms", () => {
       expect(mergedIds()).toEqual(["parent", "idle-child"]);
     }),
   );
+
+  it("marks only the newest completed remote task whose connected child is working again", () => {
+    const parentRef = {
+      environmentId: EnvironmentId.make("local"),
+      threadId: ThreadId.make("parent"),
+    };
+    const remoteChild = {
+      environmentId: EnvironmentId.make("remote"),
+      threadId: ThreadId.make("child"),
+      label: "Remote",
+      title: "Worker",
+    };
+    const makeTask = (id: string, completedAt: DateTime.Utc | null) =>
+      ({
+        id: NodeId.make(id),
+        completedAt,
+        remoteChild,
+      }) as Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">;
+    const workingShell = {
+      connectionPhase: "connected" as const,
+      source: {
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+        status: "running",
+        activityRunStatus: "running",
+        providerInstanceId: "codex",
+        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const tasksAtom = Atom.make<{
+      readonly subagents: ReadonlyArray<
+        Pick<OrchestrationV2Subagent, "id" | "completedAt" | "remoteChild">
+      >;
+    } | null>({
+      subagents: [
+        makeTask("old-task", DateTime.makeUnsafe("2026-06-20T00:00:00.000Z")),
+        makeTask("latest-task", DateTime.makeUnsafe("2026-06-20T00:00:01.000Z")),
+      ],
+    });
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(workingShell);
+    const reopenedAtom = createReopenedRemoteTasksAtom({
+      subagentsSourceAtom: () => tasksAtom as never,
+      quietThreadShellAtom: () => shellAtom,
+    });
+    const registry = AtomRegistry.make();
+
+    expect([...registry.get(reopenedAtom(parentRef))]).toEqual([NodeId.make("latest-task")]);
+
+    registry.set(shellAtom, { ...workingShell, connectionPhase: "offline" });
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.set(shellAtom, {
+      ...workingShell,
+      connectionPhase: "connected",
+      source: {
+        ...workingShell.source,
+        status: "idle",
+        activityRunStatus: null,
+        activeRunId: null,
+      },
+    });
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.set(shellAtom, workingShell);
+    registry.set(tasksAtom, { subagents: [makeTask("still-running", null)] });
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    registry.dispose();
+  });
 });

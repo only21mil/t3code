@@ -21,6 +21,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  createReopenedRemoteTasksAtom,
   createThreadActiveAgentCountAtom,
   startIdleThreadPageSaver,
   createOlderSettledThreadAtoms,
@@ -302,6 +303,10 @@ export const threadActiveAgentCountAtom = createThreadActiveAgentCountAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   descendantSubagentsAtom: environmentThreadShells.descendantSubagentsAtom,
   excludedSubagentIdsAtom: environmentThreadShells.excludedSubagentIdsAtom,
+});
+export const reopenedRemoteTasksAtom = createReopenedRemoteTasksAtom({
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
+  quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
 });
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);

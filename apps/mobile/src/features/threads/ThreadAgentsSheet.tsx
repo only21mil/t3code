@@ -4,6 +4,7 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { LegendList } from "@legendapp/list/react-native";
 import {
   captainRequestsByThread,
+  captainRequestThreadKeys,
   captainRequestText,
   captainRowThreadKey,
   captainRowRemoval,
@@ -68,6 +69,7 @@ import {
   captainRequestThreadsAtom,
   environmentThreadDetails,
   environmentThreadShells,
+  reopenedRemoteTasksAtom,
   threadFamilies,
 } from "../../state/threads";
 import { useThreadListActions } from "../home/useThreadListActions";
@@ -326,6 +328,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
 
   const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(target));
   const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(target));
+  const reopenedRemoteTasks = useAtomValue(reopenedRemoteTasksAtom(target));
   const parent = useQuietThreadShell(target);
   const parentShell = parent?.source ?? null;
   const captain = parent?.captain ? parent : null;
@@ -354,6 +357,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     currentThreadId: target.threadId,
     projection: subagentsSource,
     shells: descendantShells,
+    reopenedRemoteTaskIds: reopenedRemoteTasks,
     excludedChildIds,
     resolve: messages,
   });
@@ -467,10 +471,12 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const orderedRows = captain
     ? orderCaptainRows(overview.rows, requestThreads, target.environmentId)
     : overview.rows;
+  const requestThreadKeys = captain ? captainRequestThreadKeys(requestThreads) : null;
   const partition = partitionThreadSubagentRows(orderedRows, {
-    isRowActive: captain
-      ? (row) => requestByThread.has(captainRowThreadKey(row, target.environmentId) ?? "")
-      : undefined,
+    isRowActive:
+      requestThreadKeys === null
+        ? undefined
+        : (row) => requestThreadKeys.has(captainRowThreadKey(row, target.environmentId) ?? ""),
   });
   const finishedOpen = isFinishedSubagentsExpanded({
     hasActive: partition.active.length > 0,

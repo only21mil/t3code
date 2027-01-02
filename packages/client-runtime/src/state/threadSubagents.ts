@@ -3,6 +3,7 @@ import { type EnvironmentId, NodeId, type ThreadId } from "@t3tools/contracts/ba
 import {
   canStopNativeSubagent,
   isOrchestrationV2WorkActive,
+  orchestrationV2SubagentDisplayStatus,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -12,6 +13,7 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
+import { subagentRequest } from "./models.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -326,11 +328,21 @@ export interface PartitionedThreadSubagentRows {
   readonly finishedRootCount: number;
 }
 
+function isRowParked(row: ThreadSubagentOverviewRow): boolean {
+  return (
+    row.status === "idle" &&
+    orchestrationV2SubagentDisplayStatus({
+      status: row.status,
+      parked: row.rawSubagent?.parked ?? row.subagent?.parked,
+    }) === "waiting"
+  );
+}
+
 /**
  * Splits flattened parent-first subagent rows into active subtrees and finished/stopped subtrees.
- * A top-level tree stays in `active` whenever its root or any descendant is active (or satisfies
- * `isRowActive`). Idle/done top-level trees move together with their nested descendants into
- * `finished` so finished grandchildren never clutter `active`.
+ * A top-level tree stays in `active` whenever its root or any descendant is active, parked, waits
+ * on the user, or satisfies `isRowActive`. Idle/done top-level trees move together with their
+ * nested descendants into `finished` so finished grandchildren never clutter `active`.
  */
 export function partitionThreadSubagentRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
@@ -352,10 +364,14 @@ export function partitionThreadSubagentRows(
   }
   const isRowActive = options?.isRowActive;
   for (const tree of trees) {
-    const root = tree[0]!;
-    const hasActive =
-      root.subtreeActive ||
-      tree.some((row) => row.active || row.subtreeActive || isRowActive?.(row) === true);
+    const hasActive = tree.some(
+      (row) =>
+        row.active ||
+        row.subtreeActive ||
+        isRowParked(row) ||
+        (row.childShell !== null && subagentRequest(row.childShell) !== null) ||
+        isRowActive?.(row) === true,
+    );
     if (hasActive) {
       active.push(...tree);
     } else {
