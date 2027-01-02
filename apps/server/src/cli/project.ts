@@ -12,6 +12,7 @@ import {
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -252,6 +253,19 @@ export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyEr
   }
 }
 
+export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<ProjectPathTrailingWhitespaceError>()(
+  "ProjectPathTrailingWhitespaceError",
+  { operation: Schema.Literal("addProject") },
+) {
+  override get message(): string {
+    return "Project paths cannot end in whitespace. Rename the folder before adding it.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
 export const ProjectCommandError = Schema.Union([
   ProjectCommandIdGenerationError,
   ProjectLiveServerDeclaredResponseError,
@@ -266,6 +280,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTrackedFolderEmptyError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
+  ProjectPathTrailingWhitespaceError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
 
@@ -445,6 +460,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
     readonly dispatch: (
       command: ProjectCliDispatchCommand,
     ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
+    readonly supportsExactProjectPaths: Effect.Effect<boolean, Error>;
   }) => Effect.Effect<
     string,
     Error,
@@ -469,6 +485,17 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
             client.projects.mutate({ headers: {}, payload: command } as Parameters<
               typeof client.projects.mutate
             >[0]),
+          supportsExactProjectPaths: client.metadata.descriptor().pipe(
+            Effect.map((descriptor) => descriptor.capabilities.exactProjectPaths === true),
+            Effect.catchIf(
+              (error) =>
+                !(
+                  (HttpClientError.isHttpClientError(error) && error.response === undefined) ||
+                  Cause.isTimeoutError(error)
+                ),
+              () => Effect.succeed(false),
+            ),
+          ),
         });
       }, Effect.mapError(projectCommandErrorFromServerAnswer)),
       locally: Effect.promise(() => import("./projectOffline.ts")).pipe(
@@ -479,6 +506,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
               snapshot: yield* projects.snapshot,
               dispatch: (command) =>
                 projectMutationOperation(projects, command).pipe(Effect.asVoid),
+              supportsExactProjectPaths: Effect.succeed(true),
             });
           }).pipe(
             Effect.provide(
@@ -530,17 +558,15 @@ const projectAddCommand = Command.make("add", {
       Effect.fn("projectAddMutation")(function* ({
         snapshot,
         dispatch,
+        supportsExactProjectPaths,
       }: {
         readonly snapshot: ProjectSnapshot;
         readonly dispatch: (
           command: ProjectCliDispatchCommand,
         ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
+        readonly supportsExactProjectPaths: Effect.Effect<boolean, Error>;
       }) {
         const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(flags.workspaceRoot);
-        const existingProject = findByWorkspaceRoot(
-          snapshot.projects.filter((project) => project.deletedAt === null),
-          workspaceRoot,
-        );
         const path = yield* Path.Path;
         const home = yield* HostProcess.HomeDirectory;
         const sameFolder = (left: string, right: string) => path.relative(left, right) === "";
@@ -557,6 +583,22 @@ const projectAddCommand = Command.make("add", {
             (folder, index, all) =>
               all.findIndex((other) => sameFolder(other.path, folder.path)) === index,
           );
+        const hasEdgeWhitespace = (value: string) => value !== value.trim();
+        let exactProjectPaths: boolean | undefined;
+        const requireExactProjectPaths = Effect.fnUntraced(function* (
+          paths: ReadonlyArray<string>,
+        ) {
+          if (!paths.some(hasEdgeWhitespace)) return;
+          exactProjectPaths ??= yield* supportsExactProjectPaths;
+          if (!exactProjectPaths) {
+            return yield* new ProjectPathTrailingWhitespaceError({ operation: "addProject" });
+          }
+        });
+        yield* requireExactProjectPaths([workspaceRoot, ...named.map((folder) => folder.path)]);
+        const existingProject = findByWorkspaceRoot(
+          snapshot.projects.filter((project) => project.deletedAt === null),
+          workspaceRoot,
+        );
         // Re-adding an archived project's folder restores it, matching the clients.
         if (existingProject?.archivedAt != null) {
           const title = Option.isSome(flags.title)
@@ -611,6 +653,7 @@ const projectAddCommand = Command.make("add", {
           });
         }
         const trackedFolders = mergeProjectFolders(found, named);
+        yield* requireExactProjectPaths(trackedFolders.map((folder) => folder.path));
         const projectId = ProjectId.make(yield* projectCommandUuid);
         yield* dispatch({
           type: "project.create",

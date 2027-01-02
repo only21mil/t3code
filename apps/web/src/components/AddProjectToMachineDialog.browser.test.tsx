@@ -152,4 +152,24 @@ describe("AddProjectToMachineDialog", () => {
       ),
     );
   });
+
+  it("refuses to clone a subfolder with edge whitespace to a server without exactProjectPaths", async () => {
+    project.setup({
+      ...PROJECT,
+      workspaceRoot: "/repo/demo ",
+      repositoryIdentity: {
+        rootPath: "/repo",
+        locator: { remoteUrl: "https://example.com/owner/repo.git" },
+      },
+    });
+    clone.mockClear();
+    const targetEnvironmentId = EnvironmentId.make("environment-2");
+    await using screen = await render(<AddProjectToMachineDialogHost />);
+
+    await act(() => openAddProjectToMachine({ projectRef, targetEnvironmentId }));
+    await screen.getByRole("textbox", { name: /^Folder on/ }).fill("/dst/repo");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByText(/folder's name ends in whitespace/i)).toBeInTheDocument();
+    expect(clone).not.toHaveBeenCalled();
+  });
 });

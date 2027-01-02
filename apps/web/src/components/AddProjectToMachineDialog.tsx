@@ -241,12 +241,17 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       setError(gt`Choose a folder on the other machine.`);
       return;
     }
+    const subdirectory = projectSubdirectory(
+      project.repositoryIdentity?.rootPath,
+      project.workspaceRoot,
+    );
     if (
       targetEnvironment?.serverConfig?.environment.capabilities.exactProjectPaths !== true &&
-      hasUnrepresentableProjectPathWhitespace(
+      (hasUnrepresentableProjectPathWhitespace(
         trimmedDestination,
         getEnvironmentBrowsePlatform(targetEnvironment?.serverConfig?.environment.platform.os),
-      )
+      ) ||
+        (subdirectory !== undefined && subdirectory !== subdirectory.trim()))
     ) {
       setError(m(projectPathWhitespaceMessage));
       return;
@@ -265,10 +270,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       const projectId = await addProjectToMachine(
         {
           source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
-          subdirectory: projectSubdirectory(
-            project.repositoryIdentity?.rootPath,
-            project.workspaceRoot,
-          ),
+          subdirectory,
           target: { environmentId: target.environmentId, label: target.label },
           projectId: requestedId,
           title: project.title,

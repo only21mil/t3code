@@ -615,6 +615,48 @@ it.live("refuses a forced retry after another thread takes the worktree", () =>
   ),
 );
 
+it.live(
+  "refuses ambiguous forced worktree removal without exactPath when a spaced sibling exists",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const cwd = yield* repository("shop");
+        state.workspaceRoot = cwd;
+        const plain = path.join(tmp, "demo");
+        const spaced = path.join(tmp, "demo ");
+        yield* run(cwd, "worktree", "add", "-q", "-b", "demo", plain);
+        yield* run(cwd, "worktree", "add", "-q", "-b", "demo-spaced", spaced);
+        const file = path.join(plain, "README.md");
+        yield* fileSystem.writeFileString(file, "unrelated dirty work");
+        const taskFolders = yield* TaskFolders.TaskFolders;
+
+        const refused = yield* taskFolders
+          .removeWorktree({
+            cwd,
+            path: plain,
+            force: true,
+            exactPath: false,
+            projectCommands: "permitted",
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "edge whitespace");
+        assert.equal(yield* fileSystem.readFileString(file), "unrelated dirty work");
+
+        yield* taskFolders.removeWorktree({
+          cwd,
+          path: plain,
+          force: true,
+          exactPath: true,
+          projectCommands: "permitted",
+        });
+        assert.isFalse(yield* fileSystem.exists(plain));
+        assert.isTrue(yield* fileSystem.exists(spaced));
+      }),
+    ),
+);
+
 it.live("finishes removing a worktree after the client that asked disconnects", () =>
   withState((state) =>
     Effect.gen(function* () {

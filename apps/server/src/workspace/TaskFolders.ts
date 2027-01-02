@@ -263,6 +263,7 @@ export class TaskFolders extends Context.Service<
       readonly cwd: string;
       readonly path: string;
       readonly force: boolean;
+      readonly exactPath?: boolean;
       readonly projectCommands: ProjectCommandsNow;
     }) => Effect.Effect<void, TaskFolderError | GitCommandError>;
     /**
@@ -1962,6 +1963,79 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Older clients trim worktree paths on the wire, so a forced removal without exactPath
+  // could hit an unrelated sibling checkout (or parent when a child folder is whitespace-only).
+  const hasWhitespaceAmbiguousWorktree = Effect.fnUntraced(function* (
+    target: string,
+    shells: ReadonlyArray<{ readonly workspaceRoot: string }>,
+  ) {
+    const trimmedTarget = target.trim();
+    const isWindows = path.sep === "\\";
+    const sameTrimmedPath = (left: string, right: string) =>
+      left === right || (isWindows && left.toLowerCase() === right.toLowerCase());
+    for (const project of shells) {
+      const projectPath = path.resolve(project.workspaceRoot);
+      if (projectPath !== target && sameTrimmedPath(projectPath.trim(), trimmedTarget)) {
+        return true;
+      }
+    }
+    const bindings = yield* projections
+      .getThreadWorktreePaths({ includeArchived: true })
+      .pipe(Effect.mapError(fail("read", "Could not list the threads' worktrees")));
+    for (const binding of bindings) {
+      const bindingPath = path.resolve(binding.worktreePath);
+      if (
+        (bindingPath !== target && sameTrimmedPath(bindingPath.trim(), trimmedTarget)) ||
+        (binding.worktreePath !== target &&
+          sameTrimmedPath(binding.worktreePath.trim(), trimmedTarget))
+      ) {
+        return true;
+      }
+    }
+    if (isNetworkPath(target) || isWslSharePath(target)) {
+      return false;
+    }
+    const isDirectoryOrLink = (entryPath: string) =>
+      fileSystem.stat(entryPath).pipe(
+        Effect.map((info) => info.type === "Directory" || info.type === "SymbolicLink"),
+        Effect.catch((error) =>
+          error.reason._tag === "NotFound" ? Effect.succeed(false) : Effect.succeed(true),
+        ),
+      );
+    const parent = path.dirname(target);
+    const base = path.basename(target);
+    if (base.length > 0 && parent !== target) {
+      const trimmedBase = base.trim();
+      const siblings = yield* fileSystem
+        .readDirectory(parent)
+        .pipe(
+          Effect.catch((error) =>
+            error.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.succeed(null),
+          ),
+        );
+      if (siblings === null) return true;
+      for (const entry of siblings) {
+        if (entry !== base && sameTrimmedPath(entry.trim(), trimmedBase)) {
+          if (yield* isDirectoryOrLink(path.join(parent, entry))) return true;
+        }
+      }
+    }
+    const children = yield* fileSystem
+      .readDirectory(target)
+      .pipe(
+        Effect.catch((error) =>
+          error.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.succeed(null),
+        ),
+      );
+    if (children === null) return true;
+    for (const entry of children) {
+      if (entry.trim().length === 0) {
+        if (yield* isDirectoryOrLink(path.join(target, entry))) return true;
+      }
+    }
+    return false;
+  });
+
   const removeWorktreeLocked = Effect.fnUntraced(function* (
     input: Parameters<TaskFolders["Service"]["removeWorktree"]>[0],
     target: string,
@@ -2005,6 +2079,15 @@ const make = Effect.gen(function* () {
         });
       }
     });
+    if (input.force && input.exactPath !== true) {
+      if (yield* hasWhitespaceAmbiguousWorktree(target, shells)) {
+        return yield* new TaskFolderError({
+          operation: "remove",
+          detail:
+            "This client cannot preserve leading or trailing whitespace in worktree paths, and another folder or binding differs only by edge whitespace. Update the client or remove the worktree directly.",
+        });
+      }
+    }
     if (taskFolder === null) {
       yield* checkUnused;
       return yield* git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });

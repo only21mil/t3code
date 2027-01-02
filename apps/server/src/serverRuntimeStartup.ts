@@ -365,7 +365,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       .bootstrap({
         commandId: CommandId.make(yield* randomUUID),
         projectId: ProjectId.make(yield* randomUUID),
-        title: path.basename(serverConfig.cwd) || "project",
+        title: path.basename(serverConfig.cwd).trim() || "project",
         workspaceRoot: serverConfig.cwd,
       })
       .pipe(

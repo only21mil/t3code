@@ -30,6 +30,7 @@ import {
   defaultHostCloneUrl,
   normalizePastedCloneUrl,
   parseAddProjectRemoteSource,
+  projectPathWhitespaceMessage,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
@@ -1760,6 +1761,14 @@ export function AddProjectDestinationScreen(props: {
     );
     if (!resolved.ok) {
       setError(resolved.error);
+      return;
+    }
+    if (
+      !environment.exactProjectPaths &&
+      props.subdirectory !== undefined &&
+      props.subdirectory !== props.subdirectory.trim()
+    ) {
+      setError(m(projectPathWhitespaceMessage));
       return;
     }
 

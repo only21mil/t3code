@@ -208,6 +208,9 @@ export function isScratchProject(
   );
 }
 
+const lastNonBlankSegment = (segments: ReadonlyArray<string>): string | undefined =>
+  segments.findLast((segment) => segment.trim().length > 0)?.trim();
+
 export function inferProjectTitleFromPath(value: string): string {
   const normalized = normalizeProjectPathForDispatch(value);
   const absolutePath = splitAbsolutePath(normalized);
@@ -215,12 +218,13 @@ export function inferProjectTitleFromPath(value: string): string {
     // A `//server/share` or `\\server\share` root has no segments of its own but is still named after its share.
     const rootName =
       absolutePath.separator === "/" || isUncPath(normalized)
-        ? splitPathSegments(absolutePath.root, absolutePath.separator).findLast(Boolean)
+        ? lastNonBlankSegment(splitPathSegments(absolutePath.root, absolutePath.separator))
         : undefined;
-    return absolutePath.segments.findLast(Boolean) ?? rootName ?? normalized;
+    return (
+      lastNonBlankSegment(absolutePath.segments) ?? rootName ?? (normalized.trim() || "project")
+    );
   }
-  const segments = normalized.split(/[/\\]/);
-  return segments.findLast(Boolean) ?? normalized;
+  return lastNonBlankSegment(normalized.split(/[/\\]/)) ?? (normalized.trim() || "project");
 }
 
 export function appendBrowsePathSegment(currentPath: string, segment: string): string {

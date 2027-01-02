@@ -994,3 +994,49 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );
+
+it.effect("auto-bootstraps a whitespace-only directory with a non-blank fallback title", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (path.sep === "\\") return;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-startup-blank-cwd-" });
+    const cwd = path.join(parent, "   ");
+    yield* fs.makeDirectory(cwd);
+    let captured: { readonly title: string; readonly workspaceRoot: string } | undefined;
+
+    const dependencies = layerStartupDependencies({
+      cwd,
+      config: { autoBootstrapProjectFromCwd: true },
+      wrapProjectService: (base) =>
+        Effect.succeed(
+          ProjectService.ProjectService.of({
+            ...base,
+            bootstrap: (input) => {
+              captured = { title: input.title, workspaceRoot: input.workspaceRoot };
+              return base.bootstrap(input);
+            },
+          }),
+        ),
+      launchThread: (input) =>
+        Effect.fail(
+          new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
+            projectId: input.projectId,
+            instanceId: input.modelSelection.instanceId,
+          }),
+        ),
+    });
+
+    yield* Effect.gen(function* () {
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      yield* startup.markHttpListening;
+      yield* startup.awaitCommandReady;
+      assert.deepStrictEqual(captured, { title: "project", workspaceRoot: cwd });
+    }).pipe(
+      Effect.provide(
+        ServerRuntimeStartup.layerWithOptions().pipe(Layer.provideMerge(dependencies)),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

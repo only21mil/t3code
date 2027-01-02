@@ -190,6 +190,67 @@ it.effect(
       assert.deepEqual((yield* readProjects(baseDir)).projects, []);
       assert.equal(liveRequests, 0);
 
+      // A live server without exactProjectPaths must not receive spaced workspace roots.
+      const spacedRoot = NodePath.join(
+        shared,
+        `demo${(yield* HostProcess.isWindows) ? "\u00a0" : " "}`,
+      );
+      yield* fs.makeDirectory(spacedRoot);
+      const makeDescriptor = (exactProjectPaths?: boolean) => ({
+        environmentId: "env-live",
+        label: "Live",
+        platform: { os: "linux", arch: "x64", machine: "linux" },
+        serverVersion: "0.0.0",
+        orchestrationProtocolVersion: 2,
+        capabilities: exactProjectPaths ? { exactProjectPaths: true } : {},
+      });
+      for (const scenario of ["legacy", "invalid-descriptor", "exact"] as const) {
+        const mutatedRoots: string[] = [];
+        const descriptorFetch: typeof globalThis.fetch = async (input, init) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/.well-known/t3/environment")) {
+            return scenario === "invalid-descriptor"
+              ? new Response("not found", { status: 404 })
+              : Response.json(makeDescriptor(scenario === "exact"));
+          }
+          if (url.endsWith("/api/projects/mutate")) {
+            const body = JSON.parse(String(init?.body ?? "{}")) as {
+              projectId?: string;
+              title?: string;
+              workspaceRoot?: string;
+            };
+            if (body.workspaceRoot !== undefined) mutatedRoots.push(body.workspaceRoot);
+            return Response.json({
+              id: body.projectId ?? "proj-live",
+              title: body.title ?? "demo",
+              workspaceRoot: body.workspaceRoot ?? spacedRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              deletedAt: null,
+            });
+          }
+          return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+        };
+        const result = yield* Effect.result(
+          runCli(["project", "add", spacedRoot, "--base-dir", liveBaseDir]).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, descriptorFetch),
+          ),
+        );
+        if (scenario === "exact") {
+          assert.equal(result._tag, "Success");
+          assert.deepEqual(mutatedRoots, [spacedRoot]);
+        } else {
+          if (result._tag !== "Failure") {
+            assert.fail("Expected spaced path to be rejected.");
+          }
+          assert.include(result.failure.message, "whitespace");
+          assert.deepEqual(mutatedRoots, []);
+        }
+      }
+
       // Repositories inside the folder are found; `--track` adds one from outside it.
       const homeShared = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-project-home-" });
       NodeFS.mkdirSync(NodePath.join(workspaceRoot, "api", ".git"), { recursive: true });

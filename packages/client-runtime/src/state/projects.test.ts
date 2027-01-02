@@ -51,6 +51,12 @@ describe("edge whitespace in project paths", () => {
     expect(
       findProjectByPath([{ workspaceRoot: "/workspace/demo " }], "/workspace/demo ")?.workspaceRoot,
     ).toBe("/workspace/demo ");
+    expect(inferProjectTitleFromPath("/srv/demo ")).toBe("demo");
+    expect(inferProjectTitleFromPath("/srv/   ")).toBe("srv");
+    expect(inferProjectTitleFromPath("/tmp/   /")).toBe("tmp");
+    expect(inferProjectTitleFromPath("/   ")).toBe("/");
+    expect(inferProjectTitleFromPath("   ")).toBe("project");
+    expect(inferProjectTitleFromPath("//server/share/   ")).toBe("share");
   });
 });
 

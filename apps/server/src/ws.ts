@@ -5085,6 +5085,7 @@ const layerWsRpc = (
                 cwd: input.cwd,
                 path: input.path,
                 force: input.force === true,
+                exactPath: input.exactPath === true,
                 projectCommands,
               })
               .pipe(

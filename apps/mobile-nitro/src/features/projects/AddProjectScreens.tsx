@@ -23,6 +23,7 @@ import {
   isMissingCloneParentBrowseFailure,
   normalizePastedCloneUrl,
   parseAddProjectRemoteSource,
+  projectPathWhitespaceMessage,
   resolveAddProjectEnvironment,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
@@ -817,6 +818,14 @@ export function AddProjectDestinationScreen() {
     );
     if (!resolved.ok) {
       setError(resolved.error);
+      return;
+    }
+    if (
+      !environment.exactProjectPaths &&
+      params.subdirectory !== undefined &&
+      params.subdirectory !== params.subdirectory.trim()
+    ) {
+      setError(mNow(projectPathWhitespaceMessage));
       return;
     }
     setSubmitting(true);
