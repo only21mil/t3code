@@ -334,8 +334,8 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const pendingSubagentRequests = useAtomValue(
     environmentThreadShells.pendingSubagentRequestsAtom(target.environmentId),
   );
-  const remoteWorkingThreadIds = useAtomValue(
-    environmentThreadShells.remoteWorkingThreadIdsAtom(target.environmentId),
+  const remoteActiveThreadIds = useAtomValue(
+    environmentThreadShells.remoteActiveThreadIdsAtom(target.environmentId),
   );
   const parent = useQuietThreadShell(target);
   const parentShell = parent?.source ?? null;
@@ -483,7 +483,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const partition = partitionThreadSubagentRows(orderedRows, {
     pendingSubagentRequests,
     remoteWaitingThreadKeys,
-    remoteWorkingThreadIds,
+    remoteActiveThreadIds,
     isRowActive:
       requestThreadKeys === null
         ? undefined

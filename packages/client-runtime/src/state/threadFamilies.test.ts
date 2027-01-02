@@ -455,6 +455,7 @@ describe("createThreadFamilyAtoms", () => {
     });
     const shellAtom = Atom.make<EnvironmentThreadShell | null>(baseShell);
     const phaseAtom = Atom.make<EnvironmentConnectionPhase | undefined>("connected");
+    const remoteActiveKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
     const reopenedAtom = createReopenedRemoteTasksAtom({
       subagentsSourceAtom: () => tasksAtom as never,
       quietThreadShellAtom: () => shellAtom,
@@ -463,6 +464,7 @@ describe("createThreadFamilyAtoms", () => {
       subagentsSourceAtom: () => tasksAtom as never,
       connectionPhaseAtom: () => phaseAtom,
       quietThreadShellAtom: () => shellAtom,
+      remoteActiveKeysAtom,
     });
     const registry = AtomRegistry.make();
 
@@ -560,6 +562,33 @@ describe("createThreadFamilyAtoms", () => {
       },
     } as unknown as EnvironmentThreadShell);
     expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+
+    // Connected remote shell delegating live work stays visible via remoteWorking.
+    registry.set(phaseAtom, "connected");
+    registry.set(shellAtom, {
+      ...baseShell,
+      remoteWorking: true,
+    } as unknown as EnvironmentThreadShell);
+    expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+
+    // Offline environment drops remoteWorking too.
+    registry.set(phaseAtom, "offline");
+    expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+
+    // remoteActiveKeysAtom keeps connected remote shells visible even when remoteWorking is false
+    // (for example, a failed remote parent or a live remote grandchild blocked on t3_thread_wait).
+    registry.set(phaseAtom, "connected");
+    registry.set(shellAtom, {
+      ...baseShell,
+      remoteWorking: false,
+    } as unknown as EnvironmentThreadShell);
+    registry.set(remoteActiveKeysAtom, new Set([remoteChildKey]));
+    expect([...registry.get(waitingKeysAtom(parentRef))]).toEqual([remoteChildKey]);
+    expect(registry.get(reopenedAtom(parentRef)).size).toBe(0);
+    registry.set(phaseAtom, "offline");
+    expect(registry.get(waitingKeysAtom(parentRef)).size).toBe(0);
+    registry.set(remoteActiveKeysAtom, new Set<string>());
 
     // Running child without a pending request or thread wait belongs only in reopened running tasks.
     registry.set(phaseAtom, "connected");

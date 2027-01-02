@@ -313,6 +313,7 @@ export const remoteSubagentWaitingKeysAtom = createRemoteSubagentWaitingKeysAtom
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  remoteActiveKeysAtom: environmentThreadShells.remoteActiveKeysAtom,
 });
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);

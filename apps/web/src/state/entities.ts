@@ -822,6 +822,7 @@ const remoteSubagentWaitingKeysAtom = createRemoteSubagentWaitingKeysAtom({
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  remoteActiveKeysAtom: environmentThreadShells.remoteActiveKeysAtom,
 });
 
 /** Remote subagent thread keys on connected environments waiting on a request or another thread. */

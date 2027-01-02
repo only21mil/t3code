@@ -320,6 +320,11 @@ export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boo
   return threadRuntimeIsActive(shellRuntime(thread)) && thread.blockedOnThreadWait !== true;
 }
 
+/** Whether a delegated child's live run is waiting on another thread. */
+export function delegatedChildIsWaitingOnThread(thread: OrchestrationV2ThreadShell): boolean {
+  return thread.blockedOnThreadWait === true && threadRuntimeIsActive(shellRuntime(thread));
+}
+
 // Only work the agent waits on holds it: commands and monitors it left running
 // unmarked, such as a dev server, present the run's own status. The
 // server suppresses the roster while an interruptible activity run exists, so a

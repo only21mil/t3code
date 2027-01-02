@@ -24,10 +24,9 @@ import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
 import {
+  delegatedChildIsWaitingOnThread,
   delegatedChildIsWorking,
-  shellRuntime,
   subagentRequest,
-  threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "./models.ts";
 import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
@@ -140,20 +139,21 @@ export function createReopenedRemoteTasksAtom(input: {
 }
 
 function isRemoteChildWaiting(
-  shell: Pick<EnvironmentThreadShell, "source"> & {
+  shell: Pick<EnvironmentThreadShell, "remoteWorking" | "source"> & {
     readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
   },
 ): boolean {
   return (
     subagentRequest(shell.source) !== null ||
     shell.pendingSubagentRequest != null ||
-    (shell.source.blockedOnThreadWait === true && threadRuntimeIsActive(shellRuntime(shell.source)))
+    shell.remoteWorking === true ||
+    delegatedChildIsWaitingOnThread(shell.source)
   );
 }
 
 /**
- * Remote subagent thread keys on connected environments waiting on a request or another thread,
- * kept visible independently of whether they count as working.
+ * Remote subagent thread keys on connected environments waiting on a request, waiting on another
+ * thread, or delegating live remote work/wait, kept visible independently of the working count.
  */
 export function createRemoteSubagentWaitingKeysAtom(input: {
   readonly subagentsSourceAtom: (
@@ -163,11 +163,12 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
   readonly quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<
-    | (Pick<EnvironmentThreadShell, "source"> & {
+    | (Pick<EnvironmentThreadShell, "remoteWorking" | "source"> & {
         readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"];
       })
     | null
   >;
+  readonly remoteActiveKeysAtom?: Atom.Atom<ReadonlySet<string>>;
 }) {
   const empty: ReadonlySet<string> = new Set();
   const emptyAtom = Atom.make(empty);
@@ -177,6 +178,7 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
     return Atom.make((get) => {
       const waiting = new Set<string>();
       const seen = new Set<string>();
+      let remoteActiveKeys: ReadonlySet<string> | undefined;
       const tasks = get(input.subagentsSourceAtom(ref))?.subagents ?? [];
       for (let i = tasks.length - 1; i >= 0; i -= 1) {
         const child = tasks[i]!.remoteChild;
@@ -189,6 +191,13 @@ export function createRemoteSubagentWaitingKeysAtom(input: {
         const shell = get(input.quietThreadShellAtom(child));
         if (shell !== null && isRemoteChildWaiting(shell)) {
           waiting.add(childKey);
+          continue;
+        }
+        if (input.remoteActiveKeysAtom !== undefined) {
+          remoteActiveKeys ??= get(input.remoteActiveKeysAtom);
+          if (remoteActiveKeys.has(childKey)) {
+            waiting.add(childKey);
+          }
         }
       }
       const next = waiting.size === 0 ? empty : waiting;

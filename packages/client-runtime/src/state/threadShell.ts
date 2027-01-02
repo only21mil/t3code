@@ -18,6 +18,7 @@ import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest, ThreadStructure } from "./models.ts";
 import {
+  delegatedChildIsWaitingOnThread,
   delegatedChildIsWorking,
   isChildRunLive,
   presentThreadShell,
@@ -697,43 +698,66 @@ export function createEnvironmentThreadShellAtoms(input: {
       : parent;
   };
 
-  // Parents with a task at work on another connected environment.
   const EMPTY_REMOTE_WORK: ReadonlySet<string> = new Set();
-  let previousRemoteWork: ReadonlySet<string> = EMPTY_REMOTE_WORK;
-  const remoteWorkAtom = Atom.make((get) => {
-    let next: Set<string> | undefined;
-    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
-      for (const thread of get(environmentThreadsAtom(environmentId))) {
-        const parent = delegatingParent(get, thread);
-        if (
-          parent &&
-          parent.environmentId !== environmentId &&
-          thread.archivedAt === null &&
-          delegatedChildIsWorking(thread)
-        ) {
-          next ??= new Set();
-          next.add(threadKey(parent));
+  const sameKeySet = (previous: ReadonlySet<string>, next: ReadonlySet<string>) => {
+    if (previous.size !== next.size) return false;
+    for (const key of next) {
+      if (!previous.has(key)) return false;
+    }
+    return true;
+  };
+  const makeRemoteParentKeysAtom = (
+    label: string,
+    matches: (thread: OrchestrationV2ThreadShell) => boolean,
+  ) => {
+    let previous: ReadonlySet<string> = EMPTY_REMOTE_WORK;
+    return Atom.make((get) => {
+      let next: Set<string> | undefined;
+      for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+        if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
+        for (const thread of get(environmentThreadsAtom(environmentId))) {
+          const parent = delegatingParent(get, thread);
+          if (
+            parent &&
+            parent.environmentId !== environmentId &&
+            thread.archivedAt === null &&
+            matches(thread)
+          ) {
+            next ??= new Set();
+            next.add(threadKey(parent));
+          }
         }
       }
-    }
-    if (next === undefined) {
-      previousRemoteWork = EMPTY_REMOTE_WORK;
-      return previousRemoteWork;
-    }
-    if (next.size === previousRemoteWork.size) {
-      let same = true;
-      for (const key of next) {
-        if (!previousRemoteWork.has(key)) {
-          same = false;
-          break;
-        }
+      if (next === undefined) {
+        previous = EMPTY_REMOTE_WORK;
+        return previous;
       }
-      if (same) return previousRemoteWork;
-    }
-    previousRemoteWork = next;
+      if (sameKeySet(previous, next)) return previous;
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(label));
+  };
+
+  // Parents with a task at work on another connected environment.
+  const remoteWorkAtom = makeRemoteParentKeysAtom(
+    "environment-remote-work",
+    delegatedChildIsWorking,
+  );
+  // Parents with a task live on another connected environment only via a thread wait.
+  // Kept apart from remoteWorkAtom so thread waits do not count as working.
+  const remoteThreadWaitAtom = makeRemoteParentKeysAtom(
+    "environment-remote-thread-wait",
+    delegatedChildIsWaitingOnThread,
+  );
+  const remoteActiveKeysAtom = Atom.make((get): ReadonlySet<string> => {
+    const working = get(remoteWorkAtom);
+    const waiting = get(remoteThreadWaitAtom);
+    if (working.size === 0) return waiting;
+    if (waiting.size === 0) return working;
+    const next = new Set(working);
+    for (const key of waiting) next.add(key);
     return next;
-  }).pipe(Atom.withLabel("environment-remote-work"));
+  }).pipe(Atom.withEquality(sameKeySet), Atom.withLabel("environment-remote-active-keys"));
 
   const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
@@ -917,13 +941,14 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-pending-subagent-requests:${environmentId}`));
   });
 
-  // Parents in this environment with a task at work on another connected environment.
-  const remoteWorkingThreadIdsAtom = Atom.family((environmentId: EnvironmentId) =>
+  // Parents in this environment with a task working or waiting on a thread on another connected
+  // environment. Used for Finished folding without counting thread waits as working.
+  const remoteActiveThreadIdsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlySet<ThreadId> => {
-      const remote = get(remoteWorkAtom);
-      if (remote.size === 0) return EMPTY_THREAD_IDS;
+      const active = get(remoteActiveKeysAtom);
+      if (active.size === 0) return EMPTY_THREAD_IDS;
       const next = new Set<ThreadId>();
-      for (const key of remote) {
+      for (const key of active) {
         const ref = parseThreadKey(key);
         if (ref.environmentId === environmentId) next.add(ref.threadId);
       }
@@ -933,7 +958,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         (previous, next) =>
           previous.size === next.size && [...next].every((id) => previous.has(id)),
       ),
-      Atom.withLabel(`environment-remote-working-thread-ids:${environmentId}`),
+      Atom.withLabel(`environment-remote-active-thread-ids:${environmentId}`),
     ),
   );
 
@@ -1773,7 +1798,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     listedCaptainsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,
-    remoteWorkingThreadIdsAtom,
+    remoteActiveKeysAtom,
+    remoteActiveThreadIdsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),

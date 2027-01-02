@@ -362,8 +362,8 @@ function isRemoteSubagentWaiting(
 /**
  * Splits flattened parent-first subagent rows into active subtrees and finished/stopped subtrees.
  * A tree stays in `active` while any row is active, parked, waits on the user, waits on another
- * thread, has a rolled-up pending subagent request, has remote work in a descendant, or satisfies
- * `isRowActive`; idle/done trees move whole into `finished`.
+ * thread, has a rolled-up pending subagent request, has live remote work or wait in a descendant,
+ * or satisfies `isRowActive`; idle/done trees move whole into `finished`.
  */
 export function partitionThreadSubagentRows(
   rows: ReadonlyArray<ThreadSubagentOverviewRow>,
@@ -371,7 +371,7 @@ export function partitionThreadSubagentRows(
     readonly isRowActive?: ((row: ThreadSubagentOverviewRow) => boolean) | undefined;
     readonly pendingSubagentRequests?: ReadonlyMap<ThreadId, PendingSubagentRequest> | undefined;
     readonly remoteWaitingThreadKeys?: ReadonlySet<string> | undefined;
-    readonly remoteWorkingThreadIds?: ReadonlySet<ThreadId> | undefined;
+    readonly remoteActiveThreadIds?: ReadonlySet<ThreadId> | undefined;
   },
 ): PartitionedThreadSubagentRows {
   const active: ThreadSubagentOverviewRow[] = [];
@@ -389,7 +389,7 @@ export function partitionThreadSubagentRows(
   const isRowActive = options?.isRowActive;
   const pendingSubagentRequests = options?.pendingSubagentRequests;
   const remoteWaitingThreadKeys = options?.remoteWaitingThreadKeys;
-  const remoteWorkingThreadIds = options?.remoteWorkingThreadIds;
+  const remoteActiveThreadIds = options?.remoteActiveThreadIds;
   for (const tree of trees) {
     const hasActive = tree.some(
       (row) =>
@@ -398,7 +398,7 @@ export function partitionThreadSubagentRows(
         isRowParked(row) ||
         (row.childShell !== null && subagentRequest(row.childShell) !== null) ||
         (row.childThreadId !== null && pendingSubagentRequests?.has(row.childThreadId) === true) ||
-        (row.childThreadId !== null && remoteWorkingThreadIds?.has(row.childThreadId) === true) ||
+        (row.childThreadId !== null && remoteActiveThreadIds?.has(row.childThreadId) === true) ||
         isRemoteSubagentWaiting(row, remoteWaitingThreadKeys) ||
         isRowActive?.(row) === true,
     );

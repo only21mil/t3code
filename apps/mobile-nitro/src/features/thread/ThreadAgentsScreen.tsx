@@ -542,8 +542,8 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   const pendingSubagentRequests = useAtomValue(
     environmentThreadShells.pendingSubagentRequestsAtom(threadRef.environmentId),
   );
-  const remoteWorkingThreadIds = useAtomValue(
-    environmentThreadShells.remoteWorkingThreadIdsAtom(threadRef.environmentId),
+  const remoteActiveThreadIds = useAtomValue(
+    environmentThreadShells.remoteActiveThreadIdsAtom(threadRef.environmentId),
   );
   const parent = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const parentShell = parent?.source ?? null;
@@ -605,7 +605,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     return partitionThreadSubagentRows(orderedRows, {
       pendingSubagentRequests,
       remoteWaitingThreadKeys,
-      remoteWorkingThreadIds,
+      remoteActiveThreadIds,
       isRowActive:
         requestThreadKeys === null
           ? undefined
@@ -616,7 +616,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     overview.rows,
     pendingSubagentRequests,
     remoteWaitingThreadKeys,
-    remoteWorkingThreadIds,
+    remoteActiveThreadIds,
     requestThreads,
     threadRef.environmentId,
   ]);

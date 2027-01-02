@@ -194,6 +194,7 @@ export const remoteSubagentWaitingKeysAtom = createRemoteSubagentWaitingKeysAtom
   subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   quietThreadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  remoteActiveKeysAtom: environmentThreadShells.remoteActiveKeysAtom,
 });
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.

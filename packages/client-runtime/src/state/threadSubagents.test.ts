@@ -700,7 +700,7 @@ describe("partitionThreadSubagentRows", () => {
     expect(withoutWait.finishedRootCount).toBe(1);
   });
 
-  it("keeps a completed local descendant tree visible when remoteWorkingThreadIds marks a row", () => {
+  it("keeps a completed local descendant tree visible when remoteActiveThreadIds marks a row", () => {
     const rows = [
       row("running-sibling", { status: "running", active: true, subtreeActive: true }),
       row("local-parent", { status: "completed", active: false, subtreeActive: false }),
@@ -714,16 +714,16 @@ describe("partitionThreadSubagentRows", () => {
       row("idle-local-child", { status: "completed", active: false, subtreeActive: false }),
     ];
 
-    const withRemoteWork = partitionThreadSubagentRows(rows, {
-      remoteWorkingThreadIds: new Set([ThreadId.make("local-grandchild")]),
+    const withRemoteActivity = partitionThreadSubagentRows(rows, {
+      remoteActiveThreadIds: new Set([ThreadId.make("local-grandchild")]),
     });
-    expect(withRemoteWork.active.map((entry) => entry.key)).toEqual([
+    expect(withRemoteActivity.active.map((entry) => entry.key)).toEqual([
       "running-sibling",
       "local-parent",
       "local-grandchild",
     ]);
-    expect(withRemoteWork.finished.map((entry) => entry.key)).toEqual(["idle-local-child"]);
-    expect(withRemoteWork.finishedRootCount).toBe(1);
+    expect(withRemoteActivity.finished.map((entry) => entry.key)).toEqual(["idle-local-child"]);
+    expect(withRemoteActivity.finishedRootCount).toBe(1);
   });
 });
 
