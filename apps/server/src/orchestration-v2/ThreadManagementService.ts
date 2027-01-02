@@ -59,6 +59,7 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
+  awaitsPullRequest,
   derivePendingBackgroundWork,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -1837,22 +1838,23 @@ const make = Effect.gen(function* () {
           continue;
         }
         const own = messagesByRun.get(run.id) ?? [];
-        const wakes = own.flatMap((message) => {
-          if (message.delegatedCompletion !== undefined) {
-            return [message.delegatedCompletion.parentRunId];
-          }
-          const sourceRunId = message.notification?.sourceRunId;
-          if (sourceRunId !== undefined) return [sourceRunId];
-          const answeredRunId = answeredRunByMessageId.get(message.id);
-          return answeredRunId === undefined ? [] : [answeredRunId];
+        const sourceRunIdOf = (message: (typeof own)[number]) =>
+          message.delegatedCompletion?.parentRunId ??
+          message.notification?.sourceRunId ??
+          answeredRunByMessageId.get(message.id);
+        const isForKeptWork = own.some((message) => {
+          const sourceRunId = sourceRunIdOf(message);
+          return sourceRunId !== undefined && !dropped.has(sourceRunId);
         });
-        if (wakes.some((parentRunId) => !dropped.has(parentRunId))) {
+        if (isForKeptWork) {
           wakesAreOthers = false;
           continue;
         }
+        // Messages steered into a wake do not change whose work it reports.
+        const starter = own.find((message) => message.id === run.userMessageId);
         if (
-          wakes.length > 0 ||
-          own.some((message) => message.notification === undefined) ||
+          (starter !== undefined &&
+            (starter.notification === undefined || sourceRunIdOf(starter) !== undefined)) ||
           (wakesAreOthers && own.some(reportsBackgroundWork))
         )
           dropped.add(run.id);
@@ -1940,6 +1942,30 @@ const make = Effect.gen(function* () {
           resultRun: pending ? undefined : yield* reportingRun(resultRun),
           runs: records.runs,
         };
+      }
+      // A watch records when it was started and last asked for again, not by which run. It is
+      // this wait's when a kept run was working at either time.
+      const askedByKeptRun = (askedAt: string | undefined) => {
+        if (askedAt === undefined) return false;
+        const at = Date.parse(askedAt);
+        return records.runs.some(
+          (run) =>
+            run.startedAt !== null &&
+            DateTime.toEpochMillis(run.startedAt) <= at &&
+            (run.completedAt === null || at <= DateTime.toEpochMillis(run.completedAt)),
+        );
+      };
+      if (
+        resultRun.status === "completed" &&
+        isDelegatedAppThread(all.thread) &&
+        all.thread.pullRequests?.some(
+          (link) =>
+            link.watch !== undefined &&
+            awaitsPullRequest([link]) &&
+            (askedByKeptRun(link.watch.startedAt) || askedByKeptRun(link.watch.requestedAt)),
+        )
+      ) {
+        return { resultRun: undefined, runs: records.runs };
       }
       const pending = yield* Effect.findFirst(
         all.runs.filter(
@@ -2268,6 +2294,16 @@ const make = Effect.gen(function* () {
         )
       )
         return true;
+      // Settling cancels queued automatic runs, except a captain's. Archiving checks the queue itself.
+      const waitsForQueue = input.action === "settle" && records.thread.captain == null;
+      // Queued PR notices keep an older ordinal while later messages run ahead of them.
+      if (
+        waitsForQueue &&
+        records.runs.some(
+          (candidate) => candidate.status === "queued" && candidate.ordinal < run.ordinal,
+        )
+      )
+        return false;
       // A message removed from the queue, or moved into this turn by Send now, leaves a run that
       // never started. It did nothing, so it does not supersede the request.
       const following = records.runs.filter(
@@ -2294,8 +2330,8 @@ const make = Effect.gen(function* () {
           return true;
         }
         if (
-          following.some(
-            (candidate) => candidate.status !== "queued" && !isTerminalRunStatus(candidate.status),
+          following.some((candidate) =>
+            candidate.status === "queued" ? waitsForQueue : !isTerminalRunStatus(candidate.status),
           )
         )
           return false;
