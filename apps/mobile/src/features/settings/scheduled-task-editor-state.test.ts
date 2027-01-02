@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createDraft, editDraft } from "./scheduledTaskDraft";
 import {
+  markScheduledTaskEditorSaved,
   readScheduledTaskEditor,
   rebaseScheduledTaskEditor,
+  scheduledTaskEditorHasChanges,
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
   takeScheduledTaskNewLink,
@@ -66,11 +68,37 @@ describe("live update of the edited task", () => {
     lastRunError: null,
     runCount: 0,
   };
-  const edit = (values: { title: string; baseRef: string }) =>
+  const edit = (values: { title: string; baseRef?: string }) =>
     updateScheduledTaskEditor(
       (current) => current && { ...current, draft: { ...current.draft, ...values } },
       null,
     );
+
+  it("guards a restored title until it is saved or matches the live task", () => {
+    startScheduledTaskEditor({
+      environmentId,
+      environmentLabel: "Environment",
+      draft: editDraft(task),
+    });
+    edit({ title: "Team summary" });
+    rebaseScheduledTaskEditor(environmentId, { ...task, title: "Morning report" });
+    edit({ title: task.title });
+
+    const hasChanges = () =>
+      scheduledTaskEditorHasChanges(appAtomRegistry.get(scheduledTaskEditorSessionAtom));
+    expect(hasChanges()).toBe(true);
+    takeScheduledTaskNewLink({ routes: [{ name: "SettingsScheduledTaskNew" }] });
+    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.title).toBe(
+      task.title,
+    );
+
+    rebaseScheduledTaskEditor(environmentId, task);
+    expect(hasChanges()).toBe(false);
+    rebaseScheduledTaskEditor(environmentId, { ...task, title: "Morning report" });
+    expect(hasChanges()).toBe(true);
+    markScheduledTaskEditorSaved();
+    expect(hasChanges()).toBe(false);
+  });
 
   it("keeps a value put back to what the form opened with once it was changed elsewhere", () => {
     startScheduledTaskEditor({

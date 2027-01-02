@@ -96,8 +96,7 @@ export function useScheduledTaskEditor() {
   const session = useAtomValue(scheduledTaskEditorSessionAtom);
   const voiceOwnerKey = `scheduled-task:${session?.id ?? 0}`;
   const editor = session ? session.current : defaultEditor;
-  const initial = session ? session.initial : defaultEditor;
-  const hasChanges = scheduledTaskEditorHasChanges(initial, editor);
+  const hasChanges = scheduledTaskEditorHasChanges(session);
   const saving = session?.saving ?? false;
   const setSaving = (next: boolean) => setScheduledTaskEditorSaving(next, defaultEditor);
   const setEditor: Dispatch<SetStateAction<ScheduledTaskEditor | null>> = (update) => {
