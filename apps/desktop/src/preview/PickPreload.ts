@@ -1681,18 +1681,23 @@ function startAnnotation(
           candidate.top > rect.y + rect.height
         );
       })
-      .filter(({ element, rect: candidate }) => {
-        const centerX = candidate.left + candidate.width / 2;
-        const centerY = candidate.top + candidate.height / 2;
+      .filter(
+        ({ element }) =>
+          element.children.length === 0 ||
+          element instanceof HTMLButtonElement ||
+          element instanceof HTMLAnchorElement ||
+          element.getAttribute("role") === "button",
+      )
+      .map(({ element }) => ({ element, rect: visibleElementRect(element) }))
+      .filter(({ rect: candidate }) => {
+        if (candidate.width < 2 || candidate.height < 2) return false;
+        const centerX = candidate.x + candidate.width / 2;
+        const centerY = candidate.y + candidate.height / 2;
         return (
           centerX >= rect.x &&
           centerX <= rect.x + rect.width &&
           centerY >= rect.y &&
-          centerY <= rect.y + rect.height &&
-          (element.children.length === 0 ||
-            element instanceof HTMLButtonElement ||
-            element instanceof HTMLAnchorElement ||
-            element.getAttribute("role") === "button")
+          centerY <= rect.y + rect.height
         );
       })
       .sort(

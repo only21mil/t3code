@@ -456,3 +456,39 @@ it("erases a region under a selected element that is scrolled out of view", () =
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   container.remove();
 });
+
+it("creates a region instead of marquee-selecting elements clipped by overflow", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  const container = document.body.appendChild(document.createElement("div"));
+  container.style.overflowX = "hidden";
+  container.style.overflowY = "hidden";
+  container.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100);
+  using _containerWidth = vi.spyOn(container, "clientWidth", "get").mockReturnValue(200);
+  using _containerHeight = vi.spyOn(container, "clientHeight", "get").mockReturnValue(100);
+  const hiddenButton = container.appendChild(document.createElement("button"));
+  hiddenButton.getBoundingClientRect = () => new DOMRect(10, 120, 100, 60);
+  const partialButton = container.appendChild(document.createElement("button"));
+  partialButton.getBoundingClientRect = () => new DOMRect(10, 40, 100, 140);
+  const shadowRoot = startAnnotation();
+  const drag = (x1: number, y1: number, x2: number, y2: number) => {
+    container.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, clientX: x1, clientY: y1, bubbles: true }),
+    );
+    window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: x2, clientY: y2 }));
+  };
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR" }));
+  // Covers the hidden button's raw center (60, 150) outside the container.
+  drag(20, 120, 100, 180);
+  // Covers the partially clipped button's raw center (60, 110) outside the container.
+  drag(20, 102, 100, 140);
+  expect(shadowRoot.querySelectorAll("[data-region-id]")).toHaveLength(2);
+
+  // Covers the partially clipped button's visible center (60, 70) inside the container.
+  drag(20, 45, 100, 95);
+  expect(shadowRoot.textContent).toContain("button");
+
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  container.remove();
+});
