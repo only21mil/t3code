@@ -301,7 +301,7 @@ live(
 
     assert.deepEqual(yield* move(here, "take"), { settled: true });
     const [claim] = (yield* here.read(captainId)).linkedThreads!;
-    assert.include(claim, { threadId: loginId, title: "login" });
+    assert.include(claim, { threadId: loginId, title: "login", pinned: false });
     const taken = yield* there.read(loginId);
     assert.deepEqual(taken.delegatedFrom, {
       environmentId: laptop.environmentId,
@@ -327,6 +327,23 @@ live(
     assert.isUndefined(after.delegatedFrom);
     assert.deepEqual(after.lineage, before.lineage);
     assert.deepEqual((yield* here.read(captainId)).linkedThreads, []);
+  }),
+);
+
+live(
+  "a captain takeover records whether the remote thread was pinned",
+  Effect.gen(function* () {
+    const { here, there } = yield* setup();
+    yield* there.threads.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("command:pin:remote-login"),
+      threadId: loginId,
+      orderKey: "gm",
+    });
+
+    assert.deepEqual(yield* move(here, "take"), { settled: true });
+    const [claim] = (yield* here.read(captainId)).linkedThreads!;
+    assert.include(claim, { threadId: loginId, title: "login", pinned: true });
   }),
 );
 

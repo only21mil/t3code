@@ -4,6 +4,7 @@ import {
   awaitsCaptainReply,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
+  type OrchestrationV2LinkedThreadClaim,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
   type ThreadCaptain,
@@ -1067,21 +1068,46 @@ export function captainRemoteThreadRefs(
   return refs;
 }
 
-/** Creates an atom resolving which of the given remote thread keys are pinned on their own machines. */
+/** Keys of remote threads marked pinned in a captain's link claim records. */
+export function captainLinkedPinnedKeys(
+  linkedThreads:
+    | ReadonlyArray<Pick<OrchestrationV2LinkedThreadClaim, "environmentId" | "threadId" | "pinned">>
+    | undefined,
+): ReadonlySet<string> {
+  if (linkedThreads === undefined || linkedThreads.length === 0) return EMPTY_PINNED_KEYS;
+  const pinned = new Set<string>();
+  for (const claim of linkedThreads) {
+    if (claim.pinned === true) {
+      pinned.add(threadKey({ environmentId: claim.environmentId, threadId: claim.threadId }));
+    }
+  }
+  return pinned.size === 0 ? EMPTY_PINNED_KEYS : pinned;
+}
+
+/**
+ * Creates an atom resolving which of the given remote thread keys are pinned on their own machines.
+ * A direct thread shell takes precedence; when absent, falls back to the captain's link claim.
+ */
 export function createCaptainRemotePinnedKeysAtom(
   quietThreadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
-): (refs: ReadonlyArray<ScopedThreadRef>) => Atom.Atom<ReadonlySet<string>> {
+): (
+  refs: ReadonlyArray<ScopedThreadRef>,
+  fallbackPinnedKeys?: ReadonlySet<string>,
+) => Atom.Atom<ReadonlySet<string>> {
   const emptyAtom = Atom.make<ReadonlySet<string>>(EMPTY_PINNED_KEYS).pipe(
     Atom.withLabel("captain-remote-pinned-keys:empty"),
   );
-  const family = Atom.family((serializedKeys: string) => {
+  const family = Atom.family((serialized: string) => {
     let previous: ReadonlySet<string> = EMPTY_PINNED_KEYS;
-    const refs = (JSON.parse(serializedKeys) as ReadonlyArray<string>).map(parseThreadKey);
+    const targets = (JSON.parse(serialized) as ReadonlyArray<readonly [string, boolean]>).map(
+      ([key, fallbackPinned]) => ({ key, ref: parseThreadKey(key), fallbackPinned }),
+    );
     return Atom.make((get) => {
       const next = new Set<string>();
-      for (const ref of refs) {
-        if (get(quietThreadShellAtom(ref))?.pinnedAt != null) {
-          next.add(threadKey(ref));
+      for (const { key, ref, fallbackPinned } of targets) {
+        const shell = get(quietThreadShellAtom(ref));
+        if (shell !== null ? shell.pinnedAt != null : fallbackPinned) {
+          next.add(key);
         }
       }
       if (next.size === 0) {
@@ -1095,10 +1121,15 @@ export function createCaptainRemotePinnedKeysAtom(
       return next;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel("captain-remote-pinned-keys"));
   });
-  return (refs) => {
+  return (refs, fallbackPinnedKeys) => {
     if (refs.length === 0) return emptyAtom;
-    const keys = [...new Set(refs.map(threadKey))].sort();
-    return family(JSON.stringify(keys));
+    const unique = new Map<string, boolean>();
+    for (const ref of refs) {
+      const key = threadKey(ref);
+      if (!unique.has(key)) unique.set(key, fallbackPinnedKeys?.has(key) === true);
+    }
+    const entries = [...unique.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return family(JSON.stringify(entries));
   };
 }
 

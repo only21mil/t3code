@@ -2750,3 +2750,44 @@ it("a captain's thread list distinguishes pinned and moved-in leads and puts pin
     .element(helperRow.getByRole("img", { name: "Moved to captain" }))
     .not.toBeInTheDocument();
 });
+
+it("keeps a pinned linked-machine thread first and marked pinned without a direct remote shell", async () => {
+  const remoteEnvironmentId = EnvironmentId.make("linked-only-env");
+  const remoteThreadId = ThreadId.make("remote-pinned-lead");
+  const baseCaptain = threadWithHistory("linked-leads-captain", 1);
+  const captain = {
+    ...baseCaptain,
+    captain: true as const,
+    linkedThreads: [
+      {
+        claimId: "claim-remote-pinned",
+        environmentId: remoteEnvironmentId,
+        threadId: remoteThreadId,
+        label: "Remote box",
+        title: "Remote pinned lead",
+        modelSelection: baseCaptain.modelSelection!,
+        pinned: true,
+      },
+    ],
+  };
+  const newerDone = Array.from({ length: 8 }, (_, index) => ({
+    ...threadWithHistory(`done-${index}`, 1),
+    providerSubagentOf: captain.id,
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+    forkedFrom: { type: "node" as const, nodeId: NodeId.make(`task:done-${index}`) },
+  }));
+  using _environment = installFakeEnvironment([captain, ...newerDone]);
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${captain.id}`);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  const list = page.getByTestId("captain-threads");
+  await expect.element(list.getByRole("heading")).toHaveTextContent("9 threads");
+  await expect.element(list.getByRole("button", { name: "Show 1 more" })).toBeVisible();
+  const rows = list.getByRole("listitem").getByRole("button");
+  await expect.element(rows).toHaveLength(9);
+  await expect
+    .element(rows.nth(0))
+    .toHaveAttribute("data-captain-thread", `remote:${remoteEnvironmentId}:${remoteThreadId}`);
+  await expect.element(rows.nth(0).getByRole("img", { name: "Pinned" })).toBeVisible();
+});
