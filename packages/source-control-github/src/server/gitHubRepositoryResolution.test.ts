@@ -103,6 +103,31 @@ describe("gitHubApiHostForRemote", () => {
     );
     assert.strictEqual(gitHubApiHostForRemote("git@gitlab.com:a/b.git"), null);
   });
+
+  it("drops explicit SSH ports for ssh, git+ssh, and ssh+git remotes", () => {
+    for (const scheme of ["ssh", "git+ssh", "ssh+git"]) {
+      const remoteUrl = `${scheme}://git@github.com:22/acme/web.git`;
+      assert.strictEqual(gitHubApiHostForRemote(remoteUrl), "github.com", remoteUrl);
+      assert.strictEqual(
+        gitHubApiHostForRemote(`${scheme}://git@github.example.com:2222/a/b.git`),
+        "github.example.com",
+        scheme,
+      );
+      assert.deepStrictEqual(
+        resolveGitHubRepository({
+          remotes: `origin\t${remoteUrl} (fetch)\norigin\t${remoteUrl} (push)`,
+          resolved: "",
+          hostHint: undefined,
+          defaultHost: "github.com",
+        }),
+        {
+          host: "github.com",
+          locator: { host: "github.com", owner: "acme", name: "web" },
+        },
+        remoteUrl,
+      );
+    }
+  });
 });
 
 describe("github.com-<name> SSH aliases", () => {
