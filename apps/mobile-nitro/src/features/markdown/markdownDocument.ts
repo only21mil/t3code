@@ -1227,14 +1227,14 @@ export function rewriteInlineMarkdownImageUrls(
         if (parsed !== null) {
           const replacement = replacements.get(parsed.image.url);
           if (replacement !== undefined) {
+            const destination = mediaDestination(replacement);
             if (parsed.destStart >= 0 && parsed.destEnd >= parsed.destStart) {
               out += source.slice(cursor, parsed.destStart);
-              out += parsed.angled ? replacement : `<${replacement}>`;
+              out += parsed.angled ? destination : `<${destination}>`;
               cursor = parsed.destEnd;
             } else {
-              const escapedAlt = parsed.image.alt.replace(/[\\[\]]/g, "\\$&");
               out += source.slice(cursor, parsed.start);
-              out += `![${escapedAlt}](<${replacement}>)`;
+              out += mediaMarkdown(parsed.image.alt, destination, "image");
               cursor = parsed.end;
             }
           }

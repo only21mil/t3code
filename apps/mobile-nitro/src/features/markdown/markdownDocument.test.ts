@@ -534,6 +534,36 @@ describe("inline markdown image extraction and rewriting", () => {
     ]);
     expect(extractInlineMarkdownImageUrls(markdown)).toEqual(["./shot.png"]);
   });
+
+  it("escapes rewritten Markdown image destinations and reference image alt text", () => {
+    const replacement = "https://host/api/assets/x#a|b>c\r\n<d";
+    const escaped = "https://host/api/assets/x#a%7Cb%3Ec%3Cd";
+    const replacements = new Map([["./img.png", replacement]]);
+
+    // Inline replacement escapes the destination (bare or angled) and leaves alt text verbatim.
+    expect(rewriteInlineMarkdownImageUrls("| ![a|b](./img.png) |", replacements)).toBe(
+      `| ![a|b](<${escaped}>) |`,
+    );
+    expect(rewriteInlineMarkdownImageUrls("| ![a\\|b](<./img.png>) |", replacements)).toBe(
+      `| ![a\\|b](<${escaped}>) |`,
+    );
+
+    // Reference replacement escapes both destination and alt text (matching HTML <img> rewriting).
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "| ![a|b][img] | ![c&d][img] | ![e\\|f][img] |\n\n[img]: ./img.png",
+        replacements,
+      ),
+    ).toBe(
+      `| ![a\\|b](<${escaped}>) | ![c\\&d](<${escaped}>) | ![e\\|f](<${escaped}>) |\n\n[img]: ./img.png`,
+    );
+    expect(
+      rewriteInlineMarkdownImageUrls(
+        "| ![a|b][img] |\n\n[img]: ./img.png",
+        new Map([["./img.png", "https://host/signed"]]),
+      ),
+    ).toBe("| ![a\\|b](<https://host/signed>) |\n\n[img]: ./img.png");
+  });
 });
 
 describe("markdownLinksJson", () => {
