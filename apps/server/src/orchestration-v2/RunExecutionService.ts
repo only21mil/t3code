@@ -1955,19 +1955,29 @@ export const layer: Layer.Layer<
         // Subagents and tool calls that outlived the root run die with the provider runtime. Stop
         // can settle them meanwhile, so each write holds only while its stored row is unchanged.
         const endWorkLostAfterRootRun = Effect.fn("RunExecutionService.endWorkLostAfterRootRun")(
-          function* (completedAt: DateTime.Utc) {
+          function* (completedAt: DateTime.Utc, options?: { readonly skipThreadId?: ThreadId }) {
             const allocateEventId = () =>
               idAllocator.allocate.event({ threadId: input.run.threadId });
             const open = yield* Ref.get(openRunOwnedSubagents);
-            const stored = yield* loadTrackedWork([
-              input.run.threadId,
-              ...[
-                ...open.subagents.values(),
-                ...open.nodes.values(),
-                ...open.childTurnItems.values(),
-              ].map((record) => record.threadId),
-            ]);
+            const childThreadIds = [
+              ...open.subagents.values(),
+              ...open.nodes.values(),
+              ...open.childTurnItems.values(),
+            ]
+              .map((record) => record.threadId)
+              .filter((threadId) => threadId !== options?.skipThreadId);
+            const threadIds =
+              options?.skipThreadId === input.run.threadId
+                ? childThreadIds
+                : [input.run.threadId, ...childThreadIds];
+            if (threadIds.length === 0) {
+              yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
+              openRootToolCalls.clear();
+              return;
+            }
+            const stored = yield* loadTrackedWork(threadIds);
             for (const subagent of stored.subagents.values()) {
+              if (subagent.threadId === options?.skipThreadId) continue;
               const subagentItemId = open.turnItems.get(subagent.id)?.id;
               const subagentItem =
                 subagentItemId === undefined ? undefined : stored.turnItems.get(subagentItemId);
@@ -2001,7 +2011,11 @@ export const layer: Layer.Layer<
               yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
             }
             for (const toolCall of stored.turnItems.values()) {
-              if (!openRootToolCalls.has(toolCall.id)) continue;
+              if (
+                !openRootToolCalls.has(toolCall.id) ||
+                toolCall.threadId === options?.skipThreadId
+              )
+                continue;
               yield* eventSink.writeIfTurnItemUnchanged({
                 expected: toolCall,
                 events: yield* interruptLostToolCalls({
@@ -2904,7 +2918,14 @@ export const layer: Layer.Layer<
                   const runtimeLost = streamError !== undefined && streamError.raisedByT3 !== true;
                   if (yield* Ref.get(rootRunFinalized)) {
                     if (runtimeLost || rejectedProgress)
-                      yield* endWorkLostAfterRootRun(failureObservedAt);
+                      yield* endWorkLostAfterRootRun(
+                        failureObservedAt,
+                        // On process-bound runtimes, session release ends this thread's lost work atomically
+                        // with its recovery note and continuation; leave only nested child-thread subagents here.
+                        rejectedProgress || input.session.backgroundTasksEndWithProcess !== true
+                          ? undefined
+                          : { skipThreadId: input.run.threadId },
+                      );
                     return;
                   }
                   const providerThread = yield* Ref.get(latestProviderThread);

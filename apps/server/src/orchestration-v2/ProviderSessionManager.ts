@@ -2002,6 +2002,9 @@ export const layerWithOptions = (
           const events: Array<OrchestrationV2DomainEvent> = [];
           const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
           for (const { run, work } of workByRun.values()) {
+            const existing = run.restartCancelledBackgroundWork ?? [];
+            const merged = mergeRestartCancelledBackgroundWork(existing, work);
+            if (merged.length === existing.length) continue;
             events.push({
               id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               type: "run.background-work-cancelled",
@@ -2011,10 +2014,7 @@ export const layerWithOptions = (
               occurredAt: now,
               payload: {
                 runId: run.id,
-                restartCancelledBackgroundWork: mergeRestartCancelledBackgroundWork(
-                  run.restartCancelledBackgroundWork ?? [],
-                  work,
-                ),
+                restartCancelledBackgroundWork: merged,
               },
             });
             effects.push({
@@ -2028,6 +2028,7 @@ export const layerWithOptions = (
               },
             });
           }
+          if (events.length === 0) return;
           yield* eventSink.writeWithEffects({ events, effects });
         },
       );
@@ -2251,13 +2252,9 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
-                  const afterDrain = Effect.forEach(
+                  const afterDrain = writeReleasedBackgroundWorkEvents(
                     releasedProviderThreads,
-                    (thread) =>
-                      writeReleasedToolCallEvents(thread, releasedAt).pipe(
-                        Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
-                      ),
-                    { discard: true },
+                    releasedAt,
                   ).pipe(logReleaseFailure(input.providerSessionId));
                   let interrupted: ReadonlyArray<SessionSubscriber> = [];
                   if (input.gracefulSubscribers === true) {
