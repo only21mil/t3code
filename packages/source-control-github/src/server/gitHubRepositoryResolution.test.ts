@@ -154,6 +154,44 @@ describe("github.com-<name> SSH aliases", () => {
       );
     }
   });
+
+  it("resolves git+ssh:// and ssh+git:// remotes, including aliases and explicit ports", () => {
+    for (const [remoteUrl, hostHint] of [
+      ["git+ssh://git@github.com/acme/web.git", undefined],
+      ["ssh+git://git@github.com/acme/web.git", undefined],
+      ["git+ssh://git@github.com-work/acme/web.git", "github.com-work"],
+      ["git+ssh://git@github.com-work:22/acme/web.git", undefined],
+    ] as const) {
+      const remotes = [`origin\t${remoteUrl} (fetch)`, `origin\t${remoteUrl} (push)`].join("\n");
+      assert.deepStrictEqual(
+        resolveGitHubRepository({ remotes, resolved: "", hostHint, defaultHost: "github.com" }),
+        { host: "github.com", locator: { host: "github.com", owner: "acme", name: "web" } },
+        remoteUrl,
+      );
+    }
+
+    for (const originUrl of [
+      "git+ssh://git@github.com:22/acme/web.git",
+      "ssh+git://git@github.com:22/acme/web.git",
+    ]) {
+      const remotes = [
+        `origin\t${originUrl} (fetch)`,
+        `origin\t${originUrl} (push)`,
+        "backup\thttps://github.com/other/web.git (fetch)",
+        "backup\thttps://github.com/other/web.git (push)",
+      ].join("\n");
+      assert.deepStrictEqual(
+        resolveGitHubRepository({
+          remotes,
+          resolved: "",
+          hostHint: undefined,
+          defaultHost: "github.com",
+        }),
+        { host: "github.com", locator: { host: "github.com", owner: "acme", name: "web" } },
+        originUrl,
+      );
+    }
+  });
 });
 
 describe("parseGitHubRepositorySelector", () => {

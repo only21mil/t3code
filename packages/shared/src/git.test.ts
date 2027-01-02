@@ -31,6 +31,12 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("ssh://git@github.com/T3Tools%2FT3Code.git")).toBe(
       "github.com/t3tools/t3code",
     );
+    expect(normalizeGitRemoteUrl("git+ssh://git@github.com/T3Tools/T3Code.git")).toBe(
+      "github.com/t3tools/t3code",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git@github.com/T3Tools%2FT3Code.git")).toBe(
+      "github.com/t3tools/t3code",
+    );
     expect(normalizeGitRemoteUrl("https://github.com/T3Tools/T3Code.git?view=compact")).toBe(
       "github.com/t3tools/t3code",
     );
@@ -49,6 +55,8 @@ describe("normalizeGitRemoteUrl", () => {
     const hash = normalizeGitRemoteUrl("ssh://git@code.example.test/team/spec#2026.git");
     expect(hash).toBe("code.example.test/team/spec%232026");
     expect(normalizeGitRemoteUrl("git://code.example.test/team/spec#2026.git")).toBe(hash);
+    expect(normalizeGitRemoteUrl("git+ssh://git@code.example.test/team/spec#2026.git")).toBe(hash);
+    expect(normalizeGitRemoteUrl("ssh+git://git@code.example.test/team/spec#2026.git")).toBe(hash);
     expect(normalizeGitRemoteUrl("git@code.example.test:/team/spec#2026.git")).toBe(hash);
     expect(normalizeGitRemoteUrl("git@code.example.test:/team/spec%232026.git")).toBe(
       "code.example.test/team/spec%25232026",
@@ -69,6 +77,12 @@ describe("normalizeGitRemoteUrl", () => {
       "gitlab.company.com/team/project",
     );
     expect(normalizeGitRemoteUrl("ssh://git@gitlab.company.com:2222/team/project.git")).toBe(
+      "gitlab.company.com/team/project",
+    );
+    expect(normalizeGitRemoteUrl("git+ssh://git@gitlab.company.com:2222/team/project.git")).toBe(
+      "gitlab.company.com/team/project",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git@gitlab.company.com:2222/team/project.git")).toBe(
       "gitlab.company.com/team/project",
     );
   });
@@ -114,7 +128,13 @@ describe("normalizeGitRemoteUrl", () => {
       "https://git.example.com/repo.git",
     );
     expect(normalizeGitRemoteUrl("git+ssh://git@git.example.com/srv/app/.git")).toBe(
-      "git+ssh://git.example.com/srv/app",
+      "git.example.com/srv/app",
+    );
+    expect(normalizeGitRemoteUrl("git+ssh://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
+      "git+ssh://git@git.example.com:2222/repo",
+    );
+    expect(normalizeGitRemoteUrl("ssh+git://git@git.example.com/repo.git")).toBe(
+      "ssh+git://git@git.example.com/repo",
     );
     expect(normalizeGitRemoteUrl("https://git.example.com/repo@v2.git")).toBe(
       "https://git.example.com/repo@v2",
