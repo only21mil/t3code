@@ -698,7 +698,7 @@ const SETTINGS_ROWS = [
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/worktrees",
-    scope: "environment",
+    scope: "environment-defaults",
     fastWorktreeCheckoutOnly: true,
     searchTerms: [
       msg({ context: "settings section about creating worktrees" })`Creation`,
@@ -2163,6 +2163,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
         ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
+        ...(item.fastWorktreeCheckoutOnly ? { fastWorktreeCheckoutOnly: true } : {}),
       }
     : null;
 }

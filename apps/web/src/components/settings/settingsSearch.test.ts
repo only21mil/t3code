@@ -249,4 +249,16 @@ describe("searchSettings", () => {
       expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
     }
   });
+
+  it("opens Fast worktree checkout in All environments and tags its capability gate", () => {
+    const target = getSettingsSearchTargetScope("worktree-fast-checkout");
+    expect(target).toMatchObject({
+      scope: "environment-defaults",
+      fastWorktreeCheckoutOnly: true,
+    });
+    expect(isSettingsSearchScopeAvailable(target!.scope, "all")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(target!.scope, "environment")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(target!.scope, "project")).toBe(false);
+    expect(isSettingsSearchScopeAvailable(target!.scope, "checkout")).toBe(false);
+  });
 });
