@@ -9,11 +9,14 @@ import {
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
+  phoneAlertHoldPublishingIds,
   phoneAlertHoldTargets,
+  readPhoneAlertHoldPublishing,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import {
   AuthRelayConfigureScope,
+  AuthRelayReadScope,
   AuthRelayWriteScope,
   AuthSettingsWriteScope,
 } from "@t3tools/contracts/auth";
@@ -31,7 +34,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { useRef, useState, useSyncExternalStore } from "react";
+import * as Atom from "effect/reactivity/Atom";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -80,6 +84,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
 import { openAccount } from "../layout/account-presentation";
+import { cloudLinkStateAtom } from "./access/AccessSettings";
 import { saveEnvironmentSettings } from "./useSettingsWriter";
 
 const updateLiveActivityPreference = createEnvironmentCommand(connectionAtomRuntime, {
@@ -207,8 +212,23 @@ function PhoneAlertHoldRow() {
   const m = useMessages();
   const { environments } = useEnvironments();
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
+  const canReadRelay = useEnvironmentsWithScope(environments, AuthRelayReadScope);
+  const eligibleKey = JSON.stringify(
+    [...phoneAlertHoldPublishingIds(environments, (id) => canReadRelay.has(id))].sort(),
+  );
+  const livePublishingAtom = useMemo(
+    () =>
+      Atom.make((get) =>
+        readPhoneAlertHoldPublishing(
+          JSON.parse(eligibleKey) as ReadonlyArray<EnvironmentId>,
+          (id) => get(cloudLinkStateAtom(id)),
+        ),
+      ),
+    [eligibleKey],
+  );
+  const livePublishing = useAtomValue(livePublishingAtom);
   const [saving, setSaving] = useState<boolean | null>(null);
-  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m);
+  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m, livePublishing);
   if (targets.length === 0) return null;
   const state = scopedSwitch(targets, m);
   const save = async (on: boolean) => {

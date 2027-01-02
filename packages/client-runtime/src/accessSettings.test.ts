@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -25,8 +26,17 @@ import {
   tunnelUse,
 } from "./accessSettings.ts";
 import { BearerConnectionProfile, type ConnectionRoute } from "./connection/catalog.ts";
-import type { EnvironmentPresentation } from "./connection/presentation.ts";
+import type {
+  EnvironmentConnectionPhase,
+  EnvironmentPresentation,
+  EnvironmentServerConfig,
+} from "./connection/presentation.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
+import {
+  phoneAlertHoldPublishingIds,
+  phoneAlertHoldTargets,
+  readPhoneAlertHoldPublishing,
+} from "./phoneAlertHold.ts";
 import { setManagedRelaySession } from "./relay/index.ts";
 import { scopedSwitch, type SwitchTarget } from "./scopedSwitch.ts";
 import { createRuntimeCommand } from "./state/runtime.ts";
@@ -281,4 +291,207 @@ describe("the managed tunnel", () => {
     expect(off(true)).toBe("Turn off Agent activity first");
     expect(off(false)).toBeNull();
   });
+});
+
+describe("phoneAlertHoldTargets", () => {
+  const makeEnvironment = (
+    id: string,
+    capabilities: {
+      readonly agentActivityPublishing?: boolean;
+      readonly phoneAlertHold?: boolean;
+    },
+    phase: EnvironmentConnectionPhase = "connected",
+  ) => {
+    const environmentId = EnvironmentId.make(id);
+    return {
+      environmentId,
+      label: id,
+      connection: { phase },
+      serverConfig: {
+        environment: {
+          environmentId,
+          label: id,
+          platform: { os: "linux", arch: "x64" },
+          capabilities,
+        },
+        settings: DEFAULT_SERVER_SETTINGS,
+      } as EnvironmentServerConfig,
+    };
+  };
+
+  it("overrides stale connection snapshots in both directions for multiple environments", () => {
+    const turnedOn = makeEnvironment("turned-on", {
+      agentActivityPublishing: false,
+      phoneAlertHold: true,
+    });
+    const turnedOff = makeEnvironment("turned-off", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const fallbackOn = makeEnvironment("fallback-on", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const fallbackOff = makeEnvironment("fallback-off", {
+      agentActivityPublishing: false,
+      phoneAlertHold: true,
+    });
+    const unsupported = makeEnvironment("unsupported", {
+      agentActivityPublishing: false,
+      phoneAlertHold: false,
+    });
+    const offline = makeEnvironment(
+      "offline",
+      { agentActivityPublishing: true, phoneAlertHold: true },
+      "offline",
+    );
+    const environments = [turnedOn, turnedOff, fallbackOn, fallbackOff, unsupported, offline];
+
+    const readable = new Set([
+      turnedOn.environmentId,
+      turnedOff.environmentId,
+      fallbackOn.environmentId,
+      unsupported.environmentId,
+      offline.environmentId,
+    ]);
+    const eligibleIds = phoneAlertHoldPublishingIds(environments, (id) => readable.has(id));
+    expect(eligibleIds).toEqual([
+      turnedOn.environmentId,
+      turnedOff.environmentId,
+      fallbackOn.environmentId,
+    ]);
+
+    const linkResults = new Map<
+      EnvironmentId,
+      AsyncResult.AsyncResult<
+        Pick<EnvironmentCloudLinkStateResult, "publishAgentActivity">,
+        unknown
+      >
+    >([
+      [turnedOn.environmentId, AsyncResult.success({ publishAgentActivity: true })],
+      [turnedOff.environmentId, AsyncResult.success({ publishAgentActivity: false })],
+      [fallbackOn.environmentId, AsyncResult.initial()],
+    ]);
+    const livePublishing = readPhoneAlertHoldPublishing(eligibleIds, (id) => {
+      return linkResults.get(id) ?? AsyncResult.fail(new Error("unavailable"));
+    });
+
+    const targets = phoneAlertHoldTargets(environments, () => true, mSource, livePublishing);
+    expect(targets.map((target) => target.environment.environmentId)).toEqual([
+      turnedOn.environmentId,
+      fallbackOn.environmentId,
+    ]);
+
+    // Legacy single-id form used by web still adds a publishing environment.
+    expect(
+      phoneAlertHoldTargets([turnedOn], () => true, mSource, turnedOn.environmentId).map(
+        (target) => target.environment.environmentId,
+      ),
+    ).toEqual([turnedOn.environmentId]);
+  });
+
+  it("omits failed link reads so callers fall back to the connection snapshot", () => {
+    const env = makeEnvironment("mini", {
+      agentActivityPublishing: true,
+      phoneAlertHold: true,
+    });
+    const livePublishing = readPhoneAlertHoldPublishing([env.environmentId], () =>
+      AsyncResult.fail(new Error("network")),
+    );
+    expect(livePublishing.size).toBe(0);
+    expect(
+      phoneAlertHoldTargets([env], () => true, mSource, livePublishing).map(
+        (target) => target.environment.environmentId,
+      ),
+    ).toEqual([env.environmentId]);
+  });
+
+  it.effect("reflects activity toggles immediately through a shared linkStateAtom", () =>
+    Effect.gen(function* () {
+      const env = makeEnvironment("mini", {
+        agentActivityPublishing: false,
+        phoneAlertHold: true,
+      });
+      const accessEnv = environment("mini");
+      let current: EnvironmentCloudLinkStateResult = {
+        linked: true,
+        cloudUserId: "account",
+        relayUrl: null,
+        relayIssuer: null,
+        managedTunnelActive: true,
+        publishAgentActivity: false,
+        holdWebhooksWhileOffline: false,
+      };
+      const linkStateAtom = Atom.family((_id: EnvironmentId) =>
+        Atom.make(Effect.promise(async () => current)).pipe(
+          Atom.swr({ staleTime: 5_000, revalidateOnMount: true }),
+          Atom.keepAlive,
+        ),
+      );
+      const settingsAtom = createAccessSettingsAtom({
+        accessEnvironmentsAtom: Atom.make([accessEnv]),
+        presentationsAtom: Atom.make(
+          new Map([[accessEnv.environmentId, { serverConfig: null } as EnvironmentPresentation]]),
+        ),
+        preparedConnectionValueAtom: () => Atom.make(Option.none()),
+        linkStateAtom,
+        relayDiscoveryAtom: Atom.make({ environments: new Map() }),
+        cloudConfigured: () => true,
+      });
+      const command = <W, A>(label: string, execute: (input: W) => A) =>
+        createRuntimeCommand(Atom.runtime(Layer.empty), {
+          label,
+          execute: (input: W) =>
+            Effect.try({ try: () => execute(input), catch: () => new CommandError({}) }),
+        });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      setManagedRelaySession(registry, {
+        accountId: "account",
+        readClerkToken: async () => "token",
+      });
+      const { save } = createAccessSettingWriter({
+        registry,
+        settingsAtom,
+        linkStateAtom,
+        commands: {
+          link: command("link", () => undefined),
+          unlink: command("unlink", () => current),
+          updatePreferences: command("preferences", ({ target: _, ...changed }) => {
+            current = { ...current, ...changed };
+            return current;
+          }),
+        },
+        saveSettings: async () => AsyncResult.success(undefined),
+        refreshRelayEnvironments: createRuntimeCommand(Atom.runtime(Layer.empty), {
+          label: "refresh",
+          execute: () => Effect.void,
+        }),
+        onTunnelsChanged: () => {},
+      });
+
+      const readTargetIds = () => {
+        const ids = phoneAlertHoldPublishingIds([env], () => true);
+        const live = readPhoneAlertHoldPublishing(ids, (id) => registry.get(linkStateAtom(id)));
+        return phoneAlertHoldTargets([env], () => true, mSource, live).map(
+          (target) => target.environment.environmentId,
+        );
+      };
+
+      yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId));
+      expect(readTargetIds()).toEqual([]);
+
+      yield* Effect.promise(() => save("activity", [accessEnv], true, mSource));
+      yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
+        suspendOnWaiting: true,
+      });
+      expect(readTargetIds()).toEqual([env.environmentId]);
+
+      yield* Effect.promise(() => save("activity", [accessEnv], false, mSource));
+      yield* AtomRegistry.getResult(registry, linkStateAtom(env.environmentId), {
+        suspendOnWaiting: true,
+      });
+      expect(readTargetIds()).toEqual([]);
+    }),
+  );
 });

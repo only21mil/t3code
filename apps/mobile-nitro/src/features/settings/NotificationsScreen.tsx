@@ -3,11 +3,15 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
+  phoneAlertHoldPublishingIds,
   phoneAlertHoldTargets,
+  readPhoneAlertHoldPublishing,
 } from "@t3tools/client-runtime/phone-alert-hold";
-import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { AuthRelayReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
@@ -36,6 +40,7 @@ import {
   refreshPushRegistration,
   requestNotificationPermission,
 } from "../notifications/pushRegistration.ts";
+import { cloudLinkStateAtom } from "./AccessSettings.tsx";
 import { ActionRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import { ScopedSettingSwitch } from "./ScopedSettingSwitch.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
@@ -69,7 +74,22 @@ function PhoneAlertHoldSection() {
     label: presentation.entry.target.label,
   }));
   const writable = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
-  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m);
+  const canReadRelay = useEnvironmentsWithScope(environments, AuthRelayReadScope);
+  const eligibleKey = JSON.stringify(
+    [...phoneAlertHoldPublishingIds(environments, (id) => canReadRelay.has(id))].sort(),
+  );
+  const livePublishingAtom = useMemo(
+    () =>
+      Atom.make((get) =>
+        readPhoneAlertHoldPublishing(
+          JSON.parse(eligibleKey) as ReadonlyArray<EnvironmentId>,
+          (id) => get(cloudLinkStateAtom(id)),
+        ),
+      ),
+    [eligibleKey],
+  );
+  const livePublishing = useAtomValue(livePublishingAtom);
+  const targets = phoneAlertHoldTargets(environments, (id) => writable.has(id), m, livePublishing);
   if (targets.length === 0) return null;
   return (
     <GroupedSection footer={m(PHONE_ALERT_HOLD_DESCRIPTION)}>

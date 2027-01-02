@@ -43,13 +43,13 @@ import { SettingsSection } from "../components/SettingsSection";
 import { accessEnvironmentsAtom } from "./accessClients";
 import { saveEnvironmentSettings } from "../useSettingsWriter";
 
-const linkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
+export const cloudLinkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
 
 const settingsAtom = createAccessSettingsAtom({
   accessEnvironmentsAtom,
   presentationsAtom: environmentPresentations.presentationsAtom,
   preparedConnectionValueAtom: environmentSession.preparedConnectionValueAtom,
-  linkStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
   relayDiscoveryAtom: relayEnvironmentDiscovery.stateValueAtom,
   cloudConfigured: hasCloudPublicConfig,
 });
@@ -61,7 +61,7 @@ const {
 } = createAccessSettingWriter({
   registry: appAtomRegistry,
   settingsAtom,
-  linkStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
   commands: createCloudLinkCommands(
     connectionAtomRuntime,
     "mobile",

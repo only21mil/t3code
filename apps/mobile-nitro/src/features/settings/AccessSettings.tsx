@@ -45,13 +45,13 @@ import { MatrixListRow } from "./EnvironmentMatrix.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 import { saveEnvironmentSettings } from "./settingsWrites.ts";
 
-const linkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
+export const cloudLinkStateAtom = createCloudLinkStateAtom(connectionAtomRuntime);
 
 const settingsAtom = createAccessSettingsAtom({
   accessEnvironmentsAtom,
   presentationsAtom: environmentPresentations.presentationsAtom,
   preparedConnectionValueAtom: environmentSession.preparedConnectionValueAtom,
-  linkStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
   relayDiscoveryAtom: relayEnvironmentDiscovery.stateValueAtom,
   cloudConfigured: () => true,
 });
@@ -63,7 +63,7 @@ const {
 } = createAccessSettingWriter({
   registry: appAtomRegistry,
   settingsAtom,
-  linkStateAtom,
+  linkStateAtom: cloudLinkStateAtom,
   commands: createCloudLinkCommands(
     connectionAtomRuntime,
     "nitro",
